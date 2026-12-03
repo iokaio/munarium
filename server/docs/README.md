@@ -33,6 +33,7 @@ and API references when applying them to a new deployment.
 | [lessons-from-vcp.md](lessons-from-vcp.md) | Public engineering recommendations prompted by downstream use, grounded in Server sources and mapped to the implementation plan |
 | [lessons-from-vcp-impl.md](lessons-from-vcp-impl.md) | Proposed Server improvements from the VCP lessons: source analysis, implementation slices, compatibility constraints, regression coverage, and rollout criteria |
 | [v1.5 ClearView implementation plan](design/README.md) | v1.4 compatibility, delivery phases and release gates for Server, Matrix, Lens and MCP. [Decision register](design/README.md#decision-register) · [Open items](design/README.md#open-items) · [Qualification environments](design/README.md#qualification-environments) |
+| [Competitive alignment](design/competitive-alignment.md) | Proposed comparison with the comparable analyst platform, Server/Matrix evidence, integration ownership and the accepted Matrix submodule decision |
 | [history/](history/README.md) | Dated pull-request history, editable diagrams, and separately labeled open follow-up work |
 
 ## API reference

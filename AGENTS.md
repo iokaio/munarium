@@ -21,6 +21,21 @@ do not substitute remembered behavior or assumptions about another checkout.
 - `clients/`: Server language SDKs and conformance suites.
 - `docs/`: guides spanning components, including the runnable corpus example.
 - `scripts/`: repository hygiene and documentation checks.
+- `matrix/`: Git submodule of `iokaio/munarium-matrix` (source adapters, connectors,
+  structured evidence and the Matrix wire contract publisher). It may be absent in a
+  clone made without `--recurse-submodules`.
+
+Consult Matrix before evaluating or changing connector coverage, structured evidence,
+materialization or reconciliation. Read it at `matrix/` when the submodule is
+initialised, or at the public repository otherwise, and report the revision you
+inspected. If neither is available, report Matrix coverage as unverified rather than
+inferring that a connector is absent. Matrix's own `AGENTS.md`, `CONTRIBUTING.md` and
+CI govern any work inside `matrix/`; commit and push such work in the submodule's
+repository first, then commit the updated submodule pointer here. The submodule
+pointer and the publisher revision pinned in
+`server/src/munarium-core/src/matrix_pin.rs` are separate; move each deliberately,
+and before merging a branch whose pointer names an unmerged Matrix branch commit,
+move it to the merged Matrix commit (squash merges do not keep branch commits).
 
 ## Local tests before pull requests
 
@@ -170,8 +185,9 @@ Rules for these files:
 ## Architecture and data invariants
 
 - Keep `munarium-core` independent of HTTP, web, database, and provider layers.
-  Matrix lives in `iokaio/munarium-matrix`; the services use the wire contract rather
-  than a crate dependency.
+  Matrix lives in `iokaio/munarium-matrix`, included at `matrix/` as a submodule;
+  the services use the wire contract rather than a crate or path dependency, and
+  nothing tracked outside `matrix/` may require the submodule to be initialised.
 - Preserve tenant isolation, capability attenuation, access levels, compartments,
   per-user audit records, and declared query scopes across every affected path.
   Never bypass authorization to make a test or demonstration succeed.

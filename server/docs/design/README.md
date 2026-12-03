@@ -4,6 +4,7 @@
 
 The [implementation ledger](implementation-ledger.md) tracks each planned task by ID, links its governing design and records progress and outstanding evidence.
 The [128 GB workstation handoff](handoff-128.md) pins the transfer commits and records where to resume qualification.
+The proposed [competitive alignment evaluation](competitive-alignment.md) assesses Server and Matrix capabilities and integration ownership, and records the Matrix submodule decision without changing ClearView feature scope.
 
 - **Matrix handoff.** Matrix [PR #4](https://github.com/iokaio/munarium-matrix/pull/4) adds the compatibility profile, transfer inventory and interoperability checks. Local parity passed for all ten legacy CLI verbs, and 11 live worker tests passed against the published v1.4.0 Server image. Server cutover and source removal still require the [M1 receipts](implementation-ledger.md#phase-m-matrix-isolation).
 - **Lens.** The CPU scaffold and opt-in Candle serving implementation are in the Lens repository. The Server's local I3 pilot used both Qwen3 stages. Held-out qualification of the embedding-only candidate, model capacity bounds and the 16-root workspace exercise remain open. [Lens milestones](implementation-ledger.md#phase-l-lens-delivery)

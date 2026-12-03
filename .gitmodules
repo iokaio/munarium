@@ -1,0 +1,4 @@
+[submodule "matrix"]
+	path = matrix
+	url = https://github.com/iokaio/munarium-matrix.git
+	branch = feat/clearview
