@@ -6,6 +6,8 @@ The [implementation ledger](implementation-ledger.md) tracks each planned task b
 The [128 GB workstation handoff](handoff-128.md) pins the transfer commits and records where to resume qualification.
 The proposed [competitive alignment evaluation](competitive-alignment.md) assesses Server and Matrix capabilities and integration ownership, and records the Matrix submodule decision without changing ClearView feature scope.
 
+The proposed [indexing alignment evaluation](indexing-alignment.md) compares current AIRK and Server indexing and prioritizes bounded preparation, safe reuse and exact citation spans while preserving ClearView guarantees.
+
 - **Matrix handoff.** Matrix [PR #4](https://github.com/iokaio/munarium-matrix/pull/4) adds the compatibility profile, transfer inventory and interoperability checks. Local parity passed for all ten legacy CLI verbs, and 11 live worker tests passed against the published v1.4.0 Server image. Server cutover and source removal still require the [M1 receipts](implementation-ledger.md#phase-m-matrix-isolation).
 - **Lens.** The CPU scaffold and opt-in Candle serving implementation are in the Lens repository. The Server's local I3 pilot used both Qwen3 stages. Held-out qualification of the embedding-only candidate, model capacity bounds and the 16-root workspace exercise remain open. [Lens milestones](implementation-ledger.md#phase-l-lens-delivery)
 - **Server implementation.** The 21 November follow-ups freeze the isolated PDF profile, classify its deferred failure, expose R11 in Rust, use exact PostgreSQL hash retrieval for pinned and restored reads, and enforce fleet-wide MCP policy agreement with measured token settlement. See the [dated ledger entry](implementation-ledger.md#21-november-2026-implementation) for evidence and remaining release work.
@@ -175,6 +177,7 @@ Earlier planning notes used `L1/L2` for `LENS-D1/LENS-D2`, `S1` for `REL1`, `UI1
 | [LOGIN1 · Console cutover](airk-analysis.md#login1) | Keep v1.4 login until all serving replicas support revocable sessions and an operator switches. | Component plan |
 | [ART1 · Artifact verification](airk-analysis.md#art1) | Isolate a bad copy locally. Two independent authoritative mismatches on the same pin block fleet serving. | Hub ADR 0028 accepted; export pending |
 | [ART2 · Repair](airk-analysis.md#art2) | A preauthorized workflow clears the current block after two fresh independent digest matches and records the clearance. | Hub ADR 0028 accepted; export pending |
+| [Matrix submodule · Server and Matrix](competitive-alignment.md#matrix-submodule-decision) | Include Matrix as a Git submodule at `matrix/` for side-by-side source review. Server continues to build and test without an initialized submodule. | Maintainer decision, 3 December 2026 |
 
 ## Open items
 
