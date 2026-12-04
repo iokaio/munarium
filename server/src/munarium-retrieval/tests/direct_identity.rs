@@ -12,6 +12,10 @@ use munarium_extract::{
     Budget, DeferredPolicy, Extracted, ExtractionMethod, ExtractorRegistry, FailureClass,
     IsolatedPdfExtractor, IsolatedPdfLimits, IsolatedPdfPolicy, TextExtractor,
 };
+use munarium_retrieval::build_metrics::{
+    IndexBuildKind, IndexBuildMetrics, IndexBuildObserver, IndexBuildOutcome, IndexBuildPhase,
+    SourceOutcomes,
+};
 use munarium_retrieval::direct::{build_collection_direct, DirectBuildOutcome};
 use munarium_retrieval::mirror::{LocalStoreFactory, MirrorContext, MirrorOutcome, VectorPolicy};
 use munarium_retrieval_pg::{PgRetrieval, CHUNKER_VERSION};
@@ -141,6 +145,153 @@ impl Fixture {
     }
 }
 
+#[derive(Default)]
+struct BuildReports(std::sync::Mutex<Vec<IndexBuildMetrics>>);
+
+impl IndexBuildObserver for BuildReports {
+    fn index_build_finished(&self, report: &IndexBuildMetrics) {
+        self.0.lock().unwrap().push(report.clone());
+    }
+}
+
+impl BuildReports {
+    fn take(&self, kind: IndexBuildKind, outcome: IndexBuildOutcome) -> IndexBuildMetrics {
+        let mut reports = self.0.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        let report = reports.pop().unwrap();
+        assert_eq!((report.kind, report.outcome), (kind, outcome));
+        assert_eq!(
+            report
+                .phase_durations()
+                .map(|(_, duration)| duration)
+                .sum::<Duration>(),
+            report.total,
+        );
+        report
+    }
+}
+
+fn assert_phases(report: &IndexBuildMetrics, phases: &[IndexBuildPhase]) {
+    for phase in phases {
+        assert!(
+            report.phases[*phase as usize] > Duration::ZERO,
+            "{phase:?}: {report:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_metrics_reconcile_cold_cache_hit_and_converged_builds() {
+    use IndexBuildOutcome::{AlreadyBuilt, Completed};
+    use IndexBuildPhase::{Cache, Commit, Extract, Fetch, Prepare, Publish, Seal, Stage, Verify};
+
+    let bytes = b"Fictional harbor notes.";
+    let Some(mut fixture) = Fixture::new(bytes).await else {
+        return;
+    };
+    let reports = Arc::new(BuildReports::default());
+    fixture.pg = fixture
+        .pg
+        .with_extraction_reuse(true)
+        .with_index_build_observer(reports.clone());
+
+    for (max_chars, outcome, expected_sources, expected_bytes) in [
+        (
+            400,
+            Completed,
+            SourceOutcomes {
+                intended: 1,
+                indexed: 1,
+                ..Default::default()
+            },
+            bytes.len() as u64,
+        ),
+        (
+            200,
+            Completed,
+            SourceOutcomes {
+                intended: 1,
+                cache_hit: 1,
+                ..Default::default()
+            },
+            0,
+        ),
+        (
+            200,
+            AlreadyBuilt,
+            SourceOutcomes {
+                intended: 1,
+                reused: 1,
+                ..Default::default()
+            },
+            0,
+        ),
+    ] {
+        assert_eq!(
+            fixture.build(max_chars).await.committed,
+            outcome == Completed
+        );
+        let report = reports.take(IndexBuildKind::Direct, outcome);
+        assert_eq!(report.sources, expected_sources);
+        assert_eq!(report.source_bytes, expected_bytes);
+        assert_eq!(report.committed_chunks, u64::from(outcome == Completed));
+        assert_phases(&report, &[Cache, Prepare, Stage]);
+        if expected_bytes > 0 {
+            assert_phases(&report, &[Fetch, Verify, Extract]);
+        } else {
+            for phase in [Verify, Extract] {
+                assert_eq!(report.phases[phase as usize], Duration::ZERO);
+            }
+        }
+        if outcome == Completed {
+            assert_phases(&report, &[Commit, Seal, Publish]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn direct_metrics_record_failure_after_commit_without_completed_outcome() {
+    use munarium_retrieval::mirror::BuildPhase;
+    let Some(mut fixture) = Fixture::new(b"Fictional harbor notes.").await else {
+        return;
+    };
+    let reports = Arc::new(BuildReports::default());
+    fixture.pg = fixture.pg.with_index_build_observer(reports.clone());
+    fixture.context.faults = Some(Arc::new(|phase| {
+        if matches!(phase, BuildPhase::AfterLogicalCommit) {
+            Err(KernelError::Storage("injected after logical commit".into()))
+        } else {
+            Ok(())
+        }
+    }));
+    let result = build_collection_direct(
+        &fixture.context,
+        &fixture.pg,
+        &fixture.collection,
+        400,
+        WATERMARK,
+    )
+    .await;
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("injected after logical commit"));
+    let report = reports.take(IndexBuildKind::Direct, IndexBuildOutcome::Failed);
+    assert_eq!(
+        report.sources,
+        SourceOutcomes {
+            intended: 1,
+            indexed: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(report.committed_chunks, 1);
+    assert_eq!(
+        report.phases[IndexBuildPhase::Seal as usize],
+        Duration::ZERO
+    );
+}
+
 #[tokio::test]
 async fn exact_direct_recipe_binds_max_chars_even_when_chunks_match() {
     let Some(fixture) = Fixture::new(b"Fictional harbor notes.").await else {
@@ -267,9 +418,16 @@ async fn assert_exact_spool_equivalence(reuse: bool) {
         generation: 1,
     });
     let limits = DirectSpoolLimits::new(2, 1024 * 1024, 1024 * 1024).unwrap();
-    let retrieval = Retrieval::new(fixture.pg.clone(), RetrievalMode::Postgres)
-        .with_exact_spans(400)
-        .with_extraction_reuse(reuse);
+    let reports = Arc::new(BuildReports::default());
+    let retrieval = Retrieval::new(
+        fixture
+            .pg
+            .clone()
+            .with_index_build_observer(reports.clone()),
+        RetrievalMode::Postgres,
+    )
+    .with_exact_spans(400)
+    .with_extraction_reuse(reuse);
     let first = retrieval
         .build_collection_direct_with_limits(
             &context,
@@ -281,6 +439,21 @@ async fn assert_exact_spool_equivalence(reuse: bool) {
         .await
         .unwrap();
     assert!(first.committed);
+    let report = reports.take(IndexBuildKind::DirectSpool, IndexBuildOutcome::Completed);
+    assert_eq!(
+        report.sources,
+        SourceOutcomes {
+            intended: 2,
+            indexed: 2,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        report.committed_chunks,
+        fixture.texts(&first.index_version_id).await.len() as u64
+    );
+    use IndexBuildPhase::{Prepare, Publish, Seal, SpoolSync, Stage};
+    assert_phases(&report, &[Prepare, Stage, SpoolSync, Seal, Publish]);
     let coverage = fixture
         .pg
         .index_location_coverage(&first.index_version_id)
@@ -300,7 +473,46 @@ async fn assert_exact_spool_equivalence(reuse: bool) {
         .await
         .unwrap();
     assert!(!second.committed);
+    let report = reports.take(IndexBuildKind::Direct, IndexBuildOutcome::AlreadyBuilt);
+    assert_eq!(
+        report.sources,
+        SourceOutcomes {
+            intended: 2,
+            reused: 2,
+            ..Default::default()
+        }
+    );
+    assert_eq!(report.source_bytes == 0, reuse);
     assert_eq!(first.index_version_id, second.index_version_id);
+    if reuse {
+        let third = retrieval
+            .with_exact_spans(200)
+            .build_collection_direct_with_limits(
+                &context,
+                &fixture.collection,
+                200,
+                WATERMARK,
+                Some(limits.with_seal_bytes(1024 * 1024).unwrap()),
+            )
+            .await
+            .unwrap();
+        assert!(third.committed);
+        let report = reports.take(IndexBuildKind::DirectSpool, IndexBuildOutcome::Completed);
+        assert_eq!(
+            report.sources,
+            SourceOutcomes {
+                intended: 2,
+                cache_hit: 2,
+                ..Default::default()
+            }
+        );
+        assert_eq!(report.source_bytes, 0);
+        assert_eq!(
+            report.committed_chunks,
+            fixture.texts(&third.index_version_id).await.len() as u64
+        );
+        assert_phases(&report, &[IndexBuildPhase::Cache, SpoolSync, Seal]);
+    }
     let MirrorOutcome::Published { artifact_id, .. } = first.artifact else {
         panic!("cold spooled build must publish");
     };

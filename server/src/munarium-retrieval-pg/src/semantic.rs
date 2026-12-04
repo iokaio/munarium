@@ -116,6 +116,26 @@ impl PgRetrieval {
         .await
     }
 
+    /// Build or reuse logical chunks inside a coordinated semantic observation.
+    pub async fn build_semantic_index_measured(
+        &self,
+        collection_id: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+        space: &SemanticSpace,
+        timer: &mut crate::index_build_metrics::IndexBuildTimer<'_>,
+    ) -> Result<IndexVersion> {
+        self.build_collection_index_inner(
+            collection_id,
+            max_chars,
+            watermark_seq,
+            false,
+            Some(space),
+            timer,
+        )
+        .await
+    }
+
     /// The semantic identity and dimension an index version records, or
     /// `None` for a hash index (every v1.4 index).
     pub async fn semantic_identity(&self, index_id: &str) -> Result<Option<(String, usize)>> {

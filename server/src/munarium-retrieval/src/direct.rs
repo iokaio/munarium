@@ -38,9 +38,9 @@ use munarium_retrieval_pg::{
 };
 use munarium_store_pg::jobs::{JobFence, ProgressPhase};
 
+use crate::build_metrics::{IndexBuildKind, IndexBuildPhase, IndexBuildTimer};
 use crate::mirror::{
-    direct_index, direct_index_with_feed, direct_plan, ChunkFeed, MirrorContext, MirrorOutcome,
-    MirrorTarget,
+    direct_index_with_feed, direct_plan, ChunkFeed, MirrorContext, MirrorOutcome, MirrorTarget,
 };
 
 pub use munarium_retrieval_pg::direct::reclaim_direct_spools;
@@ -142,6 +142,39 @@ async fn build_direct(
     watermark_seq: u64,
     limits: Option<DirectSpoolLimits>,
 ) -> Result<DirectBuildOutcome> {
+    let kind = if limits.is_some() && ctx.job_fence.is_some() {
+        IndexBuildKind::DirectSpool
+    } else {
+        IndexBuildKind::Direct
+    };
+    let mut timer = pg.index_build_timer(kind);
+    let result = build_direct_inner(
+        ctx,
+        pg,
+        collection_id,
+        max_chars,
+        watermark_seq,
+        limits,
+        &mut timer,
+    )
+    .await;
+    timer.finish(&result);
+    if matches!(&result, Ok(outcome) if matches!(outcome.artifact, MirrorOutcome::AlreadyRunning { .. }))
+    {
+        timer.deferred();
+    }
+    result
+}
+
+async fn build_direct_inner(
+    ctx: &MirrorContext,
+    pg: &PgRetrieval,
+    collection_id: &str,
+    max_chars: usize,
+    watermark_seq: u64,
+    limits: Option<DirectSpoolLimits>,
+    timer: &mut IndexBuildTimer<'_>,
+) -> Result<DirectBuildOutcome> {
     // §7.2 step 1: record what is active BEFORE the work, so activation can
     // be a compare-and-swap against it.
     let expected_active = pg.current_active_collection_index(collection_id).await?;
@@ -170,7 +203,7 @@ async fn build_direct(
     };
     let preparation = match (limits, &ctx.job_fence) {
         (Some(limits), Some(fence)) => Preparation::Spool(
-            pg.extract_collection_spooled(
+            pg.extract_collection_spooled_measured(
                 collection_id,
                 max_chars,
                 ctx.staging_root.clone(),
@@ -178,13 +211,14 @@ async fn build_direct(
                 fence,
                 &stop,
                 checkpoint,
+                timer,
             )
             .await?,
             fence,
         ),
         _ => {
             let prepared = pg
-                .extract_collection_prepared_stoppable(collection_id, max_chars, checkpoint, &stop)
+                .extract_prepared(collection_id, max_chars, checkpoint, Some(&stop), timer)
                 .await;
             ctx.stop_if_signalled()?;
             Preparation::Memory(prepared?)
@@ -198,6 +232,7 @@ async fn build_direct(
         Preparation::Spool(build, _) => build.summary(),
     };
 
+    timer.phase(IndexBuildPhase::Plan);
     // The REAL spec, from what extraction actually did.
     let spec = direct_spec(collection_id, watermark_seq, &build, pg)?;
     let index_version_id = spec
@@ -235,24 +270,26 @@ async fn build_direct(
     // (ClearView R4); a synchronous build (`job_fence: None`) is unchanged.
     let committed = match &preparation {
         Preparation::Spool(build, fence) => {
-            pg.commit_spooled_index(
+            pg.commit_spooled_index_measured(
                 collection_id,
                 &index_version_id,
                 &manifest,
                 watermark_seq,
                 build,
                 fence,
+                timer,
             )
             .await?
         }
         Preparation::Memory(build) => {
-            pg.commit_prepared_index_fenced(
+            pg.commit_prepared_index_measured(
                 collection_id,
                 &index_version_id,
                 &manifest,
                 watermark_seq,
                 build,
                 ctx.job_fence.as_ref(),
+                timer,
             )
             .await?
         }
@@ -262,6 +299,7 @@ async fn build_direct(
     // artifact attempt. A build stopped here has a committed logical version
     // attributed to its job and generation, and no attempt; the outcome read
     // reports exactly that.
+    timer.phase(IndexBuildPhase::Stage);
     ctx.inject(crate::mirror::BuildPhase::AfterLogicalCommit)?;
     let sources = build.sources.len() as u64;
     ctx.checkpoint(ProgressPhase::Sealing, Some(sources), Some(sources))
@@ -274,7 +312,17 @@ async fn build_direct(
         (Preparation::Memory(build), _) => {
             let plan = direct_plan(true, build.chunks.len() as u64, &ctx.vector_policy);
             let chunks = build.chunks.into_iter().map(artifact_chunk).collect();
-            direct_index(ctx, pg, target, &index_version_id, &spec, &plan, chunks).await?
+            direct_index_with_feed(
+                ctx,
+                pg,
+                target,
+                &index_version_id,
+                &spec,
+                &plan,
+                ChunkFeed::Prepared(chunks),
+                Some(timer),
+            )
+            .await?
         }
         (Preparation::Spool(build, fence), None) => {
             let mut reader = pg.read_spooled_chunks(&build, collection_id, fence).await?;
@@ -283,7 +331,17 @@ async fn build_direct(
                 chunks.push(artifact_chunk(chunk));
             }
             let plan = direct_plan(true, chunks.len() as u64, &ctx.vector_policy);
-            direct_index(ctx, pg, target, &index_version_id, &spec, &plan, chunks).await?
+            direct_index_with_feed(
+                ctx,
+                pg,
+                target,
+                &index_version_id,
+                &spec,
+                &plan,
+                ChunkFeed::Prepared(chunks),
+                Some(timer),
+            )
+            .await?
         }
         (Preparation::Spool(build, fence), Some(byte_limit)) => {
             let mut reader = pg.read_spooled_chunks(&build, collection_id, fence).await?;
@@ -306,11 +364,13 @@ async fn build_direct(
                     count,
                     byte_limit,
                 },
+                Some(timer),
             )
             .await?
         }
     };
 
+    timer.phase(IndexBuildPhase::Finish);
     let version = pg.index_version_by_id(&index_version_id).await?;
     Ok(DirectBuildOutcome {
         index_version_id,

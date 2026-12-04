@@ -39,6 +39,9 @@ use munarium_core::{KernelError, Result};
 use munarium_store_pg::jobs::{lock_generation, BuildJobs, JobFence};
 
 use crate::collections::{partition_name, ChunkBatch, CHUNK_INSERT_BATCH};
+use crate::index_build_metrics::{
+    IndexBuildPhase, IndexBuildTimer, SourceReadMetrics, SpoolWorker,
+};
 use crate::provenance::{visit_index_chunks, SourceOutcome, SpanAudit};
 use crate::{local_embed, storage_err, PgRetrieval};
 
@@ -321,6 +324,7 @@ impl DirectSpool {
         Ok(spool)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn append_source(
         &mut self,
         source: &PreparedSource,
@@ -329,7 +333,8 @@ impl DirectSpool {
         max_chars: usize,
         stop: &crate::Cancellation,
         fence: &JobFence,
-    ) -> Result<Option<SourceOutcome>> {
+        metrics: Option<&SpoolWorker>,
+    ) -> Result<(Option<SourceOutcome>, usize)> {
         check_preparation_stop(stop, fence)?;
         let file = OpenOptions::new()
             .append(true)
@@ -341,11 +346,17 @@ impl DirectSpool {
             limit: self.limits.slot_bytes(),
         };
         let mut ordinal = 0;
+        if let Some(metrics) = metrics {
+            metrics.foreground(IndexBuildPhase::Prepare);
+        }
         let outcome = visit_index_chunks(extracted, exact, max_chars, |text, metadata| {
             if stop.is_cancelled() {
                 return Err(fence.stale());
             }
             let chunk = built_chunk(source, ordinal, text, metadata)?;
+            if let Some(metrics) = metrics {
+                metrics.foreground(IndexBuildPhase::Stage);
+            }
             record.bytes.clear();
             serde_json::to_writer(&mut record, &chunk).map_err(|e| {
                 KernelError::Storage(format!("cannot encode direct spool record: {e}"))
@@ -362,10 +373,16 @@ impl DirectSpool {
             writer.write_all(&digest).map_err(spool_io)?;
             writer.write_all(&record.bytes).map_err(spool_io)?;
             ordinal += 1;
+            if let Some(metrics) = metrics {
+                metrics.foreground(IndexBuildPhase::Prepare);
+            }
             Ok(())
         })?;
+        if let Some(metrics) = metrics {
+            metrics.foreground(IndexBuildPhase::Stage);
+        }
         writer.flush().map_err(spool_io)?;
-        Ok(outcome)
+        Ok((outcome, ordinal))
     }
 
     async fn reader(&self) -> Result<DirectSpoolReader> {
@@ -662,8 +679,14 @@ impl PgRetrieval {
         F: FnMut(usize, usize) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
-        self.extract_prepared(collection_id, max_chars, before_source, None)
-            .await
+        self.extract_prepared(
+            collection_id,
+            max_chars,
+            before_source,
+            None,
+            &mut IndexBuildTimer::default(),
+        )
+        .await
     }
 
     /// [`extract_collection_prepared_with`](Self::extract_collection_prepared_with)
@@ -684,16 +707,24 @@ impl PgRetrieval {
         F: FnMut(usize, usize) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
-        self.extract_prepared(collection_id, max_chars, before_source, Some(stop))
-            .await
+        self.extract_prepared(
+            collection_id,
+            max_chars,
+            before_source,
+            Some(stop),
+            &mut IndexBuildTimer::default(),
+        )
+        .await
     }
 
-    async fn extract_prepared<F, Fut>(
+    /// Prepare in memory within a coordinating build observation.
+    pub async fn extract_prepared<F, Fut>(
         &self,
         collection_id: &str,
         max_chars: usize,
         mut before_source: F,
         stop: Option<&crate::Cancellation>,
+        timer: &mut IndexBuildTimer<'_>,
     ) -> Result<PreparedBuild>
     where
         F: FnMut(usize, usize) -> Fut,
@@ -703,21 +734,26 @@ impl PgRetrieval {
         let max_chars = self.chunk_limit(max_chars);
         let exact = self.exact_max_chars.is_some();
         let sources: Vec<_> = snapshot.into_iter().map(|s| s.prepared).collect();
+        timer.intended_sources(sources.len());
         let mut chunks = Vec::new();
         let mut outcomes = Vec::with_capacity(sources.len());
         let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
         for (done, s) in sources.iter().enumerate() {
+            timer.phase(IndexBuildPhase::Plan);
             before_source(done, sources.len()).await?;
+            timer.begin_source();
             let extracted = self
-                .read_collection_extraction(collection_id, s, None, stop, None)
+                .read_collection_extraction(collection_id, s, None, stop, timer)
                 .await?;
             deferred.observe(&s.source_id, &extracted.extracted)?;
+            timer.phase(IndexBuildPhase::Prepare);
             let mut ordinal = 0;
             let receipt = visit_index_chunks(&extracted, exact, max_chars, |text, metadata| {
                 chunks.push(built_chunk(s, ordinal, text, metadata)?);
                 ordinal += 1;
                 Ok(())
             })?;
+            timer.finish_source(&extracted.extracted, ordinal);
             outcomes.push(outcome(s, extracted.extracted, receipt));
         }
 
@@ -791,7 +827,37 @@ impl PgRetrieval {
         limits: DirectSpoolLimits,
         fence: &JobFence,
         stop: &crate::Cancellation,
+        before_source: F,
+    ) -> Result<SpooledBuild>
+    where
+        F: FnMut(usize, usize) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
+        self.extract_collection_spooled_measured(
+            collection_id,
+            max_chars,
+            staging_root,
+            limits,
+            fence,
+            stop,
+            before_source,
+            &mut IndexBuildTimer::default(),
+        )
+        .await
+    }
+
+    /// Spool preparation within a coordinating build observation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn extract_collection_spooled_measured<F, Fut>(
+        &self,
+        collection_id: &str,
+        max_chars: usize,
+        staging_root: PathBuf,
+        limits: DirectSpoolLimits,
+        fence: &JobFence,
+        stop: &crate::Cancellation,
         mut before_source: F,
+        timer: &mut IndexBuildTimer<'_>,
     ) -> Result<SpooledBuild>
     where
         F: FnMut(usize, usize) -> Fut,
@@ -806,7 +872,9 @@ impl PgRetrieval {
         }
         let (info, snapshot) = self.direct_snapshot(collection_id).await?;
         let source_count = snapshot.len();
+        timer.intended_sources(source_count);
         check_preparation_stop(stop, fence)?;
+        timer.phase(IndexBuildPhase::Stage);
         let mut spool =
             tokio::task::spawn_blocking(move || DirectSpool::create(&staging_root, limits))
                 .await
@@ -821,6 +889,7 @@ impl PgRetrieval {
         let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
         let mut pending = snapshot.into_iter();
         while pending.len() > 0 {
+            let mut window = timer.spool_window(pending.len().min(limits.parallel_sources));
             let mut tasks = tokio::task::JoinSet::new();
             let mut ordered = std::collections::VecDeque::new();
             for source in pending.by_ref().take(limits.parallel_sources) {
@@ -830,7 +899,15 @@ impl PgRetrieval {
                 let stop = stop.clone();
                 let fence = fence.clone();
                 let collection_id = collection_id.to_owned();
+                let mut worker = window.as_ref().map(|window| window.worker(position));
                 tasks.spawn(async move {
+                    let mut disabled = IndexBuildTimer::default();
+                    let metrics: &mut dyn SourceReadMetrics = if let Some(worker) = &mut worker {
+                        worker.begin();
+                        worker
+                    } else {
+                        &mut disabled
+                    };
                     let extracted = pg
                         .extract_snapshot_source(
                             &collection_id,
@@ -838,13 +915,20 @@ impl PgRetrieval {
                             limits.slot_bytes(),
                             &stop,
                             &fence,
+                            metrics,
                         )
                         .await;
+                    if let Some(worker) = &worker {
+                        worker.ready(&extracted);
+                    }
                     (position, source.prepared, extracted)
                 });
             }
             let mut next = 0;
             while let Some(joined) = tasks.join_next().await {
+                if let Some(window) = &window {
+                    window.foreground(Some(IndexBuildPhase::Plan));
+                }
                 check_preparation_stop(stop, fence)?;
                 let (position, source, extracted) = joined.map_err(spool_task)?;
                 ordered[position - next] = Some((source, extracted?));
@@ -855,22 +939,45 @@ impl PgRetrieval {
                     deferred.observe(&source.source_id, &extracted.extracted)?;
                     let stop = stop.clone();
                     let owner = fence.clone();
+                    let metrics = window.as_ref().map(|window| {
+                        window.foreground(Some(IndexBuildPhase::Stage));
+                        window.worker(next)
+                    });
                     let written = tokio::task::spawn_blocking(move || {
-                        let receipt = spool
-                            .append_source(&source, &extracted, exact, max_chars, &stop, &owner)?;
+                        let (receipt, chunks) = spool.append_source(
+                            &source,
+                            &extracted,
+                            exact,
+                            max_chars,
+                            &stop,
+                            &owner,
+                            metrics.as_ref(),
+                        )?;
                         let outcome = outcome(&source, extracted.extracted, receipt);
-                        Ok::<_, KernelError>((spool, source, outcome))
+                        Ok::<_, KernelError>((spool, source, outcome, chunks))
                     })
                     .await
-                    .map_err(spool_task)??;
+                    .map_err(spool_task)
+                    .and_then(|result| result);
+                    if let (Some(window), Err(error)) = (&window, &written) {
+                        window.interrupted(next, error);
+                    }
+                    let written = written?;
                     spool = written.0;
+                    if let Some(window) = &mut window {
+                        window.finish_source(next, &written.2.raw, written.3);
+                    }
                     sources.push(written.1);
                     outcomes.push(written.2);
                     next += 1;
                 }
+                if let Some(window) = &window {
+                    window.foreground(None);
+                }
             }
         }
         check_preparation_stop(stop, fence)?;
+        timer.phase(IndexBuildPhase::SpoolSync);
         let spool = tokio::task::spawn_blocking(move || spool.finish_writes())
             .await
             .map_err(spool_task)??;
@@ -901,6 +1008,7 @@ impl PgRetrieval {
         slot_bytes: usize,
         stop: &crate::Cancellation,
         fence: &JobFence,
+        metrics: &mut dyn SourceReadMetrics,
     ) -> Result<munarium_extract::Located> {
         let bytes_len = usize::try_from(source.bytes_len)
             .ok()
@@ -920,7 +1028,7 @@ impl PgRetrieval {
                     slot_bytes,
                 }),
                 Some(stop),
-                None,
+                metrics,
             )
             .await;
         check_preparation_stop(stop, fence)?;
@@ -993,14 +1101,14 @@ impl PgRetrieval {
         build: &PreparedBuild,
         fence: Option<&JobFence>,
     ) -> Result<bool> {
-        self.commit_direct(
+        self.commit_prepared_index_measured(
             collection_id,
             index_id,
             manifest,
             watermark_seq,
             build,
             fence,
-            None,
+            &mut IndexBuildTimer::default(),
         )
         .await
     }
@@ -1016,6 +1124,30 @@ impl PgRetrieval {
         build: &SpooledBuild,
         fence: &JobFence,
     ) -> Result<bool> {
+        self.commit_spooled_index_measured(
+            collection_id,
+            index_id,
+            manifest,
+            watermark_seq,
+            build,
+            fence,
+            &mut IndexBuildTimer::default(),
+        )
+        .await
+    }
+
+    /// Commit the ordered spool within a coordinating build observation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn commit_spooled_index_measured(
+        &self,
+        collection_id: &str,
+        index_id: &str,
+        manifest: &serde_json::Value,
+        watermark_seq: u64,
+        build: &SpooledBuild,
+        fence: &JobFence,
+        timer: &mut IndexBuildTimer<'_>,
+    ) -> Result<bool> {
         build.require_owner(&self.tenant_id, collection_id, fence)?;
         self.commit_direct(
             collection_id,
@@ -1025,6 +1157,32 @@ impl PgRetrieval {
             &build.summary,
             Some(fence),
             Some(build),
+            timer,
+        )
+        .await
+    }
+
+    /// Commit memory-prepared chunks within a coordinating build observation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn commit_prepared_index_measured(
+        &self,
+        collection_id: &str,
+        index_id: &str,
+        manifest: &serde_json::Value,
+        watermark_seq: u64,
+        build: &PreparedBuild,
+        fence: Option<&JobFence>,
+        timer: &mut IndexBuildTimer<'_>,
+    ) -> Result<bool> {
+        self.commit_direct(
+            collection_id,
+            index_id,
+            manifest,
+            watermark_seq,
+            build,
+            fence,
+            None,
+            timer,
         )
         .await
     }
@@ -1039,7 +1197,9 @@ impl PgRetrieval {
         build: &PreparedBuild,
         fence: Option<&JobFence>,
         spooled: Option<&SpooledBuild>,
+        timer: &mut IndexBuildTimer<'_>,
     ) -> Result<bool> {
+        timer.phase(IndexBuildPhase::Write);
         if build.tenant_id != self.tenant_id
             || build.info.id != collection_id
             || build.exact != self.exact_max_chars.is_some()
@@ -1099,6 +1259,7 @@ impl PgRetrieval {
         .rows_affected();
         if inserted == 0 {
             // Dropping `tx` rolls the (empty) transaction back.
+            timer.converged();
             return Ok(false);
         }
         if let Some(fence) = fence {
@@ -1130,7 +1291,10 @@ impl PgRetrieval {
         if let Some(spooled) = spooled {
             spooled.check_stop()?;
         }
+        timer.phase(IndexBuildPhase::Commit);
         tx.commit().await.map_err(storage_err)?;
+        timer.committed();
+        timer.phase(IndexBuildPhase::Maintenance);
 
         if fence.is_none() {
             self.record_lexeme_frequency(collection_id, index_id)

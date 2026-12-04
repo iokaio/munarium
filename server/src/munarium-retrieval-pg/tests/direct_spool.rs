@@ -10,6 +10,10 @@ use munarium_core::sources::{SourceKey, SourceStore};
 use munarium_core::{KernelError, Result};
 use munarium_extract::{Extracted, ExtractionMethod, ExtractorRegistry, TextExtractor};
 use munarium_retrieval_pg::direct::{reclaim_direct_spools, DirectSpoolLimits, SpooledBuild};
+use munarium_retrieval_pg::index_build_metrics::{
+    IndexBuildKind, IndexBuildMetrics, IndexBuildObserver, IndexBuildOutcome, IndexBuildPhase,
+    SourceOutcomes,
+};
 use munarium_retrieval_pg::{Cancellation, PgRetrieval, PgSourceStore};
 use munarium_store_pg::job_failure::{classify, JobFailureCode};
 use munarium_store_pg::jobs::{BuildJobs, JobFence};
@@ -584,9 +588,30 @@ async fn mid_spool_cancel_and_disk_quota_publish_nothing() {
     let Some(f) = Fixture::new().await else {
         return;
     };
-    let full = f
-        .prepare(DirectSpoolLimits::new(1, 1024 * 1024, 1).unwrap())
+    #[derive(Default)]
+    struct Reports(std::sync::Mutex<Vec<IndexBuildMetrics>>);
+    impl IndexBuildObserver for Reports {
+        fn index_build_finished(&self, report: &IndexBuildMetrics) {
+            self.0.lock().unwrap().push(report.clone());
+        }
+    }
+    let reports = Arc::new(Reports::default());
+    let pg = f.pg.clone().with_index_build_observer(reports.clone());
+    let mut timer = pg.index_build_timer(IndexBuildKind::DirectSpool);
+    let full = pg
+        .extract_collection_spooled_measured(
+            &f.collection,
+            11,
+            f.root.clone(),
+            DirectSpoolLimits::new(1, 1024 * 1024, 1).unwrap(),
+            &f.fence,
+            &Cancellation::new(),
+            |_, _| async { Ok(()) },
+            &mut timer,
+        )
         .await;
+    timer.finish(&full);
+    drop(timer);
     let Err(error) = full else {
         panic!("quota must fail the build")
     };
@@ -596,8 +621,9 @@ async fn mid_spool_cancel_and_disk_quota_publish_nothing() {
     assert!(f.attempts().is_empty());
 
     let stop = Cancellation::new();
-    let result =
-        f.pg.extract_collection_spooled(
+    let mut timer = pg.index_build_timer(IndexBuildKind::DirectSpool);
+    let result = pg
+        .extract_collection_spooled_measured(
             &f.collection,
             11,
             f.root.clone(),
@@ -621,11 +647,51 @@ async fn mid_spool_cancel_and_disk_quota_publish_nothing() {
                     Ok(())
                 }
             },
+            &mut timer,
         )
         .await;
+    timer.finish(&result);
+    drop(timer);
     assert!(matches!(result, Err(e) if e.to_string() == f.fence.stale().to_string()));
     f.assert_no_publication().await;
     f.finish().await;
+
+    let reports = reports.0.lock().unwrap();
+    assert_eq!(reports.len(), 2);
+    let failed = &reports[0];
+    let cancelled = &reports[1];
+    assert_eq!(failed.outcome, IndexBuildOutcome::Failed);
+    assert_eq!(
+        failed.sources,
+        SourceOutcomes {
+            intended: 2,
+            failed: 1,
+            not_attempted: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(cancelled.outcome, IndexBuildOutcome::Cancelled);
+    assert_eq!(
+        cancelled.sources,
+        SourceOutcomes {
+            intended: 2,
+            uncommitted: 1,
+            cancelled: 1,
+            ..Default::default()
+        }
+    );
+    for report in reports.iter() {
+        assert_eq!(report.committed_chunks, 0);
+        assert!(report.source_bytes > 0);
+        assert!(report.phases[IndexBuildPhase::Stage as usize] > std::time::Duration::ZERO);
+        assert_eq!(
+            report
+                .phase_durations()
+                .map(|(_, elapsed)| elapsed)
+                .sum::<std::time::Duration>(),
+            report.total
+        );
+    }
 }
 
 #[tokio::test]

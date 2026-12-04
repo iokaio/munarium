@@ -405,6 +405,11 @@ impl PgRetrieval {
         self
     }
 
+    /// Start opt-in telemetry for a coordinated PostgreSQL-backed build.
+    pub fn index_build_timer(&self, kind: IndexBuildKind) -> IndexBuildTimer<'_> {
+        IndexBuildTimer::start(self.index_build_observer.as_deref(), kind)
+    }
+
     /// Select the exact-span recipe for this build handle. The limit is
     /// stored with the profile so a direct BuildSpec can bind it before commit.
     pub fn with_exact_spans(mut self, max_chars: usize) -> Self {

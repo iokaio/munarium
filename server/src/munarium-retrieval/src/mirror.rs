@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use munarium_core::{KernelError, Result};
 
-use crate::build_metrics::{BuildMetrics, BuildTimer, Observer};
+use crate::build_metrics::{BuildMetrics, BuildTimer, IndexBuildPhase, IndexBuildTimer, Observer};
 use crate::damage::{PublicationCheck, PublicationGate};
 use munarium_datastore::model::*;
 use munarium_datastore::shard::{BoundedShardWriter, SealedArtifact, ShardWriter, MANIFEST};
@@ -686,6 +686,7 @@ pub async fn mirror_index(
         plan,
         &attempt_id,
         &mut timer,
+        None,
     )
     .await;
     report(ctx, "mirror", &timer, &outcome);
@@ -774,6 +775,7 @@ pub async fn direct_index(
         spec,
         plan,
         ChunkFeed::Prepared(chunks),
+        None,
     )
     .await
 }
@@ -787,6 +789,7 @@ pub(crate) async fn direct_index_with_feed(
     spec: &BuildSpec,
     plan: &ArtifactBuildPlan,
     feed: ChunkFeed<'_>,
+    index_timer: Option<&mut IndexBuildTimer<'_>>,
 ) -> Result<MirrorOutcome> {
     if spec.reconstructed {
         return Err(KernelError::InvalidInput(
@@ -848,6 +851,7 @@ pub(crate) async fn direct_index_with_feed(
         plan,
         &attempt_id,
         &mut timer,
+        index_timer,
     )
     .await;
     report(ctx, "direct", &timer, &outcome);
@@ -911,6 +915,7 @@ async fn mirror_body(
     plan: &ArtifactBuildPlan,
     attempt_id: &str,
     timer: &mut BuildTimer,
+    mut index_timer: Option<&mut IndexBuildTimer<'_>>,
 ) -> Result<MirrorOutcome> {
     ctx.fault(BuildPhase::AfterClaim)?;
 
@@ -1019,6 +1024,9 @@ async fn mirror_body(
     // On the BLOCKING pool. Sealing is synchronous CPU and disk work — hashing
     // every component and building a lexical index — and running it on an async
     // worker starves the runtime this process serves requests with.
+    if let Some(timer) = &mut index_timer {
+        timer.phase(IndexBuildPhase::Seal);
+    }
     let seal_spec = spec.clone();
     let seal_plan = plan.clone();
     let seal_owner = stage_owner.clone();
@@ -1039,6 +1047,9 @@ async fn mirror_body(
     .await
     .map_err(|e| KernelError::Storage(format!("seal task: {e}")))??;
     timer.finished_seal();
+    if let Some(timer) = index_timer {
+        timer.phase(IndexBuildPhase::Publish);
+    }
     ctx.fault(BuildPhase::AfterSeal)?;
     // ClearView R6: a cancel that committed during the seal stops the build
     // here, before it can commit a publication intent.
