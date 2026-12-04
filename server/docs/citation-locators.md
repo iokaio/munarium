@@ -3,8 +3,9 @@
 
 A citation can identify an indexed chunk, quote text in it or name a row in a
 sealed result. Display the precision the response supplies and leave finer
-positions unknown. This inventory describes the ClearView source at `1fe76ea`
-and the public Matrix publisher source at `0cc2812c555ff4fb730d29810510a453eab9765b`.
+positions unknown. The current inventory describes the ClearView source at
+`1fe76ea` and the public Matrix publisher source at
+`0cc2812c555ff4fb730d29810510a453eab9765b`.
 [Document file references](guides/collection-vocabularies.md#mapping-references-to-original-files) ·
 [Model evidence](model-evidence.md) · [Matrix publisher pin](../src/munarium-core/src/matrix_pin.rs)
 
@@ -45,20 +46,33 @@ and the public Matrix publisher source at `0cc2812c555ff4fb730d29810510a453eab97
   the indexed hash. If the original is denied, absent or replaced, treat it as
   unavailable for that reference. [Original-file resolution](guides/collection-vocabularies.md#mapping-references-to-original-files)
 
-## Precision still to qualify
+- Workbook, sheet and cell or range identity are unknown for current document
+  citations. A flattened CSV or a Matrix row materialized as document text
+  supplies text for chunking. Use sealed Matrix results for structured row
+  identity. [Extractor registry](../src/munarium-extract/src/lib.rs) ·
+  [Matrix materialization](https://github.com/iokaio/munarium-matrix/blob/main/docs/architecture.md#three-modes)
 
-- Workbook, sheet and cell or range identity are unknown for document
-  citations. The default extraction registry handles PDF, DOCX and text.
-  A flattened CSV or a Matrix row materialized as document text supplies text
-  for chunking. Use sealed Matrix results for structured row identity. A future
-  workbook locator needs a pinned content hash, stable sheet identity,
-  coordinates and a distinction between literal values, stored formulas and
-  cached results. [Extractor registry](../src/munarium-extract/src/lib.rs) ·
-  [Matrix materialization](https://github.com/iokaio/munarium-matrix/blob/main/docs/architecture.md#three-modes) ·
-  [Locator proposal](design/competitive-alignment.md#3-citations-preserve-exact-spans-and-cells)
-- The proposed locator profile still needs a version and a coordinate
-  convention, a first spreadsheet format, OCR uncertainty rules and a decision
-  on answer-span validation. Exact-span indexing also needs coverage evidence
-  for normalization, separators, repeated passages and missing locations.
-  [Locator proposal](design/competitive-alignment.md#3-citations-preserve-exact-spans-and-cells) ·
-  [Exact-span indexing proposal](design/indexing-alignment.md#ix-3-p1--construct-chunks-with-exact-spans-and-verify-coverage)
+## Decided v1.5 target
+
+The 3 December 2026 decision sets format-specific precision for v1.5. The
+locator fields and wire representation are still to be designed.
+[Maintainer decision](design/implementation-ledger.md#maintainer-decisions-3-december-2026)
+
+| Source format | Planned locator precision |
+|---|---|
+| DOCX and Markdown | Paragraph-number spans |
+| Code | Line-number ranges |
+| Tables, spreadsheets and CSV | Column/row pairs and ranges |
+| PDF and other formats | Open |
+
+The design still needs a locator version, numbering and range conventions,
+a first spreadsheet format, OCR uncertainty rules and a decision on answer-span
+validation.
+Workbook locators need a pinned content hash and stable sheet identity, with
+literal values, stored formulas and cached results represented distinctly.
+Qualification needs coverage for normalization, separators, repeated passages
+and missing locations. In v1.5, coverage reporting will flag incomplete
+extraction and locator coverage. Verification can proceed with those gaps.
+[Locator proposal](design/competitive-alignment.md#3-citations-preserve-exact-spans-and-cells) ·
+[Exact-span indexing proposal](design/indexing-alignment.md#ix-3-p1--construct-chunks-with-exact-spans-and-verify-coverage) ·
+[Maintainer decisions on locators and coverage](design/implementation-ledger.md#maintainer-decisions-3-december-2026)
