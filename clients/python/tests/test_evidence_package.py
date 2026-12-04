@@ -3,9 +3,13 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import subprocess
+import sys
 from datetime import datetime
+from importlib.metadata import PackageNotFoundError
 from importlib.resources import files
 from io import BytesIO
 from stat import S_IFLNK
@@ -21,6 +25,7 @@ from munarium_client.evidence_package import (
     EvidencePackageError,
     _format,
     _office,
+    _output,
     create_package,
     verify_package,
 )
@@ -243,6 +248,7 @@ def test_verify_reports_modified_missing_and_extra(server, tmp_path, capsys, fau
 
 def test_search_keeps_retrieval_pins_without_making_an_answer(server, tmp_path):
     out = export(tmp_path / "hits.zip", mode="search", index_version="pinned-1", top_k=3)
+    assert verify_package(out) == []
     payload = json.loads(members(out)["evidence.json"])
     assert payload["status"] == "search_results" and payload["answer"] is None
     assert payload["provenance"]["envelope"]["event_watermark"] == 17
@@ -328,6 +334,73 @@ def test_refuses_to_replace_a_package(server, tmp_path):
     assert not server.requests
 
 
+@pytest.fixture
+def no_hardlinks(monkeypatch):
+    def unsupported(*args):
+        raise OSError(errno.ENOTSUP, "hard links are unavailable")
+
+    monkeypatch.setattr(_output.os, "link", unsupported)
+
+
+def test_publishes_complete_package_without_hardlinks(server, tmp_path, no_hardlinks):
+    out = export(tmp_path / "copy.zip")
+    assert verify_package(out) == []
+    assert list(tmp_path.iterdir()) == [out]
+
+
+def test_copy_fallback_does_not_overwrite_racing_destination(
+    server, tmp_path, no_hardlinks, monkeypatch
+):
+    rename = _output._rename_new
+
+    def racing_rename(source, destination):
+        destination.write_bytes(b"another writer published first")
+        rename(source, destination)
+
+    monkeypatch.setattr(_output, "_rename_new", racing_rename)
+    out = tmp_path / "race.zip"
+    with pytest.raises(FileExistsError):
+        export(out)
+    assert out.read_bytes() == b"another writer published first"
+    assert list(tmp_path.iterdir()) == [out]
+
+
+def test_copy_fallback_refuses_when_exclusive_rename_is_unavailable(
+    server, tmp_path, no_hardlinks, monkeypatch
+):
+    def unsupported(*args):
+        raise OSError(errno.ENOTSUP, "exclusive rename is unavailable")
+
+    monkeypatch.setattr(_output, "_rename_new", unsupported)
+    with pytest.raises(EvidencePackageError, match="Could not publish the package atomically"):
+        export(tmp_path / "unsupported.zip")
+    assert not list(tmp_path.iterdir())
+
+
+def test_source_checkout_without_installed_metadata_can_export(server, tmp_path, monkeypatch):
+    def missing(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(evidence_package, "version", missing)
+    out = export(tmp_path / "source.zip")
+    assert verify_package(out) == []
+    assert json.loads(members(out)["manifest.json"])["generator_version"] == "unknown"
+
+
+def test_base_import_keeps_office_modules_unloaded():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "from munarium_client.evidence_package import create_package\n"
+            "from munarium_client.evidence_package.cli import main\n"
+            "assert not {'docx', 'openpyxl', 'pptx'}.intersection(sys.modules)",
+        ],
+        check=True,
+    )
+
+
 def rewrite_package(path, entries):
     with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
         for name, data in entries.items():
@@ -366,6 +439,50 @@ def test_verify_checks_manifest_parameter_bounds(server, tmp_path, params):
     out = tmp_path / "bad.zip"
     rewrite_package(out, entries)
     assert verify_package(out) == ["invalid v0 manifest"]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"mode": "answer", "top_k": 3},
+        {"mode": "answer", "index_version": "pinned-1"},
+        {"mode": "search", "effective_on": "2026-12-04"},
+        {"mode": "search", "collections": ["manuals", "policies"]},
+    ],
+)
+def test_verify_checks_manifest_mode(server, tmp_path, params):
+    entries = members(export(tmp_path / "original.zip"))
+    manifest = json.loads(entries["manifest.json"])
+    manifest["parameters"].update(params)
+    entries["manifest.json"] = json.dumps(manifest).encode()
+    out = tmp_path / "wrong-mode.zip"
+    rewrite_package(out, entries)
+    assert verify_package(out) == ["invalid v0 manifest"]
+
+
+def test_verify_rejects_non_ascii_timestamp_digits(server, tmp_path):
+    entries = members(export(tmp_path / "original.zip"))
+    manifest = json.loads(entries["manifest.json"])
+    manifest["timestamp"] = "\u0662026-12-04T17:30:05Z"
+    entries["manifest.json"] = json.dumps(manifest).encode()
+    out = tmp_path / "non-ascii.zip"
+    rewrite_package(out, entries)
+    assert verify_package(out) == ["invalid v0 manifest"]
+
+
+def test_verify_caps_manifest_independently_of_package(server, tmp_path):
+    entries = members(export(tmp_path / "original.zip"))
+    entries["manifest.json"] += b" " * (1024 * 1024)
+    out = tmp_path / "large-manifest.zip"
+    rewrite_package(out, entries)
+    assert verify_package(out) == ["manifest exceeds the v0 size limit (1 MiB)"]
+
+
+def test_export_does_not_publish_oversize_manifest(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(_output, "MAX_MANIFEST_BYTES", 256)
+    with pytest.raises(EvidencePackageError, match="Manifest exceeds the v0 size limit"):
+        export(tmp_path / "large-manifest.zip")
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize(
@@ -446,8 +563,12 @@ def test_verify_limits_decompressed_bytes_even_when_header_understates_size(
     with ZipFile(out) as archive:
         assert archive.getinfo(name).file_size == len(prefix)
         assert sum(entry.file_size for entry in archive.infolist()) < 4_096
-    monkeypatch.setattr(_format, "MAX_BYTES", 4_096)
-    assert verify_package(out) == ["package exceeds the v0 size limit"]
+    if name == "manifest.json":
+        monkeypatch.setattr(_format, "MAX_MANIFEST_BYTES", 4_096)
+        assert verify_package(out) == ["manifest exceeds the v0 size limit (1 MiB)"]
+    else:
+        monkeypatch.setattr(_format, "MAX_BYTES", 4_096)
+        assert verify_package(out) == ["package exceeds the v0 size limit"]
 
 
 def test_verify_reports_corrupt_deflate(server, tmp_path):

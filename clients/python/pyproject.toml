@@ -41,10 +41,7 @@ dev = [
     "pytest-asyncio>=0.23",
     "mypy>=1.10",
     "ruff>=0.5",
-    # Keep these floors aligned with the office extra so CI covers Office output.
-    "python-docx>=1.2",
-    "openpyxl>=3.1.5",
-    "python-pptx>=1.0.2",
+    "munarium-client[office]",
 ]
 
 [project.scripts]

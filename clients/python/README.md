@@ -202,7 +202,10 @@ and Server versions, export time and SHA-256 of every other member. Verification
 detects changes against that manifest. It cannot establish who produced the
 ZIP or detect coordinated changes to both a file and its manifest.
 Supply `--timestamp` with a UTC offset to rebuild identical bytes from the same
-SDK responses and library versions.
+SDK responses and library versions on the same platform zlib build. Office
+digests include deflated bytes. Different zlib builds, including zlib-ng,
+can produce different bytes from the same document. The generator version is
+recorded as `unknown` when installed package metadata is unavailable.
 
 `evidence.json` records the answer status, authorized citation references and
 available source, index and ledger pins. The separate text file pairs each
@@ -219,18 +222,20 @@ nullable cell may represent a null or an empty string. The public rows API
 exposes column values and row order. Stable row IDs are available only if
 returned as a column. Parquet is recorded as metadata. The exporter accepts up
 to eight evidence IDs and 1,000 rows per artifact, with a 32 MiB total
-uncompressed package limit. The output must be a new filename in an existing
-directory on a filesystem that supports hard links.
+uncompressed package limit and a 1 MiB manifest limit. Choose a new filename in
+an existing directory that supports hard links or an atomic rename that fails
+if the destination already exists.
 
 The Office files present status and citations as text. The PowerPoint shows up
 to four citations. The Word report lists them all. Every written Excel cell
 uses text format and the workbook's quote-prefix flag. This keeps formula-like
 content literal in Excel and preserves the stored text without inserting an
-apostrophe. A CSV re-export can lose that protection and carry the original cell
-text. Canonical CSV also preserves formula-like text as part of the sealed
-bytes. Use the XLSX for spreadsheet viewing. Server cannot revoke a downloaded
-copy. Treat the ZIP and its contents as sensitive as the underlying sources, and
-confirm you have permission to share them.
+apostrophe. **Open `matrix/NN.csv` files and any CSV re-export from XLSX in a
+text editor.** They contain raw values, including any formula-like text, and
+Excel's quoting protection does not travel with CSV. Use the XLSX for
+spreadsheet viewing. Server cannot revoke a downloaded copy. Treat the ZIP and
+its contents as sensitive as the underlying sources, and confirm you have
+permission to share them. [Office dependency notices](THIRD_PARTY_NOTICES.md)
 
 ## Regenerating the gRPC stubs
 

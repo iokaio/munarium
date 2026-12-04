@@ -19,6 +19,7 @@ from zlib import error as DecompressionError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MAX_BYTES = 32 * 1024 * 1024
+MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_TABLES = 8
 MAX_ROWS = 1000
 MANIFEST = "manifest.json"
@@ -57,12 +58,25 @@ class Parameters(_Record):
     evidence_ids: list[Annotated[str, Field(min_length=1)]] = Field(max_length=MAX_TABLES)
     office: bool
 
+    def check_mode(self) -> None:
+        if self.mode == "search":
+            if len(self.collections) != 1 or self.effective_on is not None:
+                raise EvidencePackageError("Search mode takes one collection and no effective date")
+        elif self.index_version is not None or self.top_k is not None:
+            raise EvidencePackageError("An index pin or top_k requires search mode")
+
 
 class Manifest(_Record):
     version: Literal["v0"]
     generator_version: str = Field(min_length=1)
     server_version: str = Field(min_length=1)
-    timestamp: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{6})?Z$")]
+    timestamp: Annotated[
+        str,
+        Field(
+            pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{6})?Z$",
+            json_schema_extra={"format": "date-time"},
+        ),
+    ]
     query: str = Field(min_length=1, max_length=8000)
     parameters: Parameters
     files: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]] = Field(
@@ -150,13 +164,20 @@ def _verify(archive: ZipFile) -> list[str]:
     if any(entry.compress_type not in (ZIP_STORED, ZIP_DEFLATED) for entry in entries):
         return ["unsupported ZIP compression method"]
 
+    entry = archive.getinfo(MANIFEST)
+    if entry.file_size > MAX_MANIFEST_BYTES:
+        return ["manifest exceeds the v0 size limit (1 MiB)"]
     payload = bytearray()
-    read, _ = _read_member(archive, archive.getinfo(MANIFEST), MAX_BYTES, buffer=payload)
+    try:
+        read, _ = _read_member(archive, entry, MAX_MANIFEST_BYTES, buffer=payload)
+    except _SizeLimitExceeded:
+        return ["manifest exceeds the v0 size limit (1 MiB)"]
     try:
         manifest = Manifest.model_validate(
             json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_keys)
         )
         datetime.fromisoformat(manifest.timestamp)
+        manifest.parameters.check_mode()
     except ValueError:
         return ["invalid v0 manifest"]
 

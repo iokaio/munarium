@@ -4,21 +4,17 @@
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
-from zipfile import ZipFile
 
 from pydantic import ValidationError
 
 from .. import ClientOptions, ServerApiClient
 from ._format import (
     MANIFEST,
-    MAX_BYTES,
     EvidencePackageError,
     Manifest,
     OfficeExtraRequired,
@@ -26,9 +22,9 @@ from ._format import (
     json_bytes,
     sha256,
     verify_package,
-    write_member,
 )
 from ._office import office_modules, render_office
+from ._output import publish
 from ._reads import Table, evidence_json, read_evidence, read_table
 
 __all__ = ["EvidencePackageError", "OfficeExtraRequired", "create_package", "verify_package"]
@@ -42,19 +38,6 @@ def _check_token(token: str | None, files: Sequence[bytes]) -> None:
         }
         if any(needle in data for data in files for needle in needles):
             raise EvidencePackageError("Export data contains the configured bearer token")
-
-
-def _publish(destination: Path, files: dict[str, bytes]) -> None:
-    if sum(map(len, files.values())) > MAX_BYTES:
-        raise EvidencePackageError("Evidence package exceeds the v0 size limit (32 MiB)")
-    with TemporaryDirectory(dir=destination.parent) as temp:
-        pending = Path(temp) / "package.zip"
-        descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "wb") as stream, ZipFile(stream, "w") as archive:
-            for name, data in sorted(files.items()):
-                write_member(archive, name, data)
-        # Publish only the complete ZIP and fail atomically if the name is taken.
-        os.link(pending, destination)
 
 
 def create_package(
@@ -103,12 +86,11 @@ def create_package(
         raise EvidencePackageError("Invalid evidence export parameters") from None
     if any(not name.strip() for name in (*params.collections, *params.evidence_ids)):
         raise EvidencePackageError("Collection names and evidence IDs must be nonempty")
-    if params.mode == "search":
-        if len(params.collections) != 1 or effective_on is not None:
-            raise EvidencePackageError("Search mode takes one collection and no effective date")
-    elif index_version is not None or top_k is not None:
-        raise EvidencePackageError("An index pin or top_k requires search mode")
-    generator_version = version("munarium-client")
+    params.check_mode()
+    try:
+        generator_version = version("munarium-client")
+    except PackageNotFoundError:
+        generator_version = "unknown"
     stamp = instant.isoformat().replace("+00:00", "Z")
     _check_token(
         options.token, [json_bytes([query, params.model_dump(), stamp, generator_version])]
@@ -163,5 +145,5 @@ def create_package(
         files={name: sha256(data) for name, data in files.items()},
     )
     files[MANIFEST] = json_bytes(manifest.model_dump())
-    _publish(output, files)
+    publish(output, files)
     return output
