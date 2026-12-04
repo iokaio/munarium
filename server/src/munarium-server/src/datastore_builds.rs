@@ -21,7 +21,9 @@ use munarium_core::{KernelError, Result};
 use munarium_datastore::shard::OpenShard;
 use munarium_datastore::store::ArtifactStore;
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
-use munarium_retrieval::build_metrics::{BuildMetrics, BuildObserver};
+use munarium_retrieval::build_metrics::{
+    BuildMetrics, BuildObserver, IndexBuildMetrics, IndexBuildObserver,
+};
 use munarium_retrieval::mirror::{
     ArtifactStoreFactory, LocalStoreFactory, MirrorContext, MirrorOutcome,
 };
@@ -104,6 +106,12 @@ impl BuildObserver for MetricsObserver {
                 crate::metrics::labels(&[("mode", m.mode), ("phase", phase)]),
                 seconds,
             );
+        }
+    }
+
+    fn index_build_finished(&self, metrics: &IndexBuildMetrics) {
+        if self.metrics.index_build_enabled() {
+            self.metrics.index_build_finished(metrics);
         }
     }
 

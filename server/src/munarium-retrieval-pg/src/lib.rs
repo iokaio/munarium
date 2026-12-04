@@ -43,9 +43,12 @@ use sha2::Digest as _;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 
+use index_build_metrics::{IndexBuildKind, IndexBuildObserver, IndexBuildPhase, IndexBuildTimer};
+
 mod collections;
 pub mod direct;
 pub mod export;
+pub mod index_build_metrics;
 pub mod provenance;
 pub mod required;
 pub mod semantic;
@@ -347,6 +350,7 @@ pub struct PgRetrieval {
     /// Optional escalation for documents local extraction cannot read.
     /// None is the default and a complete configuration.
     pub(crate) doc_intel: Option<Arc<dyn DocumentIntelligence>>,
+    pub(crate) index_build_observer: Option<Arc<dyn IndexBuildObserver>>,
 }
 
 impl PgRetrieval {
@@ -368,6 +372,7 @@ impl PgRetrieval {
             sources,
             extractors: Arc::new(munarium_extract::ExtractorRegistry::new()),
             doc_intel: None,
+            index_build_observer: None,
         }
     }
 
@@ -384,6 +389,12 @@ impl PgRetrieval {
     /// concurrency cap is per process rather than per handle.
     pub fn with_extractors(mut self, extractors: Arc<munarium_extract::ExtractorRegistry>) -> Self {
         self.extractors = extractors;
+        self
+    }
+
+    /// Observe ordinary and shape build attempts, including early failures and cancellation.
+    pub fn with_index_build_observer(mut self, observer: Arc<dyn IndexBuildObserver>) -> Self {
+        self.index_build_observer = Some(observer);
         self
     }
 
@@ -998,6 +1009,23 @@ impl PgRetrieval {
         watermark_seq: u64,
         activate: bool,
     ) -> Result<IndexVersion> {
+        let mut timer =
+            IndexBuildTimer::start(self.index_build_observer.as_deref(), IndexBuildKind::Shape);
+        let result = self
+            .build_shape_index(shape_ref, max_chars, watermark_seq, activate, &mut timer)
+            .await;
+        timer.finish(&result);
+        result
+    }
+
+    async fn build_shape_index(
+        &self,
+        shape_ref: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+        activate: bool,
+        timer: &mut IndexBuildTimer<'_>,
+    ) -> Result<IndexVersion> {
         self.assert_scope_readable("shape", shape_ref).await?;
         let watermark_seq = pg_watermark(watermark_seq)?;
         let sources = sqlx::query(
@@ -1009,6 +1037,7 @@ impl PgRetrieval {
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
+        timer.intended_sources(sources.len());
         if sources.is_empty() {
             return Err(KernelError::InvalidInput(format!(
                 "no sources bound to shape '{shape_ref}' — PutSource with shape_ref first"
@@ -1048,7 +1077,10 @@ impl PgRetrieval {
         });
 
         let mut deferred = DeferredDocuments::new(self.extractors.isolated_policy());
-        if !exists {
+        if exists {
+            timer.reuse_sources();
+        } else {
+            timer.phase(IndexBuildPhase::Write);
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
             sqlx::query(
                 "INSERT INTO index_versions (tenant_id, id, shape_ref, manifest, watermark_seq, active)
@@ -1064,22 +1096,29 @@ impl PgRetrieval {
             .map_err(storage_err)?;
 
             for row in &sources {
+                timer.begin_source();
                 let sid: String = row.get("source_id");
                 let path: String = row.get("filename");
                 let hash: String = row.get("content_hash");
                 let media_type: String = row.get("media_type");
                 let key = SourceKey::new(&self.tenant_id, &path, &hash)?;
                 let bytes = self.sources.get(&key).await?;
+                timer.source_fetched(bytes.len());
                 let extracted = self.extract_source(&media_type, &bytes).await;
                 deferred.observe(&sid, &extracted)?;
+                timer.phase(IndexBuildPhase::Write);
                 self.record_extraction(&mut *tx, &sid, &extracted).await?;
                 self.record_chunk_provenance(
                     &mut tx, &index_id, &sid, &path, &extracted, max_chars,
                 )
                 .await?;
-                let text = extracted.text;
-                for (ordinal, chunk) in chunk_text(&text, max_chars).iter().enumerate() {
-                    sqlx::query(
+                timer.phase(IndexBuildPhase::Prepare);
+                let chunks = chunk_text(&extracted.text, max_chars);
+                for (ordinal, chunk) in chunks.iter().enumerate() {
+                    if ordinal > 0 {
+                        timer.phase(IndexBuildPhase::Prepare);
+                    }
+                    let insert = sqlx::query(
                         "INSERT INTO index_chunks
                             (tenant_id, index_version_id, chunk_id, source_id, source_hash, ordinal, text, embedding)
                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -1095,17 +1134,23 @@ impl PgRetrieval {
                         KernelError::Storage("chunk ordinal exceeds PostgreSQL INTEGER".into())
                     })?)
                     .bind(chunk)
-                    .bind(Vector::from(local_embed(chunk)))
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(storage_err)?;
+                    .bind(Vector::from(local_embed(chunk)));
+                    timer.phase(IndexBuildPhase::Write);
+                    insert.execute(&mut *tx).await.map_err(storage_err)?;
                 }
+                timer.finish_source(&extracted, chunks.len());
             }
+            timer.phase(IndexBuildPhase::Write);
             self.record_deferred(&mut *tx, &index_id, &deferred).await?;
+            timer.phase(IndexBuildPhase::Commit);
             tx.commit().await.map_err(storage_err)?;
-            deferred.finish(&self.tenant_id, &format!("shape:{shape_ref}"));
+            timer.committed();
         }
 
+        timer.phase(IndexBuildPhase::Finish);
+        if !deferred.skipped().is_empty() {
+            deferred.finish(&self.tenant_id, &format!("shape:{shape_ref}"));
+        }
         // refresh the watermark on re-activation of an identical version
         sqlx::query(
             "UPDATE index_versions SET watermark_seq = $3 WHERE tenant_id = $1 AND id = $2",

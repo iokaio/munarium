@@ -466,6 +466,8 @@ impl AppState {
         }
         mcp.check_compatible(&config)
             .map_err(KernelError::InvalidInput)?;
+        let metrics =
+            Arc::new(crate::metrics::Metrics::from_env().map_err(KernelError::InvalidInput)?);
         let mcp = crate::mcp::McpRuntime::new(mcp, admission.ordinary());
         let stores = match config.store {
             StoreKind::Memory => StoreRegistry::Mem(RwLock::new(HashMap::new())),
@@ -520,7 +522,6 @@ impl AppState {
                 None
             }
         };
-        let metrics = Arc::new(crate::metrics::Metrics::default());
         let interactions_tx = crate::interactions::spawn_writer(
             match &stores {
                 StoreRegistry::Pg(base) => Some(base.pool().clone()),
@@ -1122,13 +1123,16 @@ impl AppState {
                 "retrieval requires the postgres store (MUNARIUM_STORE=postgres)".into(),
             )
         })?;
-        let pg = munarium_retrieval_pg::PgRetrieval::with_source_store(
+        let mut pg = munarium_retrieval_pg::PgRetrieval::with_source_store(
             pool.clone(),
             tenant_id,
             self.sources.clone(),
         )
         .with_doc_intel(self.doc_intel.clone())
         .with_extractors(Arc::clone(&self.extractors));
+        if self.metrics.index_build_enabled() {
+            pg = pg.with_index_build_observer(self.metrics.clone());
+        }
         // Every collection read consults the binding table (one primary-key
         // lookup); an unbound collection keeps the v1.4 path.
         let mut retrieval = munarium_retrieval::Retrieval::new(pg, self.retrieval_mode)
