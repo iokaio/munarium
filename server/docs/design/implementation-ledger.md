@@ -101,6 +101,14 @@ Maintainer decisions recorded on 3 and 4 December 2026:
   - **Hard links:** where a filesystem does not support hard links, staging copies the component within the same disk quota. Permission errors are not masked.
   - **Validation:** 478 Server unit tests, the workspace library tests, the PostgreSQL sweep and DiskANN refusal tests, 12 `docs_coverage` tests, Clippy with default and all features, formatting, and the runner, catalog, equivalence, format and `boundaries.retrieval` gates passed. An Antigravity review and a Copilot re-review were resolved, and the re-review verdict was merge.
 
+- **W2-D MCP consolidation** (`clearview/mcp-consolidation`) reduces the Server MCP catalog to the six approved tools: `list`, `search`, `ask`, `get_session`, `close_session` and `get_evidence`.
+  - **Removed names:** the eight retired tool names return JSON-RPC `-32602` before admission or metrics. `authorize_publication` remains on native REST. The migration table in the MCP guide maps every previous tool.
+  - **Runbook ask:** a runbook `ask` without `session_id` opens the session and asks the first question under one operation key. Replay returns the original session whether the receipt reads `pending` or `unknown`, and never opens a second session. The opened session ID is kept if the checkpoint write fails or the deadline cancels the call.
+  - **Authority:** every recovery path rechecks owner, tenant, runbook, clearance and compartments, including before the session ID is linked. `list` filters by access before counting and paging, and its cursors are bound to the caller's authority.
+  - **Paid tools:** opening a session through `ask` requires `MUNARIUM_MCP_PAID_TOOLS=enabled`, even with `complete: false`. The former `open_session` did not.
+  - **Known limit:** a call interrupted while the session is being opened, before its ID is known, leaves a receipt without a session ID. That session stays open until it is closed natively or the Server's session expiry ends it.
+  - **Validation:** 27 PostgreSQL MCP tests, both TypeScript SDK rehearsals (one session per SDK after replay), 483 Server unit tests, 12 `docs_coverage` tests, Clippy, formatting, and the runner, catalog, equivalence, format and `boundaries.retrieval` gates passed. An Antigravity review and a Copilot re-review were resolved, and the re-review verdict was merge.
+
 ### 3 December 2026 implementation
 
 Units run on separate branches from `1fe76ea`, each reviewed independently before merging.
