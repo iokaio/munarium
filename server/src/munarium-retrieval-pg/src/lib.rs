@@ -48,6 +48,7 @@ use index_build_metrics::{IndexBuildKind, IndexBuildObserver, IndexBuildPhase, I
 mod collections;
 pub mod direct;
 pub mod export;
+mod extraction_cache;
 pub mod index_build_metrics;
 pub mod provenance;
 pub mod required;
@@ -72,6 +73,7 @@ pub use munarium_store_pg::PgSourceStore;
 
 pub const CHUNKER_VERSION: &str = "para@2";
 pub const EXACT_CHUNKER_VERSION: &str = munarium_shapes::EXACT_SPAN_CHUNKER;
+pub const REUSE_RECIPE_VERSION: &str = "reuse@1";
 pub const LOCAL_EMBEDDER: &str = "local-hash@1";
 pub const EMBED_DIMS: usize = 256;
 
@@ -353,6 +355,7 @@ pub struct PgRetrieval {
     pub(crate) doc_intel: Option<Arc<dyn DocumentIntelligence>>,
     pub(crate) index_build_observer: Option<Arc<dyn IndexBuildObserver>>,
     exact_max_chars: Option<usize>,
+    extraction_reuse: bool,
 }
 
 impl PgRetrieval {
@@ -376,6 +379,7 @@ impl PgRetrieval {
             doc_intel: None,
             index_build_observer: None,
             exact_max_chars: None,
+            extraction_reuse: false,
         }
     }
 
@@ -408,7 +412,17 @@ impl PgRetrieval {
         self
     }
 
-    fn chunker_version(&self) -> &'static str {
+    /// Enroll this build handle in the complete, versioned IX-2 recipe.
+    pub fn with_extraction_reuse(mut self, enabled: bool) -> Self {
+        self.extraction_reuse = enabled;
+        self
+    }
+
+    pub fn extraction_reuse_enabled(&self) -> bool {
+        self.extraction_reuse
+    }
+
+    pub fn chunker_version(&self) -> &'static str {
         if self.exact_max_chars.is_some() {
             EXACT_CHUNKER_VERSION
         } else {
@@ -421,7 +435,7 @@ impl PgRetrieval {
     }
 
     fn index_recipe_sources(&self, legacy: &[String], sources: &[sqlx::postgres::PgRow]) -> String {
-        if self.exact_max_chars.is_none() {
+        if self.exact_max_chars.is_none() && !self.extraction_reuse {
             return legacy.join(",");
         }
         let snapshot: Vec<_> = sources
@@ -441,7 +455,10 @@ impl PgRetrieval {
     }
 
     fn assert_build_bytes(&self, bytes: &[u8], hash: &str) -> Result<()> {
-        if self.exact_max_chars.is_some() && hex::encode(sha2::Sha256::digest(bytes)) != hash {
+        if (self.exact_max_chars.is_some() || self.extraction_reuse)
+            && hex::encode(sha2::Sha256::digest(bytes)) != hash
+        {
+            self.observe_cache(index_build_metrics::ExtractionCacheReason::HashMismatch);
             return Err(KernelError::Storage(
                 "fetched source differs from the index snapshot".into(),
             ));
@@ -471,6 +488,38 @@ impl PgRetrieval {
                 format!("{registry}|located@4|{EXACT_CHUNKER_VERSION}|max_chars={max_chars}")
             }
             None => registry,
+        }
+    }
+
+    /// Digest of configuration shared by all extraction descriptors in this build.
+    pub fn extraction_profile_sha256(&self) -> String {
+        let policy = self.extractors.isolated_policy();
+        let profile = serde_json::json!([
+            munarium_extract::EXTRACTOR_SET_VERSION,
+            self.exact_max_chars.is_some().then_some("located@4"),
+            self.extractors.reuse_extractors(),
+            policy.deferred.as_str(),
+            policy.escalate_over_budget,
+            self.doc_intel
+                .as_ref()
+                .map(|provider| provider.recipe_identity()),
+        ]);
+        hex::encode(sha2::Sha256::digest(profile.to_string()))
+    }
+
+    fn bind_reuse_recipe(
+        &self,
+        identity: &mut String,
+        manifest: &mut serde_json::Value,
+        max_chars: usize,
+    ) {
+        if self.extraction_reuse {
+            let profile = self.extraction_profile_sha256();
+            identity.push_str(&format!(
+                "|{REUSE_RECIPE_VERSION}|max_chars={max_chars}|{profile}"
+            ));
+            manifest["recipe"] = serde_json::json!(REUSE_RECIPE_VERSION);
+            manifest["extraction_profile_sha256"] = serde_json::json!(profile);
         }
     }
 
@@ -1153,9 +1202,8 @@ impl PgRetrieval {
         let chunker = self.chunker_version();
         let extractors = self.extractor_version();
         let recipe_sources = self.index_recipe_sources(&source_set, &sources);
-        let identity =
+        let mut identity =
             format!("{shape_ref}|{chunker}|{LOCAL_EMBEDDER}|{extractors}|{recipe_sources}");
-        let (index_id, exists) = self.resolve_recipe_version(&identity).await?;
 
         let mut manifest = serde_json::json!({
             "shape_ref": shape_ref,
@@ -1165,6 +1213,8 @@ impl PgRetrieval {
             "source_set": source_hashes,
             "max_chars": max_chars,
         });
+        self.bind_reuse_recipe(&mut identity, &mut manifest, max_chars);
+        let (index_id, exists) = self.resolve_recipe_version(&identity).await?;
         if self.exact_max_chars.is_some() {
             manifest["location_coverage_sources"] = serde_json::json!(sources.len());
         }

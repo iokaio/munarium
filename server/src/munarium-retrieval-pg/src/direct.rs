@@ -95,6 +95,7 @@ pub struct PreparedSummary<'a> {
     pub info: &'a CollectionInfo,
     pub sources: &'a [PreparedSource],
     pub outcomes: &'a [PreparedExtraction],
+    pub max_chars: usize,
 }
 
 impl PreparedBuild {
@@ -103,6 +104,7 @@ impl PreparedBuild {
             info: &self.info,
             sources: &self.sources,
             outcomes: &self.outcomes,
+            max_chars: self.max_chars,
         }
     }
 }
@@ -397,18 +399,16 @@ fn check_preparation_stop(stop: &crate::Cancellation, fence: &JobFence) -> Resul
     Ok(())
 }
 
-struct RecordBuffer {
-    bytes: Vec<u8>,
-    limit: usize,
+pub(crate) struct RecordBuffer {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) limit: usize,
 }
 
 impl Write for RecordBuffer {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let needed = self.bytes.len().saturating_add(bytes.len());
         if needed > self.limit {
-            return Err(io::Error::other(
-                "direct spool record exceeds preparation byte limit",
-            ));
+            return Err(io::Error::other("record exceeds byte limit"));
         }
         if needed > self.bytes.capacity() {
             let capacity = self
@@ -592,6 +592,48 @@ struct SnapshotSource {
     bytes_len: i64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SpoolSourceBudget {
+    expected_len: usize,
+    slot_bytes: usize,
+}
+
+impl SpoolSourceBudget {
+    pub(crate) fn expected_len(self) -> usize {
+        self.expected_len
+    }
+
+    pub(crate) fn read_limit(self) -> usize {
+        self.slot_bytes / 2
+    }
+
+    pub(crate) fn check_output(self, located: &mut munarium_extract::Located) -> Result<()> {
+        let extracted = &mut located.extracted;
+        const MAX_NOTE_BYTES: usize = 256;
+        extracted.note = match (extracted.status, extracted.note.take()) {
+            (munarium_extract::ExtractionStatus::Ok, _) | (_, None) => None,
+            (_, Some(note)) => Some(note[..note.floor_char_boundary(MAX_NOTE_BYTES)].to_owned()),
+        };
+        let charge = extracted
+            .text
+            .capacity()
+            .saturating_add(
+                extracted
+                    .pages
+                    .capacity()
+                    .saturating_mul(size_of::<munarium_extract::PageSpan>()),
+            )
+            .saturating_add(extracted.note.as_ref().map_or(0, String::capacity))
+            .saturating_add(located.coordinate_bytes());
+        if charge > self.slot_bytes / 2 {
+            return Err(KernelError::Storage(
+                "extraction exceeds direct-build output limit".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl PgRetrieval {
     /// The slow half: fetch, extract, chunk and embed every bound source —
     /// with no transaction open anywhere.
@@ -666,16 +708,9 @@ impl PgRetrieval {
         let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
         for (done, s) in sources.iter().enumerate() {
             before_source(done, sources.len()).await?;
-            let key = munarium_core::sources::SourceKey::new(
-                &self.tenant_id,
-                &s.filename,
-                &s.content_hash,
-            )?;
-            let bytes = self.source_store().get(&key).await?;
-            self.assert_build_bytes(&bytes, &s.content_hash)?;
             let extracted = self
-                .extract_build_source(&s.media_type, &s.filename, &bytes, stop)
-                .await;
+                .read_collection_extraction(collection_id, s, None, stop, None)
+                .await?;
             deferred.observe(&s.source_id, &extracted.extracted)?;
             let mut ordinal = 0;
             let receipt = visit_index_chunks(&extracted, exact, max_chars, |text, metadata| {
@@ -705,8 +740,7 @@ impl PgRetrieval {
         &self,
         collection_id: &str,
     ) -> Result<(CollectionInfo, Vec<SnapshotSource>)> {
-        self.assert_scope_readable("collection", collection_id)
-            .await?;
+        self.assert_collection_build_readable(collection_id).await?;
         let info = self.collection_by_id(collection_id).await?;
         let rows = sqlx::query(
             "SELECT s.source_id, s.filename, s.content_hash, s.media_type, s.bytes_len
@@ -795,9 +829,16 @@ impl PgRetrieval {
                 let pg = self.clone();
                 let stop = stop.clone();
                 let fence = fence.clone();
+                let collection_id = collection_id.to_owned();
                 tasks.spawn(async move {
                     let extracted = pg
-                        .extract_snapshot_source(&source, limits.slot_bytes(), &stop, &fence)
+                        .extract_snapshot_source(
+                            &collection_id,
+                            &source,
+                            limits.slot_bytes(),
+                            &stop,
+                            &fence,
+                        )
                         .await;
                     (position, source.prepared, extracted)
                 });
@@ -855,12 +896,12 @@ impl PgRetrieval {
 
     async fn extract_snapshot_source(
         &self,
+        collection_id: &str,
         source: &SnapshotSource,
         slot_bytes: usize,
         stop: &crate::Cancellation,
         fence: &JobFence,
     ) -> Result<munarium_extract::Located> {
-        let s = &source.prepared;
         let bytes_len = usize::try_from(source.bytes_len)
             .ok()
             // The extractor owns a copy for its blocking task while the
@@ -869,47 +910,21 @@ impl PgRetrieval {
             .ok_or_else(|| {
                 KernelError::Storage("source exceeds direct-build input limit".into())
             })?;
-        let key =
-            munarium_core::sources::SourceKey::new(&self.tenant_id, &s.filename, &s.content_hash)?;
         check_preparation_stop(stop, fence)?;
-        // A grown replacement may use the bytes reserved for the extraction
-        // copy during fetch. Only verified bytes reach extraction.
-        let bytes = self
-            .source_store()
-            .get_bounded(&key, slot_bytes / 2)
-            .await?;
-        check_preparation_stop(stop, fence)?;
-        if bytes.len() != bytes_len || hex::encode(Sha256::digest(&bytes)) != s.content_hash {
-            return Err(KernelError::Storage(
-                "fetched source differs from direct-build snapshot".into(),
-            ));
-        }
-        let mut located = self
-            .extract_build_source(&s.media_type, &s.filename, &bytes, Some(stop))
-            .await;
-        let extracted = &mut located.extracted;
-        const MAX_NOTE_BYTES: usize = 256;
-        extracted.note = match (extracted.status, extracted.note.take()) {
-            (munarium_extract::ExtractionStatus::Ok, _) | (_, None) => None,
-            (_, Some(note)) => Some(note[..note.floor_char_boundary(MAX_NOTE_BYTES)].to_owned()),
-        };
-        let charge = extracted
-            .text
-            .capacity()
-            .saturating_add(
-                extracted
-                    .pages
-                    .capacity()
-                    .saturating_mul(size_of::<munarium_extract::PageSpan>()),
+        let result = self
+            .read_collection_extraction(
+                collection_id,
+                &source.prepared,
+                Some(SpoolSourceBudget {
+                    expected_len: bytes_len,
+                    slot_bytes,
+                }),
+                Some(stop),
+                None,
             )
-            .saturating_add(extracted.note.as_ref().map_or(0, String::capacity))
-            .saturating_add(located.coordinate_bytes());
-        if charge > slot_bytes / 2 {
-            return Err(KernelError::Storage(
-                "extraction exceeds direct-build output limit".into(),
-            ));
-        }
-        Ok(located)
+            .await;
+        check_preparation_stop(stop, fence)?;
+        result
     }
 
     /// Open the attempt's chunks for the second sink after PostgreSQL commit.

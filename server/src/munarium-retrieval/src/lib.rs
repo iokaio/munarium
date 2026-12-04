@@ -50,6 +50,7 @@
 
 pub mod backfill;
 pub mod build_metrics;
+pub use munarium_retrieval_pg::REUSE_RECIPE_VERSION;
 pub mod capabilities;
 pub mod config;
 pub mod damage;
@@ -320,6 +321,11 @@ impl Retrieval {
     /// serving and activation policy.
     pub fn with_exact_spans(mut self, max_chars: usize) -> Self {
         self.pg = self.pg.with_exact_spans(max_chars);
+        self
+    }
+
+    pub fn with_extraction_reuse(mut self, enabled: bool) -> Self {
+        self.pg = self.pg.with_extraction_reuse(enabled);
         self
     }
 

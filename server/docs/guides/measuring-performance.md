@@ -491,6 +491,29 @@ limit on median paired overhead is the greater of 1 ms and 5% of median baseline
 time. Repeat on the target hardware with a representative corpus before using
 the result for release qualification.
 
+### Measure extraction reuse
+
+Enroll PostgreSQL collection builds with `MUNARIUM_INDEX_RECIPE=reuse@1` and
+enable `MUNARIUM_PG_INDEX_BUILD_METRICS=true`. Compare a cold build with a
+build after changing one source. Hold tenant, collection, extractor settings
+and media types fixed. A repeat that reuses the entire logical version may skip
+all cache probes. Use a direct build or a new logical recipe to measure a warm
+extraction path. Compare chunk counts, extraction outcomes and citation
+coordinates along with elapsed time and source bytes read.
+
+`munarium_pg_extraction_cache_total` has a bounded `reason` label. `hit`
+means the build used a previously stored extraction. `miss_absent` means the
+scope had no row for the content digest. `miss_descriptor` means the scope had
+that digest under a different extraction descriptor. `blocked_retention`
+counts a refused scope or source read. `hash_mismatch` means fetched bytes
+differed from the snapshot and can follow a miss. Counts are cumulative per
+replica.
+
+The key includes tenant, collection, verified content SHA-256 and extraction
+descriptor. The cache retains eligible PostgreSQL text and coordinates under
+source-blob storage policy. Deny-and-erase cleanup purges linked entries.
+Embedding and artifact work still run when required. [Datastore recipe and retention](datastore.md#enroll-builds-in-the-reuse-recipe)
+
 ## 7. High-volume retrieval
 
 Session retrieval prepares the query, may probe candidate collections, searches

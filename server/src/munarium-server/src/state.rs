@@ -160,6 +160,7 @@ pub struct AppState {
     /// `MUNARIUM_PDF_EXTRACTION=isolated`, the admission cap covers PDF and
     /// eligible `exact@1` workbook extraction across the process.
     extractors: Arc<munarium_extract::ExtractorRegistry>,
+    extraction_reuse: bool,
     /// Which engine serves retrieval. Resolved once at startup and carried on
     /// every coordinator handle, so a request cannot observe a mode change
     /// halfway through. `Postgres` unless configured otherwise.
@@ -674,6 +675,8 @@ impl AppState {
         let pdf_extraction =
             crate::config::pdf_extraction_from_env().map_err(KernelError::InvalidInput)?;
         let extractors = build_extractors(pdf_extraction)?;
+        let extraction_reuse =
+            crate::config::extraction_reuse_from_env().map_err(KernelError::InvalidInput)?;
         match pdf_extraction {
             crate::config::PdfExtractionConfig::Inline => {}
             crate::config::PdfExtractionConfig::Isolated(limits, policy) => tracing::info!(
@@ -737,6 +740,7 @@ impl AppState {
             budgets,
             doc_intel,
             extractors,
+            extraction_reuse,
             retrieval_mode,
             datastore_capabilities,
             shadow: std::sync::OnceLock::new(),
@@ -1130,7 +1134,8 @@ impl AppState {
             self.sources.clone(),
         )
         .with_doc_intel(self.doc_intel.clone())
-        .with_extractors(Arc::clone(&self.extractors));
+        .with_extractors(Arc::clone(&self.extractors))
+        .with_extraction_reuse(self.extraction_reuse);
         if self.metrics.index_build_enabled() {
             pg = pg.with_index_build_observer(self.metrics.clone());
         }

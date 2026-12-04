@@ -348,6 +348,9 @@ existing index identities. The chunker identity advances to `para@2` for these b
 and new artifact physical plans identify `munarium-records@2`; older records remain
 readable. Retain PostgreSQL chunk rows while serving pre-1.2 artifacts.
 
+The `reuse@1` recipe opt-in binds the effective `para@2` settings on newly
+built indexes, including `max_chars`. [Recipe enrollment](datastore.md#enroll-builds-in-the-reuse-recipe)
+
 ## Upgrade and rollback
 
 Back up PostgreSQL and source/artifact stores. Upgrade with automatic generation

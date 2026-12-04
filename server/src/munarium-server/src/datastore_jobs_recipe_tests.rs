@@ -130,6 +130,33 @@ async fn shape_and_queued_recipes_select_exact_only_on_opt_in() {
                 .contains("|exact@1|"),
             exact
         );
+        let mut enrolled = job.clone();
+        enrolled.params["recipe"] = json!(munarium_retrieval::REUSE_RECIPE_VERSION);
+        let (configured, _, _) = job_build_recipe(retrieval.clone(), &enrolled).unwrap();
+        assert!(configured.reference().extraction_reuse_enabled());
+        let (configured, _, _) = job_build_recipe(configured, &job).unwrap();
+        assert!(!configured.reference().extraction_reuse_enabled());
+        enrolled.params["recipe"] = json!("future@1");
+        assert!(matches!(
+            job_build_recipe(retrieval.clone(), &enrolled),
+            Err(KernelError::InvalidInput(_))
+        ));
+
+        let (runbook_build, runbook_limit) = crate::runbooks_api::shape_build_recipe(
+            &state,
+            &tenant,
+            shape,
+            retrieval.clone().with_extraction_reuse(true),
+        );
+        let built = runbook_build
+            .build_collection_index(&col.id, runbook_limit, 0, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            built.manifest["recipe"],
+            munarium_retrieval::REUSE_RECIPE_VERSION
+        );
+        assert_eq!(built.manifest["max_chars"], if exact { 64 } else { 2000 });
         jobs.push((name, job));
     }
     for params in [

@@ -169,6 +169,17 @@ impl DocumentIntelligence for AzureDocIntel {
         "azure-docintel"
     }
 
+    fn recipe_identity(&self) -> String {
+        use sha2::Digest;
+        format!(
+            "{};endpoint_sha256={:x};max_bytes={};timeout_ns={}",
+            self.fingerprint,
+            sha2::Sha256::digest(self.cfg.endpoint.trim_end_matches('/').as_bytes()),
+            self.cfg.max_bytes,
+            self.cfg.timeout.as_nanos(),
+        )
+    }
+
     async fn analyze(&self, media_type: &str, bytes: &[u8]) -> Result<AnalyzedDocument> {
         if bytes.len() > self.cfg.max_bytes {
             return Err(KernelError::InvalidInput(format!(

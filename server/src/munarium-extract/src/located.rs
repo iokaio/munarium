@@ -20,6 +20,7 @@ pub struct Located {
     pub gap: Option<&'static str>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Coordinates {
     Unknown,
     Paragraph,
@@ -28,6 +29,7 @@ pub enum Coordinates {
     Cells(Vec<CellSpan>),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CellSpan {
     pub start: usize,
     pub end: usize,
@@ -37,7 +39,7 @@ pub struct CellSpan {
     pub value_kind: CellValueKind,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CellValueKind {
     Literal,
     CachedFormula,

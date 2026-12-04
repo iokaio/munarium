@@ -445,6 +445,14 @@ impl Config {
     }
 }
 
+pub(crate) fn extraction_reuse_from_env() -> Result<bool, String> {
+    match std::env::var("MUNARIUM_INDEX_RECIPE").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("legacy") => Ok(false),
+        Ok(munarium_retrieval::REUSE_RECIPE_VERSION) => Ok(true),
+        _ => Err("MUNARIUM_INDEX_RECIPE must be legacy or reuse@1".into()),
+    }
+}
+
 /// `MUNARIUM_SOURCE_STORE` = az | pg | mem | s3 | gcs | file.
 ///
 /// Defaults to `pg` under the memory ledger (nothing to serve bytes from

@@ -25,8 +25,8 @@ use std::sync::Arc;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use munarium_retrieval::build_metrics::{
-    IndexBuildKind, IndexBuildMetrics, IndexBuildObserver, IndexBuildOutcome, IndexBuildPhase,
-    SourceOutcomes,
+    ExtractionCacheReason, IndexBuildKind, IndexBuildMetrics, IndexBuildObserver,
+    IndexBuildOutcome, IndexBuildPhase, SourceOutcomes,
 };
 
 /// Histogram buckets in seconds. Fixed for every duration metric: request
@@ -212,6 +212,11 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "munarium_pg_index_build_total",
         "counter",
         "Observed PostgreSQL index build attempts by kind and outcome.",
+    ),
+    (
+        "munarium_pg_extraction_cache_total",
+        "counter",
+        "Governed extraction cache activity by reason.",
     ),
     (
         "munarium_pg_index_build_duration_seconds",
@@ -459,6 +464,13 @@ impl Metrics {
 }
 
 impl IndexBuildObserver for Metrics {
+    fn extraction_cache(&self, reason: ExtractionCacheReason) {
+        self.inc(
+            "munarium_pg_extraction_cache_total",
+            labels(&[("reason", reason.as_str())]),
+        );
+    }
+
     fn index_build_finished(&self, report: &IndexBuildMetrics) {
         let kind = match report.kind {
             IndexBuildKind::Collection => "collection",
@@ -762,6 +774,34 @@ mod tests {
             } else {
                 assert!(out.is_empty(), "disabled observer recorded {out}");
             }
+        }
+    }
+
+    #[test]
+    fn extraction_cache_metrics_use_the_bounded_reason_label() {
+        let metrics = Metrics::default();
+        for reason in [
+            ExtractionCacheReason::Hit,
+            ExtractionCacheReason::Hit,
+            ExtractionCacheReason::MissAbsent,
+            ExtractionCacheReason::MissDescriptor,
+            ExtractionCacheReason::BlockedRetention,
+            ExtractionCacheReason::HashMismatch,
+        ] {
+            metrics.extraction_cache(reason);
+        }
+        let mut output = String::new();
+        metrics.render_recorded(&mut output, &mut Vec::new());
+        let counter = "munarium_pg_extraction_cache_total";
+        assert!(output.contains(&format!("# TYPE {counter} counter")));
+        for (reason, count) in [
+            ("hit", 2),
+            ("miss_absent", 1),
+            ("miss_descriptor", 1),
+            ("blocked_retention", 1),
+            ("hash_mismatch", 1),
+        ] {
+            assert!(output.contains(&format!("{counter}{{reason=\"{reason}\"}} {count}\n")));
         }
     }
 

@@ -37,28 +37,37 @@ pub const DEFAULT_MAX_PAGES: usize = 50;
 /// Loaded detection + recognition models.
 pub struct OcrModels {
     engine: ocrs::OcrEngine,
+    detector_sha256: String,
+    recognizer_sha256: String,
 }
 
 impl OcrModels {
     /// Load from `.rten` model files on disk. The caller fetches them (from
     /// the blob container in production) and hands over the paths.
     pub fn load(detection: &Path, recognition: &Path) -> Result<Self> {
-        let det = rten::Model::load_file(detection).map_err(|e| {
-            extract_err(&format!("ocr detection model '{}'", detection.display()), e)
-        })?;
-        let rec = rten::Model::load_file(recognition).map_err(|e| {
-            extract_err(
-                &format!("ocr recognition model '{}'", recognition.display()),
-                e,
-            )
-        })?;
+        let load = |path: &Path| -> Result<_> {
+            use sha2::{Digest, Sha256};
+            let error = |e: &dyn std::fmt::Display| {
+                extract_err(&format!("ocr model '{}'", path.display()), e)
+            };
+            let bytes = std::fs::read(path).map_err(|e| error(&e))?;
+            let sha256 = format!("{:x}", Sha256::digest(&bytes));
+            let model = rten::Model::load(bytes).map_err(|e| error(&e))?;
+            Ok((model, sha256))
+        };
+        let (det, detector_sha256) = load(detection)?;
+        let (rec, recognizer_sha256) = load(recognition)?;
         let engine = ocrs::OcrEngine::new(ocrs::OcrEngineParams {
             detection_model: Some(det),
             recognition_model: Some(rec),
             ..Default::default()
         })
         .map_err(|e| extract_err("ocr engine", e))?;
-        Ok(Self { engine })
+        Ok(Self {
+            engine,
+            detector_sha256,
+            recognizer_sha256,
+        })
     }
 
     fn recognize(&self, img: &image::DynamicImage) -> Result<String> {
@@ -146,6 +155,16 @@ impl TextExtractor for OcrExtractor {
 
     fn id(&self) -> &'static str {
         "ocr@1"
+    }
+
+    fn reuse_identity(&self) -> String {
+        format!(
+            "{};detect={};recognize={};max_pages={}",
+            self.id(),
+            self.models.detector_sha256,
+            self.models.recognizer_sha256,
+            self.max_pages,
+        )
     }
 
     fn extract(&self, bytes: &[u8]) -> Result<Extracted> {

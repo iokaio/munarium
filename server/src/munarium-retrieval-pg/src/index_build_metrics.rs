@@ -94,6 +94,28 @@ impl IndexBuildMetrics {
 
 pub trait IndexBuildObserver: Send + Sync {
     fn index_build_finished(&self, metrics: &IndexBuildMetrics);
+    fn extraction_cache(&self, _reason: ExtractionCacheReason) {}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtractionCacheReason {
+    Hit,
+    MissAbsent,
+    MissDescriptor,
+    BlockedRetention,
+    HashMismatch,
+}
+
+impl ExtractionCacheReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::MissAbsent => "miss_absent",
+            Self::MissDescriptor => "miss_descriptor",
+            Self::BlockedRetention => "blocked_retention",
+            Self::HashMismatch => "hash_mismatch",
+        }
+    }
 }
 
 /// One clock read per phase change. Exclusive wall times account for the

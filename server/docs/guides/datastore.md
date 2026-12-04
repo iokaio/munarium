@@ -886,6 +886,43 @@ the returned `index_version_id`, `committed` and `expected_active`. Verify shape
 and retrieval behavior before production use; direct building is not a substitute
 for the runbook's approval and acceptance process.
 
+### Enroll builds in the reuse recipe
+
+Set `MUNARIUM_INDEX_RECIPE=reuse@1` after applying migration 0090. The
+default is `legacy`. Drain older builder replicas before enabling the recipe.
+Ordinary and runbook builds use the Server setting. Direct and semantic jobs
+record the choice at enqueue. The new recipe binds the effective `max_chars`
+and the selected `para@2` or `exact@1` chunker. Existing index IDs and pins
+remain readable. Verify and activate new versions through the scope's usual
+approval steps.
+
+Legacy direct `para@2` builds can publish conflicting artifacts under one
+`idx2-` ID if one collection snapshot is built with different limits and those
+limits produce different chunk counts. Keep the same `max_chars` for legacy
+retries. Enroll and rebuild with `reuse@1` before changing that limit on the
+same inputs.
+
+The extraction cache key combines tenant, collection, verified source SHA-256
+and the extraction descriptor digest. The descriptor covers the ordered
+extractor versions and limits, isolation profile, OCR escalation policy and
+provider identity, media type, and file suffix for located extraction. Changing
+these inputs invalidates the relevant entries. A chunker limit change can reuse
+the same extraction and builds a new index. Cache hits bind the current source
+ID and path, and recheck denial for that source and the collection.
+
+The cache is available for PostgreSQL source blobs and uses the same database
+at-rest policy. Admission requires a complete, successful extraction from bytes
+that match the snapshot hash. The cache stores up to 16 MiB of text and 1 MiB
+of encoded coordinates per entry. OCR results and unlocated PDF text stay on the
+extraction path because they can omit pages. Shape-only indexes and other source
+backends use the recipe identity and verify fetched bytes without caching.
+
+Operators with database access can evict cache rows from `extraction_cache`.
+The database removes their source links, and a subsequent build can extract
+again. Source blobs, chunks and pinned artifacts have independent lifetimes.
+Successful PostgreSQL deny-and-erase cleanup removes linked cache entries for
+the source's earlier revisions as well as its current one. [Source retention](../ops/source-retention.md)
+
 ## 6. Prewarm, promote and select Datastore serving
 
 Change the Server's `MUNARIUM_RETRIEVAL_MODE` to `datastore` in Compose and recreate
