@@ -402,7 +402,7 @@ class CatalogTests(unittest.TestCase):
             ("repository: iokaio/munarium-matrix", "repository: missing/matrix"),
             # The pinned Matrix checkout, its path and the variable that selects it.
             (
-                "ref: 79aa8c573011e8095c171dc532b01f19a6ecda63",
+                "ref: 0cc2812c555ff4fb730d29810510a453eab9765b",
                 "ref: feat/clearview",
             ),
             ("path: munarium-matrix-pin", "path: munarium-matrix-other"),
@@ -417,7 +417,7 @@ class CatalogTests(unittest.TestCase):
             # Advancing the audited extraction would change check_matrix_contract.py's input.
             (
                 "ref: 2203173e863931873ed8af0e69d272f58f64021d",
-                "ref: 79aa8c573011e8095c171dc532b01f19a6ecda63",
+                "ref: 0cc2812c555ff4fb730d29810510a453eab9765b",
             ),
             # The compat harness step stays and runs its own gate.
             ("gate_catalog.py compat.regression", "gate_catalog.py format"),

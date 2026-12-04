@@ -19,10 +19,10 @@ pub const BUNDLE_DIGEST: &str = "2f35a515db4501a0320f51335e3d212796f757f06af6f30
 pub const VERIFIED_SOURCE_COMMIT: &str = "643863fcb4433c8236f3ab22ca812f17c354f34c";
 
 /// The `iokaio/munarium-matrix` publisher revision that produced the export.
-pub const PUBLISHER_REVISION: &str = "79aa8c573011e8095c171dc532b01f19a6ecda63";
+pub const PUBLISHER_REVISION: &str = "0cc2812c555ff4fb730d29810510a453eab9765b";
 
 /// The review status of [`PUBLISHER_REVISION`] when this pin was generated.
-pub const PUBLISHER_REVIEW: &str = "candidate: feat/clearview, not reviewed or merged";
+pub const PUBLISHER_REVIEW: &str = "merged: iokaio/munarium-matrix main (0cc2812, after #4 and #5)";
 
 /// SHA-256 of the export file's bytes.
 pub const EXPORT_SHA256: &str = "ca6f0099f802bde20d2e061c6ec400839e99b7067cb9e3a78e21a211802b3eca";
