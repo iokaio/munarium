@@ -2,8 +2,11 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use calamine::{Data, Ods, Reader, Xls, Xlsx};
+use calamine::{Data, DataRef, Ods, Reader, Xls, Xlsx};
 
+use crate::workbook::{
+    self, Bounds, Check, CACHE, CELL_LIMIT, COORDINATE, FORMULA, GRID_LIMIT, WORKBOOK,
+};
 use crate::{extract_err, Cancellation, Extracted, ExtractionMethod, ExtractorRegistry, PageSpan};
 use munarium_core::Result;
 
@@ -13,6 +16,8 @@ pub struct Located {
     pub coordinates: Coordinates,
     /// A recognized part of the source had no extractable representation.
     pub partial: bool,
+    /// Bounded reason code for a partial or refused workbook extraction.
+    pub gap: Option<&'static str>,
 }
 
 pub enum Coordinates {
@@ -29,7 +34,24 @@ pub struct CellSpan {
     pub sheet: Arc<str>,
     pub row: u32,
     pub column: u32,
-    pub cached_formula: bool,
+    pub value_kind: CellValueKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CellValueKind {
+    Literal,
+    CachedFormula,
+    Unknown,
+}
+
+impl CellValueKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Literal => "literal",
+            Self::CachedFormula => "cached_formula",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 impl Located {
@@ -38,6 +60,7 @@ impl Located {
             extracted,
             coordinates: Coordinates::Unknown,
             partial: false,
+            gap: None,
         }
     }
 
@@ -83,30 +106,49 @@ impl ExtractorRegistry {
             _ if generic => ext,
             _ => "",
         };
-        let workbook = Cursor::new(bytes);
         let data = match table {
-            "csv" => Some(csv(bytes)),
-            "xlsx" => {
-                Some(check_archive(bytes).and_then(|()| read_workbook::<_, Xlsx<_>>(workbook)))
-            }
-            "xls" => Some(read_workbook::<_, Xls<_>>(workbook)),
-            "ods" => Some(check_archive(bytes).and_then(|()| read_workbook::<_, Ods<_>>(workbook))),
+            "xlsx" => Some(read_xlsx(bytes, CELL_LIMIT)),
+            "xls" => Some(
+                workbook::check_xls(bytes)
+                    .and_then(|()| read_eager::<_, Xls<_>>(Cursor::new(bytes))),
+            ),
+            "ods" => Some(
+                workbook::check_ods(bytes)
+                    .and_then(|()| read_eager::<_, Ods<_>>(Cursor::new(bytes))),
+            ),
             _ => None,
         };
         if let Some(data) = data {
-            return data.map_or_else(
-                |e| {
+            return data.map_or_else(table_failure, Table::finish);
+        }
+        if table == "csv" {
+            return csv(bytes).map_or_else(
+                |error| {
                     Located::unknown(Extracted::failed(
                         ExtractionMethod::Table,
                         crate::FailureClass::ParserFailed,
-                        e.to_string(),
+                        error.to_string(),
                     ))
                 },
                 Table::finish,
             );
         }
 
-        let mut extracted = self.extract_profile(&media, bytes, cancel, true);
+        let octet_text = media == "application/octet-stream"
+            && !crate::looks_binary(bytes)
+            && std::str::from_utf8(bytes).is_ok();
+        let text_extension = media == "text/plain" || octet_text;
+        let markdown = matches!(media.as_str(), "text/markdown" | "text/x-markdown")
+            || (text_extension && matches!(ext, "md" | "markdown"));
+        let code = is_code(&media, text_extension, ext);
+        let typed_text = media == "application/javascript";
+        let inferred_text = octet_text && (markdown || code);
+        let parse_media = if typed_text || inferred_text {
+            "text/plain"
+        } else {
+            &media
+        };
+        let mut extracted = self.extract_profile(parse_media, bytes, cancel, true);
         let coordinates = match extracted.method {
             ExtractionMethod::Docx => Coordinates::Paragraph,
             ExtractionMethod::PdfTextLayer | ExtractionMethod::Ocr
@@ -114,14 +156,11 @@ impl ExtractorRegistry {
             {
                 Coordinates::Page
             }
-            ExtractionMethod::Text
-                if matches!(media.as_str(), "text/markdown" | "text/x-markdown")
-                    || (generic && matches!(ext, "md" | "markdown")) =>
-            {
+            ExtractionMethod::Text if markdown && !extracted.text.is_empty() => {
                 extracted.pages = paragraphs(&extracted.text);
                 Coordinates::Paragraph
             }
-            ExtractionMethod::Text if is_code(&media, generic, ext) => Coordinates::Line,
+            ExtractionMethod::Text if code && !extracted.text.is_empty() => Coordinates::Line,
             _ => Coordinates::Unknown,
         };
         // The raster OCR profile can skip unreadable pages or stop at its
@@ -134,6 +173,7 @@ impl ExtractorRegistry {
             extracted,
             coordinates,
             partial,
+            gap: None,
         }
     }
 }
@@ -215,7 +255,7 @@ fn paragraphs(text: &str) -> Vec<PageSpan> {
 struct Table {
     text: String,
     spans: Vec<CellSpan>,
-    partial: bool,
+    gap: Option<&'static str>,
 }
 
 impl Table {
@@ -225,10 +265,12 @@ impl Table {
         row: u32,
         column: u32,
         value: &str,
-        cached_formula: bool,
+        value_kind: CellValueKind,
     ) -> Result<()> {
         if value.trim().is_empty() {
-            self.partial |= cached_formula;
+            if value_kind == CellValueKind::CachedFormula {
+                self.mark_gap(CACHE);
+            }
             return Ok(());
         }
         // Bound the flattened representation, including metadata for tiny cells.
@@ -251,7 +293,7 @@ impl Table {
             sheet: Arc::clone(sheet),
             row,
             column,
-            cached_formula,
+            value_kind,
         });
         Ok(())
     }
@@ -260,71 +302,217 @@ impl Table {
         Located {
             extracted: Extracted::ok(self.text, ExtractionMethod::Table, Vec::new()),
             coordinates: Coordinates::Cells(self.spans),
-            partial: self.partial,
+            partial: self.gap.is_some(),
+            gap: self.gap,
         }
+    }
+
+    fn mark_gap(&mut self, gap: &'static str) {
+        if matches!(gap, GRID_LIMIT | COORDINATE) || self.gap.is_none() {
+            self.gap = Some(gap);
+        }
+    }
+
+    fn workbook_cell(
+        &mut self,
+        sheet: &Arc<str>,
+        position: (u32, u32),
+        value: &str,
+        kind: CellValueKind,
+    ) -> Check<()> {
+        let (row, column) = workbook::one_based(position)?;
+        self.cell(sheet, row, column, value, kind)
+            .map_err(|_| GRID_LIMIT)
     }
 }
 
-fn read_workbook<R: std::io::Read + std::io::Seek, W: Reader<R>>(input: R) -> Result<Table> {
-    let mut workbook =
-        W::new(input).map_err(|_| extract_err("workbook", "cannot open workbook"))?;
+fn table_failure(gap: &'static str) -> Located {
+    let mut result = Located::unknown(Extracted::failed(
+        ExtractionMethod::Table,
+        crate::FailureClass::ParserFailed,
+        gap,
+    ));
+    result.partial = true;
+    result.gap = Some(gap);
+    result
+}
+
+fn read_eager<R: std::io::Read + std::io::Seek, W: Reader<R>>(input: R) -> Check<Table> {
+    let mut workbook = W::new(input).map_err(|_| WORKBOOK)?;
     let mut table = Table::default();
     for sheet in workbook.sheet_names() {
         if sheet.is_empty() {
-            table.partial = true;
+            table.mark_gap(WORKBOOK);
             continue;
         }
         let sheet: Arc<str> = sheet.into();
-        let (Ok(values), Ok(formulas)) = (
-            workbook.worksheet_range(&sheet),
-            workbook.worksheet_formula(&sheet),
-        ) else {
-            table.partial = true;
+        let Ok(values) = workbook.worksheet_range(&sheet) else {
+            table.mark_gap(WORKBOOK);
             continue;
         };
-        if let Some((top, left)) = formulas.start() {
-            for (row, column, formula) in formulas.used_cells() {
-                if !formula.is_empty()
-                    && matches!(
-                        values.get_value((top + row as u32, left + column as u32)),
-                        None | Some(Data::Empty)
-                    )
-                {
-                    table.partial = true;
+        let formulas = workbook.worksheet_formula(&sheet).ok();
+        if formulas.is_none() {
+            table.mark_gap(FORMULA);
+        }
+        if let Some(formulas) = &formulas {
+            if let Some(origin) = formulas.start() {
+                for (row, column, formula) in formulas.used_cells() {
+                    if !formula.is_empty()
+                        && matches!(
+                            values.get_value(absolute(origin, row, column)?),
+                            None | Some(Data::Empty)
+                        )
+                    {
+                        table.mark_gap(CACHE);
+                    }
                 }
             }
         }
-        if let Some((top, left)) = values.start() {
+        if let Some(origin) = values.start() {
             for (row, column, value) in values.used_cells() {
-                let position = (top + row as u32, left + column as u32);
-                let cached_formula = formulas.get_value(position).is_some_and(|f| !f.is_empty());
-                table.cell(
-                    &sheet,
-                    position.0 + 1,
-                    position.1 + 1,
-                    &value.to_string(),
-                    cached_formula,
-                )?;
+                let position = absolute(origin, row, column)?;
+                let kind = match &formulas {
+                    Some(formulas)
+                        if formulas.get_value(position).is_some_and(|f| !f.is_empty()) =>
+                    {
+                        CellValueKind::CachedFormula
+                    }
+                    Some(_) => CellValueKind::Literal,
+                    None => CellValueKind::Unknown,
+                };
+                table.workbook_cell(&sheet, position, &value.to_string(), kind)?;
             }
         }
     }
     Ok(table)
 }
 
-fn check_archive(bytes: &[u8]) -> Result<()> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
-        .map_err(|_| extract_err("workbook", "invalid workbook ZIP"))?;
-    let mut size = 0u64;
-    for index in 0..archive.len() {
-        let entry = archive
-            .by_index_raw(index)
-            .map_err(|_| extract_err("workbook", "invalid workbook ZIP entry"))?;
-        size = size.saturating_add(entry.size());
-        if size > 128 * 1024 * 1024 {
-            return Err(extract_err("workbook", "uncompressed ZIP exceeds 128 MiB"));
+fn absolute(origin: (u32, u32), row: usize, column: usize) -> Check<(u32, u32)> {
+    let offset = |start: u32, delta: usize| {
+        u32::try_from(delta)
+            .ok()
+            .and_then(|delta| start.checked_add(delta))
+            .ok_or(COORDINATE)
+    };
+    Ok((offset(origin.0, row)?, offset(origin.1, column)?))
+}
+
+fn read_xlsx(bytes: &[u8], limit: u64) -> Check<Table> {
+    workbook::archive(bytes)?;
+    let mut book = Xlsx::new(Cursor::new(bytes)).map_err(|_| WORKBOOK)?;
+    let mut table = Table::default();
+    for name in book.sheet_names() {
+        if name.is_empty() {
+            table.mark_gap(WORKBOOK);
+            continue;
+        }
+        let sheet: Arc<str> = name.into();
+        let Ok(mut reader) = book.worksheet_cells_reader(&sheet) else {
+            table.mark_gap(WORKBOOK);
+            continue;
+        };
+        if reader.dimensions().len() > limit {
+            table.mark_gap(GRID_LIMIT);
+            continue;
+        }
+        let checkpoint = (table.text.len(), table.spans.len());
+        let mut bounds = Bounds::default();
+        let mut read = 0;
+        let gap = loop {
+            match reader.next_cell_with_formula() {
+                Ok(Some(cell)) => {
+                    if let Err(gap) = bounds.add(cell.pos, limit) {
+                        break Some(gap);
+                    }
+                    let kind = if cell.formula.is_some() {
+                        CellValueKind::CachedFormula
+                    } else {
+                        CellValueKind::Literal
+                    };
+                    if matches!(cell.value, DataRef::Empty) {
+                        if kind == CellValueKind::CachedFormula {
+                            table.mark_gap(CACHE);
+                        }
+                    } else {
+                        table.workbook_cell(
+                            &sheet,
+                            cell.pos,
+                            &Data::from(cell.value).to_string(),
+                            kind,
+                        )?;
+                    }
+                    read += 1;
+                }
+                Ok(None) => break None,
+                Err(_) => break Some(FORMULA),
+            }
+        };
+        if let Some(gap) = gap {
+            table.mark_gap(gap);
+            drop(reader);
+            // Retry value-only parsing independently. Keep the prefix whose
+            // metadata was verified, skip the failing column, and mark the
+            // remaining formula kinds unknown.
+            let failure = if gap == FORMULA {
+                xlsx_value_tail(&mut book, &mut table, &sheet, &mut bounds, read, limit)?
+            } else {
+                Some(gap)
+            };
+            if let Some(failure) = failure {
+                table.mark_gap(failure);
+                if matches!(failure, GRID_LIMIT | COORDINATE) {
+                    table.text.truncate(checkpoint.0);
+                    table.spans.truncate(checkpoint.1);
+                }
+            }
         }
     }
-    Ok(())
+    Ok(table)
+}
+
+fn xlsx_value_tail(
+    book: &mut Xlsx<Cursor<&[u8]>>,
+    table: &mut Table,
+    sheet: &Arc<str>,
+    bounds: &mut Bounds,
+    read: usize,
+    limit: u64,
+) -> Check<Option<&'static str>> {
+    let Ok(mut reader) = book.worksheet_cells_reader(sheet) else {
+        return Ok(Some(WORKBOOK));
+    };
+    for _ in 0..read {
+        if !matches!(reader.next_cell(), Ok(Some(_))) {
+            return Ok(Some(WORKBOOK));
+        }
+    }
+    let Ok(Some(affected)) = reader.next_cell() else {
+        return Ok(Some(WORKBOOK));
+    };
+    if let Err(gap) = bounds.add(affected.get_position(), limit) {
+        return Ok(Some(gap));
+    }
+    let affected_column = affected.get_position().1;
+    loop {
+        match reader.next_cell() {
+            Ok(Some(cell)) => {
+                let position = cell.get_position();
+                if let Err(gap) = bounds.add(position, limit) {
+                    return Ok(Some(gap));
+                }
+                if position.1 != affected_column && !matches!(cell.get_value(), DataRef::Empty) {
+                    table.workbook_cell(
+                        sheet,
+                        position,
+                        &Data::from(cell.get_value().clone()).to_string(),
+                        CellValueKind::Unknown,
+                    )?;
+                }
+            }
+            Ok(None) => return Ok(None),
+            Err(_) => return Ok(Some(WORKBOOK)),
+        }
+    }
 }
 
 /// CSV has one logical sheet. Quoted separators and line breaks belong to
@@ -353,14 +541,20 @@ fn csv(bytes: &[u8]) -> Result<Table> {
                 value.push(ch);
             }
         }
-        table.cell(&sheet, row, column, &value, false)?;
+        table.cell(&sheet, row, column, &value, CellValueKind::Literal)?;
         match chars.next() {
-            Some(',') => column += 1,
+            Some(',') => {
+                column = column
+                    .checked_add(1)
+                    .ok_or_else(|| extract_err("CSV", COORDINATE))?
+            }
             Some(separator @ ('\r' | '\n')) => {
                 if separator == '\r' {
                     chars.next_if_eq(&'\n');
                 }
-                row += 1;
+                row = row
+                    .checked_add(1)
+                    .ok_or_else(|| extract_err("CSV", COORDINATE))?;
                 column = 1;
             }
             None => break,
@@ -383,7 +577,7 @@ mod tests {
     #[test]
     fn markdown_blocks_and_code_keep_their_source_text() {
         let bytes = "écho\r\ncontinued\r\n \t\r\nsecond".as_bytes();
-        let markdown = extract("text/plain", "notes.md", bytes);
+        let markdown = extract("application/octet-stream", "notes.md", bytes);
         assert!(matches!(markdown.coordinates, Coordinates::Paragraph));
         assert_eq!(markdown.extracted.text.as_bytes(), bytes);
         assert_eq!(
@@ -401,9 +595,15 @@ mod tests {
                 },
             ]
         );
-        let code = extract("text/plain", "notes.rs", bytes);
+        let code = extract("application/octet-stream", "notes.rs", bytes);
         assert!(matches!(code.coordinates, Coordinates::Line));
         assert_eq!(code.extracted.text.as_bytes(), bytes);
+        let javascript = extract("application/javascript", "script", b"let harbor = 1;");
+        assert!(matches!(javascript.coordinates, Coordinates::Line));
+        assert_eq!(javascript.extracted.text, "let harbor = 1;");
+        let binary = extract("application/octet-stream", "notes.rs", b"\0\x01");
+        assert!(matches!(binary.coordinates, Coordinates::Unknown));
+        assert!(binary.extracted.text.is_empty());
     }
 
     #[test]
@@ -430,10 +630,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn xlsx_cells_use_the_sheet_and_cached_formula_values() {
+    fn zipped(entries: &[(&str, &str)]) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, data) in [
+        for &(name, data) in entries {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn xlsx(sheet: &str) -> Vec<u8> {
+        zipped(&[
             (
                 "_rels/.rels",
                 r#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
@@ -446,16 +654,15 @@ mod tests {
                 "xl/_rels/workbook.xml.rels",
                 r#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
             ),
-            (
-                "xl/worksheets/sheet1.xml",
-                r#"<worksheet><sheetData><row r="3"><c r="B3" t="inlineStr"><is><t>Dock</t></is></c><c r="D3"><f>1+2</f><v>9</v></c><c r="E3"><f>4+5</f></c></row></sheetData></worksheet>"#,
-            ),
-        ] {
-            zip.start_file(name, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(data.as_bytes()).unwrap();
-        }
-        let bytes = zip.finish().unwrap().into_inner();
+            ("xl/worksheets/sheet1.xml", sheet),
+        ])
+    }
+
+    #[test]
+    fn xlsx_cells_use_the_sheet_and_cached_formula_values() {
+        let bytes = xlsx(
+            r#"<worksheet><sheetData><row r="3"><c r="B3" t="inlineStr"><is><t>Dock</t></is></c><c r="D3"><f>1+2</f><v>9</v></c><c r="E3"><f>4+5</f></c></row></sheetData></worksheet>"#,
+        );
         let workbook = extract("application/octet-stream", "harbor.xlsx", &bytes);
         assert_eq!(
             workbook.extracted.status,
@@ -469,9 +676,130 @@ mod tests {
         };
         assert_eq!(cells[0].sheet.as_ref(), "Harbor");
         assert_eq!((cells[0].row, cells[0].column), (3, 2));
-        assert!(!cells[0].cached_formula);
+        assert_eq!(cells[0].value_kind, CellValueKind::Literal);
         assert_eq!((cells[1].row, cells[1].column), (3, 4));
-        assert!(cells[1].cached_formula);
+        assert_eq!(cells[1].value_kind, CellValueKind::CachedFormula);
         assert!(workbook.partial);
+        assert_eq!(workbook.gap, Some(CACHE));
+    }
+
+    #[test]
+    fn sparse_sheet_checks_declared_and_observed_dimensions() {
+        // A six-cell rectangle stays harmless while exercising a smaller cap.
+        for dimension in ["", r#"<dimension ref="A1:B3"/>"#] {
+            let sheet = format!(
+                r#"<worksheet>{dimension}<sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="3"><c r="B3"><v>3</v></c></row></sheetData></worksheet>"#
+            );
+            let bytes = xlsx(&sheet);
+            let bounded = read_xlsx(&bytes, 5).unwrap().finish();
+            assert_eq!(bounded.gap, Some(GRID_LIMIT));
+            assert!(bounded.extracted.text.is_empty());
+            let accepted = read_xlsx(&bytes, 6).unwrap();
+            assert_eq!(accepted.text, "1\n3");
+        }
+        assert_eq!(absolute((u32::MAX, 0), 1, 0), Err(COORDINATE));
+    }
+
+    #[test]
+    fn a_formula_metadata_failure_preserves_unaffected_columns() {
+        let bytes = xlsx(
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared">3</f><v>3</v></c><c r="C1"><v>4</v></c></row><row r="2"><c r="B2"><v>5</v></c><c r="C2"><v>6</v></c></row></sheetData></worksheet>"#,
+        );
+        let workbook = extract("application/octet-stream", "harbor.xlsx", &bytes);
+        assert_eq!(workbook.gap, Some(FORMULA));
+        assert_eq!(workbook.extracted.text, "1\n4\n6");
+        let Coordinates::Cells(cells) = workbook.coordinates else {
+            panic!("missing cells")
+        };
+        assert_eq!(cells[1].value_kind, CellValueKind::Unknown);
+        assert_eq!((cells[2].row, cells[2].column), (2, 3));
+    }
+
+    #[test]
+    fn xlsx_array_values_are_cited_as_formula_caches() {
+        let bytes = xlsx(
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><f t="array" ref="A1:B1">ROW(A1:B1)</f><v>9</v></c><c r="B1"><v>8</v></c></row></sheetData></worksheet>"#,
+        );
+        let workbook = extract("application/octet-stream", "harbor.xlsx", &bytes);
+        assert_eq!(workbook.extracted.text, "9\n8");
+        let Coordinates::Cells(cells) = workbook.coordinates else {
+            panic!("missing cells")
+        };
+        assert!(cells
+            .iter()
+            .all(|cell| cell.value_kind == CellValueKind::CachedFormula));
+    }
+
+    #[test]
+    fn ods_fixture_retains_cell_and_cached_value() {
+        let bytes = zipped(&[
+            ("mimetype", "application/vnd.oasis.opendocument.spreadsheet"),
+            (
+                "META-INF/manifest.xml",
+                r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"#,
+            ),
+            (
+                "content.xml",
+                r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet><table:table table:name="Harbor"><table:table-row><table:table-cell/><table:table-cell office:value-type="float" office:value="9" table:formula="of:=1+2"/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#,
+            ),
+        ]);
+        let workbook = extract(
+            "application/vnd.oasis.opendocument.spreadsheet",
+            "harbor.ods",
+            &bytes,
+        );
+        assert_eq!(workbook.extracted.text, "9");
+        let Coordinates::Cells(cells) = workbook.coordinates else {
+            panic!("missing cells")
+        };
+        assert_eq!(
+            (cells[0].sheet.as_ref(), cells[0].row, cells[0].column),
+            ("Harbor", 1, 2)
+        );
+        assert_eq!(cells[0].value_kind, CellValueKind::CachedFormula);
+    }
+
+    #[test]
+    fn xls_fixture_retains_sheet_and_cell_after_preflight() {
+        fn write_record(stream: &mut Vec<u8>, tag: u16, bytes: &[u8]) {
+            stream.extend_from_slice(&tag.to_le_bytes());
+            stream.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+            stream.extend_from_slice(bytes);
+        }
+        let mut stream = Vec::new();
+        let mut sheet = vec![0, 0, 0, 0, 0, 0, 6, 0];
+        sheet.extend_from_slice(b"Harbor");
+        write_record(&mut stream, 0x0809, &[0, 6, 5, 0]);
+        let offset = (stream.len() + 4 + sheet.len() + 4) as u32;
+        sheet[..4].copy_from_slice(&offset.to_le_bytes());
+        write_record(&mut stream, 0x0085, &sheet);
+        write_record(&mut stream, 0x000a, &[]);
+        write_record(&mut stream, 0x0809, &[0, 6, 0x10, 0]);
+        let mut number = vec![2, 0, 1, 0, 0, 0];
+        number.extend_from_slice(&9.0f64.to_le_bytes());
+        write_record(&mut stream, 0x0203, &number);
+        write_record(&mut stream, 0x000a, &[]);
+        let mut compound = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        compound
+            .create_stream("/Workbook")
+            .unwrap()
+            .write_all(&stream)
+            .unwrap();
+        let bytes = compound.into_inner().into_inner();
+        assert_eq!(workbook::check_xls_grid(&bytes, 0), Err(GRID_LIMIT));
+        assert_eq!(workbook::check_xls_grid(&bytes, 1), Ok(()));
+        let workbook = extract("application/vnd.ms-excel", "harbor.xls", &bytes);
+        assert_eq!(
+            workbook.extracted.text, "9",
+            "{:?}",
+            workbook.extracted.note
+        );
+        let Coordinates::Cells(cells) = workbook.coordinates else {
+            panic!("missing cells")
+        };
+        assert_eq!(
+            (cells[0].sheet.as_ref(), cells[0].row, cells[0].column),
+            ("Harbor", 3, 2)
+        );
     }
 }

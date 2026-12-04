@@ -1999,10 +1999,8 @@ pub async fn run_semantic_job(
         "complete": coverage.complete(),
     });
     if exact {
-        result["location_coverage"] = retrieval
-            .reference()
-            .index_location_coverage(&index.id)
-            .await?;
+        result["location_coverage"] =
+            crate::datastore_jobs::committed_location_coverage(&retrieval, &index.id).await;
     }
     Ok(result)
 }

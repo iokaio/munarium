@@ -48,6 +48,9 @@ report `cell.value_kind` as `literal` or `cached_formula`. A formula cites its
 stored cached value. The extractor skips formulas without cached content
 and reports an extraction gap. A spreadsheet citation identifies the cell
 even when only part of its extracted value fits in the chunk.
+Each nonempty cell contributes at least one chunk. Large sheets can produce
+substantially more chunks and embeddings than paragraph indexing. Locators
+identify individual cells, including when adjacent cells are indexed.
 
 The chunker omits whitespace-only blocks, separators between extractor
 blocks and code line endings between chunks. PDF page coordinates refer to the text
@@ -59,11 +62,13 @@ for format coverage and limits.
 ## Verify locator coverage
 
 The runbook verification result includes `location_coverage` for the pinned
-index. Direct build jobs also record it for `exact@1`. Coverage reports the
+index. Direct and semantic build jobs also record it for `exact@1`. Coverage reports the
 intended and recorded sources, extraction gaps, chunks with format
 coordinates, and mismatches with the immutable build receipts. Verification
 can proceed with incomplete coverage subject to the existing self-probe and
-approval rules. Legacy indexes report `granularity unavailable` in this
+approval rules. If the post-commit coverage read fails, the job result
+records `unavailable` and a reason while preserving the build result.
+Legacy indexes report `granularity unavailable` in this
 check. A legacy hit can still carry its original optional locator.
 [PostgreSQL provenance](../src/munarium-retrieval-pg/src/provenance.rs)
 

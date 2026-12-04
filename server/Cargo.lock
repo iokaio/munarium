@@ -2226,6 +2226,7 @@ name = "munarium-extract"
 version = "1.5.0"
 dependencies = [
  "calamine",
+ "cfb",
  "flate2",
  "image",
  "lopdf",

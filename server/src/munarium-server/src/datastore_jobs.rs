@@ -56,6 +56,33 @@ pub(crate) fn job_build_recipe(
     }
 }
 
+pub(crate) async fn committed_location_coverage(
+    retrieval: &munarium_retrieval::Retrieval,
+    index: &str,
+) -> serde_json::Value {
+    match retrieval.reference().index_location_coverage(index).await {
+        Ok(coverage) => coverage,
+        Err(error) => {
+            let reason = match error {
+                KernelError::InvalidInput(ref detail)
+                    if detail.starts_with(munarium_store_pg::source_retention::DENIED_PREFIX) =>
+                {
+                    "scope_unreadable"
+                }
+                KernelError::Forbidden(_) => "scope_unreadable",
+                KernelError::NotFound { .. } => "index_unavailable",
+                _ => "verification_failed",
+            };
+            tracing::warn!(
+                index,
+                reason,
+                "location coverage unavailable after index commit"
+            );
+            serde_json::json!({"status": "unavailable", "reason": reason})
+        }
+    }
+}
+
 #[cfg(test)]
 pub async fn run_one_job(
     state: &AppState,
@@ -116,43 +143,41 @@ async fn execute_job(
         }
         JobKind::Semantic => crate::inference::run_semantic_job(state, job, fence, signal).await,
         JobKind::Direct => {
-            let collection_id = job.scope_id.as_deref().ok_or_else(|| {
+            let collection = job.scope_id.as_deref().ok_or_else(|| {
                 KernelError::InvalidInput("a direct job names a collection".into())
             })?;
-            let watermark_seq = job
-                .params
-                .get("watermark_seq")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
             let mut ctx = state.mirror_context(tenant)?;
             ctx.job_fence = fence.cloned();
             ctx.job_signal = signal.cloned();
-            let retrieval = state.retrieval_for(tenant)?;
-            let (retrieval, max_chars, exact) = job_build_recipe(retrieval, job)?;
-            let outcome = retrieval
-                .build_collection_direct_with_limits(
-                    &ctx,
-                    collection_id,
-                    max_chars,
-                    watermark_seq,
-                    direct_spool,
-                )
-                .await?;
-            let mut result = serde_json::json!({
-                "index_version_id": outcome.index_version_id,
-                "committed": outcome.committed,
-                "expected_active": outcome.expected_active,
-                "artifact": format!("{:?}", outcome.artifact),
-            });
-            if exact {
-                result["location_coverage"] = retrieval
-                    .reference()
-                    .index_location_coverage(&outcome.index_version_id)
-                    .await?;
-            }
-            Ok(result)
+            execute_direct_job(state, job, collection, &ctx, direct_spool).await
         }
     }
+}
+
+async fn execute_direct_job(
+    state: &AppState,
+    job: &BuildJob,
+    collection: &str,
+    ctx: &munarium_retrieval::mirror::MirrorContext,
+    spool: Option<DirectSpoolLimits>,
+) -> Result<serde_json::Value> {
+    let watermark = job.params["watermark_seq"].as_u64().unwrap_or(0);
+    let retrieval = state.retrieval_for(&job.tenant_id)?;
+    let (retrieval, max_chars, exact) = job_build_recipe(retrieval, job)?;
+    let outcome = retrieval
+        .build_collection_direct_with_limits(ctx, collection, max_chars, watermark, spool)
+        .await?;
+    let mut result = serde_json::json!({
+        "index_version_id": outcome.index_version_id,
+        "committed": outcome.committed,
+        "expected_active": outcome.expected_active,
+        "artifact": format!("{:?}", outcome.artifact),
+    });
+    if exact {
+        result["location_coverage"] =
+            committed_location_coverage(&retrieval, &outcome.index_version_id).await;
+    }
+    Ok(result)
 }
 
 /// The builder's settings, read once at startup.
@@ -652,6 +677,10 @@ pub(crate) fn job_dto(j: BuildJob) -> dto::IndexBuildJobDto {
 }
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
+
+#[cfg(test)]
+#[path = "datastore_jobs_recipe_tests.rs"]
+mod recipe_tests;
 
 /// POST /v1/index-build-jobs
 #[utoipa::path(

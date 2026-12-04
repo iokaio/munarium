@@ -42,13 +42,14 @@ mod located;
 #[cfg(feature = "ocr")]
 mod ocr;
 mod pdf;
+mod workbook;
 
 pub use docx::DocxExtractor;
 pub use isolated::{
     DeferredPolicy, IsolatedPdfExtractor, IsolatedPdfLimits, IsolatedPdfPolicy, IsolatedRun,
     RunReport,
 };
-pub use located::{CellSpan, Coordinates, Located};
+pub use located::{CellSpan, CellValueKind, Coordinates, Located};
 #[cfg(feature = "ocr")]
 pub use ocr::{OcrExtractor, OcrModels, DEFAULT_MAX_PAGES};
 pub use pdf::PdfTextExtractor;

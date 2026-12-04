@@ -167,9 +167,20 @@ Shapes using `exact@1` can index UTF-8 CSV and XLSX, XLS or ODS workbooks.
 Workbook extraction reads the stored values and reports a missing formula
 cache as a gap. Empty cells contribute no text. CSV supports quoted commas,
 escaped quotes and quoted line breaks. The parser accepts UTF-8 with or
-without a BOM. XLSX and ODS archives have a 128 MiB uncompressed limit.
+without a BOM. XLSX sheets stream under a one-million-cell grid limit,
+checked against declared and observed coordinates. The ODS and XLS
+readers preflight the workbook before opening it. They cap the combined
+grid at one million cells and check repeated or referenced text against
+an expansion budget. XLS files and workbook streams have a 32 MiB limit.
+XLSX and ODS archives have a 128 MiB uncompressed limit. An over-limit
+sheet or workbook reports `spreadsheet_grid_limit`. If XLSX formula
+metadata fails, the reader can recover unaffected values and marks their
+formula kind as unknown.
+
 Table extraction caps the indexed representation at 64 MiB and one million
-nonempty cells.
+nonempty cells. Each nonempty cell creates at least one chunk, so a large
+sheet can multiply chunk counts and embedding work. The locator identifies
+one cell at a time. Multi-cell range locators are unavailable.
 
 Both local PDF text-layer extractors process pages independently in this
 profile. A blank page preserves its original page number and contributes

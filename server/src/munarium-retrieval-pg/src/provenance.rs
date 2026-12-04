@@ -6,7 +6,7 @@ use munarium_extract::{CellSpan, Coordinates, Extracted, ExtractionMethod, Locat
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 /// Only exact, ordered matches get offsets. Paragraph whitespace normalization
@@ -70,6 +70,7 @@ pub(crate) struct SourceOutcome {
     method: &'static str,
     text_hash: Vec<u8>,
     partial: bool,
+    gap: Option<&'static str>,
     audit: SpanAudit,
 }
 
@@ -94,6 +95,45 @@ fn exact_slice(text: &str, span: Range<usize>, chunk: &str) -> Result<()> {
     Err(KernelError::Storage(
         "chunk span does not match the extracted text".into(),
     ))
+}
+
+fn validate_blocks(source: &Located) -> Result<()> {
+    let mut previous_end = 0;
+    let mut previous_number = 0;
+    let mut validate = |start: usize, end: usize, valid_coordinate: bool| {
+        if !valid_coordinate
+            || start < previous_end
+            || source.extracted.text.get(start..end).is_none()
+        {
+            return Err(KernelError::Storage(
+                "extractor returned an invalid or overlapping block span".into(),
+            ));
+        }
+        previous_end = end;
+        Ok(())
+    };
+    match &source.coordinates {
+        Coordinates::Page | Coordinates::Paragraph => {
+            for page in &source.extracted.pages {
+                validate(page.start, page.end, page.number > previous_number)?;
+                previous_number = page.number;
+            }
+        }
+        Coordinates::Cells(cells) => {
+            for cell in cells {
+                validate(
+                    cell.start,
+                    cell.end,
+                    cell.start < cell.end
+                        && cell.row > 0
+                        && cell.column > 0
+                        && !cell.sheet.is_empty(),
+                )?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn cell_address(mut column: u32, row: u32) -> String {
@@ -126,6 +166,7 @@ pub(crate) fn visit_index_chunks(
         })?;
         return Ok(None);
     }
+    validate_blocks(source)?;
 
     let mut cursor = 0;
     let mut scalar = 0;
@@ -185,7 +226,7 @@ pub(crate) fn visit_index_chunks(
                     location["cell"] = json!({
                         "sheet": cell.sheet.as_ref(), "row": cell.row, "column": cell.column,
                         "address": cell_address(cell.column, cell.row),
-                        "value_kind": if cell.cached_formula { "cached_formula" } else { "literal" },
+                        "value_kind": cell.value_kind.as_str(),
                     });
                 }
                 _ => {}
@@ -250,6 +291,7 @@ pub(crate) fn visit_index_chunks(
         method: extracted.method.as_str(),
         text_hash: Sha256::digest(text.as_bytes()).to_vec(),
         partial,
+        gap: source.gap,
         audit,
     }))
 }
@@ -298,8 +340,8 @@ impl PgRetrieval {
             "INSERT INTO index_source_outcomes
                (tenant_id, index_version_id, source_id, source_hash, source_path,
                 extraction_status, extraction_method, extracted_text_sha256, partial,
-                chunk_count, located_count, span_sha256)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                chunk_count, located_count, span_sha256, extraction_gap)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
         .bind(&self.tenant_id)
         .bind(index)
@@ -313,6 +355,7 @@ impl PgRetrieval {
         .bind(outcome.audit.chunks)
         .bind(outcome.audit.located)
         .bind(outcome.audit.hash())
+        .bind(outcome.gap)
         .execute(&mut **tx)
         .await
         .map_err(storage_err)?;
@@ -325,10 +368,6 @@ impl PgRetrieval {
         let row = sqlx::query("SELECT collection_id, shape_ref, manifest FROM index_versions WHERE tenant_id=$1 AND id=$2")
             .bind(&self.tenant_id).bind(index).fetch_optional(self.pool()).await.map_err(storage_err)?
             .ok_or_else(|| KernelError::NotFound { kind: "index", id: index.to_string() })?;
-        let manifest: Value = row.get("manifest");
-        let Some(intended) = manifest["location_coverage_sources"].as_u64() else {
-            return Ok(json!({ "status": "granularity unavailable" }));
-        };
         let collection: Option<String> = row.get("collection_id");
         let shape: String = row.get("shape_ref");
         if let Some(id) = &collection {
@@ -336,9 +375,13 @@ impl PgRetrieval {
         } else {
             self.assert_scope_readable("shape", &shape).await?;
         }
+        let manifest: Value = row.get("manifest");
+        let Some(intended) = manifest["location_coverage_sources"].as_u64() else {
+            return Ok(json!({ "status": "granularity unavailable" }));
+        };
         let outcomes = sqlx::query(
             "SELECT source_id, source_hash, source_path, extraction_status, partial,
-                    chunk_count, located_count, span_sha256
+                    chunk_count, located_count, span_sha256, extraction_gap
                FROM index_source_outcomes WHERE tenant_id=$1 AND index_version_id=$2",
         )
         .bind(&self.tenant_id)
@@ -371,6 +414,7 @@ impl PgRetrieval {
              {collection_filter} ORDER BY c.ordinal LIMIT 256"
         );
         let mut extraction_gaps = 0;
+        let mut extraction_gap_reasons = BTreeMap::new();
         let mut invalid_sources = 0;
         let mut chunks = 0i64;
         let mut located = 0i64;
@@ -413,6 +457,9 @@ impl PgRetrieval {
             extraction_gaps += u64::from(
                 row.get::<&str, _>("extraction_status") != "ok" || row.get::<bool, _>("partial"),
             );
+            if let Some(reason) = row.get::<Option<&str>, _>("extraction_gap") {
+                *extraction_gap_reasons.entry(reason).or_insert(0u64) += 1;
+            }
             chunks += audit.chunks;
             if valid {
                 located += row.get::<i64, _>("located_count");
@@ -443,6 +490,7 @@ impl PgRetrieval {
             "status": if complete { "complete" } else { "incomplete" },
             "intended_sources": intended, "source_outcomes": outcomes.len(),
             "missing_outcomes": missing_outcomes, "extraction_gaps": extraction_gaps,
+            "extraction_gap_reasons": extraction_gap_reasons,
             "invalid_sources": invalid_sources, "chunks": total, "located_chunks": located,
             "chunks_without_outcome": total.saturating_sub(chunks).max(0),
         }))
@@ -533,6 +581,150 @@ impl PgRetrieval {
 mod tests {
     use super::*;
     use munarium_extract::{ExtractionStatus, PageSpan};
+
+    #[test]
+    fn offline_legacy_chunks_and_recipes_match_wave_one() {
+        const FIXTURES: &str =
+            include_str!("../../munarium-retrieval/tests/fixtures/legacy-inputs.json");
+        let fixtures: Value = serde_json::from_str(FIXTURES).unwrap();
+        let expected: Value = serde_json::from_str(include_str!(
+            "../../munarium-retrieval/tests/fixtures/legacy-offline.json"
+        ))
+        .unwrap();
+        let versions: Value = serde_json::from_str(include_str!(
+            "../../munarium-retrieval/tests/fixtures/legacy-db.json"
+        ))
+        .unwrap();
+        let default = munarium_shapes::parse_shape(
+            "apiVersion: munarium.ioka.io/v1\nkind: Shape\nmetadata: {name: legacy-golden, version: 1}\nspec:\n  chunking: {}\n"
+        ).unwrap();
+        let chunking = default.doc.spec.chunking.unwrap();
+        assert_eq!(
+            (chunking.strategy.as_str(), chunking.max_chars),
+            ("para@1", 2000)
+        );
+        let registry = munarium_extract::ExtractorRegistry::new();
+        let mut actual = Vec::new();
+        let mut source_set = Vec::new();
+        for source in fixtures.as_array().unwrap() {
+            let bytes = hex::decode(source["hex"].as_str().unwrap()).unwrap();
+            let media = source["media"].as_str().unwrap();
+            let path = source["path"].as_str().unwrap();
+            let extracted = registry.extract(media, &bytes);
+            let limit = source["limit"].as_u64().unwrap() as usize;
+            let mut chunks = Vec::new();
+            let mut locations = Vec::new();
+            visit_index_chunks(
+                &Located::unknown(extracted),
+                false,
+                limit,
+                |chunk, metadata| {
+                    chunks.push(chunk);
+                    locations.push(metadata);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            actual.push(json!([path, chunks, locations]));
+            let id = munarium_core::sources::source_id("ix3-legacy-golden-v1", path);
+            source_set.push(format!("{id}:{}", hex::encode(Sha256::digest(&bytes))));
+        }
+        assert_eq!(json!(actual), expected);
+        source_set.sort();
+        let recipe = format!(
+            "legacy-golden@1|{}|{}|{}|{}",
+            crate::CHUNKER_VERSION,
+            crate::LOCAL_EMBEDDER,
+            registry.version(),
+            source_set.join(",")
+        );
+        assert_eq!(crate::recipe_version_id(&recipe), versions["shape"]["id"]);
+        assert_eq!(
+            crate::recipe_version_id(&format!("col-00000000000000000000000000000031|{recipe}")),
+            versions["collection"]["id"]
+        );
+    }
+
+    #[test]
+    fn the_chunk_visitor_rejects_invalid_page_and_cell_blocks_before_emitting() {
+        for (start, end, overlap) in [(0, 999, false), (1, 3, false), (3, 2, false), (2, 4, true)] {
+            for cell in [false, true] {
+                let mut source = Located::unknown(Extracted {
+                    text: "écho".into(),
+                    status: ExtractionStatus::Ok,
+                    method: ExtractionMethod::PdfTextLayer,
+                    pages: Vec::new(),
+                    note: None,
+                    failure: None,
+                });
+                if cell {
+                    let make = |start, end, column| CellSpan {
+                        start,
+                        end,
+                        row: 1,
+                        column,
+                        sheet: "Harbor".into(),
+                        value_kind: munarium_extract::CellValueKind::Literal,
+                    };
+                    let mut cells = Vec::new();
+                    if overlap {
+                        cells.push(make(0, 3, 1));
+                    }
+                    cells.push(make(start, end, 2));
+                    source.coordinates = Coordinates::Cells(cells);
+                } else {
+                    if overlap {
+                        source.extracted.pages.push(PageSpan {
+                            number: 1,
+                            start: 0,
+                            end: 3,
+                        });
+                    }
+                    source.extracted.pages.push(PageSpan {
+                        number: 2,
+                        start,
+                        end,
+                    });
+                    source.coordinates = Coordinates::Page;
+                }
+                let mut calls = 0;
+                assert!(visit_index_chunks(&source, true, 16, |_, _| {
+                    calls += 1;
+                    Ok(())
+                })
+                .is_err());
+                assert_eq!(calls, 0);
+            }
+        }
+        let mut forged = Located::unknown(Extracted {
+            text: "Harbor".into(),
+            status: ExtractionStatus::Ok,
+            method: ExtractionMethod::PdfTextLayer,
+            pages: vec![PageSpan {
+                number: 0,
+                start: 0,
+                end: 6,
+            }],
+            note: None,
+            failure: None,
+        });
+        forged.coordinates = Coordinates::Page;
+        assert!(
+            visit_index_chunks(&forged, true, 16, |_, _| panic!("forged PDF page emitted"))
+                .is_err()
+        );
+        forged.coordinates = Coordinates::Cells(vec![CellSpan {
+            start: 0,
+            end: 6,
+            row: 0,
+            column: 1,
+            sheet: "Harbor".into(),
+            value_kind: munarium_extract::CellValueKind::Literal,
+        }]);
+        assert!(
+            visit_index_chunks(&forged, true, 16, |_, _| panic!("forged cell emitted")).is_err()
+        );
+    }
     #[test]
     fn unicode_and_repeated_passages_get_ordered_locations_and_docx_is_not_a_page() {
         let extracted = Extracted {
@@ -681,6 +873,32 @@ mod tests {
             .build_collection_index(&collection.id, 2000, 0, false)
             .await
             .unwrap();
+        let hit = SearchHit {
+            chunk_id: format!("{source}#0"),
+            source_id: source.clone(),
+            source_path: "unresolved".into(),
+            source_content_hash: hash.clone(),
+            text: "écho  ".into(),
+            score: 1.0,
+            lexical_rank: None,
+            vector_rank: None,
+            lexical_score: None,
+            vector_distance: None,
+            metadata: None,
+        };
+        let mut foreign_hit = hit.clone();
+        foreign_hit.source_id = munarium_core::sources::source_id(&tenant, "elsewhere.md");
+        let mut hits = [hit, foreign_hit];
+        pg.enrich_chunk_provenance(&build.id, &mut hits)
+            .await
+            .unwrap();
+        assert_eq!(hits[0].source_path, "notes.md");
+        assert_eq!(
+            hits[0].metadata.as_ref().unwrap()["location"]["unit"],
+            "paragraph"
+        );
+        assert_eq!(hits[1].source_path, "unresolved");
+        assert!(hits[1].metadata.is_none());
         let other_limit = pg
             .clone()
             .with_exact_spans(2100)
@@ -702,7 +920,7 @@ mod tests {
         let foreign_insert = sqlx::query(
             "INSERT INTO index_source_outcomes
              SELECT $2, index_version_id, source_id, source_hash, source_path, extraction_status,
-               extraction_method, extracted_text_sha256, partial, chunk_count, located_count, span_sha256
+               extraction_method, extracted_text_sha256, partial, chunk_count, located_count, span_sha256, extraction_gap
              FROM index_source_outcomes WHERE tenant_id=$1 AND index_version_id=$3",
         ).bind(&tenant).bind(&stranger.tenant_id).bind(&build.id).execute(pg.pool()).await;
         assert_eq!(
@@ -749,6 +967,39 @@ mod tests {
                 .unwrap_err()
                 .to_string(),
             munarium_store_pg::source_retention::denied().to_string()
+        );
+        assert_eq!(
+            pg.index_location_coverage(&legacy.id)
+                .await
+                .unwrap_err()
+                .to_string(),
+            munarium_store_pg::source_retention::denied().to_string()
+        );
+
+        let failed = pg
+            .ensure_collection("failed-workbook", "table@1", 0, &[], None)
+            .await
+            .unwrap();
+        let (table, _, _) = pg
+            .put_source(
+                "",
+                "application/vnd.ms-excel",
+                "invalid.xls",
+                Some("table@1"),
+                b"not a workbook",
+            )
+            .await
+            .unwrap();
+        pg.bind_source(&failed.id, &table, None).await.unwrap();
+        let index = exact
+            .build_collection_index(&failed.id, 2000, 0, false)
+            .await
+            .unwrap();
+        let report = pg.index_location_coverage(&index.id).await.unwrap();
+        assert_eq!(report["status"], "incomplete");
+        assert_eq!(
+            report["extraction_gap_reasons"]["spreadsheet_unreadable"],
+            1
         );
     }
 }

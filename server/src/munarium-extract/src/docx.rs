@@ -165,6 +165,8 @@ fn local_name(name: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ExtractionStatus;
+    use std::io::Write;
 
     #[test]
     fn located_docx_uses_extracted_paragraphs() {
@@ -181,9 +183,6 @@ mod tests {
         assert_eq!((pages[0].number, pages[0].start, pages[0].end), (1, 0, 5));
         assert_eq!((pages[1].number, pages[1].start, pages[1].end), (2, 7, 12));
     }
-    use crate::ExtractionStatus;
-    use std::io::Write;
-
     /// Build a minimal but real .docx in memory.
     fn docx(document_xml: &str) -> Vec<u8> {
         let mut buf = Vec::new();
