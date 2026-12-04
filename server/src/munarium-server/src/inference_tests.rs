@@ -30,6 +30,20 @@ const EMBED_MODEL: &str = "lens-reference/embedding-v1-1024d";
 const OTHER_EMBED_MODEL: &str = "lens-reference/embedding-v2-1024d";
 const RERANK_MODEL: &str = "lens-reference/rerank-v1";
 const DIMS: usize = 1024;
+const HARNESS_SOURCES: &[(&str, &str)] = &[
+    (
+        "orchid.txt",
+        "The orchid nebula survey recorded faint fictional light.",
+    ),
+    (
+        "survey.txt",
+        "A study of fictional nebula maps and their orchid colours.",
+    ),
+    (
+        "tables.txt",
+        "Tables list fictional nebula catalogue numbers.",
+    ),
+];
 
 // ---------------------------------------------------------------------------
 // the Lens-profile stub
@@ -434,7 +448,7 @@ async fn search_at(h: &Harness, query: &str, index_version: Option<&str>) -> (u1
     let mut req = axum::http::Request::builder()
         .method("POST")
         .uri("/v1/search")
-        .header("authorization", format!("Bearer {READER}"))
+        .header("authorization", format!("Bearer {}", h.reader))
         .header("x-munarium-uid", "ir-reader-user")
         .header("content-type", "application/json");
     req = req.header("accept", "application/json");
@@ -462,6 +476,10 @@ fn config_yaml(base: &str, daily: u64, shadow: Option<u64>) -> String {
 /// A tenant with one collection ("alpha", three sources) and its active
 /// hash index. Inference is enabled only when `enabled`.
 async fn harness(url: String, enabled: bool) -> Harness {
+    harness_with_sources(url, enabled, HARNESS_SOURCES).await
+}
+
+async fn harness_with_sources(url: String, enabled: bool, sources: &[(&str, &str)]) -> Harness {
     let tenant = format!("ir-{}", uuid::Uuid::new_v4().simple());
     let state = crate::providers_api::usage_tests::test_state_with_auth(
         Some(url),
@@ -472,7 +490,7 @@ async fn harness(url: String, enabled: bool) -> Harness {
     )
     .await;
     state.inference.set_enabled(enabled);
-    seed_harness(state, tenant, MGMT, READER).await
+    seed_harness(state, tenant, MGMT, READER, sources).await
 }
 
 async fn seed_harness(
@@ -480,28 +498,16 @@ async fn seed_harness(
     tenant: String,
     mgmt: &'static str,
     reader: &'static str,
+    sources: &[(&str, &str)],
 ) -> Harness {
     let retrieval = state.retrieval_for(&tenant).unwrap();
     let collection = retrieval
         .ensure_collection("alpha", "article@1", 0, &[], None)
         .await
         .unwrap();
-    for (name, text) in [
-        (
-            "orchid.txt",
-            &b"The orchid nebula survey recorded faint fictional light."[..],
-        ),
-        (
-            "survey.txt",
-            &b"A study of fictional nebula maps and their orchid colours."[..],
-        ),
-        (
-            "tables.txt",
-            &b"Tables list fictional nebula catalogue numbers."[..],
-        ),
-    ] {
+    for &(name, text) in sources {
         let (source, _, _) = retrieval
-            .put_source("", "text/plain", name, Some("article@1"), text)
+            .put_source("", "text/plain", name, Some("article@1"), text.as_bytes())
             .await
             .unwrap();
         retrieval
@@ -544,7 +550,7 @@ async fn bind(h: &Harness, expected: u64, policy: Option<&str>, shadow: Value) -
         &h.router,
         "PUT",
         "/v1/collections/alpha/inference",
-        MGMT,
+        h.mgmt,
         Some(
             json!({"expected_revision": expected, "provider_config": "lens",
             "embedding": embedding, "rerank": rerank, "shadow": shadow}),
@@ -655,16 +661,9 @@ async fn scalar_i64(h: &Harness, sql: &str) -> i64 {
 async fn enrolled(h: &Harness, policy: Option<&str>) -> (StubHandle, u64) {
     let stub = start_stub().await;
     apply_config(h, &config_yaml(&stub.base, 1_000_000, Some(50_000))).await;
-    let (status, probe) = call(
-        &h.router,
-        "POST",
-        "/v1/providers/lens/inference-probe",
-        MGMT,
-        None,
-    )
-    .await;
-    assert_eq!(status, 200, "{probe}");
-    assert_eq!(probe["passed"], true, "{probe}");
+    let (status, probed) = probe(h).await;
+    assert_eq!(status, 200, "{probed}");
+    assert_eq!(probed["passed"], true, "{probed}");
     let (status, bound) = bind(h, 0, policy, json!({})).await;
     assert_eq!(status, 200, "{bound}");
     let built = build_semantic(h).await;
@@ -673,7 +672,7 @@ async fn enrolled(h: &Harness, policy: Option<&str>) -> (StubHandle, u64) {
         &h.router,
         "POST",
         "/v1/collections/alpha/inference/enroll",
-        MGMT,
+        h.mgmt,
         Some(json!({"expected_revision": 2})),
     )
     .await;
@@ -803,8 +802,8 @@ async fn semantic_inference_never_combines_equal_text_across_tenants() {
     .await;
     state.inference.set_enabled(true);
     let (a, b) = tokio::join!(
-        seed_harness(state.clone(), a_tenant, MGMT, READER),
-        seed_harness(state, b_tenant, OTHER_MGMT, OTHER_READER),
+        seed_harness(state.clone(), a_tenant, MGMT, READER, HARNESS_SOURCES),
+        seed_harness(state, b_tenant, OTHER_MGMT, OTHER_READER, HARNESS_SOURCES),
     );
     let stub = start_stub().await;
     const SHARED: &str = "A common fictional atlas entry.";
@@ -929,10 +928,43 @@ async fn semantic_inference_refuses_invalid_batches_and_rebuilds_for_new_spaces(
 }
 
 #[tokio::test]
+async fn semantic_inference_refuses_one_oversized_input_before_recording_an_attempt() {
+    use munarium_providers::OpenAiCompatibleEndpoint;
+
+    let Some(url) = db_url("ix4_oversized_input") else {
+        return;
+    };
+    const PASSAGE: &str = "A violet atlas entry.";
+    let h = harness_with_sources(url, true, &[("atlas.txt", PASSAGE)]).await;
+    let stub = start_stub().await;
+    let prefix = "Q:\\\nβ".repeat(160);
+    let bytes =
+        OpenAiCompatibleEndpoint::embed_request_bytes(EMBED_MODEL, &[format!("{prefix}{PASSAGE}")]);
+    configure_semantic(&h, &stub, 32, bytes - 1).await;
+    bind_embedding(&h, 0, EMBED_MODEL, &prefix).await;
+    let job = enqueue_semantic(&h).await;
+    let before_calls = stub.calls().all();
+    let attempts = "SELECT count(*) FROM inference_attempts WHERE tenant_id = $1";
+    let before_attempts = scalar_i64(&h, attempts).await;
+
+    let error = crate::inference::run_semantic_job(&h.state, &job, None, None)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("(request_bytes)"), "{error}");
+    assert_eq!(stub.calls().all(), before_calls);
+    assert_eq!(
+        scalar_i64(&h, attempts).await - before_attempts,
+        0,
+        "the oversized build must create zero attempt rows"
+    );
+    stub.shut_down();
+}
+
+#[tokio::test]
 async fn semantic_inference_timeout_leaves_the_batch_pending() {
     use munarium_core::inference::StagePolicy;
     use munarium_providers::{parse_provider_config, OpenAiCompatibleEndpoint};
-    use munarium_retrieval::inference::EmbeddingStage;
+    use munarium_retrieval::inference::{EmbeddingStage, SemanticBuildLimits};
     use munarium_retrieval_pg::semantic::SemanticSpace;
     use std::time::Duration;
 
@@ -963,9 +995,11 @@ async fn semantic_inference_timeout_leaves_the_batch_pending() {
             &h.collection,
             &index.id,
             &stage,
-            32,
-            65536,
-            Duration::from_secs(2),
+            SemanticBuildLimits {
+                max_batch: 32,
+                max_request_bytes: 65536,
+                batch_timeout: Duration::from_secs(2),
+            },
             None,
             None,
         )
@@ -984,11 +1018,27 @@ async fn semantic_inference_timeout_leaves_the_batch_pending() {
 
 #[tokio::test]
 async fn semantic_inference_success_after_cancel_or_reclaim_cannot_write() {
-    use sqlx::Connection as _;
-
     let Some(url) = db_url("ix4_fenced_storage") else {
         return;
     };
+    in_isolated_job_database(url, check_semantic_job_fences).await;
+}
+
+#[tokio::test]
+async fn semantic_inference_draining_signal_prevents_writes_after_a_deduplicated_call() {
+    let Some(url) = db_url("ix4_stopped_batch") else {
+        return;
+    };
+    in_isolated_job_database(url, check_semantic_draining_signal).await;
+}
+
+async fn in_isolated_job_database<F, Fut>(url: String, check: F)
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    use sqlx::Connection as _;
+
     // Claims are global. Use a fresh database so other suites cannot take
     // these jobs or have their jobs taken here.
     let name = format!("munarium_ix4_{}", uuid::Uuid::new_v4().simple());
@@ -999,12 +1049,83 @@ async fn semantic_inference_success_after_cancel_or_reclaim_cannot_write() {
         .unwrap();
     let mut isolated_url = reqwest::Url::parse(&url).unwrap();
     isolated_url.set_path(&format!("/{name}"));
-    let result = tokio::spawn(check_semantic_job_fences(isolated_url.to_string())).await;
+    let result = tokio::spawn(check(isolated_url.to_string())).await;
     sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
         .execute(&mut admin)
         .await
         .unwrap();
     result.unwrap();
+}
+
+async fn check_semantic_draining_signal(url: String) {
+    use munarium_providers::OpenAiCompatibleEndpoint;
+    use munarium_store_pg::jobs::{BuildJobs, JobFence, JobSignal, StopReason};
+    use std::time::Duration;
+
+    const CEDAR: &str = "Fictional cedar grove.";
+    const ATLAS: &str = "A violet atlas entry.";
+    let h = harness_with_sources(
+        url,
+        true,
+        &[
+            ("cedar-1.txt", CEDAR),
+            ("cedar-2.txt", CEDAR),
+            ("atlas.txt", ATLAS),
+        ],
+    )
+    .await;
+    let stub = start_stub().await;
+    let prefix = "Q:\\\nβ".repeat(80);
+    let inputs = [format!("{prefix}{CEDAR}"), format!("{prefix}{ATLAS}")];
+    let limit = OpenAiCompatibleEndpoint::embed_request_bytes(EMBED_MODEL, &inputs);
+    configure_semantic(&h, &stub, 32, limit).await;
+    bind_embedding(&h, 0, EMBED_MODEL, &prefix).await;
+    stub.take_embeddings();
+
+    let queued = enqueue_semantic(&h).await;
+    let jobs = BuildJobs::new(h.state.pg_pool().unwrap().clone());
+    let job = jobs
+        .claim_any("ix4-draining", 60, 3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.job_id, queued.job_id);
+    let fence = JobFence::of_claim(&job, "ix4-draining");
+    let signal = JobSignal::new();
+    let pause = stub.pause_embedding_after(0);
+    let (result, ()) = tokio::join!(
+        crate::inference::run_semantic_job(&h.state, &job, Some(&fence), Some(&signal)),
+        async {
+            tokio::time::timeout(Duration::from_secs(30), pause.received.notified())
+                .await
+                .expect("the endpoint prepared its reply");
+            let requests = stub.take_embeddings();
+            assert_eq!(requests.len(), 1);
+            // The actual wire body fits exactly after packing three chunks
+            // into two whole inputs, including the escaped instruction.
+            assert_eq!(requests[0].bytes, limit);
+            assert_eq!(requests[0].inputs.len(), inputs.len());
+            assert_eq!(
+                requests[0].inputs.iter().collect::<BTreeSet<_>>(),
+                inputs.iter().collect::<BTreeSet<_>>()
+            );
+            signal.stop(StopReason::Draining);
+            pause.resume.notify_one();
+        }
+    );
+    // Draining leaves the database claim current. The post-reply stop check
+    // must prevent writes even though the database fence would allow them.
+    assert!(jobs.is_current(&fence).await.unwrap());
+    assert_eq!(
+        scalar_i64(
+            &h,
+            "SELECT count(*) FROM semantic_chunk_vectors WHERE tenant_id = $1"
+        )
+        .await,
+        0
+    );
+    assert_eq!(result.unwrap_err().to_string(), fence.stale().to_string());
+    stub.shut_down();
 }
 
 async fn check_semantic_job_fences(url: String) {
@@ -1478,7 +1599,7 @@ async fn bind_placed(h: &Harness, expected: u64, placement: Option<Value>) -> (u
         &h.router,
         "PUT",
         "/v1/collections/alpha/inference",
-        MGMT,
+        h.mgmt,
         Some(body),
     )
     .await
@@ -1500,7 +1621,7 @@ async fn describe_stage_reasons(h: &Harness) -> Vec<Value> {
         &h.router,
         "GET",
         "/v1/collections/alpha/inference",
-        MGMT,
+        h.mgmt,
         None,
     )
     .await;
@@ -2082,7 +2203,7 @@ async fn apply_rest(h: &Harness, yaml: &str) -> (u16, Value) {
             axum::http::Request::builder()
                 .method("POST")
                 .uri("/v1/providers")
-                .header("authorization", format!("Bearer {READER}"))
+                .header("authorization", format!("Bearer {}", h.reader))
                 .header("x-munarium-uid", "ir-operator")
                 .header("content-type", "text/yaml")
                 .body(Body::from(yaml.to_string()))

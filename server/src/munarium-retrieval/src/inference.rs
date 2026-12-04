@@ -230,6 +230,13 @@ fn check_deadline(deadline: Instant) -> std::result::Result<(), InferenceFailure
     }
 }
 
+/// The limits on one semantic build batch and its endpoint call.
+pub struct SemanticBuildLimits {
+    pub max_batch: usize,
+    pub max_request_bytes: usize,
+    pub batch_timeout: Duration,
+}
+
 /// One serial build request and the slot for each chunk in its pending prefix.
 struct PassageBatch {
     inputs: Vec<String>,
@@ -237,6 +244,9 @@ struct PassageBatch {
 }
 
 impl PassageBatch {
+    /// Match the compact `{model, input}` JSON body serialized by
+    /// `OpenAiCompatibleEndpoint::embed`. If that body changes, update the
+    /// envelope and input accounting together.
     fn pack(
         pending: &[(String, String)],
         model: &str,
@@ -850,15 +860,12 @@ impl crate::Retrieval {
     /// Fill a semantic index's companion vectors through an embedding stage
     /// (IR-2): batch by batch, resumable, each batch under the build-job
     /// fence and stop signal when queued. Returns the final coverage.
-    #[allow(clippy::too_many_arguments)]
     pub async fn fill_semantic_index(
         &self,
         collection_id: &str,
         index_id: &str,
         stage: &EmbeddingStage,
-        batch: usize,
-        max_request_bytes: usize,
-        batch_timeout: Duration,
+        limits: SemanticBuildLimits,
         fence: Option<&munarium_store_pg::jobs::JobFence>,
         signal: Option<&munarium_store_pg::jobs::JobSignal>,
     ) -> Result<munarium_retrieval_pg::semantic::SemanticCoverage> {
@@ -871,24 +878,24 @@ impl crate::Retrieval {
             }
             let pending = self
                 .pg
-                .semantic_chunks_pending(collection_id, index_id, batch.max(1) as i64)
+                .semantic_chunks_pending(collection_id, index_id, limits.max_batch.max(1) as i64)
                 .await?;
             if pending.is_empty() {
                 break;
             }
-            let batch = PassageBatch::pack(
+            let packed = PassageBatch::pack(
                 &pending,
                 &stage.model,
                 &stage.passage_instruction,
-                max_request_bytes,
+                limits.max_request_bytes,
             )
             .map_err(build_failure)?;
             let mut reply = endpoint
                 .embed(EmbedCall {
                     model: &stage.model,
-                    inputs: &batch.inputs,
+                    inputs: &packed.inputs,
                     dimensions: stage.space.dimensions,
-                    deadline: Instant::now() + batch_timeout,
+                    deadline: Instant::now() + limits.batch_timeout,
                 })
                 .await
                 .map_err(build_failure)?;
@@ -899,7 +906,7 @@ impl crate::Retrieval {
             }
             // The endpoint validates reply indices and returns vectors in input
             // order. Check cardinality before using the chunk-to-input mapping.
-            if reply.vectors.len() != batch.inputs.len() {
+            if reply.vectors.len() != packed.inputs.len() {
                 return Err(build_failure(InferenceFailure::invalid("count_mismatch")));
             }
             for vector in &mut reply.vectors {
@@ -907,7 +914,7 @@ impl crate::Retrieval {
             }
             let rows: Vec<(String, Vec<f32>)> = pending
                 .into_iter()
-                .zip(batch.input_for_chunk)
+                .zip(packed.input_for_chunk)
                 .map(|((id, _), slot)| (id, reply.vectors[slot].clone()))
                 .collect();
             self.pg

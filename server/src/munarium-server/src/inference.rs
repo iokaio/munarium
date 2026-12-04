@@ -41,7 +41,7 @@ use munarium_providers::openai_compatible::{
 use munarium_providers::{parse_provider_config, ProviderConfigDoc};
 use munarium_retrieval::inference::{
     rerank_identity, CollectionPlan, EmbeddingStage, InferenceGovernor, InferenceRecorder,
-    RerankStage, ShadowComparison, ShadowPlan, StageEndpoint, StageEvent,
+    RerankStage, SemanticBuildLimits, ShadowComparison, ShadowPlan, StageEndpoint, StageEvent,
 };
 use munarium_retrieval::{SemanticSpace, SEMANTIC_DIMS};
 use sqlx::{PgPool, Row};
@@ -1965,9 +1965,11 @@ pub async fn run_semantic_job(
             collection,
             &index.id,
             &stage,
-            profile.max_batch(),
-            profile.max_request_bytes(),
-            BUILD_BATCH_TIMEOUT,
+            SemanticBuildLimits {
+                max_batch: profile.max_batch(),
+                max_request_bytes: profile.max_request_bytes(),
+                batch_timeout: BUILD_BATCH_TIMEOUT,
+            },
             fence,
             signal,
         )
