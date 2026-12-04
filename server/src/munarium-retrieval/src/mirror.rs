@@ -31,6 +31,7 @@
 //! `serving`, never touches the collection's active pointer, and never fails a
 //! user request: mirror failures are telemetry (§9.2).
 
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -40,10 +41,11 @@ use munarium_core::{KernelError, Result};
 use crate::build_metrics::{BuildMetrics, BuildTimer, Observer};
 use crate::damage::{PublicationCheck, PublicationGate};
 use munarium_datastore::model::*;
-use munarium_datastore::shard::{SealedArtifact, ShardWriter, MANIFEST};
+use munarium_datastore::shard::{BoundedShardWriter, SealedArtifact, ShardWriter, MANIFEST};
 use munarium_datastore::store::{ArtifactStore, LocalFileStore};
 use munarium_datastore::PreparedChunk;
-use munarium_retrieval_pg::export::{ExportStats, ExportedSource};
+use munarium_retrieval_pg::direct::SpooledChunks;
+use munarium_retrieval_pg::export::ExportedSource;
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::artifacts::{
     ArtifactCatalog, ArtifactState, BindingSlot, FencedBind, InsertOutcome, NewArtifact,
@@ -556,6 +558,84 @@ pub enum ChunkFeed<'a> {
     Export(MirrorTarget<'a>),
     /// The chunks are already in hand.
     Prepared(Vec<PreparedChunk>),
+    /// Ordered, verified records from this queued job's preparation attempt.
+    Spooled {
+        reader: SpooledChunks<'a>,
+        count: u64,
+        byte_limit: u64,
+    },
+}
+
+const BOUNDED_STAGE_MARKER: &str = ".bounded-seal";
+
+enum SealWriter {
+    Memory(ShardWriter),
+    Bounded(Box<BoundedShardWriter>),
+}
+
+async fn stage_spooled(
+    ctx: &MirrorContext,
+    dimensions: Option<usize>,
+    seal_dir: &Path,
+    mut reader: SpooledChunks<'_>,
+    count: u64,
+    byte_limit: u64,
+) -> Result<(BoundedShardWriter, Arc<std::fs::File>)> {
+    let seal_dir = seal_dir.to_owned();
+    let (send, mut receive) = tokio::sync::mpsc::channel(1);
+    let work = tokio::task::spawn_blocking(move || -> Result<_> {
+        let storage = |e| KernelError::Storage(format!("bounded shard staging: {e}"));
+        let dir = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        let dir = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut dir = dir;
+            dir.mode(0o700);
+            dir
+        };
+        dir.create(&seal_dir).map_err(storage)?;
+        let owner =
+            std::fs::File::create_new(seal_dir.join(BOUNDED_STAGE_MARKER)).map_err(storage)?;
+        owner.lock().map_err(storage)?;
+        let staging = LocalFileStore::new(&seal_dir)
+            .map_err(|e| KernelError::Storage(format!("bounded stage: {e}")))?;
+        let mut writer = ShardWriter::bounded(dimensions, staging, byte_limit)
+            .map_err(|e| KernelError::Storage(format!("bounded shard writer: {e}")))?;
+        while let Some(chunk) = receive.blocking_recv() {
+            writer
+                .add(chunk)
+                .map_err(|e| KernelError::Storage(format!("bounded shard writer: {e}")))?;
+        }
+        Ok((writer, Arc::new(owner)))
+    });
+    let feed = async {
+        let mut read = 0;
+        while let Some(chunk) = reader.next_chunk().await? {
+            ctx.stop_if_signalled()?;
+            if send
+                .send(crate::direct::artifact_chunk(chunk))
+                .await
+                .is_err()
+            {
+                // The writer's error is returned by the join below.
+                break;
+            }
+            read += 1;
+        }
+        if read != count {
+            return Err(KernelError::Storage(
+                "direct spool chunk count changed".into(),
+            ));
+        }
+        Ok(())
+    }
+    .await;
+    drop(send);
+    let writer = work
+        .await
+        .map_err(|e| KernelError::Storage(format!("staging task: {e}")))??;
+    feed?;
+    Ok(writer)
 }
 
 pub async fn mirror_index(
@@ -686,6 +766,28 @@ pub async fn direct_index(
     plan: &ArtifactBuildPlan,
     chunks: Vec<PreparedChunk>,
 ) -> Result<MirrorOutcome> {
+    direct_index_with_feed(
+        ctx,
+        pg,
+        target,
+        index_version_id,
+        spec,
+        plan,
+        ChunkFeed::Prepared(chunks),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn direct_index_with_feed(
+    ctx: &MirrorContext,
+    pg: &PgRetrieval,
+    target: MirrorTarget<'_>,
+    index_version_id: &str,
+    spec: &BuildSpec,
+    plan: &ArtifactBuildPlan,
+    feed: ChunkFeed<'_>,
+) -> Result<MirrorOutcome> {
     if spec.reconstructed {
         return Err(KernelError::InvalidInput(
             "a direct build's BuildSpec must not be marked reconstructed: its hash is the \
@@ -708,6 +810,19 @@ pub async fn direct_index(
              spec are one identity and may not drift"
         )));
     }
+    if matches!(&feed, ChunkFeed::Spooled { .. })
+        && plan
+            .vector
+            .as_ref()
+            .is_some_and(|v| v.kind != VectorKind::Exact)
+    {
+        return Err(KernelError::InvalidInput(
+            "bounded direct seal requires exact vectors. Set \
+             MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off or unset \
+             MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES on this builder"
+                .into(),
+        ));
+    }
     let plan_hash = plan
         .plan_sha256()
         .map_err(|e| KernelError::InvalidInput(format!("canonical plan: {e}")))?;
@@ -726,7 +841,7 @@ pub async fn direct_index(
     let outcome = mirror_body(
         ctx,
         pg,
-        ChunkFeed::Prepared(chunks),
+        feed,
         target,
         index_version_id,
         spec,
@@ -815,7 +930,6 @@ async fn mirror_body(
     // Steps 4-5: stream committed chunks into a writer, OUTSIDE any
     // transaction. Not holding one is the whole reason attempts exist.
     let dims = spec.embedder.as_ref().map(|e| e.dimensions as usize);
-    let mut writer = ShardWriter::new(dims);
 
     let lease_lost = Arc::new(AtomicBool::new(false));
     // Held for the whole build, not just the export: sealing a large corpus
@@ -824,8 +938,10 @@ async fn mirror_body(
     // stops it on every path out.
     let _beat = spawn_heartbeat(ctx, attempt_id, Arc::clone(&lease_lost));
 
-    let stats: ExportStats = match feed {
+    let seal_dir = ctx.staging_dir(attempt_id);
+    let (writer, chunks, stage_owner) = match feed {
         ChunkFeed::Export(export_target) => {
+            let mut writer = ShardWriter::new(dims);
             let add = |c: munarium_retrieval_pg::export::ExportedChunk| -> Result<()> {
                 writer
                     .add(PreparedChunk {
@@ -847,7 +963,7 @@ async fn mirror_body(
                     })
                     .map_err(|e| KernelError::Storage(format!("shard writer: {e}")))
             };
-            match export_target {
+            let stats = match export_target {
                 MirrorTarget::Collection { collection_id } => {
                     pg.export_collection_chunks(collection_id, index_version_id, add)
                         .await
@@ -855,30 +971,27 @@ async fn mirror_body(
                 MirrorTarget::LegacyShape { .. } => {
                     pg.export_legacy_chunks(index_version_id, add).await
                 }
-            }?
+            }?;
+            (SealWriter::Memory(writer), stats.chunks, None)
         }
         ChunkFeed::Prepared(chunks) => {
-            // The chunks are in hand and COMPLETE by construction: the direct
-            // builder extracted them in this process moments ago. The stats
-            // are derived from what is actually written, not asserted.
-            let mut sources = std::collections::HashSet::new();
-            let mut with_embedding = 0u64;
+            let mut writer = ShardWriter::new(dims);
             let count = chunks.len() as u64;
             for c in chunks {
-                sources.insert(c.source_id.clone());
-                if c.embedding.is_some() {
-                    with_embedding += 1;
-                }
                 writer
                     .add(c)
                     .map_err(|e| KernelError::Storage(format!("shard writer: {e}")))?;
             }
-            ExportStats {
-                chunks: count,
-                sources: sources.len() as u64,
-                with_embedding,
-                complete: true,
-            }
+            (SealWriter::Memory(writer), count, None)
+        }
+        ChunkFeed::Spooled {
+            reader,
+            count,
+            byte_limit,
+        } => {
+            let (writer, owner) =
+                stage_spooled(ctx, dims, &seal_dir, reader, count, byte_limit).await?;
+            (SealWriter::Bounded(Box::new(writer)), count, Some(owner))
         }
     };
     timer.finished_export();
@@ -906,15 +1019,18 @@ async fn mirror_body(
     // On the BLOCKING pool. Sealing is synchronous CPU and disk work — hashing
     // every component and building a lexical index — and running it on an async
     // worker starves the runtime this process serves requests with.
-    let seal_dir = ctx.staging_dir(attempt_id);
     let seal_spec = spec.clone();
     let seal_plan = plan.clone();
+    let seal_owner = stage_owner.clone();
     let sealed = tokio::task::spawn_blocking(move || -> Result<SealedArtifact> {
+        let _owner = seal_owner;
         let staging = LocalFileStore::new(seal_dir)
             .map_err(|e| KernelError::Storage(format!("staging: {e}")))?;
-        let sealed = writer
-            .seal(&seal_spec, &seal_plan, &staging)
-            .map_err(|e| KernelError::Storage(format!("seal: {e}")))?;
+        let sealed = match writer {
+            SealWriter::Memory(writer) => writer.seal(&seal_spec, &seal_plan, &staging),
+            SealWriter::Bounded(writer) => writer.seal(&seal_spec, &seal_plan),
+        }
+        .map_err(|e| KernelError::Storage(format!("seal: {e}")))?;
         sealed
             .publish_manifest(&staging)
             .map_err(|e| KernelError::Storage(format!("staging manifest: {e}")))?;
@@ -1073,7 +1189,7 @@ async fn mirror_body(
     timer.bytes = new.bytes_len.max(0) as u64;
     Ok(MirrorOutcome::Published {
         artifact_id: sealed.artifact_id,
-        chunks: stats.chunks,
+        chunks,
         bound_staged,
     })
 }
@@ -1157,6 +1273,10 @@ async fn publish_and_verify(
                 None => Ok(()),
             }
         };
+        let bounded = dir
+            .join(BOUNDED_STAGE_MARKER)
+            .try_exists()
+            .map_err(|e| KernelError::Storage(format!("staging: {e}")))?;
         let staging =
             LocalFileStore::new(dir).map_err(|e| KernelError::Storage(format!("staging: {e}")))?;
 
@@ -1188,6 +1308,23 @@ async fn publish_and_verify(
         // Step 8: components to the immutable prefix. The manifest is NOT among
         // them; it goes last, after everything it names is durable.
         for component in &components {
+            if bounded {
+                let file = staging.open_component(&component.path).map_err(|e| {
+                    KernelError::Storage(format!("read staged {}: {e}", component.path))
+                })?;
+                let mut checked = CheckedComponent {
+                    file,
+                    remaining: component.bytes_len,
+                    hash: sha2::Sha256::default(),
+                    want: &component.sha256,
+                };
+                store
+                    .put_component_from(&component.path, &mut checked, component.bytes_len)
+                    .map_err(|e| {
+                        KernelError::Storage(format!("transfer staged {}: {e}", component.path))
+                    })?;
+                continue;
+            }
             let bytes = staging.get_component(&component.path, None).map_err(|e| {
                 KernelError::Storage(format!("read staged {}: {e}", component.path))
             })?;
@@ -1302,6 +1439,46 @@ async fn guard_blocked_publication(
 }
 
 /// The canonical manifest's full object key under an artifact prefix.
+// Verify the bytes that actually go to the destination. All streaming stores
+// read through EOF before making the component visible.
+struct CheckedComponent<'a> {
+    file: std::fs::File,
+    remaining: u64,
+    hash: sha2::Sha256,
+    want: &'a str,
+}
+
+impl Read for CheckedComponent<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        use sha2::Digest;
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            if self.file.read(&mut [0])? != 0
+                || hex::encode(self.hash.clone().finalize()) != self.want
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "staged component hash or length mismatch",
+                ));
+            }
+            return Ok(0);
+        }
+        let capacity = self.remaining.min(buffer.len() as u64) as usize;
+        let n = self.file.read(&mut buffer[..capacity])?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "staged component is truncated",
+            ));
+        }
+        self.hash.update(&buffer[..n]);
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
+
 fn manifest_key(final_prefix: &str) -> String {
     format!("{final_prefix}/{MANIFEST}")
 }
@@ -1539,6 +1716,167 @@ pub async fn reconcile_attempts(ctx: &MirrorContext) -> Result<ReconcileReport> 
         }
     }
     Ok(report)
+}
+
+/// Reclaim marked stages under this deployment's root after their locks are
+/// acquired and the database confirms that their attempts are terminal.
+/// The caller supplies the attempt lookup because this sweep spans tenants.
+pub async fn reclaim_bounded_stages<F, Check>(root: PathBuf, retire_if_orphaned: F) -> Result<usize>
+where
+    F: FnMut(String) -> Check,
+    Check: std::future::Future<Output = Result<bool>>,
+{
+    reclaim_bounded_stages_with(root, retire_if_orphaned, std::fs::remove_dir_all::<PathBuf>).await
+}
+
+async fn reclaim_bounded_stages_with<F, Check>(
+    root: PathBuf,
+    mut retire_if_orphaned: F,
+    remove_stage: impl Fn(PathBuf) -> io::Result<()> + Clone + Send + 'static,
+) -> Result<usize>
+where
+    F: FnMut(String) -> Check,
+    Check: std::future::Future<Output = Result<bool>>,
+{
+    let stages = stage_fs(move || {
+        let root = match root.canonicalize() {
+            Ok(root) => root,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut stages = Vec::new();
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !name
+                .strip_prefix("att-")
+                .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => stages.push((name, entry.path())),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(stage = %name, error = %e, "could not inspect bounded stage")
+                }
+            }
+        }
+        Ok(stages)
+    })
+    .await?;
+    let mut reclaimed = 0;
+    for (id, path) in stages {
+        let candidate = path.clone();
+        let file = match stage_fs(move || lock_bounded_stage(&candidate)).await {
+            Ok(Some(file)) => file,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(stage = %id, error = %e, "could not lock bounded stage");
+                continue;
+            }
+        };
+        if retire_if_orphaned(id.clone()).await? {
+            let remove_stage = remove_stage.clone();
+            match stage_fs(move || {
+                if !is_local_stage(&path)? {
+                    return Ok(false);
+                }
+                // Windows cannot reliably unlink a locked file. The
+                // terminal attempt cannot acquire a new builder here.
+                drop(file);
+                match remove_stage(path) {
+                    Ok(()) => Ok(true),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+                    Err(e) => Err(e),
+                }
+            })
+            .await
+            {
+                Ok(removed) => reclaimed += usize::from(removed),
+                Err(e) => tracing::warn!(stage = %id, error = %e, "could not remove bounded stage"),
+            }
+        }
+    }
+    Ok(reclaimed)
+}
+
+#[cfg(test)]
+mod bounded_stage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stage_removal_error_does_not_stop_reclamation() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..2 {
+            let path = dir.path().join(format!("att-{n:032x}"));
+            std::fs::create_dir(&path).unwrap();
+            std::fs::File::create_new(path.join(BOUNDED_STAGE_MARKER)).unwrap();
+        }
+        let removals = Arc::new(AtomicUsize::new(0));
+        let called = Arc::clone(&removals);
+        let reclaimed = reclaim_bounded_stages_with(
+            dir.path().to_owned(),
+            |_| async { Ok(true) },
+            move |path| {
+                if called.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
+                std::fs::remove_dir_all(path)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(removals.load(Ordering::Relaxed), 2);
+        assert_eq!(reclaimed, 1);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+async fn stage_fs<T: Send + 'static>(
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| KernelError::Storage(format!("bounded stage cleanup task: {e}")))?
+        .map_err(|e| KernelError::Storage(format!("bounded stage cleanup: {e}")))
+}
+
+fn lock_bounded_stage(path: &Path) -> io::Result<Option<std::fs::File>> {
+    use std::fs::{self, OpenOptions, TryLockError};
+    // Skip a symlink or reparse point even if the target has a marker.
+    if !is_local_stage(path)? {
+        return Ok(None);
+    }
+    let marker = path.join(BOUNDED_STAGE_MARKER);
+    match fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let file = match OpenOptions::new().read(true).write(true).open(marker) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+fn is_local_stage(path: &Path) -> io::Result<bool> {
+    match path.canonicalize() {
+        Ok(resolved) => Ok(resolved == path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Republish a sealed attempt from its own staging directory.

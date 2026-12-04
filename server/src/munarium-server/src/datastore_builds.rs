@@ -798,6 +798,122 @@ mod tests {
         assert!(artifact_object_store(&crate::config::SourceStoreConfig::Pg, "indexes").is_err());
         assert!(artifact_object_store(&crate::config::SourceStoreConfig::Mem, "indexes").is_err());
     }
+
+    #[tokio::test]
+    async fn startup_sweep_reclaims_only_unlocked_orphans_in_its_staging_root() {
+        use munarium_store_pg::attempts::{tenants_with_sealed_attempts, AttemptState};
+        use std::fs;
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+            return;
+        };
+        let nonce = uuid::Uuid::new_v4().simple();
+        let tenant = format!("bounded-sweep-{nonce}");
+        let node = format!("builder-{nonce}");
+        let other = format!("old-builder-{nonce}");
+        let store = munarium_store_pg::PgStore::connect(&url, &tenant)
+            .await
+            .unwrap();
+        let pool = store.pool();
+        let attempts = BuildAttempts::new(pool.clone(), &tenant);
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let cases = [
+            ("crashed", &node, "running", true),
+            ("live", &node, "running", false),
+            ("locked", &node, "running", true),
+            ("foreign", &other, "running", true),
+            ("terminal-foreign", &other, "failed", true),
+            ("other-root", &node, "failed", true),
+        ];
+        let mut stages = std::collections::HashMap::new();
+        for (case, owner, state, expired) in cases {
+            let id = format!("att-{}", uuid::Uuid::new_v4().simple());
+            sqlx::query(
+                "INSERT INTO index_build_attempts
+                    (tenant_id, attempt_id, index_version_id, artifact_plan_sha256,
+                     mode, state, owner_node_id, lease_expires_at)
+                 VALUES ($1, $2, $3, $4, 'direct', $5, $6,
+                     now() + CASE WHEN $7 THEN interval '-1 hour' ELSE interval '1 hour' END)",
+            )
+            .bind(&tenant)
+            .bind(&id)
+            .bind(case)
+            .bind("fictional-plan")
+            .bind(state)
+            .bind(owner)
+            .bind(expired)
+            .execute(pool)
+            .await
+            .unwrap();
+            let path = if case == "other-root" {
+                outside.path()
+            } else {
+                root.path()
+            }
+            .join(&id);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join(".bounded-seal"), b"").unwrap();
+            fs::write(path.join("fictional-work"), b"test").unwrap();
+            stages.insert(case, (id, path));
+        }
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(stages["locked"].1.join(".bounded-seal"))
+            .unwrap();
+        locked.lock().unwrap();
+        assert!(tenants_with_sealed_attempts(pool, &node)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let staging_root = root.path().to_path_buf();
+        assert_eq!(
+            sweep_bounded_stages(pool, &node, staging_root.clone())
+                .await
+                .unwrap(),
+            2
+        );
+        for case in ["crashed", "terminal-foreign"] {
+            assert!(!stages[case].1.exists(), "{case} should be reclaimed");
+        }
+        for case in ["live", "locked", "foreign", "other-root"] {
+            assert!(stages[case].1.is_dir(), "{case} should stay intact");
+        }
+        assert_eq!(
+            attempts
+                .get(&stages["crashed"].0)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            AttemptState::Expired
+        );
+        let expiry_code: Option<String> = sqlx::query_scalar(
+            "SELECT failure_code FROM index_build_attempts WHERE tenant_id = $1 AND attempt_id = $2",
+        )
+        .bind(&tenant)
+        .bind(&stages["crashed"].0)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(expiry_code.as_deref(), Some("lease_expired"));
+        for case in ["live", "locked", "foreign"] {
+            assert_eq!(
+                attempts.get(&stages[case].0).await.unwrap().unwrap().state,
+                AttemptState::Running
+            );
+        }
+        drop(locked);
+        assert_eq!(
+            sweep_bounded_stages(pool, &node, staging_root)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(!stages["locked"].1.exists());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1013,6 +1129,17 @@ pub async fn backfill(
 /// the catalog.
 const MIN_RECONCILE_INTERVAL_SECS: u64 = 30;
 
+async fn sweep_bounded_stages(
+    pool: &sqlx::PgPool,
+    node_id: &str,
+    root: std::path::PathBuf,
+) -> Result<usize> {
+    munarium_retrieval::mirror::reclaim_bounded_stages(root, |id| async move {
+        munarium_store_pg::attempts::retire_orphaned_direct_stage(pool, &id, node_id).await
+    })
+    .await
+}
+
 /// Start the interval reconciler for interrupted builds (§7.4).
 ///
 /// Runs once at startup and then on an interval, because the case it exists for
@@ -1040,6 +1167,15 @@ pub fn spawn_reconciler(state: &Arc<AppState>) {
     tokio::spawn(async move {
         loop {
             let Some(st) = weak.upgrade() else { break };
+            // A pre-seal crash has no tenant in the sealed-attempt list.
+            // Sweep this deployment's root independently, even with no sealed work.
+            if let Ok(root) = staging_root() {
+                match sweep_bounded_stages(&pool, &node_id, root).await {
+                    Ok(0) => {}
+                    Ok(reclaimed) => tracing::info!(reclaimed, "reclaimed bounded build staging"),
+                    Err(e) => tracing::warn!(error = %e, "bounded staging reclamation failed"),
+                }
+            }
             match munarium_store_pg::attempts::tenants_with_sealed_attempts(&pool, &node_id).await {
                 Ok(tenants) => {
                     for tenant in tenants {

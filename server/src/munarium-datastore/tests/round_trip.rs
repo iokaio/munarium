@@ -77,6 +77,89 @@ fn fixture() -> Vec<PreparedChunk> {
     ]
 }
 
+#[cfg(feature = "lexical-tantivy")]
+#[test]
+fn bounded_seal_preserves_record_and_vector_bytes_and_rejects_substitution() {
+    use munarium_datastore::shard::{ARTIFACT_PLAN, BUILD_SPEC, LEXICAL_INDEX, RECORDS_INDEX};
+
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let (legacy, legacy_id) = build_into(legacy_dir.path());
+    let dir = tempfile::tempdir().unwrap();
+    let store = LocalFileStore::new(dir.path()).unwrap();
+    let mut writer = ShardWriter::bounded(Some(3), store.clone(), 1024 * 1024).unwrap();
+    for c in fixture() {
+        writer.add(c).unwrap();
+    }
+    let sealed = writer.seal(&spec(), &plan()).unwrap();
+    assert!(!store.exists(MANIFEST).unwrap());
+    sealed.publish_manifest(&store).unwrap();
+    for path in [
+        RECORDS_BODY,
+        RECORDS_INDEX,
+        VECTOR_DATA,
+        BUILD_SPEC,
+        ARTIFACT_PLAN,
+    ] {
+        assert_eq!(
+            store.get_component(path, None).unwrap(),
+            legacy.get_component(path, None).unwrap()
+        );
+    }
+    // Tantivy chooses fresh segment UUIDs on every seal. Compare the
+    // complete manifest hash with the same lexical component in both.
+    let legacy_manifest: ArtifactManifest =
+        serde_json::from_slice(&legacy.get_component(MANIFEST, None).unwrap()).unwrap();
+    let mut manifest = sealed.manifest.clone();
+    *manifest
+        .components
+        .iter_mut()
+        .find(|c| c.path == LEXICAL_INDEX)
+        .unwrap() = legacy_manifest
+        .components
+        .into_iter()
+        .find(|c| c.path == LEXICAL_INDEX)
+        .unwrap();
+    assert_eq!(manifest.artifact_id().unwrap(), legacy_id);
+
+    let reader = ReaderCapabilities::v1();
+    let limits = Limits::default();
+    let shard = OpenShard::open(&store, &sealed.artifact_id, &reader, &limits).unwrap();
+    assert_eq!(shard.records().len(), fixture().len());
+    assert!(shard.has_lexical());
+    let mut substituted = store.get_component(RECORDS_BODY, None).unwrap();
+    substituted[0] ^= 1;
+    store.put_component(RECORDS_BODY, &substituted).unwrap();
+    assert!(matches!(
+        OpenShard::open(&store, &sealed.artifact_id, &reader, &limits),
+        Err(munarium_datastore::Error::Integrity(_))
+    ));
+}
+
+#[cfg(feature = "lexical-tantivy")]
+#[test]
+fn bounded_seal_removes_its_scratch_after_duplicate_or_quota_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LocalFileStore::new(dir.path()).unwrap();
+    let mut writer = ShardWriter::bounded(Some(3), store.clone(), 1024 * 1024).unwrap();
+    writer.add(fixture().remove(0)).unwrap();
+    assert!(writer
+        .add(fixture().remove(0))
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate"));
+    assert!(writer.seal(&spec(), &plan()).is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    let mut writer = ShardWriter::bounded(Some(3), store, 4096).unwrap();
+    let text = "a".repeat(8192);
+    assert!(matches!(
+        writer.add(chunk("c", "s", 0, &text, Some(vec![1.0, 0.0, 0.0]))),
+        Err(munarium_datastore::Error::Limit(_))
+    ));
+    drop(writer);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
 fn spec() -> BuildSpec {
     BuildSpec {
         spec_version: 1,

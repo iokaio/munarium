@@ -22,6 +22,7 @@
 //! thread, so a violation fails loudly at the first call rather than deadlocking
 //! under load — which is the failure mode worth having.
 
+use std::io::Read;
 use std::sync::Arc;
 
 use object_store::path::Path as ObjectPath;
@@ -145,6 +146,64 @@ impl ArtifactStore for ObjectArtifactStore {
         })
     }
 
+    fn put_component_from(
+        &self,
+        path: &str,
+        reader: &mut dyn Read,
+        mut len: u64,
+    ) -> Result<(), DsError> {
+        const PART_BYTES: u64 = 8 * 1024 * 1024;
+        let key = self.key(path)?;
+        self.block(async {
+            if len <= PART_BYTES {
+                let mut part = vec![0; len as usize];
+                reader.read_exact(&mut part)?;
+                if reader.read(&mut [0])? != 0 {
+                    return Err(DsError::Integrity(
+                        "streamed component exceeds its length".into(),
+                    ));
+                }
+                return self
+                    .store
+                    .put(&key, part.into())
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| self.map_err("PUT", path, e));
+            }
+            let mut upload = self
+                .store
+                .put_multipart(&key)
+                .await
+                .map_err(|e| self.map_err("start multipart upload", path, e))?;
+            let result = async {
+                while len != 0 {
+                    let mut part = vec![0; len.min(PART_BYTES) as usize];
+                    reader.read_exact(&mut part)?;
+                    len -= part.len() as u64;
+                    upload
+                        .put_part(part.into())
+                        .await
+                        .map_err(|e| self.map_err("upload part", path, e))?;
+                }
+                if reader.read(&mut [0])? != 0 {
+                    return Err(DsError::Integrity(
+                        "streamed component exceeds its length".into(),
+                    ));
+                }
+                upload
+                    .complete()
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| self.map_err("complete multipart upload", path, e))
+            }
+            .await;
+            if result.is_err() {
+                let _ = upload.abort().await;
+            }
+            result
+        })
+    }
+
     fn get_component(&self, path: &str, range: Option<ByteRange>) -> Result<Vec<u8>, DsError> {
         let key = self.key(path)?;
         self.block(async {
@@ -259,6 +318,40 @@ mod tests {
             );
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn streamed_component_commits_only_after_reading_to_eof() {
+        let s = store("v1/stream");
+        blocking(move || {
+            let bytes = vec![17; 8 * 1024 * 1024 + 17];
+            s.put_component_from("one.bin", &mut bytes.as_slice(), bytes.len() as u64)
+                .unwrap();
+            assert_eq!(s.get_component("one.bin", None).unwrap(), bytes);
+
+            let invalid = std::io::Error::new(std::io::ErrorKind::InvalidData, "bad stream");
+            let mut broken = bytes.as_slice().chain(std::io::repeat(0).take(1));
+            let err = s
+                .put_component_from("one.bin", &mut broken, bytes.len() as u64)
+                .unwrap_err();
+            assert!(matches!(err, DsError::Integrity(_)));
+            let mut broken = std::io::repeat(0)
+                .take(bytes.len() as u64)
+                .chain(FailAtEof(Some(invalid)));
+            assert!(s
+                .put_component_from("one.bin", &mut broken, bytes.len() as u64)
+                .is_err());
+            assert_eq!(s.get_component("one.bin", None).unwrap(), bytes);
+        })
+        .await;
+    }
+
+    struct FailAtEof(Option<std::io::Error>);
+
+    impl Read for FailAtEof {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.take().map_or(Ok(0), Err)
+        }
     }
 
     #[tokio::test]

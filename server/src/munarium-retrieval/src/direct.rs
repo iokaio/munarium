@@ -36,9 +36,44 @@ use munarium_retrieval_pg::direct::{BuiltChunk, PreparedBuild, PreparedSummary, 
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::jobs::{JobFence, ProgressPhase};
 
-use crate::mirror::{direct_index, direct_plan, MirrorContext, MirrorOutcome, MirrorTarget};
+use crate::mirror::{
+    direct_index, direct_index_with_feed, direct_plan, ChunkFeed, MirrorContext, MirrorOutcome,
+    MirrorTarget,
+};
 
-pub use munarium_retrieval_pg::direct::{reclaim_direct_spools, DirectSpoolLimits};
+pub use munarium_retrieval_pg::direct::reclaim_direct_spools;
+use munarium_retrieval_pg::direct::DirectSpoolLimits as PgSpoolLimits;
+
+/// Execution limits for the queued direct build's two sinks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectSpoolLimits {
+    pg: PgSpoolLimits,
+    seal_bytes: Option<u64>,
+}
+
+impl DirectSpoolLimits {
+    pub fn new(
+        parallel_sources: usize,
+        preparation_bytes: usize,
+        spool_bytes: u64,
+    ) -> Result<Self> {
+        Ok(Self {
+            pg: PgSpoolLimits::new(parallel_sources, preparation_bytes, spool_bytes)?,
+            seal_bytes: None,
+        })
+    }
+
+    /// Opt into streaming Datastore seal with a positive staging byte cap.
+    pub fn with_seal_bytes(mut self, bytes: u64) -> Result<Self> {
+        if bytes == 0 {
+            return Err(KernelError::InvalidInput(
+                "MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES must be positive".into(),
+            ));
+        }
+        self.seal_bytes = Some(bytes);
+        Ok(self)
+    }
+}
 
 enum Preparation<'a> {
     Memory(PreparedBuild),
@@ -137,7 +172,7 @@ async fn build_direct(
                 collection_id,
                 max_chars,
                 ctx.staging_root.clone(),
-                limits,
+                limits.pg,
                 fence,
                 &stop,
                 checkpoint,
@@ -225,35 +260,49 @@ async fn build_direct(
     ctx.checkpoint(ProgressPhase::Sealing, Some(sources), Some(sources))
         .await?;
 
-    // The artifact, from the SAME chunks — extraction never runs twice.
-    let chunks = match preparation {
-        Preparation::Memory(build) => build.chunks.into_iter().map(artifact_chunk).collect(),
-        Preparation::Spool(build, fence) => {
-            // Slice 2 owns the bounded Datastore writer. Until then this
-            // sink still needs one whole-build buffer after PostgreSQL commit.
+    // The plan records the actual chunk count from this preparation, even
+    // when the logical commit converged on an existing PostgreSQL version.
+    let target = MirrorTarget::Collection { collection_id };
+    let artifact = match (preparation, limits.and_then(|limits| limits.seal_bytes)) {
+        (Preparation::Memory(build), _) => {
+            let plan = direct_plan(true, build.chunks.len() as u64, &ctx.vector_policy);
+            let chunks = build.chunks.into_iter().map(artifact_chunk).collect();
+            direct_index(ctx, pg, target, &index_version_id, &spec, &plan, chunks).await?
+        }
+        (Preparation::Spool(build, fence), None) => {
             let mut reader = pg.read_spooled_chunks(&build, collection_id, fence).await?;
             let mut chunks = Vec::new();
             while let Some(chunk) = reader.next_chunk().await? {
                 chunks.push(artifact_chunk(chunk));
             }
-            chunks
+            let plan = direct_plan(true, chunks.len() as u64, &ctx.vector_policy);
+            direct_index(ctx, pg, target, &index_version_id, &spec, &plan, chunks).await?
+        }
+        (Preparation::Spool(build, fence), Some(byte_limit)) => {
+            let mut reader = pg.read_spooled_chunks(&build, collection_id, fence).await?;
+            let mut count = 0;
+            while reader.next_chunk().await?.is_some() {
+                count += 1;
+            }
+            drop(reader);
+            let plan = direct_plan(true, count, &ctx.vector_policy);
+            let reader = pg.read_spooled_chunks(&build, collection_id, fence).await?;
+            direct_index_with_feed(
+                ctx,
+                pg,
+                target,
+                &index_version_id,
+                &spec,
+                &plan,
+                ChunkFeed::Spooled {
+                    reader,
+                    count,
+                    byte_limit,
+                },
+            )
+            .await?
         }
     };
-    // The direct build is where the chunk count is finally known BEFORE the
-    // plan is fixed, so the exact/approximate threshold is decided here and
-    // recorded with the observed count (§6.3). The mirror path never takes
-    // this branch: it is the reference reconstruction and stays exact.
-    let plan = direct_plan(true, chunks.len() as u64, &ctx.vector_policy);
-    let artifact = direct_index(
-        ctx,
-        pg,
-        MirrorTarget::Collection { collection_id },
-        &index_version_id,
-        &spec,
-        &plan,
-        chunks,
-    )
-    .await?;
 
     let version = pg.index_version_by_id(&index_version_id).await?;
     Ok(DirectBuildOutcome {
@@ -265,7 +314,7 @@ async fn build_direct(
     })
 }
 
-fn artifact_chunk(c: BuiltChunk) -> PreparedChunk {
+pub(crate) fn artifact_chunk(c: BuiltChunk) -> PreparedChunk {
     use sha2::Digest as _;
     PreparedChunk {
         chunk_id: c.chunk_id,

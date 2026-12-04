@@ -39,6 +39,27 @@ pub trait ArtifactStore: Send + Sync {
     fn head_component(&self, path: &str) -> Result<u64, Error>;
     fn exists(&self, path: &str) -> Result<bool, Error>;
 
+    /// Store a component from a reader that yields exactly `len` bytes or
+    /// returns an error. Implementations must read through EOF successfully
+    /// before committing the component. The default keeps small custom stores usable
+    /// without allowing a whole large component into memory.
+    fn put_component_from(&self, path: &str, reader: &mut dyn Read, len: u64) -> Result<(), Error> {
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        if len > LIMIT {
+            return Err(Error::Unsupported(
+                "this artifact store does not stream large components".into(),
+            ));
+        }
+        let mut bytes = vec![0; len as usize];
+        reader.read_exact(&mut bytes)?;
+        if reader.read(&mut [0])? != 0 {
+            return Err(Error::Integrity(
+                "streamed component exceeds its length".into(),
+            ));
+        }
+        self.put_component(path, &bytes)
+    }
+
     /// Read a whole component together with the stored generation of the
     /// object the bytes came from (ClearView ART1/ART2).
     ///
@@ -121,6 +142,11 @@ impl LocalFileStore {
         &self.root
     }
 
+    /// Open a normalized, artifact-relative component for streaming reads.
+    pub fn open_component(&self, path: &str) -> Result<fs::File, Error> {
+        Ok(fs::File::open(self.resolve(path)?)?)
+    }
+
     /// Resolve a component path under the root.
     ///
     /// Normalization is re-applied here rather than trusted from the caller.
@@ -140,6 +166,32 @@ impl ArtifactStore for LocalFileStore {
             fs::create_dir_all(parent)?;
         }
         fs::write(&target, bytes)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    fn put_component_from(&self, path: &str, reader: &mut dyn Read, len: u64) -> Result<(), Error> {
+        let target = self.resolve(path)?;
+        let parent = target
+            .parent()
+            .ok_or_else(|| Error::Path("artifact component has no parent".into()))?;
+        fs::create_dir_all(parent)?;
+        // tempfile persists through Win32. Give it extended-length absolute
+        // paths so a tenant/version/artifact prefix can exceed MAX_PATH.
+        #[cfg(windows)]
+        let (parent, target) = {
+            let parent = fs::canonicalize(parent)?;
+            let name = target
+                .file_name()
+                .ok_or_else(|| Error::Path("artifact component has no filename".into()))?;
+            let target = parent.join(name);
+            (parent, target)
+        };
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        if std::io::copy(&mut reader.take(len.saturating_add(1)), &mut temp)? != len {
+            return Err(Error::Integrity("streamed component length changed".into()));
+        }
+        temp.persist(target).map_err(|e| e.error)?;
         Ok(())
     }
 
@@ -188,6 +240,20 @@ mod tests {
             store.get_component("records/chunks.bin", None).unwrap(),
             b"hello"
         );
+    }
+
+    #[cfg(all(windows, feature = "lexical-tantivy"))]
+    #[test]
+    fn streaming_handles_long_artifact_prefixes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("a".repeat(110)).join("b".repeat(110));
+        let store = LocalFileStore::new(root).unwrap();
+        let path = "records/chunks.bin";
+        assert!(store.root().join(path).as_os_str().len() > 260);
+        store
+            .put_component_from(path, &mut b"verified bytes".as_slice(), 14)
+            .unwrap();
+        assert_eq!(store.get_component(path, None).unwrap(), b"verified bytes");
     }
 
     #[test]
