@@ -90,6 +90,15 @@ Units run on separate branches from `1fe76ea`, each reviewed independently befor
 
 - **R4 and A7 regression port** (`clearview/port-r4-a7`) ports the paused 21 November test-gap work onto current code as tests only. A direct build paused after its final source checkpoint is retired by a replacement. If it resumes before the replacement finishes, it writes no version or artifact state. If it resumes after, it cannot renew or complete the job, and the replacement's attribution, binding and artifact bytes are preserved. A7-T1 covers issued token lifetime precedence, clamping to 1–86,400 seconds, malformed input and management-only lifetime choice, with REST and gRPC parity. It also covers configuration parsing in clean child processes, and broker renewal across two Server instances with expiry refusal, tenant isolation and reconnection without replay.
 
+- **U2 IX-1 direct preparation spool** (`clearview/ix1-direct-spool`) adds opt-in, off-by-default ordered preparation for queued PostgreSQL direct builds. It reads sources with a hash check, extracts a bounded number in parallel, writes chunks to a quota-limited attempt spool and commits under the job-generation fence. A full spool returns `storage_error`. Startup reclaims spools that no live attempt holds. Chunks, vector bits, provenance, index version IDs and artifact IDs match the serial path. Review fixes:
+  - The PostgreSQL cases now run in `tests.workspace` and skip loudly when no database is configured.
+  - Progress advances once per drained source.
+  - Cancellation stops waves even after empty extractions.
+  - Invalid spool settings stop the builder from starting.
+  - A source replaced after preparation refuses the commit.
+
+  Shared code gained `SourceStore::get_bounded`; its default refuses rather than reading without bound. Follow-up: cancellation is not seen while every pending read is blocked in the store. The provisional limits (2 sources, 256 MiB preparation, 8 GiB spool), Linux spool permissions, Datastore seal memory and mixed-traffic qualification remain open. *Revisit after v1.5* (decision 8).
+
 ### 21 November 2026 implementation
 
 The working tree based on `72810a0` applies the approved PDF, retry guidance,
