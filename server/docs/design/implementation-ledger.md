@@ -99,6 +99,24 @@ Units run on separate branches from `1fe76ea`, each reviewed independently befor
 
   Shared code gained `SourceStore::get_bounded`; its default refuses rather than reading without bound. Follow-up: cancellation is not seen while every pending read is blocked in the store. The provisional limits (2 sources, 256 MiB preparation, 8 GiB spool), Linux spool permissions, Datastore seal memory and mixed-traffic qualification remain open. *Revisit after v1.5* (decision 8).
 
+- **U3 IX-4 phase 1 semantic batch dedup** (`clearview/ix4-batch-dedup`) sends each exact prefixed passage once per serial request and writes the validated vector to every matching chunk.
+  - `maxBatch` bounds the chunk mapping, and `maxRequestBytes` bounds the escaped JSON body and the per-attempt token estimate. Writes stay under the job fence, and enrollment still requires complete coverage.
+  - The sizing parameters now form one `SemanticBuildLimits` struct.
+  - PostgreSQL tests show:
+    - singleton-equivalent vectors under reordered replies
+    - isolation between tenants
+    - fenced resume after cancellation and reclaim
+    - no write when cancellation arrives while an embed call is pending
+    - refusal of an oversized single input, with no request sent and no attempt row recorded
+
+  **Revisit with the maintainer:** builds reuse the provider's existing `maxRequestBytes`, which serving also uses. Serving refuses over the limit and never truncates; builds split between inputs. The guide documents this coupling. The review recommended keeping it for v1.5 with no Server-side token bound. A dedicated build-side byte limit, clamped to the client limit, waits until Lens qualification shows rerank and build sizing in conflict. Real Lens throughput, RSS, retry cost and foreground p95 are still qualification work.
+- **U1 IX-0 index build stage metrics** (`clearview/ix0-stage-metrics`) adds opt-in PostgreSQL collection and shape build telemetry, behind `MUNARIUM_PG_INDEX_BUILD_METRICS`, which is off by default and refuses invalid values at startup.
+  - Telemetry covers eight exclusive phases, total time, source outcomes, bytes read and chunk goodput. Goodput counts only complete, successful new builds.
+  - Labels carry no tenant, collection, version or path, and a test checks that debug output carries no identifiers.
+  - In a 20-pair Windows overhead trial, collection builds measured −4.7 ms against a 9.4 ms limit and shape builds +2.8 ms against a 16.0 ms limit.
+  - The `write` phase currently includes provenance offset computation.
+  - Direct and semantic phase timing is wave 2. Representative Linux qualification is open.
+
 ### 21 November 2026 implementation
 
 The working tree based on `72810a0` applies the approved PDF, retry guidance,
