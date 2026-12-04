@@ -13,6 +13,11 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+POSTGRES_IMAGE = (
+    "pgvector/pgvector:pg16@sha256:"
+    "ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b"
+)
+
 
 class CallError(RuntimeError):
     def __init__(self, status):
@@ -72,14 +77,20 @@ def binary_hash(binary):
 class LocalRig:
     """Never adopts a preexisting process, database, port or Docker container."""
 
-    def __init__(self, binary, directory):
+    def __init__(self, binary, directory, *, ledger_diagnostic=False):
         self.binary = Path(binary).resolve()
         self.directory = Path(directory).resolve()
         self.name = "munarium-p13-" + uuid.uuid4().hex[:12]
-        self.pg_port, self.http_port, self.ops_port = [unused_port() for _ in range(3)]
+        self.pg_port = 55455 if ledger_diagnostic else unused_port()
+        self.http_port, self.ops_port = [unused_port() for _ in range(2)]
         self.rw, self.mgmt, self.secret = [uuid.uuid4().hex for _ in range(3)]
+        self.image = "pgvector/pgvector:pg16"
+        if ledger_diagnostic:
+            self.image = POSTGRES_IMAGE
+            self.name = "cv-eval-pg"
+            self.foreign = uuid.uuid4().hex
         self.process = None
-        self.container_created = False
+        self.container_id = None
         self.log = None
         self.starts = 0
         self.environment = {
@@ -103,6 +114,10 @@ class LocalRig:
             }
         )
         self.client = Client(f"http://127.0.0.1:{self.http_port}", self.rw)
+        if ledger_diagnostic:
+            self.environment["MUNARIUM_STATIC_TOKENS"] += (
+                f",{self.foreign}:p13-other:rw"
+            )
 
     def docker(self, *args):
         result = subprocess.run(
@@ -116,13 +131,13 @@ class LocalRig:
     def __enter__(self):
         self.directory.mkdir(parents=True, exist_ok=False)
         try:
-            image = "pgvector/pgvector:pg16"
             self.image_id = self.docker(
-                "image", "inspect", image, "--format", "{{.Id}}"
+                "image", "inspect", self.image, "--format", "{{.Id}}"
             )
-            self.docker(
+            self.container_id = self.docker(
                 "run",
                 "--detach",
+                "--rm",
                 "--name",
                 self.name,
                 "--label",
@@ -137,14 +152,13 @@ class LocalRig:
                 "POSTGRES_DB=p13",
                 self.image_id,
             )
-            self.container_created = True
             deadline = time.monotonic() + 60
             while True:
                 result = subprocess.run(
                     [
                         "docker",
                         "exec",
-                        self.name,
+                        self.container_id,
                         "pg_isready",
                         "-h",
                         "127.0.0.1",
@@ -215,7 +229,7 @@ class LocalRig:
         return int(
             self.docker(
                 "exec",
-                self.name,
+                self.container_id,
                 "psql",
                 "-U",
                 "p13",
@@ -271,9 +285,14 @@ class LocalRig:
         try:
             self.stop()
         finally:
-            if self.container_created:
-                self.docker("rm", "--force", "--volumes", self.name)
-                self.container_created = False
+            if self.container_id is not None:
+                try:
+                    self.docker("rm", "--force", "--volumes", self.container_id)
+                except RuntimeError:
+                    # --rm can already have removed a container that exited.
+                    if self.docker("ps", "-aq", "--filter", f"id={self.container_id}"):
+                        raise
+                self.container_id = None
 
     def __exit__(self, *unused):
         self.close()

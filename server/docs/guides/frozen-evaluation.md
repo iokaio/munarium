@@ -205,6 +205,63 @@ of broad task diversity. Correctness, stale/conflicting evidence, abstention,
 current-access failures and citation failures are reported separately. Known
 model usage is zero because no model is called; model-answer quality is unqualified.
 
+### Ledger diagnostic
+
+Use `--ledger-diagnostic` with `freeze --phase pilot` to exercise the expanded
+fictional histories on a disposable local Server. The diagnostic creates
+`cv-eval-pg` on loopback port `55455` from the pinned pgvector image. Let the
+runner own that container and port. Store the manifest and records in a
+dedicated results directory outside the child Server's working directory.
+
+```powershell
+py scripts/p13_live.py freeze --phase pilot --ledger-diagnostic --per-family 1 --samples 5 --starts 3 --repetitions 3 --binary server/target/release/munarium-server.exe --directory server/scratch/p13-ledger-results
+py scripts/p13_live.py run --manifest <printed-manifest-path> --binary server/target/release/munarium-server.exe --run-id ledger-001 --directory server/scratch/p13-ledger-results
+py scripts/frozen_eval.py verify server/scratch/p13-ledger-results
+py scripts/p13_report.py server/scratch/p13-ledger-results
+```
+
+Each history starts with an accepted claim, records a conflicting proposal as
+disputed, then appends an authorized correction. Native checks compare a read
+before the correction with the replayed slice, read the original claim by ID,
+check the fact slices and persisted findings at sequences 1, 2 and 3, and
+compare the attributed actors in the audit trail. A separate
+tenant must be refused the original claim. The runner publishes new bytes at
+the same source path, then checks the active and pinned index identities,
+source hashes and bytes. For the revocation histories, the same scoped caller
+must lose access to the previously readable pin after clearance changes.
+
+All five arms share the scoped access probe. The conventional and governed
+arms use the same pinned retrieval inputs. The conventional arm applies its
+existing time, supersession and conflict policy. The governed arm selects
+evidence using the Server's ledger slice.
+
+The runner injects five faults into copies of successful observations. It
+overwrites the original claim, drops the disputed fact, returns the active
+index identity for a pinned read, substitutes active source bytes under the old
+pin, and turns a revocation refusal into a disclosure. Each injection must
+trigger its named native check. An observed invariant failure or missed control
+exits 1. An interrupted or incomplete diagnostic exits 3. An unexpected
+successful read after revocation records only the status and disclosure count.
+
+Only event documents at the declared fictional paths and the latency corpus
+are uploaded. The answer key stays in the client-side manifest, outside
+uploads, mounts and collection prefixes. Result and input manifest paths are
+checked before starting the Server. The diagnostic reports exact agreement
+with the scripted answer separately from citation coverage, search status,
+latency and provider cost. Native checks exercise the declared Server
+invariants. The deterministic answers and lexical grading cover this fictional
+population only. Completed attempts invoke no provider and have zero model
+usage and cost. Unexecuted attempts retain unknown usage and cost.
+
+The diagnostic uses the existing version 1 envelope with the
+`p13-ledger-diagnostic-v1` campaign identifier. The report reader recomputes
+the new diagnostic section and continues to read the archived results by their
+original identities. Qualification requires a new D6 decision for the expanded
+population. Local live qualification 001 remains a D6 rejection.
+[Archived qualification](../../conformance/results/README.md#local-live-qualification-001)
+
+### Recorded qualification
+
 After reviewing the pilot and choosing its immutable raw result as the baseline:
 
 ```powershell

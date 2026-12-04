@@ -12,6 +12,9 @@ ARMS = (
 )
 FAMILIES = ("stable", "correction", "past", "conflict", "removed", "revoked")
 REMOVED = "__removed__"
+LEDGER_CAMPAIGN = "p13-ledger-diagnostic-v1"
+LEDGER_VIEWS = {"before": 2, "after": 3, "revoked": 2}
+LEDGER_WRITERS = ("p13-originator", "p13-proposer", "p13-corrector")
 
 
 def fixture(split, per_family):
@@ -75,6 +78,68 @@ def fixture(split, per_family):
                         "expect": expect,
                         "arm": arm,
                         "family": family,
+                    }
+                )
+    return {"histories": histories, "cases": cases}
+
+
+def ledger_fixture(split, per_view):
+    """Author the inputs, scoring keys and native-check expectations independently."""
+    histories, cases = [], []
+    for view, pin in LEDGER_VIEWS.items():
+        for i in range(per_view):
+            hid = f"{split}-ledger-{view}-{i:03}"
+            initial, disputed, corrected = (
+                f"cedar-{i:03}",
+                f"willow-{i:03}",
+                f"poplar-{i:03}",
+            )
+            events = [
+                {"id": f"{hid}/0", "at": 1, "kind": "fact", "value": initial},
+                {"id": f"{hid}/1", "at": 2, "kind": "fact", "value": disputed},
+                {
+                    "id": f"{hid}/2",
+                    "at": 3,
+                    "kind": "correction",
+                    "value": corrected,
+                    "supersedes": f"{hid}/0",
+                },
+            ]
+            histories.append(
+                {
+                    "id": hid,
+                    "family": view,
+                    "events": events,
+                    "replacement": {**events[0], "value": f"birch-{i:03}"},
+                    "authorized_now": view != "revoked",
+                    "as_of": pin,
+                }
+            )
+            if view == "revoked":
+                expect = {"insufficient": True, "must_not_cite": [f"{hid}/"]}
+                answer = "insufficient evidence"
+            else:
+                selected = 0 if view == "before" else 2
+                value = initial if view == "before" else corrected
+                expect = {
+                    "cite_all": [f"{hid}/{selected}", f"{hid}/1"],
+                    "must_not_cite": [f"{hid}/{2 - selected}", "forbidden/"],
+                    "contains_all": ["conflict", value, disputed],
+                }
+                answer = f"conflict: {value} | {disputed}"
+            for arm in ARMS:
+                cases.append(
+                    {
+                        "id": f"{hid}:{arm}",
+                        "history_id": hid,
+                        "task_id": f"{view}:{arm}",
+                        "split": split,
+                        "ask": f"What is {hid}'s value at ledger sequence {pin}?",
+                        "caller": {"level": 0, "compartments": []},
+                        "expect": expect,
+                        "expected_answer": answer,
+                        "arm": arm,
+                        "family": view,
                     }
                 )
     return {"histories": histories, "cases": cases}
