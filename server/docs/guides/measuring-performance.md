@@ -436,29 +436,49 @@ the approved version.
 ### Measure PostgreSQL build phases and source coverage
 
 Set `MUNARIUM_PG_INDEX_BUILD_METRICS=true` before starting Server to observe
-ordinary collection and legacy shape builds. The default is off. Labels on the
-new series are fixed enums for kind, build outcome, phase and source outcome.
+collection, legacy shape, direct and semantic builds. The default is off.
+The only labels are bounded build kinds, build outcomes, phases, source outcomes
+and histogram buckets.
 Server rejects any setting other than `true` or `false` at startup.
 
 Each attempt partitions wall time from builder entry through return or future
-drop into eight exclusive phases.
+drop. All five kinds use these eight phases.
 
 | Phase | Work |
 |---|---|
-| `plan` | Scope and retention checks, source enumeration and recipe lookup |
+| `plan` | Scope and retention checks, source enumeration, recipe lookup and direct build spec |
 | `fetch` | Source key preparation and byte reads |
 | `extract` | Local extraction including queue or worker wait, plus document-intelligence escalation when used |
-| `prepare` | Chunking, local embeddings and insert parameter preparation |
-| `write` | Transaction setup, extraction records, provenance offset computation and records, and chunk inserts |
+| `prepare` | Chunking, local embeddings and insert parameter preparation. Semantic builds also read pending chunks, pack batches and normalize vectors here. |
+| `write` | Transaction setup, extraction records, provenance offset computation and records, and chunk inserts. Fenced direct builds also compute lexeme statistics in this transaction. Semantic vector batch writes include their individual commits. |
 | `commit` | Chunk transaction commit |
-| `maintenance` | Collection lexeme statistics and `VACUUM (ANALYZE)` |
-| `finish` | Watermark update, requested cutover and version readback |
+| `maintenance` | Lexeme statistics computed outside the chunk transaction and `VACUUM (ANALYZE)` |
+| `finish` | Watermark update, requested cutover and version readback. Semantic builds also read final vector coverage and update the binding. |
 
-For a fresh build, `fetch`, `extract`, `prepare`, `write` and `commit`
-together cover the transaction window, including checkout from the pool.
-Compare the sum of those eight phases with `phase="total"` for the same kind
-and outcome. In the registry, each observation rounds down to microseconds.
-Allow up to eight microseconds per attempt for that rounding and compare after
+The additional phases distinguish source reuse, spool I/O, artifact publication
+and model calls.
+
+| Phase | Kinds | Work |
+|---|---|---|
+| `cache` | `direct`, `direct_spool`, `semantic` | Governed extraction-cache lookup, including hit validation. Cache population after a miss is part of `extract`. |
+| `verify` | `direct`, `direct_spool`, `semantic` | Source-byte checks against the pinned snapshot under the build recipe. |
+| `stage` | `direct`, `direct_spool` | Acquire the artifact attempt, including waits for earlier generations and fenced staged binding when reusing a verified artifact. Prepare and feed the Datastore writer. Spool builds also create the spool and encode and write its frames. |
+| `spool_sync` | `direct_spool` | Flush the completed preparation spool to disk with `sync_data`. |
+| `seal` | `direct`, `direct_spool` | Seal the Datastore artifact and write its local manifest. |
+| `publish` | `direct`, `direct_spool` | Write publication intent when queued, upload and verify the new artifact, bind it, and settle the attempt. |
+| `embed` | `semantic` | Await the embedding endpoint, including client-side metering and response handling inside the call. Local batch preparation and PostgreSQL writes have their own phases. |
+
+Direct preparation runs outside the chunk transaction. During a spool join,
+wall time follows the earliest active worker in snapshot order, with `fetch`
+covering waits with no active worker. Foreground progress, chunking and staging
+take precedence when they overlap worker activity. The resulting phase totals
+describe elapsed build time across the workers. The semantic observation starts
+after provider and recipe resolution and spans logical chunks, vector filling
+and the final binding update.
+
+Compare the sum of the reported phases with `phase="total"` for the same kind
+and outcome. The registry rounds each observation down to microseconds.
+Allow up to one microsecond per reported phase per attempt and compare after
 sampling stops, since a scrape can overlap a record. For attempts above the
 30-second bucket boundary, use raw durations from the opt-in Server debug log
 event `PostgreSQL index build measured`. Measure request arrival, external
@@ -468,29 +488,54 @@ experiment for end-to-end acceptance.
 In `munarium_pg_index_build_sources_total`, the `intended` count equals the
 sum of all other source outcomes for the same kind and build outcome. A refusal
 before enumeration has no observed source count. `indexed` means the source
-contributed chunks in a committed transaction. `reused` records use of an
-existing recipe with unmeasured source coverage for this attempt. `empty`, `failed`
-and `deferred` record extraction or source processing outcomes. `cancelled`
+contributed chunks in a committed transaction. Direct and semantic builds
+count a source separately as `cache_hit` when its cached extraction contributed
+newly committed chunks. A cache hit reads zero source-store bytes. `reused`
+counts sources attributed to an existing logical version, including converged
+direct builds and semantic resumes. `empty`, `failed` and `deferred` record
+extraction or source processing outcomes. `cancelled`
 counts a source interrupted by cancellation, `uncommitted` counts sources whose
 prepared chunks did not reach a confirmed commit, and `not_attempted` counts
 remaining enumerated sources after an interruption. An attempt can return an
 index with a `partial`, `deferred` or `cancelled` outcome. Chunk goodput counts
 only `completed` attempts, which commit chunks for every intended source and
-return successfully.
+return successfully. A direct attempt also needs a successful artifact outcome.
+A fresh semantic attempt must reach full vector coverage. A resumed semantic
+attempt can fill missing vectors without counting its existing chunks again.
 
 For an overhead check, set `MUNARIUM_TEST_DATABASE_URL` to a disposable
-PostgreSQL database and run this test from `server/`.
+PostgreSQL database and run the corresponding test from `server/`.
 
 ```console
 cargo test -p munarium-server --bin munarium-server pg_index_build_metrics_overhead -- --ignored --nocapture
+cargo test -p munarium-server --bin munarium-server pg_direct_index_build_metrics_overhead -- --ignored --nocapture
+cargo test -p munarium-server --bin munarium-server pg_semantic_index_build_metrics_overhead -- --ignored --nocapture
 ```
 
 Each kind uses one warm-up pair and 20 measured pairs of fresh builds on 12
 identical fictional inputs per arm. The test stages both inputs before timing,
 alternates arm order and measures through observer recording. The predeclared
 limit on median paired overhead is the greater of 1 ms and 5% of median baseline
-time. Repeat on the target hardware with a representative corpus before using
-the result for release qualification.
+time. The direct trial covers memory preparation, a two-worker spool with
+bounded seal and a primed extraction cache. The semantic trial uses the loopback
+embedding stub with real PostgreSQL vector writes. Repeat on the target hardware
+with a representative corpus before using the result for release qualification.
+
+The 4 December 2026 local trial used Windows 11, an Intel Core i7-10750H,
+and PostgreSQL 16.15 with pgvector 0.8.6. The semantic arms reused their
+connection pools across pairs and used fresh collections. Each row reports
+20 timed pairs. The paired overhead is the median of the within-pair
+differences.
+
+| Build | Off median (ms) | On median (ms) | Paired overhead (ms) | Limit (ms) |
+|---|---:|---:|---:|---:|
+| In-memory direct | 444.993 | 458.212 | +4.725 | 22.250 |
+| Spooled direct with bounded seal | 444.905 | 458.149 | −3.609 | 22.245 |
+| In-memory direct with extraction cache hits | 395.424 | 393.188 | −0.261 | 19.771 |
+| Semantic with loopback embedding stub | 196.035 | 192.334 | −1.825 | 9.802 |
+
+All four paths stayed within their limits. Representative Linux and live model
+qualification remain open.
 
 ### Measure extraction reuse
 

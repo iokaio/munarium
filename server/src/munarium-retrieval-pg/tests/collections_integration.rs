@@ -93,6 +93,7 @@ async fn build_for_metrics(r: &PgRetrieval, kind: IndexBuildKind, collection: &s
     match kind {
         IndexBuildKind::Collection => r.build_collection_index(collection, 32, 1, true).await?,
         IndexBuildKind::Shape => r.build_index("ix0@1", 32, 1, true).await?,
+        _ => panic!("this fixture covers collection and shape builds"),
     };
     Ok(())
 }

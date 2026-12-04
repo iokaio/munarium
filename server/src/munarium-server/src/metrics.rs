@@ -475,6 +475,9 @@ impl IndexBuildObserver for Metrics {
         let kind = match report.kind {
             IndexBuildKind::Collection => "collection",
             IndexBuildKind::Shape => "shape",
+            IndexBuildKind::Direct => "direct",
+            IndexBuildKind::DirectSpool => "direct_spool",
+            IndexBuildKind::Semantic => "semantic",
         };
         let outcome = match report.outcome {
             IndexBuildOutcome::Completed => "completed",
@@ -504,6 +507,7 @@ impl IndexBuildObserver for Metrics {
         let SourceOutcomes {
             intended,
             indexed,
+            cache_hit,
             reused,
             empty,
             failed,
@@ -515,6 +519,7 @@ impl IndexBuildObserver for Metrics {
         for (source_outcome, count) in [
             ("intended", intended),
             ("indexed", indexed),
+            ("cache_hit", cache_hit),
             ("reused", reused),
             ("empty", empty),
             ("failed", failed),
@@ -542,6 +547,13 @@ impl IndexBuildObserver for Metrics {
                 IndexBuildPhase::Commit => "commit",
                 IndexBuildPhase::Maintenance => "maintenance",
                 IndexBuildPhase::Finish => "finish",
+                IndexBuildPhase::Cache => "cache",
+                IndexBuildPhase::Verify => "verify",
+                IndexBuildPhase::Stage => "stage",
+                IndexBuildPhase::SpoolSync => "spool_sync",
+                IndexBuildPhase::Seal => "seal",
+                IndexBuildPhase::Publish => "publish",
+                IndexBuildPhase::Embed => "embed",
             };
             (phase, elapsed)
         });
@@ -660,11 +672,63 @@ pub fn render_with(
 }
 
 #[cfg(test)]
+pub(crate) const INDEX_BUILD_OVERHEAD_PAIRS: usize = 20;
+
+#[cfg(test)]
+pub(crate) fn report_index_build_overhead(kind: &str, pairs: &[[f64; 2]]) -> bool {
+    fn median(mut values: Vec<f64>) -> f64 {
+        values.sort_by(f64::total_cmp);
+        let mid = values.len() / 2;
+        (values[mid - 1] + values[mid]) / 2.0
+    }
+    assert_eq!(pairs.len(), INDEX_BUILD_OVERHEAD_PAIRS);
+    let off = median(pairs.iter().map(|pair| pair[0]).collect());
+    let on = median(pairs.iter().map(|pair| pair[1]).collect());
+    let overhead = median(pairs.iter().map(|[off, on]| on - off).collect());
+    let limit = f64::max(1.0, 0.05 * off);
+    println!(
+        "{kind}: {} pairs, off {off:.3} ms, on {on:.3} ms, paired overhead {overhead:+.3} ms (limit {limit:.3} ms)",
+        pairs.len()
+    );
+    overhead <= limit
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::datastore_builds::MetricsObserver;
     use munarium_retrieval::build_metrics::BuildObserver;
     use std::time::Duration;
+
+    const INDEX_BUILD_KINDS: [(IndexBuildKind, &str, &[&str]); 5] = [
+        (IndexBuildKind::Collection, "collection", &[]),
+        (IndexBuildKind::Shape, "shape", &[]),
+        (
+            IndexBuildKind::Direct,
+            "direct",
+            &["cache", "verify", "stage", "seal", "publish"],
+        ),
+        (
+            IndexBuildKind::DirectSpool,
+            "direct_spool",
+            &["cache", "verify", "stage", "spool_sync", "seal", "publish"],
+        ),
+        (
+            IndexBuildKind::Semantic,
+            "semantic",
+            &["cache", "verify", "embed"],
+        ),
+    ];
+    const BASE_PHASES: [&str; 8] = [
+        "plan",
+        "fetch",
+        "extract",
+        "prepare",
+        "write",
+        "commit",
+        "maintenance",
+        "finish",
+    ];
 
     fn sample_index_build_report(
         kind: IndexBuildKind,
@@ -683,6 +747,15 @@ mod tests {
                 intended: 2,
                 failed: 1,
                 not_attempted: 1,
+                ..Default::default()
+            },
+            (
+                IndexBuildKind::Direct | IndexBuildKind::DirectSpool | IndexBuildKind::Semantic,
+                Completed,
+            ) => SourceOutcomes {
+                intended: 2,
+                indexed: 1,
+                cache_hit: 1,
                 ..Default::default()
             },
             (_, AlreadyBuilt) => SourceOutcomes {
@@ -710,20 +783,22 @@ mod tests {
             },
         };
         let phases = [Duration::from_millis(10); IndexBuildPhase::ALL.len()];
-        IndexBuildMetrics {
+        let mut report = IndexBuildMetrics {
             kind,
             outcome,
             sources,
             source_bytes: if outcome == AlreadyBuilt { 0 } else { 20 },
             committed_chunks: if sources.indexed > 0 { 3 } else { 0 },
             phases,
-            total: phases.into_iter().sum(),
-        }
+            total: Duration::ZERO,
+        };
+        report.total = report.phase_durations().map(|(_, duration)| duration).sum();
+        report
     }
 
     fn sampled_index_build_metrics() -> Metrics {
         let metrics = Metrics::default();
-        for kind in [IndexBuildKind::Collection, IndexBuildKind::Shape] {
+        for (kind, _, _) in INDEX_BUILD_KINDS {
             for outcome in [
                 IndexBuildOutcome::Completed,
                 IndexBuildOutcome::AlreadyBuilt,
@@ -833,7 +908,7 @@ mod tests {
                 out.contains(&format!("# TYPE {name} {kind}\n")),
                 "missing type for {name}"
             );
-            for build_kind in ["collection", "shape"] {
+            for (_, build_kind, _) in INDEX_BUILD_KINDS {
                 assert!(
                     out.contains(&format!("\n{name}{suffix}{{kind=\"{build_kind}\"")),
                     "missing {build_kind} samples for {name}"
@@ -861,6 +936,56 @@ mod tests {
                 _ => panic!("unexpected series: {name}"),
             };
             assert_eq!(keys, expected, "{line}");
+            let value = |key| {
+                label_text
+                    .split(',')
+                    .filter_map(|pair| pair.split_once('='))
+                    .find_map(|(k, v)| (k == key).then(|| v.trim_matches('"')))
+            };
+            let (_, _, extra_phases) = INDEX_BUILD_KINDS
+                .into_iter()
+                .find(|(_, kind, _)| Some(*kind) == value("kind"))
+                .unwrap();
+            if let Some(phase) = value("phase") {
+                assert!(
+                    phase == "total"
+                        || BASE_PHASES.contains(&phase)
+                        || extra_phases.contains(&phase),
+                    "{line}"
+                );
+            }
+            if let Some(outcome) = value("outcome") {
+                assert!(
+                    [
+                        "completed",
+                        "already_built",
+                        "partial",
+                        "deferred",
+                        "failed",
+                        "cancelled"
+                    ]
+                    .contains(&outcome),
+                    "{line}"
+                );
+            }
+            if let Some(outcome) = value("source_outcome") {
+                assert!(
+                    [
+                        "intended",
+                        "indexed",
+                        "cache_hit",
+                        "reused",
+                        "empty",
+                        "failed",
+                        "deferred",
+                        "cancelled",
+                        "uncommitted",
+                        "not_attempted"
+                    ]
+                    .contains(&outcome),
+                    "{line}"
+                );
+            }
         }
     }
 
@@ -870,7 +995,7 @@ mod tests {
         let mut out = String::new();
         metrics.render_recorded(&mut out, &mut Vec::new());
         let samples: Vec<_> = out.lines().filter(|line| !line.starts_with('#')).collect();
-        assert_eq!(metrics.counter_sum("munarium_pg_index_build_total", ""), 12);
+        assert_eq!(metrics.counter_sum("munarium_pg_index_build_total", ""), 30);
         let goodput: Vec<_> = samples
             .iter()
             .filter(|line| line.starts_with("munarium_pg_index_build_goodput_chunks_total"))
@@ -880,10 +1005,13 @@ mod tests {
             goodput,
             [
                 "munarium_pg_index_build_goodput_chunks_total{kind=\"collection\"} 3",
+                "munarium_pg_index_build_goodput_chunks_total{kind=\"direct\"} 3",
+                "munarium_pg_index_build_goodput_chunks_total{kind=\"direct_spool\"} 3",
+                "munarium_pg_index_build_goodput_chunks_total{kind=\"semantic\"} 3",
                 "munarium_pg_index_build_goodput_chunks_total{kind=\"shape\"} 3",
             ]
         );
-        for kind in ["collection", "shape"] {
+        for (_, kind, extra_phases) in INDEX_BUILD_KINDS {
             for outcome in [
                 "completed",
                 "already_built",
@@ -926,7 +1054,17 @@ mod tests {
                     phases += seconds;
                 }
             }
-            assert_eq!(total, 0.08, "{base}");
+            for phase in BASE_PHASES.into_iter().chain(extra_phases.iter().copied()) {
+                assert!(
+                    samples.iter().any(|line| line
+                        .starts_with("munarium_pg_index_build_duration_seconds_count{")
+                        && line.contains(&base)
+                        && line.contains(&format!("phase=\"{phase}\""))),
+                    "missing phase {phase} for {base}"
+                );
+            }
+            let expected = (BASE_PHASES.len() + extra_phases.len()) as f64 / 100.0;
+            assert!((total - expected).abs() < 0.000_01, "{base}");
             assert!((phases - total).abs() < 0.000_01, "{base}");
         }
         for outcome in ["cancelled", "uncommitted"] {
@@ -1040,6 +1178,143 @@ mod tests {
         assert_eq!(
             registry.counter_sum("munarium_pg_index_build_total", ""),
             2 * (PAIRS as u64 + 1)
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "manual overhead measurement against disposable PostgreSQL"]
+    async fn pg_direct_index_build_metrics_overhead() {
+        use munarium_retrieval::direct::DirectSpoolLimits;
+        use munarium_retrieval::mirror::{LocalStoreFactory, MirrorContext, VectorPolicy};
+        use munarium_retrieval::{Retrieval, RetrievalMode};
+        use munarium_store_pg::{
+            artifacts::ArtifactCatalog, attempts::BuildAttempts, jobs::JobFence, PgStore,
+        };
+        use std::time::Instant;
+
+        let url =
+            std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("disposable database required");
+        let tenant = format!("ix0-direct-overhead-{}", uuid::Uuid::new_v4().simple());
+        let store = PgStore::connect_with_pool_size(&url, &tenant, 4)
+            .await
+            .unwrap();
+        let baseline = crate::state::pg_retrieval_for_tests(store.pool().clone(), &tenant);
+        let registry = Arc::new(Metrics::from_lookup(|_| Some("true".into())).unwrap());
+        let staging = tempfile::tempdir().unwrap();
+        let artifacts = tempfile::tempdir().unwrap();
+        let context = MirrorContext {
+            catalog: ArtifactCatalog::new(store.pool().clone(), &tenant),
+            attempts: BuildAttempts::new(store.pool().clone(), &tenant),
+            stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
+            node_id: "ix0-trial".into(),
+            staging_root: staging.path().to_owned(),
+            artifact_prefix: "v1".into(),
+            tenant_path_hash: "t0000".into(),
+            faults: None,
+            observer: None,
+            vector_policy: VectorPolicy {
+                approx_threshold: None,
+            },
+            job_fence: None,
+            job_signal: None,
+            publication_damage: None,
+        };
+        let limits = DirectSpoolLimits::new(2, 4 * 1024 * 1024, 16 * 1024 * 1024)
+            .unwrap()
+            .with_seal_bytes(32 * 1024 * 1024)
+            .unwrap();
+        let text = "Fictional corpus fixture for direct indexing and timing.\n\n".repeat(24);
+        let mut within_budget = true;
+        for (kind, spooled, warm) in [
+            ("direct", false, false),
+            ("direct_spool", true, false),
+            ("direct_cache_hit", false, true),
+        ] {
+            let pg = baseline.clone().with_extraction_reuse(warm);
+            let arms = [&pg, &pg.clone().with_index_build_observer(registry.clone())];
+            let mut samples = Vec::with_capacity(INDEX_BUILD_OVERHEAD_PAIRS);
+            for pair in 0..=INDEX_BUILD_OVERHEAD_PAIRS {
+                let mut builds = Vec::with_capacity(2);
+                for arm in 0..2 {
+                    let name = format!("{kind}-{pair}-{arm}");
+                    let col = pg
+                        .ensure_collection(&name, "trial@1", 0, &[], None)
+                        .await
+                        .unwrap();
+                    for source in 0..12 {
+                        let path = format!("{name}/{source}.txt");
+                        let (id, _, _) = pg
+                            .put_source("", "text/plain", &path, None, text.as_bytes())
+                            .await
+                            .unwrap();
+                        pg.bind_source(&col.id, &id, None).await.unwrap();
+                    }
+                    if warm {
+                        pg.build_collection_index(&col.id, 400, 1, false)
+                            .await
+                            .unwrap();
+                    }
+                    let mut context = context.clone();
+                    if spooled {
+                        let job = format!("trial-{name}");
+                        sqlx::query(
+                            "INSERT INTO index_build_jobs
+                                (tenant_id,job_id,kind,scope_kind,scope_id,state,claimed_by,claimed_at,attempts,requested_by)
+                             VALUES ($1,$2,'direct','collection',$3,'running',$4,'infinity',1,'test')",
+                        ).bind(&tenant).bind(&job).bind(&col.id).bind(&context.node_id)
+                            .execute(store.pool()).await.unwrap();
+                        context.job_fence = Some(JobFence {
+                            tenant_id: tenant.clone(),
+                            job_id: job,
+                            node_id: context.node_id.clone(),
+                            generation: 1,
+                        });
+                    }
+                    builds.push((col.id, context));
+                }
+                let mut times = [0.0; 2];
+                for arm in [pair % 2, 1 - pair % 2] {
+                    let retrieval = Retrieval::new(arms[arm].clone(), RetrievalMode::Postgres);
+                    let (collection, context) = &builds[arm];
+                    let start = Instant::now();
+                    let outcome = retrieval
+                        .build_collection_direct_with_limits(
+                            context,
+                            collection,
+                            400,
+                            1,
+                            spooled.then_some(limits),
+                        )
+                        .await
+                        .unwrap();
+                    times[arm] = start.elapsed().as_secs_f64() * 1000.0;
+                    assert!(outcome.committed);
+                }
+                if pair > 0 {
+                    samples.push(times);
+                }
+            }
+            within_budget &= report_index_build_overhead(kind, &samples);
+        }
+        let attempts = INDEX_BUILD_OVERHEAD_PAIRS as u64 + 1;
+        assert_eq!(
+            registry.counter_sum("munarium_pg_index_build_total", "outcome=\"completed\""),
+            3 * attempts
+        );
+        assert_eq!(
+            registry.counter_sum("munarium_pg_index_build_total", ""),
+            3 * attempts
+        );
+        assert_eq!(
+            registry.counter_sum(
+                "munarium_pg_index_build_sources_total",
+                "source_outcome=\"cache_hit\""
+            ),
+            12 * attempts
+        );
+        assert!(
+            within_budget,
+            "one or more direct paths exceeded the overhead limit"
         );
     }
 

@@ -480,15 +480,34 @@ async fn harness(url: String, enabled: bool) -> Harness {
 }
 
 async fn harness_with_sources(url: String, enabled: bool, sources: &[(&str, &str)]) -> Harness {
+    harness_with_metrics(url, enabled, sources, None, false).await
+}
+
+async fn harness_with_metrics(
+    url: String,
+    enabled: bool,
+    sources: &[(&str, &str)],
+    metrics: Option<Arc<crate::metrics::Metrics>>,
+    extraction_reuse: bool,
+) -> Harness {
     let tenant = format!("ir-{}", uuid::Uuid::new_v4().simple());
-    let state = crate::providers_api::usage_tests::test_state_with_auth(
-        Some(url),
-        AuthMode::Static(vec![
-            (MGMT.into(), tenant.clone(), "mgmt".into()),
-            (READER.into(), tenant.clone(), "rw".into()),
-        ]),
-    )
-    .await;
+    use crate::providers_api::usage_tests::{test_config, test_state_with_auth};
+
+    let auth = AuthMode::Static(vec![
+        (MGMT.into(), tenant.clone(), "mgmt".into()),
+        (READER.into(), tenant.clone(), "rw".into()),
+    ]);
+    let state = if let Some(metrics) = metrics {
+        let mut config = test_config(Some(url), auth, false);
+        if extraction_reuse {
+            config.source_store = crate::config::SourceStoreConfig::Pg;
+        }
+        AppState::new_with_metrics(config, metrics, extraction_reuse)
+            .await
+            .unwrap()
+    } else {
+        test_state_with_auth(Some(url), auth).await
+    };
     state.inference.set_enabled(enabled);
     seed_harness(state, tenant, MGMT, READER, sources).await
 }
@@ -500,9 +519,20 @@ async fn seed_harness(
     reader: &'static str,
     sources: &[(&str, &str)],
 ) -> Harness {
+    seed_named_harness(state, tenant, mgmt, reader, "alpha", sources).await
+}
+
+async fn seed_named_harness(
+    state: Arc<AppState>,
+    tenant: String,
+    mgmt: &'static str,
+    reader: &'static str,
+    name: &str,
+    sources: &[(&str, &str)],
+) -> Harness {
     let retrieval = state.retrieval_for(&tenant).unwrap();
     let collection = retrieval
-        .ensure_collection("alpha", "article@1", 0, &[], None)
+        .ensure_collection(name, "article@1", 0, &[], None)
         .await
         .unwrap();
     for &(name, text) in sources {
@@ -691,6 +721,291 @@ fn db_url(test: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn semantic_metrics_attribute_endpoint_wait_and_reconcile_failures_and_cancellation() {
+    use std::time::Duration;
+
+    let Some(url) = db_url("semantic_metrics") else {
+        return;
+    };
+    for outcome in ["completed", "failed", "cancelled"] {
+        let metrics =
+            Arc::new(crate::metrics::Metrics::from_lookup(|_| Some("true".into())).unwrap());
+        let h = harness_with_metrics(
+            url.clone(),
+            true,
+            HARNESS_SOURCES,
+            Some(metrics.clone()),
+            false,
+        )
+        .await;
+        let stub = start_stub().await;
+        configure_semantic(&h, &stub, 32, 64 * 1024).await;
+        bind_embedding(&h, 0, EMBED_MODEL, "").await;
+        let job = enqueue_semantic(&h).await;
+        let build = crate::inference::run_semantic_job(&h.state, &job, None, None);
+        if outcome == "failed" {
+            stub.set(Mode::Down);
+            assert!(build.await.is_err());
+        } else {
+            let pause = stub.pause_embedding_after(0);
+            let mut build = Box::pin(build);
+            tokio::select! {
+                _ = pause.received.notified() => {}
+                result = &mut build => panic!("the endpoint should be pending: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_secs(30)) => panic!("endpoint was not called"),
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if outcome == "completed" {
+                pause.resume.notify_one();
+                assert_eq!(build.await.unwrap()["complete"], true);
+            } else {
+                drop(build);
+                pause.resume.notify_one();
+            }
+        }
+        let labels = format!("kind=\"semantic\",outcome=\"{outcome}\"");
+        assert_eq!(
+            metrics.counter_sum("munarium_pg_index_build_total", &labels),
+            1
+        );
+        assert_eq!(
+            metrics.counter_sum("munarium_pg_index_build_total", "kind=\"semantic\""),
+            1
+        );
+        for source_outcome in ["intended", "indexed"] {
+            assert_eq!(
+                metrics.counter_sum(
+                    "munarium_pg_index_build_sources_total",
+                    &format!("{labels},source_outcome=\"{source_outcome}\"")
+                ),
+                HARNESS_SOURCES.len() as u64,
+            );
+        }
+        assert_eq!(
+            metrics.counter_sum("munarium_pg_index_build_sources_total", &labels),
+            (2 * HARNESS_SOURCES.len()) as u64
+        );
+        let goodput = metrics.counter_sum(
+            "munarium_pg_index_build_goodput_chunks_total",
+            "kind=\"semantic\"",
+        );
+        assert_eq!(
+            goodput,
+            if outcome == "completed" {
+                HARNESS_SOURCES.len() as u64
+            } else {
+                0
+            }
+        );
+        let output = crate::metrics::render(&h.state);
+        let mut phases = 0.0;
+        let mut total = 0.0;
+        let mut embed = 0.0;
+        for line in output.lines().filter(|line| {
+            line.starts_with("munarium_pg_index_build_duration_seconds_sum{")
+                && line.contains(&labels)
+        }) {
+            let seconds: f64 = line.rsplit_once(' ').unwrap().1.parse().unwrap();
+            if line.contains("phase=\"total\"") {
+                total = seconds;
+            } else {
+                phases += seconds;
+                if line.contains("phase=\"embed\"") {
+                    embed = seconds;
+                }
+            }
+        }
+        let minimum_embed = if outcome == "failed" { 0.0 } else { 0.05 };
+        assert!(embed > minimum_embed, "{outcome}: {embed}");
+        assert!(total > embed);
+        assert!(
+            (total - phases).abs() <= 11e-6,
+            "{outcome}: total={total} phases={phases}"
+        );
+        stub.shut_down();
+    }
+}
+
+#[tokio::test]
+async fn semantic_metrics_count_cache_hits_and_exclude_resumed_chunks_from_goodput() {
+    let Some(url) = db_url("semantic_metrics_cache_and_resume") else {
+        return;
+    };
+    let metrics = Arc::new(crate::metrics::Metrics::from_lookup(|_| Some("true".into())).unwrap());
+    // The fixture's ordinary hash build primes the extraction cache.
+    let h = harness_with_metrics(url, true, HARNESS_SOURCES, Some(metrics.clone()), true).await;
+    let stub = start_stub().await;
+    configure_semantic(&h, &stub, 32, 64 * 1024).await;
+    bind_embedding(&h, 0, EMBED_MODEL, "").await;
+    let fresh = build_semantic(&h).await;
+    assert_eq!(fresh["complete"], true);
+    let source_count = HARNESS_SOURCES.len() as u64;
+    let completed = "kind=\"semantic\",outcome=\"completed\"";
+    let goodput = || {
+        metrics.counter_sum(
+            "munarium_pg_index_build_goodput_chunks_total",
+            "kind=\"semantic\"",
+        )
+    };
+    assert_eq!(
+        metrics.counter_sum("munarium_pg_index_build_total", completed),
+        1
+    );
+    for source_outcome in ["intended", "cache_hit"] {
+        assert_eq!(
+            metrics.counter_sum(
+                "munarium_pg_index_build_sources_total",
+                &format!("{completed},source_outcome=\"{source_outcome}\""),
+            ),
+            source_count
+        );
+    }
+    assert_eq!(
+        metrics.counter_sum("munarium_pg_index_build_sources_total", completed),
+        2 * source_count
+    );
+    assert_eq!(
+        metrics.counter_sum("munarium_pg_index_build_source_bytes_total", completed),
+        0
+    );
+    assert_eq!(goodput(), fresh["chunks"].as_u64().unwrap());
+
+    // Build a second semantic space. Its logical commit survives the endpoint
+    // failure and the retry fills the existing version's missing vectors.
+    bind_embedding(&h, 2, OTHER_EMBED_MODEL, "").await;
+    let job = enqueue_semantic(&h).await;
+    stub.set(Mode::Down);
+    assert!(
+        crate::inference::run_semantic_job(&h.state, &job, None, None)
+            .await
+            .is_err()
+    );
+    let pool = h.state.pg_pool().unwrap();
+    let pending_index: String = sqlx::query_scalar(
+        "SELECT id FROM index_versions
+         WHERE tenant_id = $1 AND collection_id = $2 AND manifest ? 'semantic' AND id <> $3",
+    )
+    .bind(&h.tenant)
+    .bind(&h.collection)
+    .bind(fresh["index_version_id"].as_str().unwrap())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let retrieval = h.state.retrieval_for(&h.tenant).unwrap();
+    let pending = retrieval
+        .semantic_coverage(&h.collection, &pending_index)
+        .await
+        .unwrap();
+    assert!(pending.chunks > 0);
+    assert_eq!(pending.vectors, 0);
+    let before = goodput();
+
+    stub.set(Mode::Healthy);
+    let resumed = crate::inference::run_semantic_job(&h.state, &job, None, None)
+        .await
+        .unwrap();
+    assert_eq!(resumed["index_version_id"], pending_index);
+    assert_eq!(resumed["complete"], true);
+    assert_eq!(resumed["vectors"], pending.chunks);
+    let reused = "kind=\"semantic\",outcome=\"already_built\"";
+    assert_eq!(
+        metrics.counter_sum("munarium_pg_index_build_total", reused),
+        1
+    );
+    for source_outcome in ["intended", "reused"] {
+        assert_eq!(
+            metrics.counter_sum(
+                "munarium_pg_index_build_sources_total",
+                &format!("{reused},source_outcome=\"{source_outcome}\""),
+            ),
+            source_count
+        );
+    }
+    assert_eq!(
+        metrics.counter_sum("munarium_pg_index_build_sources_total", reused),
+        2 * source_count
+    );
+    assert_eq!(goodput(), before);
+    stub.shut_down();
+}
+
+#[tokio::test]
+#[ignore = "manual overhead measurement against disposable PostgreSQL and a loopback stub"]
+async fn pg_semantic_index_build_metrics_overhead() {
+    use crate::metrics::{report_index_build_overhead, Metrics, INDEX_BUILD_OVERHEAD_PAIRS};
+    use std::time::Instant;
+
+    let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("disposable database required");
+    let registry = Arc::new(Metrics::from_lookup(|_| Some("true".into())).unwrap());
+    let stub = start_stub().await;
+    let text = "Fictional corpus fixture for semantic indexing and timing.\n\n".repeat(24);
+    let names: Vec<_> = (0..12).map(|i| format!("trial-{i}.txt")).collect();
+    let sources: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), text.as_str()))
+        .collect();
+    // Reuse both app states and connection pools across pairs. Fresh
+    // collections give each build new logical chunks and vectors.
+    let arms = [
+        harness_with_metrics(
+            url.clone(),
+            true,
+            &sources,
+            Some(Arc::new(Metrics::default())),
+            false,
+        )
+        .await,
+        harness_with_metrics(url, true, &sources, Some(registry.clone()), false).await,
+    ];
+    for h in &arms {
+        configure_semantic(h, &stub, 32, 64 * 1024).await;
+    }
+    let mut samples = Vec::with_capacity(INDEX_BUILD_OVERHEAD_PAIRS);
+    for pair in 0..=INDEX_BUILD_OVERHEAD_PAIRS {
+        let mut builds = Vec::with_capacity(2);
+        for arm in &arms {
+            let h = seed_named_harness(
+                arm.state.clone(),
+                arm.tenant.clone(),
+                arm.mgmt,
+                arm.reader,
+                &format!("trial-{pair}"),
+                &sources,
+            )
+            .await;
+            bind_embedding(&h, 0, EMBED_MODEL, "").await;
+            let job = enqueue_semantic(&h).await;
+            builds.push((h, job));
+        }
+        let mut times = [0.0; 2];
+        for arm in [pair % 2, 1 - pair % 2] {
+            let (h, job) = &builds[arm];
+            let start = Instant::now();
+            let result = crate::inference::run_semantic_job(&h.state, job, None, None)
+                .await
+                .unwrap();
+            times[arm] = start.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(result["complete"], true);
+        }
+        if pair > 0 {
+            samples.push(times);
+        }
+    }
+    stub.shut_down();
+    assert_eq!(
+        registry.counter_sum(
+            "munarium_pg_index_build_total",
+            "kind=\"semantic\",outcome=\"completed\""
+        ),
+        INDEX_BUILD_OVERHEAD_PAIRS as u64 + 1
+    );
+    assert!(
+        report_index_build_overhead("semantic", &samples),
+        "semantic path exceeded the overhead limit"
+    );
+}
 
 #[tokio::test]
 async fn semantic_job_snapshots_exact_recipe_and_reports_location_coverage() {
@@ -2016,7 +2331,7 @@ async fn bind_stages(h: &Harness, expected: u64, embedding: Value, rerank: Value
     call(
         &h.router,
         "PUT",
-        "/v1/collections/alpha/inference",
+        &format!("/v1/collections/{}/inference", h.collection),
         h.mgmt,
         Some(
             json!({"expected_revision": expected, "provider_config": "lens",

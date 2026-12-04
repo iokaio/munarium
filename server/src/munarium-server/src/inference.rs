@@ -1935,74 +1935,84 @@ pub async fn run_semantic_job(
         .map_err(|f| KernelError::InvalidInput(format!("semantic index build: {f}")))?;
     let retrieval = state.retrieval_for(tenant)?;
     let (retrieval, max_chars, exact) = crate::datastore_jobs::job_build_recipe(retrieval, job)?;
-    let index = retrieval
-        .build_semantic_index(collection, max_chars, watermark_seq, &space)
-        .await?;
-    let stage = EmbeddingStage {
-        policy: StagePolicy::Require,
-        endpoint: Ok(runtime.metered(
-            tenant,
-            &config,
-            client,
-            Purpose::Build,
-            &caller,
-            Some(collection),
-            Some(&job.job_id),
-        )),
-        binding: stage_binding(Some(&config), &b),
-        model: settings.model.clone(),
-        space: space.clone(),
-        query_instruction: settings.query_instruction.clone().unwrap_or_default(),
-        passage_instruction: settings.passage_instruction.clone().unwrap_or_default(),
-    };
-    let profile = config.doc.spec.inference.clone().unwrap_or_default();
-    let coverage = retrieval
-        .fill_semantic_index(
-            collection,
-            &index.id,
-            &stage,
-            SemanticBuildLimits {
-                max_batch: profile.max_batch(),
-                max_request_bytes: profile.max_request_bytes(),
-                batch_timeout: BUILD_BATCH_TIMEOUT,
-            },
-            fence,
-            signal,
-        )
-        .await?;
-    // Record the index on the binding if it still defines this space.
-    let mut tx = pool.begin().await.map_err(storage)?;
-    if let Some(fence) = fence {
-        if !munarium_store_pg::jobs::lock_generation(&mut tx, fence).await? {
-            return Err(fence.stale());
+    let mut timer = retrieval.semantic_build_timer();
+    let measured: Result<_> = async {
+        let index = retrieval
+            .build_semantic_index_measured(collection, max_chars, watermark_seq, &space, &mut timer)
+            .await?;
+        let stage = EmbeddingStage {
+            policy: StagePolicy::Require,
+            endpoint: Ok(runtime.metered(
+                tenant,
+                &config,
+                client,
+                Purpose::Build,
+                &caller,
+                Some(collection),
+                Some(&job.job_id),
+            )),
+            binding: stage_binding(Some(&config), &b),
+            model: settings.model.clone(),
+            space: space.clone(),
+            query_instruction: settings.query_instruction.clone().unwrap_or_default(),
+            passage_instruction: settings.passage_instruction.clone().unwrap_or_default(),
+        };
+        let profile = config.doc.spec.inference.clone().unwrap_or_default();
+        let coverage = retrieval
+            .fill_semantic_index_measured(
+                collection,
+                &index.id,
+                &stage,
+                SemanticBuildLimits {
+                    max_batch: profile.max_batch(),
+                    max_request_bytes: profile.max_request_bytes(),
+                    batch_timeout: BUILD_BATCH_TIMEOUT,
+                },
+                fence,
+                signal,
+                &mut timer,
+            )
+            .await?;
+        // Record the index on the binding if it still defines this space.
+        let mut tx = pool.begin().await.map_err(storage)?;
+        if let Some(fence) = fence {
+            if !munarium_store_pg::jobs::lock_generation(&mut tx, fence).await? {
+                return Err(fence.stale());
+            }
         }
-    }
-    if let Some(current) = load_binding(&mut *tx, tenant, collection, true).await? {
-        if current.embedding.as_ref() == Some(&settings)
-            && current.provider_config == b.provider_config
-            && current.semantic_index_id.as_deref() != Some(index.id.as_str())
-        {
-            let next = Binding {
-                revision: current.revision + 1,
-                semantic_index_id: Some(index.id.clone()),
-                ..current
-            };
-            write_binding(&mut tx, tenant, &next, "semantic_index_built", &caller).await?;
+        if let Some(current) = load_binding(&mut *tx, tenant, collection, true).await? {
+            if current.embedding.as_ref() == Some(&settings)
+                && current.provider_config == b.provider_config
+                && current.semantic_index_id.as_deref() != Some(index.id.as_str())
+            {
+                let next = Binding {
+                    revision: current.revision + 1,
+                    semantic_index_id: Some(index.id.clone()),
+                    ..current
+                };
+                write_binding(&mut tx, tenant, &next, "semantic_index_built", &caller).await?;
+            }
         }
+        tx.commit().await.map_err(storage)?;
+        let mut result = serde_json::json!({
+            "index_version_id": index.id,
+            "semantic_identity": space.identity,
+            "chunks": coverage.chunks,
+            "vectors": coverage.vectors,
+            "complete": coverage.complete(),
+        });
+        if exact {
+            result["location_coverage"] =
+                crate::datastore_jobs::committed_location_coverage(&retrieval, &index.id).await;
+        }
+        Ok((result, coverage.complete()))
     }
-    tx.commit().await.map_err(storage)?;
-    let mut result = serde_json::json!({
-        "index_version_id": index.id,
-        "semantic_identity": space.identity,
-        "chunks": coverage.chunks,
-        "vectors": coverage.vectors,
-        "complete": coverage.complete(),
-    });
-    if exact {
-        result["location_coverage"] =
-            crate::datastore_jobs::committed_location_coverage(&retrieval, &index.id).await;
+    .await;
+    timer.finish(&measured);
+    if matches!(&measured, Ok((_, false))) {
+        timer.partial();
     }
-    Ok(result)
+    measured.map(|(result, _)| result)
 }
 
 // ---------------------------------------------------------------------------

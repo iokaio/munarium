@@ -861,7 +861,7 @@ impl PgRetrieval {
         result
     }
 
-    async fn build_collection_index_inner(
+    pub(crate) async fn build_collection_index_inner(
         &self,
         collection_id: &str,
         max_chars: usize,
@@ -983,7 +983,7 @@ impl PgRetrieval {
                 // through. A failure is recorded per source and the build
                 // continues — one bad document never fails the build.
                 let extracted = self
-                    .read_collection_extraction(collection_id, &source, None, None, Some(timer))
+                    .read_collection_extraction(collection_id, &source, None, None, timer)
                     .await?;
                 deferred.observe(sid, &extracted.extracted)?;
                 timer.phase(IndexBuildPhase::Prepare);

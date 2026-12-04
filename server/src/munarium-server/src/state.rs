@@ -406,7 +406,7 @@ impl AppState {
         let mcp = crate::mcp::McpSettings::from_env().map_err(KernelError::InvalidInput)?;
         let extraction_reuse =
             crate::config::extraction_reuse_from_env().map_err(KernelError::InvalidInput)?;
-        Self::build(config, admission, console, mcp, extraction_reuse).await
+        Self::build(config, admission, console, mcp, extraction_reuse, None).await
     }
 
     #[cfg(test)]
@@ -421,6 +421,7 @@ impl AppState {
             crate::console_sessions::ConsoleSessionSettings::default(),
             crate::mcp::McpSettings::default(),
             extraction_reuse,
+            None,
         )
         .await
     }
@@ -436,6 +437,7 @@ impl AppState {
             crate::console_sessions::ConsoleSessionSettings::default(),
             mcp,
             false,
+            None,
         )
         .await
     }
@@ -453,6 +455,7 @@ impl AppState {
             crate::console_sessions::ConsoleSessionSettings::default(),
             mcp,
             false,
+            None,
         )
         .await
     }
@@ -471,6 +474,25 @@ impl AppState {
             console,
             crate::mcp::McpSettings::default(),
             false,
+            None,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn new_with_metrics(
+        config: Config,
+        metrics: Arc<crate::metrics::Metrics>,
+        extraction_reuse: bool,
+    ) -> Result<Arc<Self>> {
+        let admission = crate::admission::AdmissionConfig::legacy(config.max_concurrency);
+        Self::build(
+            config,
+            admission,
+            crate::console_sessions::ConsoleSessionSettings::default(),
+            crate::mcp::McpSettings::default(),
+            extraction_reuse,
+            Some(metrics),
         )
         .await
     }
@@ -481,6 +503,7 @@ impl AppState {
         console: crate::console_sessions::ConsoleSessionSettings,
         mcp: crate::mcp::McpSettings,
         extraction_reuse: bool,
+        metrics: Option<Arc<crate::metrics::Metrics>>,
     ) -> Result<Arc<Self>> {
         if admission.ceiling != config.max_concurrency {
             return Err(KernelError::InvalidInput(
@@ -489,8 +512,12 @@ impl AppState {
         }
         mcp.check_compatible(&config)
             .map_err(KernelError::InvalidInput)?;
-        let metrics =
-            Arc::new(crate::metrics::Metrics::from_env().map_err(KernelError::InvalidInput)?);
+        let metrics = match metrics {
+            Some(metrics) => metrics,
+            None => {
+                Arc::new(crate::metrics::Metrics::from_env().map_err(KernelError::InvalidInput)?)
+            }
+        };
         let mcp = crate::mcp::McpRuntime::new(mcp, admission.ordinary());
         let stores = match config.store {
             StoreKind::Memory => StoreRegistry::Mem(RwLock::new(HashMap::new())),

@@ -38,6 +38,8 @@ use munarium_core::inference::{
 };
 use munarium_core::retrieval::{PreparedSearchQuery, SearchHit, SearchResult};
 use munarium_core::Result;
+
+use crate::build_metrics::{IndexBuildKind, IndexBuildPhase, IndexBuildTimer};
 use munarium_retrieval_pg::semantic::{SemanticQuery, SemanticSpace};
 
 /// Whether a read is one collection's own result or one member of a fan-out
@@ -842,6 +844,25 @@ impl crate::Retrieval {
             .await
     }
 
+    /// Start the observation shared by semantic chunk creation and vector filling.
+    pub fn semantic_build_timer(&self) -> IndexBuildTimer<'_> {
+        self.pg.index_build_timer(IndexBuildKind::Semantic)
+    }
+
+    /// Build or find the logical chunks within a coordinated build.
+    pub async fn build_semantic_index_measured(
+        &self,
+        collection_id: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+        space: &SemanticSpace,
+        timer: &mut IndexBuildTimer<'_>,
+    ) -> Result<munarium_core::retrieval::IndexVersion> {
+        self.pg
+            .build_semantic_index_measured(collection_id, max_chars, watermark_seq, space, timer)
+            .await
+    }
+
     /// The semantic identity an index version records, `None` for a hash
     /// index.
     pub async fn semantic_identity(&self, index_id: &str) -> Result<Option<(String, usize)>> {
@@ -869,6 +890,30 @@ impl crate::Retrieval {
         fence: Option<&munarium_store_pg::jobs::JobFence>,
         signal: Option<&munarium_store_pg::jobs::JobSignal>,
     ) -> Result<munarium_retrieval_pg::semantic::SemanticCoverage> {
+        self.fill_semantic_index_measured(
+            collection_id,
+            index_id,
+            stage,
+            limits,
+            fence,
+            signal,
+            &mut IndexBuildTimer::default(),
+        )
+        .await
+    }
+
+    /// Fill vectors within a coordinated build observation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fill_semantic_index_measured(
+        &self,
+        collection_id: &str,
+        index_id: &str,
+        stage: &EmbeddingStage,
+        limits: SemanticBuildLimits,
+        fence: Option<&munarium_store_pg::jobs::JobFence>,
+        signal: Option<&munarium_store_pg::jobs::JobSignal>,
+        timer: &mut IndexBuildTimer<'_>,
+    ) -> Result<munarium_retrieval_pg::semantic::SemanticCoverage> {
         let endpoint = stage.endpoint.as_ref().map_err(|f| build_failure(*f))?;
         loop {
             if let (Some(fence), Some(signal)) = (fence, signal) {
@@ -876,6 +921,7 @@ impl crate::Retrieval {
                     return Err(fence.stale());
                 }
             }
+            timer.phase(IndexBuildPhase::Prepare);
             let pending = self
                 .pg
                 .semantic_chunks_pending(collection_id, index_id, limits.max_batch.max(1) as i64)
@@ -890,6 +936,7 @@ impl crate::Retrieval {
                 limits.max_request_bytes,
             )
             .map_err(build_failure)?;
+            timer.phase(IndexBuildPhase::Embed);
             let mut reply = endpoint
                 .embed(EmbedCall {
                     model: &stage.model,
@@ -899,6 +946,7 @@ impl crate::Retrieval {
                 })
                 .await
                 .map_err(build_failure)?;
+            timer.phase(IndexBuildPhase::Prepare);
             if let (Some(fence), Some(signal)) = (fence, signal) {
                 if signal.stopped().is_some() {
                     return Err(fence.stale());
@@ -917,10 +965,12 @@ impl crate::Retrieval {
                 .zip(packed.input_for_chunk)
                 .map(|((id, _), slot)| (id, reply.vectors[slot].clone()))
                 .collect();
+            timer.phase(IndexBuildPhase::Write);
             self.pg
                 .write_semantic_vectors(collection_id, index_id, &rows, fence)
                 .await?;
         }
+        timer.phase(IndexBuildPhase::Finish);
         self.pg.semantic_coverage(collection_id, index_id).await
     }
 }

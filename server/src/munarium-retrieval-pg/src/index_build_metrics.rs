@@ -6,10 +6,16 @@ use std::time::{Duration, Instant};
 use munarium_core::KernelError;
 use munarium_extract::{Extracted, ExtractionStatus, FailureClass};
 
+mod spool;
+pub(crate) use spool::SpoolWorker;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexBuildKind {
     Collection,
     Shape,
+    Direct,
+    DirectSpool,
+    Semantic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,10 +38,17 @@ pub enum IndexBuildPhase {
     Commit,
     Maintenance,
     Finish,
+    Cache,
+    Verify,
+    Stage,
+    SpoolSync,
+    Seal,
+    Publish,
+    Embed,
 }
 
 impl IndexBuildPhase {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 15] = [
         Self::Plan,
         Self::Fetch,
         Self::Extract,
@@ -44,7 +57,25 @@ impl IndexBuildPhase {
         Self::Commit,
         Self::Maintenance,
         Self::Finish,
+        Self::Cache,
+        Self::Verify,
+        Self::Stage,
+        Self::SpoolSync,
+        Self::Seal,
+        Self::Publish,
+        Self::Embed,
     ];
+
+    fn applies_to(self, kind: IndexBuildKind) -> bool {
+        use IndexBuildKind::*;
+        match self {
+            Self::Cache | Self::Verify => matches!(kind, Direct | DirectSpool | Semantic),
+            Self::Stage | Self::Seal | Self::Publish => matches!(kind, Direct | DirectSpool),
+            Self::SpoolSync => kind == DirectSpool,
+            Self::Embed => kind == Semantic,
+            _ => true,
+        }
+    }
 }
 
 /// Every intended source belongs to exactly one of these outcome counts.
@@ -52,6 +83,7 @@ impl IndexBuildPhase {
 pub struct SourceOutcomes {
     pub intended: u64,
     pub indexed: u64,
+    pub cache_hit: u64,
     pub reused: u64,
     pub empty: u64,
     pub failed: u64,
@@ -64,6 +96,7 @@ pub struct SourceOutcomes {
 impl SourceOutcomes {
     fn accounted_for(&self) -> u64 {
         self.indexed
+            + self.cache_hit
             + self.reused
             + self.empty
             + self.failed
@@ -88,7 +121,10 @@ pub struct IndexBuildMetrics {
 
 impl IndexBuildMetrics {
     pub fn phase_durations(&self) -> impl Iterator<Item = (IndexBuildPhase, Duration)> + '_ {
-        IndexBuildPhase::ALL.into_iter().zip(self.phases)
+        IndexBuildPhase::ALL
+            .into_iter()
+            .zip(self.phases)
+            .filter(|(phase, _)| phase.applies_to(self.kind))
     }
 }
 
@@ -120,7 +156,8 @@ impl ExtractionCacheReason {
 
 /// One clock read per phase change. Exclusive wall times account for the
 /// whole call, including the last phase on an early return or future drop.
-pub(crate) struct IndexBuildTimer<'a>(Option<Observation<'a>>);
+#[derive(Default)]
+pub struct IndexBuildTimer<'a>(Option<Observation<'a>>);
 
 struct Observation<'a> {
     observer: &'a dyn IndexBuildObserver,
@@ -130,7 +167,10 @@ struct Observation<'a> {
     phase: IndexBuildPhase,
     phases: [Duration; IndexBuildPhase::ALL.len()],
     sources: SourceOutcomes,
-    source_open: bool,
+    open_sources: u64,
+    source_cached: bool,
+    pending_cached: u64,
+    reused_build: bool,
     source_bytes: u64,
     chunks: u64,
     committed: bool,
@@ -152,7 +192,10 @@ impl<'a> IndexBuildTimer<'a> {
                 phase: IndexBuildPhase::Plan,
                 phases: Default::default(),
                 sources: SourceOutcomes::default(),
-                source_open: false,
+                open_sources: 0,
+                source_cached: false,
+                pending_cached: 0,
+                reused_build: false,
                 source_bytes: 0,
                 chunks: 0,
                 committed: false,
@@ -161,7 +204,7 @@ impl<'a> IndexBuildTimer<'a> {
         }))
     }
 
-    pub(crate) fn phase(&mut self, phase: IndexBuildPhase) {
+    pub fn phase(&mut self, phase: IndexBuildPhase) {
         if let Some(m) = &mut self.0 {
             if phase != m.phase {
                 let now = Instant::now();
@@ -180,6 +223,7 @@ impl<'a> IndexBuildTimer<'a> {
 
     pub(crate) fn reuse_sources(&mut self) {
         if let Some(m) = &mut self.0 {
+            m.reused_build = true;
             m.sources.reused = m.sources.intended;
         }
     }
@@ -187,7 +231,8 @@ impl<'a> IndexBuildTimer<'a> {
     pub(crate) fn begin_source(&mut self) {
         self.phase(IndexBuildPhase::Fetch);
         if let Some(m) = &mut self.0 {
-            m.source_open = true;
+            m.open_sources += 1;
+            m.source_cached = false;
         }
     }
 
@@ -200,39 +245,140 @@ impl<'a> IndexBuildTimer<'a> {
 
     pub(crate) fn finish_source(&mut self, extracted: &Extracted, chunks: usize) {
         if let Some(m) = &mut self.0 {
-            m.source_open = false;
-            m.chunks += chunks as u64;
-            match (extracted.failure, extracted.status, chunks) {
-                (Some(FailureClass::Deferred), _, _) => m.sources.deferred += 1,
-                (Some(FailureClass::Cancelled), _, _) => m.sources.cancelled += 1,
-                (Some(_), _, _) | (_, ExtractionStatus::Failed, _) => m.sources.failed += 1,
-                (_, _, 0) => m.sources.empty += 1,
-                _ => m.sources.uncommitted += 1,
+            m.record_source(extracted, chunks, m.source_cached);
+        }
+    }
+
+    pub(crate) fn converged(&mut self) {
+        if let Some(m) = &mut self.0 {
+            m.reused_build = true;
+            m.sources.reused += std::mem::take(&mut m.sources.uncommitted);
+            m.pending_cached = 0;
+        }
+    }
+
+    pub fn partial(&mut self) {
+        if let Some(m) = &mut self.0 {
+            if m.outcome == IndexBuildOutcome::Completed {
+                m.outcome = IndexBuildOutcome::Partial;
             }
+        }
+    }
+
+    /// A successful return can still represent work deferred to another builder.
+    pub fn deferred(&mut self) {
+        if let Some(m) = &mut self.0 {
+            m.outcome = IndexBuildOutcome::Deferred;
         }
     }
 
     pub(crate) fn committed(&mut self) {
         if let Some(m) = &mut self.0 {
             m.committed = true;
-            m.sources.indexed = std::mem::take(&mut m.sources.uncommitted);
+            m.sources.cache_hit = m.pending_cached;
+            m.sources.indexed = std::mem::take(&mut m.sources.uncommitted) - m.pending_cached;
         }
     }
 
-    pub(crate) fn finish<T>(&mut self, result: &munarium_core::Result<T>) {
+    pub fn finish<T>(&mut self, result: &munarium_core::Result<T>) {
         if let Some(m) = &mut self.0 {
             use IndexBuildOutcome::*;
             m.outcome = match result {
                 Err(KernelError::ExtractionDeferred(_)) => Deferred,
+                Err(KernelError::Storage(message))
+                    if message == munarium_store_pg::jobs::STALE_GENERATION_MESSAGE =>
+                {
+                    Cancelled
+                }
                 Err(_) => Failed,
-                Ok(_) if m.sources.reused > 0 => AlreadyBuilt,
+                Ok(_) if m.reused_build => AlreadyBuilt,
                 Ok(_) if m.sources.cancelled > 0 => Cancelled,
                 Ok(_) if m.sources.deferred > 0 => Deferred,
-                Ok(_) if m.sources.intended > 0 && m.sources.indexed == m.sources.intended => {
+                Ok(_)
+                    if m.sources.intended > 0
+                        && m.sources.indexed + m.sources.cache_hit == m.sources.intended =>
+                {
                     Completed
                 }
                 Ok(_) => Partial,
             };
+        }
+    }
+}
+
+impl Observation<'_> {
+    fn record_source(&mut self, extracted: &Extracted, chunks: usize, cached: bool) {
+        self.open_sources -= 1;
+        self.chunks += chunks as u64;
+        match (extracted.failure, extracted.status, chunks) {
+            (Some(FailureClass::Deferred), _, _) => self.sources.deferred += 1,
+            (Some(FailureClass::Cancelled), _, _) => self.sources.cancelled += 1,
+            (Some(_), _, _) | (_, ExtractionStatus::Failed, _) => self.sources.failed += 1,
+            (_, _, 0) => self.sources.empty += 1,
+            _ => {
+                self.sources.uncommitted += 1;
+                self.pending_cached += u64::from(cached);
+            }
+        }
+    }
+}
+
+/// Source-read boundaries shared by serial builds and parallel spool workers.
+pub(crate) trait SourceReadMetrics: Send {
+    fn cache_lookup(&mut self);
+    fn fetch(&mut self);
+    fn fetched(&mut self, bytes: usize);
+    fn extract(&mut self);
+    fn cache_hit(&mut self);
+}
+
+pub(crate) struct NoopSourceReadMetrics;
+
+impl SourceReadMetrics for NoopSourceReadMetrics {
+    fn cache_lookup(&mut self) {}
+    fn fetch(&mut self) {}
+    fn fetched(&mut self, _bytes: usize) {}
+    fn extract(&mut self) {}
+    fn cache_hit(&mut self) {}
+}
+
+impl SourceReadMetrics for IndexBuildTimer<'_> {
+    fn cache_lookup(&mut self) {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|m| IndexBuildPhase::Cache.applies_to(m.kind))
+        {
+            self.phase(IndexBuildPhase::Cache);
+        }
+    }
+
+    fn fetch(&mut self) {
+        self.phase(IndexBuildPhase::Fetch);
+    }
+
+    fn fetched(&mut self, bytes: usize) {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|m| IndexBuildPhase::Verify.applies_to(m.kind))
+        {
+            self.phase(IndexBuildPhase::Verify);
+            if let Some(m) = &mut self.0 {
+                m.source_bytes += bytes as u64;
+            }
+        } else {
+            self.source_fetched(bytes);
+        }
+    }
+
+    fn extract(&mut self) {
+        self.phase(IndexBuildPhase::Extract);
+    }
+
+    fn cache_hit(&mut self) {
+        if let Some(m) = &mut self.0 {
+            m.source_cached = IndexBuildPhase::Cache.applies_to(m.kind);
         }
     }
 }
@@ -244,11 +390,11 @@ impl Drop for IndexBuildTimer<'_> {
         let mut phases = m.phases;
         phases[m.phase as usize] += now.duration_since(m.phase_started);
         let mut sources = m.sources;
-        if m.source_open {
+        if m.open_sources > 0 {
             match m.outcome {
-                IndexBuildOutcome::Cancelled => sources.cancelled += 1,
-                IndexBuildOutcome::Deferred => sources.deferred += 1,
-                _ => sources.failed += 1,
+                IndexBuildOutcome::Cancelled => sources.cancelled += m.open_sources,
+                IndexBuildOutcome::Deferred => sources.deferred += m.open_sources,
+                _ => sources.failed += m.open_sources,
             }
         }
         let accounted = sources.accounted_for();

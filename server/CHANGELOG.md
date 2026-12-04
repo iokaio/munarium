@@ -21,6 +21,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 ### Other changes
 
+- Extend opt-in PostgreSQL build metrics to direct and semantic builds, with
+  extraction-cache outcomes, spool and artifact phases, and embedding endpoint time.
+
 - Add the opt-in `reuse@1` index recipe. It binds effective chunker settings,
   including `max_chars`, across build paths and reuses complete extraction
   results within a PostgreSQL tenant and collection. PostgreSQL original

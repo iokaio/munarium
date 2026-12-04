@@ -10,6 +10,10 @@ use munarium_core::sources::{SourceKey, SourceStore};
 use munarium_core::{KernelError, Result};
 use munarium_extract::{Extracted, ExtractionMethod, ExtractorRegistry, TextExtractor};
 use munarium_retrieval_pg::direct::{reclaim_direct_spools, DirectSpoolLimits, SpooledBuild};
+use munarium_retrieval_pg::index_build_metrics::{
+    IndexBuildKind, IndexBuildMetrics, IndexBuildObserver, IndexBuildOutcome, IndexBuildPhase,
+    SourceOutcomes,
+};
 use munarium_retrieval_pg::{Cancellation, PgRetrieval, PgSourceStore};
 use munarium_store_pg::job_failure::{classify, JobFailureCode};
 use munarium_store_pg::jobs::{BuildJobs, JobFence};
@@ -317,6 +321,8 @@ async fn reordered_extraction_preserves_every_prepared_and_committed_byte() {
         async move {
             if is_first {
                 wait.notified().await;
+                // Let the second result reach the ordered buffer before releasing the first.
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
             Ok(())
         }
@@ -334,10 +340,14 @@ async fn reordered_extraction_preserves_every_prepared_and_committed_byte() {
     f.pg = pg.with_extractors(Arc::new(ExtractorRegistry::with_extractors(vec![
         Box::new(extractor),
     ])));
+    let reports = Arc::new(Reports::default());
+    f.pg = f.pg.with_index_build_observer(reports.clone());
+    let mut timer = f.pg.index_build_timer(IndexBuildKind::DirectSpool);
     let mut checkpoints = Vec::new();
+    let second_checkpoint = std::cell::Cell::new(std::time::Duration::ZERO);
     let spooled = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        f.pg.extract_collection_spooled(
+        f.pg.extract_collection_spooled_measured(
             &f.collection,
             11,
             f.root.clone(),
@@ -346,14 +356,29 @@ async fn reordered_extraction_preserves_every_prepared_and_committed_byte() {
             &Cancellation::new(),
             |done, total| {
                 checkpoints.push((done, total));
-                std::future::ready(Ok(()))
+                let second_checkpoint = &second_checkpoint;
+                async move {
+                    if done == 1 {
+                        let start = std::time::Instant::now();
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        second_checkpoint.set(start.elapsed());
+                    }
+                    Ok(())
+                }
             },
+            &mut timer,
         ),
     )
     .await
     .unwrap()
     .unwrap();
     assert_eq!(checkpoints, [(0, 2), (1, 2)]);
+    drop(timer);
+    let measured = reports.0.lock().unwrap()[0].phases[IndexBuildPhase::Plan as usize];
+    assert!(
+        measured >= second_checkpoint.get(),
+        "the buffered source checkpoint belongs to plan"
+    );
     let summary = spooled.summary();
     assert_eq!(serial.sources.len(), summary.sources.len());
     assert_eq!(serial.outcomes.len(), summary.outcomes.len());
@@ -579,14 +604,36 @@ async fn cancelled_out_of_order_empty_extraction_stops_while_first_read_is_pendi
     assert!(checkpoints.is_empty());
 }
 
+#[derive(Default)]
+struct Reports(std::sync::Mutex<Vec<IndexBuildMetrics>>);
+impl IndexBuildObserver for Reports {
+    fn index_build_finished(&self, report: &IndexBuildMetrics) {
+        self.0.lock().unwrap().push(report.clone());
+    }
+}
+
 #[tokio::test]
 async fn mid_spool_cancel_and_disk_quota_publish_nothing() {
     let Some(f) = Fixture::new().await else {
         return;
     };
-    let full = f
-        .prepare(DirectSpoolLimits::new(1, 1024 * 1024, 1).unwrap())
+    let reports = Arc::new(Reports::default());
+    let pg = f.pg.clone().with_index_build_observer(reports.clone());
+    let mut timer = pg.index_build_timer(IndexBuildKind::DirectSpool);
+    let full = pg
+        .extract_collection_spooled_measured(
+            &f.collection,
+            11,
+            f.root.clone(),
+            DirectSpoolLimits::new(1, 1024 * 1024, 1).unwrap(),
+            &f.fence,
+            &Cancellation::new(),
+            |_, _| async { Ok(()) },
+            &mut timer,
+        )
         .await;
+    timer.finish(&full);
+    drop(timer);
     let Err(error) = full else {
         panic!("quota must fail the build")
     };
@@ -596,8 +643,9 @@ async fn mid_spool_cancel_and_disk_quota_publish_nothing() {
     assert!(f.attempts().is_empty());
 
     let stop = Cancellation::new();
-    let result =
-        f.pg.extract_collection_spooled(
+    let mut timer = pg.index_build_timer(IndexBuildKind::DirectSpool);
+    let result = pg
+        .extract_collection_spooled_measured(
             &f.collection,
             11,
             f.root.clone(),
@@ -621,11 +669,119 @@ async fn mid_spool_cancel_and_disk_quota_publish_nothing() {
                     Ok(())
                 }
             },
+            &mut timer,
         )
         .await;
+    timer.finish(&result);
+    drop(timer);
     assert!(matches!(result, Err(e) if e.to_string() == f.fence.stale().to_string()));
     f.assert_no_publication().await;
     f.finish().await;
+
+    let reports = reports.0.lock().unwrap();
+    assert_eq!(reports.len(), 2);
+    let failed = &reports[0];
+    let cancelled = &reports[1];
+    assert_eq!(failed.outcome, IndexBuildOutcome::Failed);
+    assert_eq!(
+        failed.sources,
+        SourceOutcomes {
+            intended: 2,
+            failed: 1,
+            not_attempted: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(cancelled.outcome, IndexBuildOutcome::Cancelled);
+    assert_eq!(
+        cancelled.sources,
+        SourceOutcomes {
+            intended: 2,
+            uncommitted: 1,
+            cancelled: 1,
+            ..Default::default()
+        }
+    );
+    for report in reports.iter() {
+        assert_eq!(report.committed_chunks, 0);
+        assert!(report.source_bytes > 0);
+        assert!(report.phases[IndexBuildPhase::Stage as usize] > std::time::Duration::ZERO);
+        assert_eq!(
+            report
+                .phase_durations()
+                .map(|(_, elapsed)| elapsed)
+                .sum::<std::time::Duration>(),
+            report.total
+        );
+    }
+}
+
+#[tokio::test]
+async fn parallel_spool_metrics_attribute_checkpoint_and_worker_failures() {
+    for panic_in_worker in [false, true] {
+        let Some(f) = Fixture::new().await else {
+            return;
+        };
+        let first_path = f.first_path.clone();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let pg = f.with_before_read(move |key| {
+            let barrier = barrier.clone();
+            let panic_here = panic_in_worker && key.path == first_path;
+            async move {
+                barrier.wait().await;
+                assert!(!panic_here, "injected read worker panic");
+                Ok(())
+            }
+        });
+        let reports = Arc::new(Reports::default());
+        let pg = pg.with_index_build_observer(reports.clone());
+        let mut timer = pg.index_build_timer(IndexBuildKind::DirectSpool);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            pg.extract_collection_spooled_measured(
+                &f.collection,
+                11,
+                f.root.clone(),
+                limits(),
+                &f.fence,
+                &Cancellation::new(),
+                |_, total| async move {
+                    assert_eq!(total, 2);
+                    Err(KernelError::Storage("injected checkpoint failure".into()))
+                },
+                &mut timer,
+            ),
+        )
+        .await
+        .unwrap();
+        timer.finish(&result);
+        drop(timer);
+
+        let Err(error) = result else {
+            panic!("the spool must fail")
+        };
+        let expected = if panic_in_worker {
+            "injected read worker panic"
+        } else {
+            "injected checkpoint failure"
+        };
+        assert!(error.to_string().contains(expected), "{error}");
+        f.assert_no_publication().await;
+        f.finish().await;
+        let reports = reports.0.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        let report = &reports[0];
+        assert_eq!(report.outcome, IndexBuildOutcome::Failed);
+        assert_eq!(
+            report.sources,
+            SourceOutcomes {
+                intended: 2,
+                failed: 2,
+                ..Default::default()
+            }
+        );
+        assert_eq!(report.committed_chunks, 0);
+    }
 }
 
 #[tokio::test]

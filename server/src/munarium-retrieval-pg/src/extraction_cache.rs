@@ -13,7 +13,7 @@ use sqlx::{Postgres, Transaction};
 
 use crate::{
     direct::{PreparedSource, RecordBuffer, SpoolSourceBudget},
-    index_build_metrics::{ExtractionCacheReason, IndexBuildPhase, IndexBuildTimer},
+    index_build_metrics::{ExtractionCacheReason, SourceReadMetrics},
     storage_err, Cancellation, PgRetrieval,
 };
 
@@ -56,12 +56,13 @@ impl PgRetrieval {
         source: &PreparedSource,
         budget: Option<SpoolSourceBudget>,
         stop: Option<&Cancellation>,
-        mut timer: Option<&mut IndexBuildTimer<'_>>,
+        timer: &mut dyn SourceReadMetrics,
     ) -> Result<Located> {
         if self.extraction_reuse || budget.is_some() {
             check_cancelled(stop)?;
         }
         let cache = if self.extraction_reuse && self.sources.backend_id() == "pg" {
+            timer.cache_lookup();
             let content = decode_snapshot_sha256(&source.content_hash)?;
             // Located dispatch can use the extension for generic media. Paths
             // and source IDs otherwise belong to the current build, not the cache.
@@ -89,27 +90,24 @@ impl PgRetrieval {
             None
         };
 
-        if let Some(timer) = timer.as_deref_mut() {
-            timer.phase(IndexBuildPhase::Fetch);
-        }
         if let Some(cache) = &cache {
             if let Some(mut hit) = self.cached_extraction(cache, None, stop).await? {
                 if let Some(budget) = budget {
                     budget.check_output(&mut hit)?;
                 }
+                timer.cache_hit();
                 self.observe_cache(ExtractionCacheReason::Hit);
                 return Ok(hit);
             }
         }
 
+        timer.fetch();
         let key = SourceKey::new(&self.tenant_id, &source.filename, &source.content_hash)?;
         let bytes = match budget {
             Some(budget) => self.sources.get_bounded(&key, budget.read_limit()).await?,
             None => self.sources.get(&key).await?,
         };
-        if let Some(timer) = timer {
-            timer.source_fetched(bytes.len());
-        }
+        timer.fetched(bytes.len());
         if let Some(budget) = budget {
             if bytes.len() != budget.expected_len()
                 || hex::encode(Sha256::digest(&bytes)) != source.content_hash
@@ -125,6 +123,7 @@ impl PgRetrieval {
         if self.extraction_reuse || budget.is_some() {
             check_cancelled(stop)?;
         }
+        timer.extract();
         let mut result = self
             .extract_build_source(&source.media_type, &source.filename, &bytes, stop)
             .await;
