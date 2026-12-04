@@ -3,14 +3,16 @@
 //!
 //! The memory-store tests run everywhere: default-off routing (MCP-RULE-6),
 //! settings validation, entry authority (A1-T1), protocol fixtures for both
-//! revisions (A3-T1), the compiled table (§6) and the memory-only A6 refusal.
+//! revisions (A3-T1), the compiled table (§6), the memory-only A6 refusal and
+//! the candidate's token lifetime parsing and issuance (A7-T1).
 //! The PostgreSQL tests need `MUNARIUM_TEST_DATABASE_URL` and skip loudly
 //! without it: the eleven-tool suite with native parity (A5-T1/A5-T4), session
 //! authority, durable admission under injected faults (A6-T1/A6-T2),
 //! generation opt-in with a recording provider (A2-T1), allowances under
 //! retries and concurrency (A8/A9), interrupted-call recovery across two
-//! `AppState`s over one database (A5-T5) and the default-off rollback
-//! (A5-T3). Every fixture is fictional.
+//! `AppState`s over one database (A5-T5), the default-off rollback (A5-T3)
+//! and broker renewal and reconnection across instances (A7-T1). Every
+//! fixture is fictional.
 use super::*;
 use crate::config::{AuthMode, Config, DocIntelConfig, SourceStoreConfig, StoreKind};
 use axum::body::to_bytes;
@@ -3146,5 +3148,490 @@ async fn a5_t3_default_off_rollback_over_mcp_rows() {
         crate::reports_api::op_timeseries(&f.a, &f.tenant, "1h", Some("ws"))
             .await
             .is_err()
+    );
+}
+
+// A7-T1 candidate tests. The published v1.4.0 comparison belongs to release qualification.
+const MGMT: &str = "mcp-test-mgmt";
+
+/// A config with a management credential for the broker and the given
+/// configured token lifetime.
+fn broker_config(database_url: Option<String>, tenant: &str, instance: &str, ttl: u64) -> Config {
+    let mut c = config(database_url, tenant, instance);
+    c.auth = AuthMode::Static(vec![
+        (RW.into(), tenant.into(), "rw".into()),
+        (MGMT.into(), tenant.into(), "mgmt".into()),
+    ]);
+    c.token_ttl_secs = ttl;
+    c
+}
+
+/// `POST /v1/access-tokens` as the broker, with a raw JSON body.
+async fn issue_raw(router: &axum::Router, credential: &str, body: String) -> (u16, Value) {
+    let resp = router
+        .clone()
+        .oneshot(
+            axum::http::Request::post("/v1/access-tokens")
+                .header("authorization", format!("Bearer {credential}"))
+                .header("x-munarium-uid", "broker")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// A reader grant with an optional `ttl_secs` (any JSON value).
+fn grant(uid: &str, ttl: Option<Value>) -> String {
+    let mut body = json!({
+        "uid": uid,
+        "access_level": 0,
+        "scopes": ["mcp", "query", "evidence_read"],
+    });
+    if let Some(t) = ttl {
+        body["ttl_secs"] = t;
+    }
+    body.to_string()
+}
+
+/// Issue through REST and return the token with its verified claims, after
+/// checking that the response's `expires_at` is the signed `exp`.
+async fn issue_ok(
+    router: &axum::Router,
+    uid: &str,
+    ttl: Option<Value>,
+) -> (String, munarium_access::AccessClaims) {
+    let (status, body) = issue_raw(router, MGMT, grant(uid, ttl)).await;
+    assert_eq!(status, 200, "{body}");
+    let token = body["token"].as_str().unwrap().to_string();
+    let claims = munarium_access::verify(SECRET, &token).unwrap();
+    assert_eq!(body["jti"], json!(claims.jti));
+    let expires_at = chrono::DateTime::parse_from_rfc3339(body["expires_at"].as_str().unwrap())
+        .unwrap()
+        .timestamp();
+    assert_eq!(
+        expires_at, claims.exp,
+        "the reported expiry is the signed one"
+    );
+    (token, claims)
+}
+
+fn lifetime(c: &munarium_access::AccessClaims) -> i64 {
+    c.exp - c.iat
+}
+
+/// The typed gRPC issuer, called in process.
+async fn issue_grpc(state: &Arc<AppState>, ttl_secs: u64) -> munarium_access::AccessClaims {
+    use munarium_proto::mmp::v1 as pb;
+    use pb::admin_service_server::AdminService as _;
+    let svc = crate::grpc_platform::AdminSvc {
+        state: state.clone(),
+    };
+    let mut req = tonic::Request::new(pb::IssueAccessTokenRequest {
+        uid: "grpc-reader".into(),
+        access_level: 0,
+        compartments: vec![],
+        scopes: vec!["mcp".into(), "query".into()],
+        runbook_refs: vec![],
+        ttl_secs,
+    });
+    req.metadata_mut()
+        .insert("authorization", format!("Bearer {MGMT}").parse().unwrap());
+    let resp = svc.issue_access_token(req).await.unwrap().into_inner();
+    munarium_access::verify(SECRET, &resp.token).unwrap()
+}
+
+/// Preserve the grant and signed lifetime while moving its expiry relative to now.
+fn aged(claims: &munarium_access::AccessClaims, seconds_past_expiry: i64) -> String {
+    let mut c = claims.clone();
+    c.exp = chrono::Utc::now().timestamp() - seconds_past_expiry;
+    c.iat = c.exp - lifetime(claims);
+    munarium_access::mint(SECRET, &c).unwrap()
+}
+
+/// A7-T1 (candidate): lifetime precedence on both issuers, the 1- and
+/// 86,400-second bounds with native clamping, refusal of malformed input,
+/// and that only the management plane can choose a lifetime.
+#[tokio::test]
+async fn a7_t1_issued_lifetime_precedence_bounds_and_malformed_input() {
+    // The built-in default (3,600) and a configured default (900).
+    let builtin = AppState::new_with_mcp(
+        broker_config(None, "tenant-a7", "a7-builtin", 3600),
+        enabled(),
+    )
+    .await
+    .unwrap();
+    let configured = AppState::new_with_mcp(
+        broker_config(None, "tenant-a7", "a7-configured", 900),
+        enabled(),
+    )
+    .await
+    .unwrap();
+    let rb = crate::rest::router(builtin.clone());
+    let rc = crate::rest::router(configured.clone());
+
+    let (_, c) = issue_ok(&rb, "reader", None).await;
+    assert_eq!(lifetime(&c), 3600, "built-in default");
+    let (_, c) = issue_ok(&rc, "reader", None).await;
+    assert_eq!(lifetime(&c), 900, "configured default");
+    let (_, c) = issue_ok(&rc, "reader", Some(Value::Null)).await;
+    assert_eq!(lifetime(&c), 900, "an explicit null is an omitted value");
+    let (_, c) = issue_ok(&rc, "reader", Some(json!(120))).await;
+    assert_eq!(lifetime(&c), 120, "a trusted per-request override wins");
+    assert_eq!(
+        (c.sub.as_str(), c.ten.as_str()),
+        ("reader", "tenant-a7"),
+        "subject and tenant come from the grant and the credential"
+    );
+    assert_eq!(c.scopes, ["mcp", "query", "evidence_read"]);
+
+    // Bounds and native clamping on REST: explicit 0 is one second.
+    for (ttl, expected) in [
+        (json!(1), 1),
+        (json!(86_400), 86_400),
+        (json!(0), 1),
+        (json!(86_401), 86_400),
+        (json!(u64::MAX), 86_400),
+    ] {
+        let (_, c) = issue_ok(&rc, "reader", Some(ttl.clone())).await;
+        assert_eq!(lifetime(&c), expected, "ttl_secs {ttl}");
+    }
+    // Malformed lifetimes are refused, never defaulted or clamped.
+    for ttl in [
+        json!(-1),
+        json!(1.5),
+        json!("60"),
+        json!(true),
+        json!([60]),
+        json!(1e30),
+    ] {
+        let (status, body) = issue_raw(&rc, MGMT, grant("reader", Some(ttl.clone()))).await;
+        assert_eq!(status, 400, "ttl_secs {ttl}");
+        assert!(
+            body.get("token").is_none(),
+            "ttl_secs {ttl} yielded a token"
+        );
+    }
+    let (status, body) = issue_raw(
+        &rc,
+        MGMT,
+        r#"{"uid":"reader","access_level":0,"scopes":["mcp"],"ttl_secs":18446744073709551616}"#
+            .into(),
+    )
+    .await;
+    assert_eq!(status, 400, "beyond u64 is malformed, not clamped");
+    assert!(body.get("token").is_none());
+    // Only the management plane issues, so only it chooses a lifetime.
+    let (status, body) = issue_raw(&rc, RW, grant("reader", Some(json!(60)))).await;
+    assert_eq!(status, 403);
+    assert!(body.get("token").is_none());
+
+    // The typed gRPC issuer: zero is an omitted value there (the v1.4
+    // behaviour), so it takes the configured default; the bounds clamp.
+    assert_eq!(lifetime(&issue_grpc(&configured, 0).await), 900);
+    assert_eq!(lifetime(&issue_grpc(&builtin, 0).await), 3600);
+    assert_eq!(lifetime(&issue_grpc(&configured, 1).await), 1);
+    assert_eq!(lifetime(&issue_grpc(&configured, 120).await), 120);
+    assert_eq!(lifetime(&issue_grpc(&configured, 86_400).await), 86_400);
+    assert_eq!(lifetime(&issue_grpc(&configured, 86_401).await), 86_400);
+}
+
+#[test]
+fn the_token_lifetime_defaults_and_rejects_malformed_values() {
+    const TTL: &str = "MUNARIUM_TOKEN_TTL_SECS";
+    const EXPECTED: &str = "MUNARIUM_TEST_EXPECTED_TOKEN_TTL";
+    if let Ok(expected) = std::env::var(EXPECTED) {
+        let config = Config::from_env();
+        if expected == "invalid" {
+            let err = config.expect_err("invalid token lifetime");
+            assert!(err.contains(TTL), "{err}");
+        } else {
+            assert_eq!(
+                config.unwrap().token_ttl_secs,
+                expected.parse::<u64>().unwrap()
+            );
+        }
+        return;
+    }
+
+    // Run the public parser with a clean environment for each value. Other
+    // tests in this binary read and write process-wide configuration variables.
+    let exe = std::env::current_exe().unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::the_token_lifetime_defaults_and_rejects_malformed_values");
+    for (value, expected) in [
+        (None, "3600"),
+        (Some("0"), "0"),
+        (Some("1"), "1"),
+        (Some("900"), "900"),
+        (Some("86400"), "86400"),
+        (Some("86401"), "86401"),
+        (Some("-1"), "invalid"),
+        (Some("1.5"), "invalid"),
+        (Some("60s"), "invalid"),
+        (Some(""), "invalid"),
+        (Some(" 60"), "invalid"),
+        (Some("18446744073709551616"), "invalid"),
+    ] {
+        let mut child = std::process::Command::new(&exe);
+        child
+            .args(["--exact", &test, "--nocapture"])
+            .env_clear()
+            .env("MUNARIUM_AUTH_MODE", "disabled")
+            .env(EXPECTED, expected);
+        if let Some(value) = value {
+            child.env(TTL, value);
+        }
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("running 1 test"),
+            "{TTL}={value:?}: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// A7-T1 (candidate) across two Server instances over one PostgreSQL: an
+/// `mcp` token keeps its signed expiry when the configured default changes;
+/// past expiry plus the 30-second verification leeway it gets 401 and no
+/// tool runs; the broker renews it and the client reconnects on the other
+/// instance with the same subject, tenant and scopes and the new expiry; and
+/// the reconnection replays neither an interrupted call nor a completed call
+/// whose reply was lost.
+#[tokio::test]
+async fn a7_t1_renewal_and_reconnection_across_instances() {
+    let Some(url) = database() else { return };
+    // The shared fixture: collections, runbooks and a provider over the
+    // database. The two instances under test are the broker-facing pair.
+    let f = fixture(url.clone(), enabled()).await;
+    let a = AppState::new_with_mcp(
+        broker_config(Some(url.clone()), &f.tenant, "a7-a", 600),
+        enabled(),
+    )
+    .await
+    .unwrap();
+    apply_provider(&a, &f.tenant, &f.rec.endpoint).await;
+    let ra = crate::rest::router(a.clone());
+    let uid = "a7-user";
+
+    // Issue at A's configured default.
+    let (old, old_claims) = issue_ok(&ra, uid, None).await;
+    assert_eq!(lifetime(&old_claims), 600);
+    assert_eq!(old_claims.scopes, ["mcp", "query", "evidence_read"]);
+    let opened = tool(
+        &ra,
+        &old,
+        "open_session",
+        json!({"operation_key": fresh_key(), "runbook": "handbook"}),
+    )
+    .await;
+    let session = session_of(&opened);
+
+    // A completed call whose reply the client never saw.
+    let completed = fresh_key();
+    let lost_reply = tool(
+        &ra,
+        &old,
+        "open_session",
+        json!({"operation_key": completed.clone(), "runbook": "handbook"}),
+    )
+    .await;
+    let lost_session = session_of(&lost_reply);
+    // An interrupted call: its admission committed, the acknowledgment was
+    // lost, and it never ran.
+    let interrupted = fresh_key();
+    a.mcp.faults.lose_ack.store(true, Ordering::SeqCst);
+    let res = tool(
+        &ra,
+        &old,
+        "open_session",
+        json!({"operation_key": interrupted.clone(), "runbook": "handbook"}),
+    )
+    .await;
+    a.mcp.faults.lose_ack.store(false, Ordering::SeqCst);
+    assert_eq!(problem_slug(&res), "mcp-audit-unavailable", "{res}");
+    assert_eq!(res["structuredContent"]["executed"], false);
+    let sessions = f.sessions_of(uid).await;
+    assert_eq!(sessions, 2);
+
+    // The configured default changes: instance B starts with 120 seconds.
+    let b = AppState::new_with_mcp(broker_config(Some(url), &f.tenant, "a7-b", 120), enabled())
+        .await
+        .unwrap();
+    apply_provider(&b, &f.tenant, &f.rec.endpoint).await;
+    let rb = crate::rest::router(b.clone());
+    // The old token's signed expiry is unchanged: B verifies it as issued,
+    // and the issuance audit still records the original expiry.
+    assert_eq!(rpc(&rb, &old, "tools/list", json!({})).await.status, 200);
+    assert_eq!(munarium_access::verify(SECRET, &old).unwrap(), old_claims);
+    let audited: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT expires_at FROM access_tokens WHERE tenant_id = $1 AND jti = $2",
+    )
+    .bind(&f.tenant)
+    .bind(&old_claims.jti)
+    .fetch_one(b.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(audited.timestamp(), old_claims.exp);
+    let (_, fresh) = issue_ok(&rb, "a7-probe", None).await;
+    assert_eq!(
+        lifetime(&fresh),
+        120,
+        "only new tokens take the new default"
+    );
+
+    // Inside the leeway the old token still works; past expiry plus the
+    // leeway it is refused at entry on both instances and nothing runs.
+    let within = aged(&old_claims, 5);
+    assert_eq!(rpc(&rb, &within, "tools/list", json!({})).await.status, 200);
+    let expired_old = aged(&old_claims, 31);
+    let invocations = f.invocations().await;
+    let dispatches_a = counter(&a, "munarium_mcp_dispatches_total", "");
+    let dispatches_b = counter(&b, "munarium_mcp_dispatches_total", "");
+    for router in [&ra, &rb] {
+        for (method, params) in [
+            ("tools/list", json!({})),
+            (
+                "tools/call",
+                json!({"name": "open_session", "arguments": {"operation_key": fresh_key(), "runbook": "handbook"}}),
+            ),
+            (
+                "tools/call",
+                json!({"name": "get_session", "arguments": {"session_id": session}}),
+            ),
+        ] {
+            let r = rpc(router, &expired_old, method, params).await;
+            assert_eq!(r.status, 401, "{method}: {}", r.body);
+            assert!(r.body["type"].as_str().unwrap().ends_with("/token-expired"));
+        }
+    }
+    assert_eq!(f.invocations().await, invocations, "zero admitted calls");
+    assert_eq!(
+        counter(&a, "munarium_mcp_dispatches_total", ""),
+        dispatches_a
+    );
+    assert_eq!(
+        counter(&b, "munarium_mcp_dispatches_total", ""),
+        dispatches_b
+    );
+    assert_eq!(f.sessions_of(uid).await, sessions, "zero tool executions");
+
+    // Renew through the broker (now on the reconfigured instance) and
+    // reconnect on B, the instance that did not serve the session.
+    let (renewed, renewed_claims) = issue_ok(&rb, uid, None).await;
+    assert_ne!(renewed_claims.jti, old_claims.jti);
+    assert_eq!(
+        (
+            renewed_claims.sub.as_str(),
+            renewed_claims.ten.as_str(),
+            renewed_claims.lvl,
+            &renewed_claims.cmp,
+            &renewed_claims.scopes,
+            &renewed_claims.rb,
+        ),
+        (
+            old_claims.sub.as_str(),
+            old_claims.ten.as_str(),
+            old_claims.lvl,
+            &old_claims.cmp,
+            &old_claims.scopes,
+            &old_claims.rb,
+        ),
+        "the same subject, tenant and authority"
+    );
+    assert_eq!(lifetime(&renewed_claims), 120);
+    let (audit_uid, audit_scopes, audit_exp): (String, Vec<String>, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as(
+            "SELECT uid, scopes, expires_at FROM access_tokens WHERE tenant_id = $1 AND jti = $2",
+        )
+        .bind(&f.tenant)
+        .bind(&renewed_claims.jti)
+        .fetch_one(a.pg_pool().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        (audit_uid.as_str(), audit_scopes, audit_exp.timestamp()),
+        (uid, renewed_claims.scopes.clone(), renewed_claims.exp),
+        "the issuance is audited in the shared database"
+    );
+
+    let dispatches_b = counter(&b, "munarium_mcp_dispatches_total", "open_session");
+    let listed = rpc(&rb, &renewed, "tools/list", json!({})).await;
+    assert_eq!(listed.status, 200);
+    assert!(tool_names(&listed).contains(&"open_session".to_string()));
+    let read = tool(&rb, &renewed, "get_session", json!({"session_id": session})).await;
+    assert_eq!(
+        read["isError"], false,
+        "the renewed subject owns the session: {read}"
+    );
+    // Reconnection replays nothing: the interrupted call reads as never
+    // executed and the completed one as its receipt, and neither runs.
+    let mut status = String::new();
+    for _ in 0..50 {
+        let rcpt = tool(
+            &rb,
+            &renewed,
+            "open_session",
+            json!({"operation_key": interrupted.clone()}),
+        )
+        .await;
+        status = rcpt["structuredContent"]["status"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if status == "not_executed" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, "not_executed");
+    let rcpt = tool(
+        &rb,
+        &renewed,
+        "open_session",
+        json!({"operation_key": completed.clone()}),
+    )
+    .await;
+    assert_eq!(rcpt["structuredContent"]["status"], "completed", "{rcpt}");
+    assert_eq!(
+        rcpt["structuredContent"]["outcome"]["session_id"],
+        json!(lost_session)
+    );
+    let other_tenant = token(
+        &format!("{}-other", f.tenant),
+        uid,
+        0,
+        &["mcp", "query", "evidence_read"],
+        None,
+    );
+    let hidden = tool(
+        &rb,
+        &other_tenant,
+        "get_session",
+        json!({"session_id": session}),
+    )
+    .await;
+    assert_eq!(problem_slug(&hidden), "forbidden");
+    let hidden = tool(
+        &rb,
+        &other_tenant,
+        "open_session",
+        json!({"operation_key": completed}),
+    )
+    .await;
+    assert_eq!(hidden["structuredContent"]["status"], "not_found");
+    assert_eq!(f.sessions_of(uid).await, sessions, "nothing replayed");
+    assert_eq!(
+        counter(&b, "munarium_mcp_dispatches_total", "open_session"),
+        dispatches_b,
+        "zero open_session dispatches on reconnection"
     );
 }
