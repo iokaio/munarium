@@ -86,6 +86,8 @@ Units run on separate branches from `1fe76ea`, each reviewed independently befor
   - Direct `idx2-` identity binds the media type and the recorded extraction outcomes, and leaves chunker parameters empty.
   - **Defect found:** a direct build at `max_chars` 2000 after 400 reuses the PostgreSQL version and its two chunks. It also publishes a second Verified Datastore artifact with one chunk under the same `idx2-` id, because the artifact plan hashes the observed chunk count. One logical version therefore has two conflicting artifacts. The test asserts this as a current defect. The IX-2 recipe version (decision 9) must bind `max_chars` and every chunker setting so the two specs differ.
 
+- **U5 ledger evaluation harness** (`clearview/eval-ledger-harness`) adds an opt-in P13 ledger diagnostic. It checks claim history before and after correction, persisted disputes, actor attribution, tenant isolation, pinned source bytes and revocation, and keeps answer keys outside uploads and the Server working directory. Reports keep exact scripted-answer agreement separate from citation coverage, transport, latency, usage and provider cost. A disposable PostgreSQL smoke passed three histories and 15 comparison rows, and caught all 13 injected faults. The smoke used a debug Server binary and called the diagnostic helpers directly, bypassing `freeze()`'s release-directory check. It is a diagnostic, not a qualifying run. The archived D6 rejection stands; the new D6 decision (population, useful effect, controls) precedes preregistration.
+
 ### 21 November 2026 implementation
 
 The working tree based on `72810a0` applies the approved PDF, retry guidance,
