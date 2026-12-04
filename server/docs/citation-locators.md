@@ -44,8 +44,9 @@ extracted text, including for documents stored in binary formats.
 | Plain text and extraction without format coordinates | `unit: null` | Only the global extracted-text offsets are available. |
 
 The original's indexed hash and source ID pin the file. Workbook cells
-report `cell.value_kind` as `literal` or `cached_formula`. A formula cites its
-stored cached value. The extractor skips formulas without cached content
+report `cell.value_kind` as `literal`, `cached_formula`, or `unknown` when
+formula metadata cannot be read. A formula cites its stored cached value.
+The extractor skips formulas without cached content
 and reports an extraction gap. A spreadsheet citation identifies the cell
 even when only part of its extracted value fits in the chunk.
 Each nonempty cell contributes at least one chunk. Large sheets can produce

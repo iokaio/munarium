@@ -308,7 +308,10 @@ impl Table {
     }
 
     fn mark_gap(&mut self, gap: &'static str) {
-        if matches!(gap, GRID_LIMIT | COORDINATE) || self.gap.is_none() {
+        if matches!(gap, GRID_LIMIT | COORDINATE)
+            || self.gap.is_none()
+            || (gap == WORKBOOK && self.gap == Some(FORMULA))
+        {
             self.gap = Some(gap);
         }
     }
@@ -398,7 +401,7 @@ fn absolute(origin: (u32, u32), row: usize, column: usize) -> Check<(u32, u32)> 
 }
 
 fn read_xlsx(bytes: &[u8], limit: u64) -> Check<Table> {
-    workbook::archive(bytes)?;
+    workbook::check_xlsx(bytes)?;
     let mut book = Xlsx::new(Cursor::new(bytes)).map_err(|_| WORKBOOK)?;
     let mut table = Table::default();
     for name in book.sheet_names() {
@@ -453,22 +456,20 @@ fn read_xlsx(bytes: &[u8], limit: u64) -> Check<Table> {
             }
         };
         if let Some(gap) = gap {
-            table.mark_gap(gap);
             drop(reader);
             // Retry value-only parsing independently. Keep the prefix whose
-            // metadata was verified, skip the failing column, and mark the
-            // remaining formula kinds unknown.
+            // metadata was verified, skip the tail of the failing column,
+            // and mark the remaining formula kinds unknown.
             let failure = if gap == FORMULA {
                 xlsx_value_tail(&mut book, &mut table, &sheet, &mut bounds, read, limit)?
+                    .unwrap_or(FORMULA)
             } else {
-                Some(gap)
+                gap
             };
-            if let Some(failure) = failure {
-                table.mark_gap(failure);
-                if matches!(failure, GRID_LIMIT | COORDINATE) {
-                    table.text.truncate(checkpoint.0);
-                    table.spans.truncate(checkpoint.1);
-                }
+            table.mark_gap(failure);
+            if matches!(failure, GRID_LIMIT | COORDINATE) {
+                table.text.truncate(checkpoint.0);
+                table.spans.truncate(checkpoint.1);
             }
         }
     }
@@ -740,6 +741,19 @@ mod tests {
         };
         assert_eq!(cells[1].value_kind, CellValueKind::Unknown);
         assert_eq!((cells[2].row, cells[2].column), (2, 3));
+    }
+
+    #[test]
+    fn a_value_parse_failure_reports_an_unreadable_workbook() {
+        let prefix = r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c>"#;
+        let incomplete = r#"<c r="C1" t="invalid"><v>3</v></c></row></sheetData></worksheet>"#;
+        let formula = r#"<c r="B1"><f t="shared">2</f><v>2</v></c>"#;
+        for formula in ["", formula] {
+            let bytes = xlsx(&format!("{prefix}{formula}{incomplete}"));
+            let workbook = extract("application/octet-stream", "harbor.xlsx", &bytes);
+            assert_eq!(workbook.gap, Some(WORKBOOK));
+            assert_eq!(workbook.extracted.text, "1");
+        }
     }
 
     #[test]

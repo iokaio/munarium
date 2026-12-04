@@ -172,10 +172,11 @@ checked against declared and observed coordinates. The ODS and XLS
 readers preflight the workbook before opening it. They cap the combined
 grid at one million cells and check repeated or referenced text against
 an expansion budget. XLS files and workbook streams have a 32 MiB limit.
-XLSX and ODS archives have a 128 MiB uncompressed limit. An over-limit
-sheet or workbook reports `spreadsheet_grid_limit`. If XLSX formula
-metadata fails, the reader can recover unaffected values and marks their
-formula kind as unknown.
+XLSX and ODS archives have a 128 MiB uncompressed limit. XLSX also checks
+the metadata copied into sheet paths and styles before opening the workbook.
+An over-limit sheet or workbook reports `spreadsheet_grid_limit`. If XLSX
+formula metadata fails, the reader skips the tail of the failing column.
+Recovered values from other columns have an unknown formula kind.
 
 Table extraction caps the indexed representation at 64 MiB and one million
 nonempty cells. Each nonempty cell creates at least one chunk, so a large

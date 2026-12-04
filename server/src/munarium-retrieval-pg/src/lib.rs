@@ -468,7 +468,7 @@ impl PgRetrieval {
         let registry = self.extractors.version();
         match self.exact_max_chars {
             Some(max_chars) => {
-                format!("{registry}|located@2|{EXACT_CHUNKER_VERSION}|max_chars={max_chars}")
+                format!("{registry}|located@3|{EXACT_CHUNKER_VERSION}|max_chars={max_chars}")
             }
             None => registry,
         }

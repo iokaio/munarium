@@ -52,7 +52,7 @@ pub(crate) fn one_based((row, column): (u32, u32)) -> Check<(u32, u32)> {
     ))
 }
 
-pub(crate) fn archive(bytes: &[u8]) -> Check<zip::ZipArchive<Cursor<&[u8]>>> {
+fn archive(bytes: &[u8]) -> Check<zip::ZipArchive<Cursor<&[u8]>>> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| WORKBOOK)?;
     let mut size = 0u64;
     for index in 0..archive.len() {
@@ -63,6 +63,190 @@ pub(crate) fn archive(bytes: &[u8]) -> Check<zip::ZipArchive<Cursor<&[u8]>>> {
             .ok_or(GRID_LIMIT)?;
     }
     Ok(archive)
+}
+
+pub(crate) fn check_xlsx(bytes: &[u8]) -> Check<()> {
+    let mut archive = archive(bytes)?;
+    let mut target = None;
+    let mut in_relationships = false;
+    scan_xlsx_part(
+        &mut archive,
+        "_rels/.rels",
+        Some(b"Relationships"),
+        |element| {
+            match element.local_name().as_ref() {
+                b"Relationships" => in_relationships = true,
+                b"Relationship" if in_relationships => {
+                    let office_document = element
+                        .try_get_attribute("Type")
+                        .map_err(|_| WORKBOOK)?
+                        .is_some_and(|attr| attr.value.ends_with(b"/relationships/officeDocument"));
+                    if !office_document {
+                        return Ok(());
+                    }
+                    if let Some(attr) = element.try_get_attribute("Target").map_err(|_| WORKBOOK)? {
+                        let raw = std::str::from_utf8(&attr.value).map_err(|_| WORKBOOK)?;
+                        target = Some(
+                            quick_xml::escape::unescape(raw)
+                                .map_err(|_| WORKBOOK)?
+                                .into_owned(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        },
+    )?;
+    let target = target.ok_or(WORKBOOK)?;
+    // Calamine uses the package target's folder even when the workbook and
+    // its relationships are relocated away from xl/workbook.xml.
+    let (folder, name) = target
+        .rsplit_once('/')
+        .map_or(("", target.as_str()), |(dir, name)| {
+            (&target[..dir.len() + 1], name)
+        });
+    let folder = folder.strip_prefix('/').unwrap_or(folder);
+    let name = if name.is_empty() {
+        "workbook.xml"
+    } else {
+        name
+    };
+
+    let mut longest_target = 0;
+    scan_xlsx_part(
+        &mut archive,
+        &format!("{folder}_rels/{name}.rels"),
+        Some(b"Relationships"),
+        |e| {
+            if e.local_name().as_ref() == b"Relationship" {
+                longest_target = longest_target.max(attribute_bytes(e, "Target")?);
+            }
+            Ok(())
+        },
+    )?;
+    let mut sheets = 0;
+    scan_xlsx_part(
+        &mut archive,
+        &format!("{folder}{name}"),
+        Some(b"workbook"),
+        |e| {
+            sheets += u64::from(e.local_name().as_ref() == b"sheet");
+            Ok(())
+        },
+    )?;
+    // Each sheet keeps a copy of its relationship target and folder prefix.
+    let paths = grid(
+        sheets,
+        128 + folder.len() as u64 + longest_target,
+        EXPANDED_VALUES,
+    )?;
+    let mut styles = XlsxStyles::default();
+    scan_xlsx_part(&mut archive, &format!("{folder}styles.xml"), None, |e| {
+        styles.add(e)
+    })?;
+    styles.check(EXPANDED_VALUES - paths)
+}
+
+fn scan_xlsx_part(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    path: &str,
+    end_at: Option<&[u8]>,
+    mut visit: impl FnMut(&BytesStart<'_>) -> Check<()>,
+) -> Check<()> {
+    // The pinned reader uses the last matching raw name, with either slash
+    // and ASCII case folded. Account for that same entry before it opens it.
+    let normalize = |byte: u8| {
+        if byte == b'\\' {
+            b'/'
+        } else {
+            byte.to_ascii_lowercase()
+        }
+    };
+    let index = archive
+        .file_names_raw()
+        .enumerate()
+        .fold(None, |found, (i, name)| {
+            if name
+                .iter()
+                .copied()
+                .map(normalize)
+                .eq(path.bytes().map(normalize))
+            {
+                Some(i)
+            } else {
+                found
+            }
+        });
+    let Some(index) = index else { return Ok(()) };
+    let options = zip::read::ZipReadOptions::new().enforce_header_consistency(true);
+    let file = archive
+        .by_index_with_options(index, options)
+        .map_err(|_| WORKBOOK)?;
+    let mut reader = quick_xml::Reader::from_reader(BufReader::new(file));
+    let mut buffer = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buffer).map_err(|_| WORKBOOK)? {
+            Event::Start(ref e) | Event::Empty(ref e) => {
+                // Reject duplicate attributes before sizing values. The
+                // dependency's multi-attribute lookups can stop at a later
+                // duplicate than a single-attribute lookup would.
+                for (index, attribute) in e.attributes().enumerate() {
+                    if index == 256 {
+                        return Err(GRID_LIMIT);
+                    }
+                    attribute.map_err(|_| WORKBOOK)?;
+                }
+                visit(e)?;
+            }
+            Event::End(e) if end_at == Some(e.local_name().as_ref()) => return Ok(()),
+            Event::DocType(_) => return Err(WORKBOOK),
+            Event::Eof => return Ok(()),
+            _ => {}
+        }
+        buffer.clear();
+    }
+}
+
+fn attribute_bytes(element: &BytesStart<'_>, key: &str) -> Check<u64> {
+    Ok(element
+        .try_get_attribute(key)
+        .map_err(|_| WORKBOOK)?
+        .map_or(0, |attr| attr.value.len() as u64))
+}
+
+#[derive(Default)]
+struct XlsxStyles {
+    longest_font: u64,
+    longest_format: u64,
+    styles: u64,
+}
+
+impl XlsxStyles {
+    fn add(&mut self, element: &BytesStart<'_>) -> Check<()> {
+        match element.local_name().as_ref() {
+            b"name" => self.longest_font = self.longest_font.max(attribute_bytes(element, "val")?),
+            b"numFmt" => {
+                self.longest_format = self
+                    .longest_format
+                    .max(attribute_bytes(element, "formatCode")?)
+            }
+            b"xf" => self.styles += 1,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn check(&self, available: u64) -> Check<()> {
+        // Eager style construction clones the font name and number format
+        // into the XF; colors, borders and fills are fixed-size values.
+        grid(
+            self.styles,
+            384 + self.longest_font + self.longest_format,
+            available,
+        )?;
+        Ok(())
+    }
 }
 
 pub(crate) fn check_xls(bytes: &[u8]) -> Check<()> {
@@ -100,6 +284,9 @@ pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
     let mut sst_bytes = 0u64;
     let mut continued = false;
     let mut in_sst = false;
+    let mut max_sheet_name = 0;
+    let mut max_defined_name = 0;
+    let mut defined_names = 0;
     while !remaining.is_empty() {
         let (tag, data) = record(&mut remaining)?;
         match tag {
@@ -109,6 +296,11 @@ pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
                 if !offsets.insert(offset) {
                     return Err(WORKBOOK);
                 }
+                max_sheet_name = max_sheet_name.max(u64::from(*data.get(6).ok_or(WORKBOOK)?));
+            }
+            0x0018 => {
+                max_defined_name = max_defined_name.max(u64::from(*data.get(3).ok_or(WORKBOOK)?));
+                defined_names += 1;
             }
             0x00fc => {
                 sst = Some(data);
@@ -124,14 +316,6 @@ pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
         }
         in_sst = tag == 0x00fc || (tag == 0x003c && in_sst);
     }
-    let mut offsets = offsets.into_iter().peekable();
-    let mut available = cell_limit;
-    let mut string_refs = 0u64;
-    while let Some(start) = offsets.next() {
-        let end = offsets.peek().copied().unwrap_or(workbook.len());
-        let sheet = workbook.get(start..end).ok_or(WORKBOOK)?;
-        available -= xls_sheet(sheet, available, &mut string_refs)?;
-    }
     // The eager reader clones shared strings into the cells. Budget each
     // reference by the smaller of the stream size and the BIFF string limit
     // in UTF-8 before allowing the eager parser to open the workbook.
@@ -140,7 +324,21 @@ pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
         .and_then(single_record_sst_max)
         .unwrap_or(sst_bytes.min(u64::from(u16::MAX)));
     let max_shared_value = 4 * max_chars;
-    grid(string_refs, max_shared_value, EXPANDED_VALUES)?;
+    // Defined names can each copy a sheet name into their address. Formula
+    // tokens can copy a defined name or a quoted sheet name into the result.
+    let mut bytes_available = EXPANDED_VALUES;
+    bytes_available -= grid(defined_names, 4 * max_sheet_name, bytes_available)?;
+    let max_identifier_bytes = (8 * max_sheet_name + 2).max(4 * max_defined_name);
+    let mut offsets = offsets.into_iter().peekable();
+    let mut available = cell_limit;
+    while let Some(start) = offsets.next() {
+        let end = offsets.peek().copied().unwrap_or(workbook.len());
+        let sheet = workbook.get(start..end).ok_or(WORKBOOK)?;
+        let costs = xls_sheet(sheet, available)?;
+        available -= costs.area;
+        bytes_available -=
+            costs.expansion(max_shared_value, max_identifier_bytes, bytes_available)?;
+    }
     Ok(())
 }
 
@@ -181,9 +379,43 @@ fn record<'a>(stream: &mut &'a [u8]) -> Check<(u16, &'a [u8])> {
     Ok((tag, data))
 }
 
-fn xls_sheet(mut stream: &[u8], limit: u64, string_refs: &mut u64) -> Check<u64> {
+#[derive(Default)]
+struct XlsSheet {
+    area: u64,
+    string_refs: u64,
+    shared_formula_refs: u64,
+    largest_shared_formula: u64,
+    inline_formula_bytes: u64,
+    formula_index_entries: u64,
+}
+
+impl XlsSheet {
+    fn expansion(&self, shared_string: u64, identifier: u64, mut available: u64) -> Check<u64> {
+        let budget = available;
+        available -= grid(self.string_refs, shared_string, available)?;
+        // Calamine indexes each narrow shared range once per covered column.
+        // Allow 32 bytes per stored tuple, including capacity headroom.
+        available -= grid(self.formula_index_entries, 32, available)?;
+        let shared_bytes = grid(
+            self.shared_formula_refs,
+            self.largest_shared_formula,
+            available,
+        )?;
+        let bytes = self
+            .inline_formula_bytes
+            .checked_add(shared_bytes)
+            .ok_or(GRID_LIMIT)?;
+        // Tokens expand to operators, literals, A1 references and function
+        // names. Name lookups use at least five encoded bytes per token.
+        available -= grid(bytes, 32, available)?;
+        available -= grid(bytes / 5, identifier, available)?;
+        Ok(budget - available)
+    }
+}
+
+fn xls_sheet(mut stream: &[u8], limit: u64) -> Check<XlsSheet> {
     let mut bounds = Bounds::default();
-    let mut area = 0;
+    let mut costs = XlsSheet::default();
     let mut formula = (0, 0);
     let mut depth = 0u32;
     let mut started = false;
@@ -194,7 +426,7 @@ fn xls_sheet(mut stream: &[u8], limit: u64, string_refs: &mut u64) -> Check<u64>
             0x0809 => started = true,
             0x000a if depth != 0 => depth -= 1,
             _ if depth != 0 => {}
-            0x000a => return Ok(area),
+            0x000a => return Ok(costs),
             0x0200 => {
                 let data_length = data.len();
                 let (first_row, end_row, first_column, end_column) = match data_length {
@@ -222,16 +454,48 @@ fn xls_sheet(mut stream: &[u8], limit: u64, string_refs: &mut u64) -> Check<u64>
                     )?;
                 }
             }
-            0x0207 => area = bounds.add(formula, limit)?,
+            0x00e5 => {
+                // Merges store one rectangle per complete tuple, not cells.
+                let count = usize::from(le_u16(data, 0)?);
+                if 2 + count * 8 > data.len() {
+                    return Err(WORKBOOK);
+                }
+            }
+            0x04bc | 0x0221 => {
+                let offset = if tag == 0x04bc { 8 } else { 12 };
+                if data.len() > offset {
+                    let tokens = &data[offset..];
+                    if tokens.len() < 2 + usize::from(le_u16(tokens, 0)?) {
+                        return Err(WORKBOOK);
+                    }
+                    costs.largest_shared_formula =
+                        costs.largest_shared_formula.max(tokens.len() as u64);
+                    let width = u64::from(data[5].saturating_sub(data[4])) + 1;
+                    // Ranges wider than 64 columns stay in a single-entry list.
+                    let entries = if width <= 64 { width } else { 1 };
+                    costs.formula_index_entries += entries;
+                }
+            }
+            0x0207 => costs.area = bounds.add(formula, limit)?,
             0x0203 | 0x0204 | 0x00d6 | 0x0205 | 0x027e | 0x00fd | 0x00bd | 0x0006 => {
                 let [r0, r1, c0, c1] = *data.first_chunk::<4>().ok_or(WORKBOOK)?;
                 let row = u32::from(u16::from_le_bytes([r0, r1]));
                 let col = u32::from(u16::from_le_bytes([c0, c1]));
-                area = bounds.add((row, col), limit)?;
+                costs.area = bounds.add((row, col), limit)?;
                 if tag == 0x0006 {
                     formula = (row, col);
+                    let tokens = data.get(20..).ok_or(WORKBOOK)?;
+                    let count = usize::from(le_u16(tokens, 0)?);
+                    if tokens.len() < 2 + count {
+                        return Err(WORKBOOK);
+                    }
+                    if count > 0 && tokens[2] == 0x01 {
+                        costs.shared_formula_refs += 1;
+                    } else {
+                        costs.inline_formula_bytes += tokens.len() as u64;
+                    }
                 } else if tag == 0x00fd {
-                    *string_refs = string_refs.checked_add(1).ok_or(GRID_LIMIT)?;
+                    costs.string_refs += 1;
                 } else if tag == 0x00bd {
                     let end = u32::from(u16::from_le_bytes(*data.last_chunk().ok_or(WORKBOOK)?));
                     let width = end
@@ -242,7 +506,7 @@ fn xls_sheet(mut stream: &[u8], limit: u64, string_refs: &mut u64) -> Check<u64>
                     {
                         return Err(WORKBOOK);
                     }
-                    area = bounds.add((row, end), limit)?;
+                    costs.area = bounds.add((row, end), limit)?;
                 }
             }
             _ => {}
@@ -262,7 +526,7 @@ fn le_u16(data: &[u8], start: usize) -> Check<u16> {
 pub(crate) fn check_ods(bytes: &[u8]) -> Check<()> {
     let mut archive = archive(bytes)?;
     let content = archive.by_name("content.xml").map_err(|_| WORKBOOK)?;
-    ods_dimensions(BufReader::new(content), CELL_LIMIT)
+    ods_dimensions(BufReader::new(content), CELL_LIMIT, EXPANDED_VALUES)
 }
 
 fn repeats(event: &BytesStart<'_>, key: &[u8]) -> Check<u64> {
@@ -270,7 +534,8 @@ fn repeats(event: &BytesStart<'_>, key: &[u8]) -> Check<u64> {
         .try_get_attribute(key)
         .map_err(|_| WORKBOOK)?
         .map_or(Ok(1), |attr| {
-            let value = std::str::from_utf8(&attr.value).map_err(|_| WORKBOOK)?;
+            let raw = std::str::from_utf8(&attr.value).map_err(|_| WORKBOOK)?;
+            let value = quick_xml::escape::unescape(raw).map_err(|_| WORKBOOK)?;
             value
                 .parse::<u32>()
                 .ok()
@@ -292,14 +557,18 @@ struct OdsRow {
     repeats: u64,
     columns: u64,
     max_repeat: u64,
+    spaces: u64,
 }
 
-fn ods_dimensions(content: impl BufRead, mut available: u64) -> Check<()> {
+fn ods_dimensions(
+    content: impl BufRead,
+    mut available: u64,
+    mut bytes_available: u64,
+) -> Check<()> {
     let mut reader = quick_xml::Reader::from_reader(content);
     reader.config_mut().expand_empty_elements = true;
     let mut buffer = Vec::new();
     let mut sheet: Option<OdsSheet> = None;
-    let mut bytes_available = EXPANDED_VALUES;
     loop {
         let before = reader.buffer_position();
         match reader.read_event_into(&mut buffer).map_err(|_| WORKBOOK)? {
@@ -318,6 +587,7 @@ fn ods_dimensions(content: impl BufRead, mut available: u64) -> Check<()> {
                         repeats,
                         columns: 0,
                         max_repeat: 1,
+                        spaces: 0,
                     })
                     .is_some()
                 {
@@ -342,6 +612,15 @@ fn ods_dimensions(content: impl BufRead, mut available: u64) -> Check<()> {
                     .ok_or(GRID_LIMIT)?;
                 row.max_repeat = row.max_repeat.max(repeats);
             }
+            Event::Start(e) if e.name().as_ref() == b"text:s" => {
+                if let Some(row) = sheet.as_mut().and_then(|sheet| sheet.row.as_mut()) {
+                    row.spaces = row
+                        .spaces
+                        .checked_add(repeats(&e, b"text:c")?)
+                        .filter(|&spaces| spaces <= bytes_available)
+                        .ok_or(GRID_LIMIT)?;
+                }
+            }
             Event::End(e) if e.name().as_ref() == b"table:table-row" => {
                 let sheet = sheet.as_mut().ok_or(WORKBOOK)?;
                 let row = sheet.row.take().ok_or(WORKBOOK)?;
@@ -353,11 +632,10 @@ fn ods_dimensions(content: impl BufRead, mut available: u64) -> Check<()> {
                 sheet.max_columns = sheet.max_columns.max(row.columns);
                 grid(sheet.rows, sheet.max_columns, available)?;
                 let copies = grid(row.repeats, row.max_repeat, CELL_LIMIT)?;
-                bytes_available -= grid(
-                    reader.buffer_position() - row.start,
-                    copies,
-                    bytes_available,
-                )?;
+                let row_bytes = (reader.buffer_position() - row.start)
+                    .checked_add(row.spaces)
+                    .ok_or(GRID_LIMIT)?;
+                bytes_available -= grid(row_bytes, copies, bytes_available)?;
             }
             Event::End(e) if e.name().as_ref() == b"table:table" => {
                 let sheet = sheet.take().ok_or(WORKBOOK)?;
@@ -386,7 +664,87 @@ mod tests {
     #[test]
     fn ods_repeat_dimensions_are_charged_before_decoding() {
         let content = br#"<table:table><table:table-row table:number-rows-repeated="3"><table:table-cell table:number-columns-repeated="2"/></table:table-row></table:table>"#;
-        assert_eq!(ods_dimensions(content.as_slice(), 5), Err(GRID_LIMIT));
-        assert_eq!(ods_dimensions(content.as_slice(), 6), Ok(()));
+        assert_eq!(
+            ods_dimensions(content.as_slice(), 5, EXPANDED_VALUES),
+            Err(GRID_LIMIT)
+        );
+        assert_eq!(
+            ods_dimensions(content.as_slice(), 6, EXPANDED_VALUES),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn ods_space_expansion_is_charged_before_decoding() {
+        // The stored string makes the nested text inert to the eager reader.
+        // Exercise the conservative preflight directly, without opening an ODS.
+        let content = br#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+          <office:body><office:spreadsheet><table:table table:name="Harbor"><table:table-row>
+            <table:table-cell office:value-type="string" office:string-value="Harbor"><text:p><text:s text:c="1000000000"/></text:p></table:table-cell>
+          </table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#;
+        assert!(content.len() < 600);
+        assert_eq!(
+            ods_dimensions(content.as_slice(), 1, EXPANDED_VALUES),
+            Err(GRID_LIMIT)
+        );
+    }
+
+    #[test]
+    fn ods_space_bytes_include_defaults_and_both_repeat_axes() {
+        let row = r#"<table:table-row table:number-rows-repeated="2"><table:table-cell table:number-columns-repeated="3"><text:s/><text:s text:c="2"/></table:table-cell></table:table-row>"#;
+        let content = format!("<table:table>{row}</table:table>");
+        let expected = (row.len() as u64 + 3) * 6;
+        assert_eq!(
+            ods_dimensions(content.as_bytes(), 6, expected - 1),
+            Err(GRID_LIMIT)
+        );
+        assert_eq!(ods_dimensions(content.as_bytes(), 6, expected), Ok(()));
+    }
+
+    #[test]
+    fn xls_shared_and_array_formulas_are_charged_per_referencing_cell() {
+        fn append(stream: &mut Vec<u8>, tag: u16, data: &[u8]) {
+            stream.extend(tag.to_le_bytes());
+            stream.extend(u16::try_from(data.len()).unwrap().to_le_bytes());
+            stream.extend(data);
+        }
+        for (tag, header_bytes) in [(0x04bc, 8), (0x0221, 12)] {
+            let mut stream = Vec::new();
+            for row in 0u8..3 {
+                let mut formula = [0; 27];
+                formula[0] = row;
+                formula[20] = 5;
+                formula[22] = 1;
+                append(&mut stream, 0x0006, &formula);
+            }
+            let mut shared = vec![0; header_bytes];
+            shared[2] = 2;
+            shared.extend([3, 0, 0x1e, 1, 0]);
+            append(&mut stream, tag, &shared);
+            append(&mut stream, 0x000a, &[]);
+
+            let costs = xls_sheet(&stream, 3).unwrap();
+            let expected = 32 + 3 * 5 * 32;
+            assert_eq!(costs.expansion(0, 0, expected - 1), Err(GRID_LIMIT));
+            assert_eq!(costs.expansion(0, 0, expected), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn xlsx_styles_charge_variable_length_fields_per_style() {
+        let mut costs = XlsxStyles::default();
+        costs
+            .add(&BytesStart::from_content("name val=\"Harbor\"", 4))
+            .unwrap();
+        costs
+            .add(&BytesStart::from_content("numFmt formatCode=\"0.00\"", 6))
+            .unwrap();
+        for _ in 0..2 {
+            costs.add(&BytesStart::new("xf")).unwrap();
+        }
+        let expected = (384 + 6 + 4) * 2;
+        assert_eq!(costs.check(expected - 1), Err(GRID_LIMIT));
+        assert_eq!(costs.check(expected), Ok(()));
     }
 }
