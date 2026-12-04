@@ -37,6 +37,16 @@ pointer and the publisher revision pinned in
 and before merging a branch whose pointer names an unmerged Matrix branch commit,
 move it to the merged Matrix commit (squash merges do not keep branch commits).
 
+When work spans this repository and Matrix, name every file so it resolves to the
+right repository. A relative path resolves against the reader's current checkout or
+page, so a Matrix path such as `docs/errors.md` written from here opens the wrong
+file or none. In reports, handoffs, terminal output and agent briefs, give another
+repository's files as absolute local paths or as `iokaio/munarium-matrix` paths with
+the revision. In PR descriptions, issues and comments, link files with full
+`https://github.com/<owner>/<repo>/blob/<ref>/<path>` URLs, because relative links
+there do not resolve to repository files. In committed Markdown, use relative links
+only within the same repository and pinned full URLs for the other one.
+
 ## Local tests before pull requests
 
 Before opening a PR, run focused local formatting, lint, builds, and tests relevant
