@@ -21,9 +21,8 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }
-# `spawn_blocking` for local extraction (already in the graph via sqlx's
-# runtime-tokio feature; a direct dependency only for the task API).
-tokio = { workspace = true }
+# Blocking extraction and asynchronous reads from the attempt spool.
+tokio = { workspace = true, features = ["fs", "io-util"] }
 
 [dev-dependencies]
 async-trait = { workspace = true }

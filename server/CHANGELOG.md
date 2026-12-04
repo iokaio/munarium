@@ -10,6 +10,10 @@ for registry availability, digests and public signing instructions. The detailed
 - Add an opt-in P13 ledger diagnostic for disputed claims, corrections, pinned
   source replay and revoked access. It records native checks and five mandatory
   negative controls alongside the scripted answer and citation results.
+- Add opt-in, ordered preparation for queued PostgreSQL direct builds. The
+  builder verifies fetched source hashes, stages chunks in a quota-limited
+  attempt spool, and commits under the existing job fence. See the
+  [Datastore guide](docs/guides/datastore.md#postgresql-direct-build-preparation).
 - Freeze the opt-in isolated PDF profile at 30 CPU seconds and 60 seconds
   elapsed. Deferred extraction under the `fail` policy has a typed problem
   and job code.

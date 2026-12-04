@@ -178,6 +178,40 @@ complete object-store lifecycle policy or authorize deleting catalog rows.
 | `MUNARIUM_DATASTORE_ROLLOUT_REFRESH_MS` | `15000` | Serving warmer/selector refresh interval, clamped to at least 1000 milliseconds |
 | `MUNARIUM_DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS` | `120000` | Startup hydration deadline used by the readiness warmer; does not permit serving incomplete scopes after expiry |
 
+#### PostgreSQL direct-build preparation
+
+Set `MUNARIUM_DATASTORE_DIRECT_SPOOL=enabled` on builders to spill prepared
+chunks from queued direct jobs to disk before committing PostgreSQL rows.
+The default `off` uses serial in-memory preparation. These settings affect
+execution only. Jobs with identical inputs and outcomes retain their logical
+version ID, chunk order, vectors, and provenance. Activation still requires
+the ordinary operator action. Invalid enabled-spool settings prevent the
+builder from starting.
+
+| Variable | Default when enabled | Limit |
+|---|---|---|
+| `MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES` | `2` | Source slots per attempt, from 1 to 32. Completed extractions keep their slot until the builder writes them in source order |
+| `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | `268435456` (256 MiB) | Byte budget per attempt, divided evenly across source slots. Each slot reserves half for the source and its extraction copy, and half for retained extracted text and metadata. Spool frames and encoded chunk batches are capped at one slot. Allow at least 4096 bytes per slot and at most 1 GiB total |
+| `MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES` | `8589934592` (8 GiB) | Maximum spool bytes per attempt, including record framing. Must be positive |
+
+Use protected, non-serving staging storage that supports exclusive file locks.
+The builder creates a private `direct-spool-v1` directory under
+`MUNARIUM_DATASTORE_STAGING_ROOT`. On Linux the directory uses mode `0700`.
+On Windows development machines, restrict the staging ACL to the builder
+identity. Each attempt holds an exclusive file lock until it finishes.
+Enabled builders reclaim only unlocked attempt spools on startup. On failure
+or cancellation, the builder drops its own spool. Size the volume for all
+concurrent attempts plus the ordinary artifact build workspace.
+
+The builder checks fetched bytes against the source snapshot before extraction
+and checks for source replacement again before committing the prepared rows.
+If a source changes, retry the build to take a new snapshot. Source and spool
+limit errors, including disk exhaustion, fail the job with `storage_error`.
+The logical version stays inactive on commit and its writes require the
+current claim. The byte budget governs preparation buffers. Extractor working
+memory follows the selected extraction profile, and the Datastore artifact
+writer still buffers the prepared chunks during its later seal phase.
+
 The reconciler handles interrupted build publication; it is not a general
 database-to-cache synchronization or backup service. For a queued build it
 finishes only the manifest that build's claim recorded, and binds the artifact

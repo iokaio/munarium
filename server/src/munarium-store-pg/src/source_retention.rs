@@ -88,6 +88,12 @@ impl SourceStore for GuardedSources {
         self.check(key).await?;
         Ok(bytes)
     }
+    async fn get_bounded(&self, key: &SourceKey, max_bytes: usize) -> Result<Vec<u8>> {
+        self.check(key).await?;
+        let bytes = self.inner.get_bounded(key, max_bytes).await?;
+        self.check(key).await?;
+        Ok(bytes)
+    }
     async fn exists(&self, key: &SourceKey) -> Result<bool> {
         self.check(key).await?;
         self.inner.exists(key).await

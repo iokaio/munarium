@@ -24,13 +24,19 @@
 //! The same prepared chunks then feed the datastore sink, which is the other
 //! half of §7.2: one extraction/embedding pass, two indexes.
 
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+
 use pgvector::Vector;
-use sqlx::Row;
+use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Row, Transaction};
+use tokio::io::{AsyncReadExt, BufReader};
 
 use munarium_core::retrieval::CollectionInfo;
 use munarium_core::{KernelError, Result};
 
-use munarium_store_pg::jobs::{lock_generation, JobFence};
+use munarium_store_pg::jobs::{lock_generation, BuildJobs, JobFence};
 
 use crate::chunk_text;
 use crate::collections::{partition_name, ChunkBatch, CHUNK_INSERT_BATCH};
@@ -46,7 +52,7 @@ pub struct PreparedSource {
 }
 
 /// One extracted-and-embedded chunk, engine-neutral.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BuiltChunk {
     pub chunk_id: String,
     pub source_id: String,
@@ -79,6 +85,481 @@ pub struct PreparedBuild {
     pub chunks: Vec<BuiltChunk>,
     pub outcomes: Vec<PreparedExtraction>,
     pub max_chars: usize,
+}
+
+/// The preparation fields used to compute a direct build's identity.
+pub struct PreparedSummary<'a> {
+    pub info: &'a CollectionInfo,
+    pub sources: &'a [PreparedSource],
+    pub outcomes: &'a [PreparedExtraction],
+}
+
+impl PreparedBuild {
+    pub fn summary(&self) -> PreparedSummary<'_> {
+        PreparedSummary {
+            info: &self.info,
+            sources: &self.sources,
+            outcomes: &self.outcomes,
+        }
+    }
+}
+
+/// Execution limits for a queued PostgreSQL direct build. These values never
+/// enter the canonical build specification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectSpoolLimits {
+    parallel_sources: usize,
+    preparation_bytes: usize,
+    spool_bytes: u64,
+}
+
+impl DirectSpoolLimits {
+    pub fn new(
+        parallel_sources: usize,
+        preparation_bytes: usize,
+        spool_bytes: u64,
+    ) -> Result<Self> {
+        if !(1..=32).contains(&parallel_sources)
+            || !(4096 * parallel_sources..=1024 * 1024 * 1024).contains(&preparation_bytes)
+            || spool_bytes == 0
+        {
+            return Err(KernelError::InvalidInput(
+                "direct spool requires 1–32 sources, 4096 bytes per slot to 1 GiB of preparation space, and a positive spool quota".into(),
+            ));
+        }
+        Ok(Self {
+            parallel_sources,
+            preparation_bytes,
+            spool_bytes,
+        })
+    }
+
+    fn slot_bytes(self) -> usize {
+        self.preparation_bytes / self.parallel_sources
+    }
+}
+
+/// Attempt-local ownership of prepared rows. Only the owning tenant and
+/// generation can open the stream or commit it through `PgRetrieval`.
+pub struct SpooledBuild {
+    summary: Box<PreparedBuild>,
+    spool: DirectSpool,
+    fence: JobFence,
+    collection_id: String,
+    stop: crate::Cancellation,
+}
+
+impl SpooledBuild {
+    pub fn summary(&self) -> PreparedSummary<'_> {
+        self.summary.summary()
+    }
+
+    fn require_owner(&self, tenant: &str, collection_id: &str, fence: &JobFence) -> Result<()> {
+        fence.require_tenant(tenant)?;
+        if self.fence != *fence || self.collection_id != collection_id {
+            return Err(KernelError::InvalidInput(
+                "direct spool belongs to another build attempt".into(),
+            ));
+        }
+        self.check_stop()
+    }
+
+    fn check_stop(&self) -> Result<()> {
+        if self.stop.is_cancelled() {
+            return Err(self.fence.stale());
+        }
+        Ok(())
+    }
+}
+
+const SPOOL_DIR: &str = "direct-spool-v1";
+const OWNER_LOCK: &str = "owner.lock";
+const CHUNKS_FILE: &str = "chunks";
+
+fn spool_io(e: io::Error) -> KernelError {
+    KernelError::Storage(format!("direct spool I/O: {e}"))
+}
+
+fn spool_root_lock(staging_root: &Path) -> Result<(PathBuf, File)> {
+    fs::create_dir_all(staging_root).map_err(spool_io)?;
+    let root = staging_root.join(SPOOL_DIR);
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    match builder.create(&root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(spool_io(e)),
+    }
+    let metadata = fs::symlink_metadata(&root).map_err(spool_io)?;
+    if !metadata.is_dir() {
+        return Err(KernelError::Storage(
+            "direct spool root is not a private directory".into(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(KernelError::Storage(
+                "direct spool root permits group or other access".into(),
+            ));
+        }
+    }
+    let guard = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("reclaim.lock"))
+        .map_err(spool_io)?;
+    guard.lock().map_err(spool_io)?;
+    Ok((root, guard))
+}
+
+/// Reclaim only private spool directories whose OS lock is no longer held.
+/// The root lock serializes this scan with creation of a new owner lock.
+/// No spool is ever resumed, including when its former DB lease is still live.
+pub async fn reclaim_direct_spools(staging_root: PathBuf) -> Result<usize> {
+    tokio::task::spawn_blocking(move || {
+        let (root, _guard) = spool_root_lock(&staging_root)?;
+        let mut removed = 0;
+        for entry in fs::read_dir(root).map_err(spool_io)? {
+            let entry = entry.map_err(spool_io)?;
+            if !entry.file_type().map_err(spool_io)?.is_dir()
+                || !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.len() == 32 && uuid::Uuid::parse_str(name).is_ok())
+            {
+                continue;
+            }
+            let dir = entry.path();
+            let lock_path = dir.join(OWNER_LOCK);
+            match fs::symlink_metadata(&lock_path) {
+                Ok(m) if m.is_file() => {
+                    let lock = match OpenOptions::new().read(true).write(true).open(lock_path) {
+                        Ok(file) => file,
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                        Err(e) => return Err(spool_io(e)),
+                    };
+                    match lock.try_lock() {
+                        Ok(()) => drop(lock),
+                        Err(TryLockError::WouldBlock) => continue,
+                        Err(TryLockError::Error(e)) => return Err(spool_io(e)),
+                    }
+                }
+                // A crash between directory creation and creating its lock.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Ok(_) => continue,
+                Err(e) => return Err(spool_io(e)),
+            }
+            removed += usize::from(remove_spool_dir(&dir).map_err(spool_io)?);
+        }
+        Ok(removed)
+    })
+    .await
+    .map_err(spool_task)?
+}
+
+fn remove_spool_dir(dir: &Path) -> io::Result<bool> {
+    for name in [CHUNKS_FILE, OWNER_LOCK] {
+        match fs::remove_file(dir.join(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    match fs::remove_dir(dir) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn spool_task(e: tokio::task::JoinError) -> KernelError {
+    KernelError::Storage(format!("direct spool worker stopped: {e}"))
+}
+
+struct DirectSpool {
+    dir: PathBuf,
+    owner: Option<File>,
+    bytes: u64,
+    limits: DirectSpoolLimits,
+}
+
+impl DirectSpool {
+    fn create(staging_root: &Path, limits: DirectSpoolLimits) -> Result<Self> {
+        let (root, _guard) = spool_root_lock(staging_root)?;
+        let dir = root.join(uuid::Uuid::new_v4().simple().to_string());
+        fs::create_dir(&dir).map_err(spool_io)?;
+        let mut spool = Self {
+            dir,
+            owner: None,
+            bytes: 0,
+            limits,
+        };
+        let owner = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(spool.dir.join(OWNER_LOCK))
+            .map_err(spool_io)?;
+        owner.lock().map_err(spool_io)?;
+        spool.owner = Some(owner);
+        File::create_new(spool.dir.join(CHUNKS_FILE)).map_err(spool_io)?;
+        Ok(spool)
+    }
+
+    fn append_source(
+        &mut self,
+        source: &PreparedSource,
+        extracted: &munarium_extract::Extracted,
+        max_chars: usize,
+        stop: &crate::Cancellation,
+        fence: &JobFence,
+    ) -> Result<()> {
+        check_preparation_stop(stop, fence)?;
+        let file = OpenOptions::new()
+            .append(true)
+            .open(self.dir.join(CHUNKS_FILE))
+            .map_err(spool_io)?;
+        let mut writer = BufWriter::new(file);
+        let mut record = RecordBuffer {
+            bytes: Vec::new(),
+            limit: self.limits.slot_bytes(),
+        };
+        let mut cursor = 0;
+        let mut ordinal = 0;
+        visit_chunks(&extracted.text, max_chars, |text| {
+            if stop.is_cancelled() {
+                return Err(fence.stale());
+            }
+            let chunk = built_chunk(source, ordinal, text, |text| {
+                crate::provenance::location(extracted, text, &mut cursor)
+            })?;
+            record.bytes.clear();
+            serde_json::to_writer(&mut record, &chunk).map_err(|e| {
+                KernelError::Storage(format!("cannot encode direct spool record: {e}"))
+            })?;
+            let length = u32::try_from(record.bytes.len())
+                .map_err(|_| KernelError::Storage("direct spool frame exceeds uint32".into()))?;
+            let digest = Sha256::digest(&record.bytes);
+            self.bytes = self
+                .bytes
+                .checked_add(4 + digest.len() as u64 + u64::from(length))
+                .filter(|&n| n <= self.limits.spool_bytes)
+                .ok_or_else(|| KernelError::Storage("direct spool quota exhausted".into()))?;
+            writer.write_all(&length.to_le_bytes()).map_err(spool_io)?;
+            writer.write_all(&digest).map_err(spool_io)?;
+            writer.write_all(&record.bytes).map_err(spool_io)?;
+            ordinal += 1;
+            Ok(())
+        })?;
+        writer.flush().map_err(spool_io)
+    }
+
+    async fn reader(&self) -> Result<DirectSpoolReader> {
+        let file = tokio::fs::File::open(self.dir.join(CHUNKS_FILE))
+            .await
+            .map_err(spool_io)?;
+        if file.metadata().await.map_err(spool_io)?.len() != self.bytes {
+            return Err(KernelError::Storage("direct spool length changed".into()));
+        }
+        Ok(DirectSpoolReader {
+            file: BufReader::new(file),
+            remaining: self.bytes,
+            record_limit: self.limits.slot_bytes(),
+        })
+    }
+
+    fn finish_writes(self) -> Result<Self> {
+        OpenOptions::new()
+            .write(true)
+            .open(self.dir.join(CHUNKS_FILE))
+            .and_then(|file| file.sync_data())
+            .map_err(spool_io)?;
+        Ok(self)
+    }
+}
+
+fn check_preparation_stop(stop: &crate::Cancellation, fence: &JobFence) -> Result<()> {
+    if stop.is_cancelled() {
+        return Err(fence.stale());
+    }
+    Ok(())
+}
+
+struct RecordBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for RecordBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let needed = self.bytes.len().saturating_add(bytes.len());
+        if needed > self.limit {
+            return Err(io::Error::other(
+                "direct spool record exceeds preparation byte limit",
+            ));
+        }
+        if needed > self.bytes.capacity() {
+            let capacity = self
+                .bytes
+                .capacity()
+                .saturating_mul(2)
+                .max(needed)
+                .min(self.limit);
+            self.bytes
+                .try_reserve_exact(capacity - self.bytes.len())
+                .map_err(io::Error::other)?;
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The para chunker in sink form. Keep only the unfinished packed paragraph
+/// and emit long-paragraph splits directly from the input slice.
+fn visit_chunks(
+    text: &str,
+    max_chars: usize,
+    mut visit: impl FnMut(String) -> Result<()>,
+) -> Result<()> {
+    let mut current = String::new();
+    for mut paragraph in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        if !current.is_empty() && current.len() + paragraph.len() + 2 > max_chars {
+            visit(std::mem::take(&mut current))?;
+        }
+        while paragraph.len() > max_chars {
+            let floor = paragraph.floor_char_boundary(max_chars);
+            let split = if floor == 0 {
+                paragraph.ceil_char_boundary(1)
+            } else {
+                floor
+            };
+            let (chunk, rest) = paragraph.split_at(split);
+            visit(chunk.to_string())?;
+            paragraph = rest;
+        }
+        if !current.is_empty() {
+            current.push_str("\n\n");
+        }
+        current.push_str(paragraph);
+    }
+    if !current.is_empty() {
+        visit(current)?;
+    }
+    Ok(())
+}
+
+impl Drop for DirectSpool {
+    fn drop(&mut self) {
+        drop(self.owner.take());
+        if let Err(e) = remove_spool_dir(&self.dir) {
+            tracing::warn!(error = %e, "could not remove attempt-owned direct spool");
+        }
+    }
+}
+
+/// Read handle for a single prepared attempt. The borrow keeps its owner
+/// lock held for the life of the reader.
+pub struct SpooledChunks<'a> {
+    build: &'a SpooledBuild,
+    reader: DirectSpoolReader,
+}
+
+impl SpooledChunks<'_> {
+    pub async fn next_chunk(&mut self) -> Result<Option<BuiltChunk>> {
+        self.build.check_stop()?;
+        self.reader
+            .next_chunk()
+            .await
+            .map(|result| result.map(|(chunk, _)| chunk))
+    }
+}
+
+struct DirectSpoolReader {
+    file: BufReader<tokio::fs::File>,
+    remaining: u64,
+    record_limit: usize,
+}
+
+impl DirectSpoolReader {
+    async fn next_chunk(&mut self) -> Result<Option<(BuiltChunk, usize)>> {
+        if self.remaining == 0 {
+            return Ok(None);
+        }
+        let length = self.file.read_u32_le().await.map_err(spool_io)? as usize;
+        let frame_bytes = 36 + length as u64;
+        if length > self.record_limit || frame_bytes > self.remaining {
+            return Err(KernelError::Storage(
+                "invalid direct spool frame length".into(),
+            ));
+        }
+        let mut digest = [0; 32];
+        self.file.read_exact(&mut digest).await.map_err(spool_io)?;
+        let mut bytes = vec![0; length];
+        self.file.read_exact(&mut bytes).await.map_err(spool_io)?;
+        if Sha256::digest(&bytes)[..] != digest {
+            return Err(KernelError::Storage(
+                "direct spool frame failed hash verification".into(),
+            ));
+        }
+        self.remaining -= frame_bytes;
+        let chunk = serde_json::from_slice(&bytes)
+            .map_err(|_| KernelError::Storage("cannot decode direct spool record".into()))?;
+        Ok(Some((chunk, length)))
+    }
+}
+
+fn built_chunk(
+    source: &PreparedSource,
+    ordinal: usize,
+    text: String,
+    location: impl FnOnce(&str) -> serde_json::Value,
+) -> Result<BuiltChunk> {
+    Ok(BuiltChunk {
+        chunk_id: format!("{}#{ordinal}", source.source_id),
+        source_id: source.source_id.clone(),
+        source_path: source.filename.clone(),
+        source_content_hash: source.content_hash.clone(),
+        ordinal: u32::try_from(ordinal)
+            .map_err(|_| KernelError::Storage("chunk ordinal exceeds uint32".into()))?,
+        embedding: local_embed(&text),
+        metadata: location(&text),
+        text,
+    })
+}
+
+fn outcome(source: &PreparedSource, raw: munarium_extract::Extracted) -> PreparedExtraction {
+    let status = match raw.status {
+        munarium_extract::ExtractionStatus::Ok => "extracted",
+        munarium_extract::ExtractionStatus::Empty => "empty",
+        munarium_extract::ExtractionStatus::Failed => "failed",
+    };
+    PreparedExtraction {
+        source_id: source.source_id.clone(),
+        status,
+        method: Some(raw.method.as_str().to_string()),
+        extracted_text_sha256: (!raw.text.is_empty())
+            .then(|| hex::encode(Sha256::digest(raw.text.as_bytes()))),
+        raw,
+    }
+}
+
+struct SnapshotSource {
+    prepared: PreparedSource,
+    bytes_len: i64,
 }
 
 impl PgRetrieval {
@@ -146,11 +627,56 @@ impl PgRetrieval {
         F: FnMut(usize, usize) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
+        let (info, snapshot) = self.direct_snapshot(collection_id).await?;
+        let sources: Vec<_> = snapshot.into_iter().map(|s| s.prepared).collect();
+        let mut chunks = Vec::new();
+        let mut outcomes = Vec::with_capacity(sources.len());
+        let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
+        for (done, s) in sources.iter().enumerate() {
+            before_source(done, sources.len()).await?;
+            let key = munarium_core::sources::SourceKey::new(
+                &self.tenant_id,
+                &s.filename,
+                &s.content_hash,
+            )?;
+            let bytes = self.source_store().get(&key).await?;
+            let extracted = self
+                .extract_source_stoppable(&s.media_type, &bytes, stop)
+                .await;
+            deferred.observe(&s.source_id, &extracted)?;
+            let locations = crate::provenance::locations(&extracted, max_chars);
+            for (ordinal, (text, metadata)) in chunk_text(&extracted.text, max_chars)
+                .into_iter()
+                .zip(locations)
+                .enumerate()
+            {
+                chunks.push(built_chunk(s, ordinal, text, |_| metadata)?);
+            }
+            outcomes.push(outcome(s, extracted));
+        }
+
+        // The prepared build's spec records each source's outcome, so a
+        // rebuild after a deferral has a different version id and extracts
+        // the deferred documents again.
+        deferred.finish(&self.tenant_id, &format!("collection:{collection_id}"));
+        Ok(PreparedBuild {
+            info,
+            sources,
+            chunks,
+            outcomes,
+            max_chars,
+        })
+    }
+
+    async fn direct_snapshot(
+        &self,
+        collection_id: &str,
+    ) -> Result<(CollectionInfo, Vec<SnapshotSource>)> {
         self.assert_scope_readable("collection", collection_id)
             .await?;
         let info = self.collection_by_id(collection_id).await?;
         let rows = sqlx::query(
-            "SELECT s.source_id, s.filename, s.content_hash, s.media_type
+            "SELECT s.source_id, s.filename, s.content_hash, s.media_type, s.bytes_len
                FROM collection_sources cs
                JOIN sources s
                  ON s.tenant_id = cs.tenant_id AND s.source_id = cs.source_id
@@ -169,73 +695,202 @@ impl PgRetrieval {
             )));
         }
 
-        let sources: Vec<PreparedSource> = rows
+        let sources = rows
             .iter()
-            .map(|r| PreparedSource {
-                source_id: r.get("source_id"),
-                filename: r.get("filename"),
-                content_hash: r.get("content_hash"),
-                media_type: r.get("media_type"),
+            .map(|r| SnapshotSource {
+                bytes_len: r.get("bytes_len"),
+                prepared: PreparedSource {
+                    source_id: r.get("source_id"),
+                    filename: r.get("filename"),
+                    content_hash: r.get("content_hash"),
+                    media_type: r.get("media_type"),
+                },
             })
             .collect();
+        Ok((info, sources))
+    }
 
-        let mut chunks = Vec::new();
-        let mut outcomes = Vec::with_capacity(sources.len());
+    /// Prepare a claimed build outside the publication transaction. Each
+    /// extraction window reserves both source slots and bytes. Completions
+    /// stay in those slots until written in the snapshot's order. Call
+    /// `before_source` once per ordered result before writing it, with the
+    /// number of sources already written and the total snapshot size.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn extract_collection_spooled<F, Fut>(
+        &self,
+        collection_id: &str,
+        max_chars: usize,
+        staging_root: PathBuf,
+        limits: DirectSpoolLimits,
+        fence: &JobFence,
+        stop: &crate::Cancellation,
+        mut before_source: F,
+    ) -> Result<SpooledBuild>
+    where
+        F: FnMut(usize, usize) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
+        fence.require_tenant(&self.tenant_id)?;
+        let jobs = BuildJobs::new(self.pool().clone());
+        if stop.is_cancelled() || !jobs.is_current(fence).await? {
+            return Err(fence.stale());
+        }
+        let (info, snapshot) = self.direct_snapshot(collection_id).await?;
+        let source_count = snapshot.len();
+        check_preparation_stop(stop, fence)?;
+        let mut spool =
+            tokio::task::spawn_blocking(move || DirectSpool::create(&staging_root, limits))
+                .await
+                .map_err(spool_task)??;
+        // A dropped build cancels its own spooling task or isolated child
+        // without cancelling the caller's stop token.
+        let stop_parent = stop;
+        let stop = &stop_parent.child();
+        let stop_on_drop = stop.guard();
+        let mut sources = Vec::with_capacity(source_count);
+        let mut outcomes = Vec::with_capacity(source_count);
         let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
-        for (done, s) in sources.iter().enumerate() {
-            before_source(done, sources.len()).await?;
-            let key = munarium_core::sources::SourceKey::new(
-                &self.tenant_id,
-                &s.filename,
-                &s.content_hash,
-            )?;
-            let bytes = self.source_store().get(&key).await?;
-            let extracted = self
-                .extract_source_stoppable(&s.media_type, &bytes, stop)
-                .await;
-            deferred.observe(&s.source_id, &extracted)?;
-
-            use sha2::Digest as _;
-            let status = match extracted.status {
-                munarium_extract::ExtractionStatus::Ok => "extracted",
-                munarium_extract::ExtractionStatus::Empty => "empty",
-                munarium_extract::ExtractionStatus::Failed => "failed",
-            };
-            outcomes.push(PreparedExtraction {
-                source_id: s.source_id.clone(),
-                status,
-                method: Some(extracted.method.as_str().to_string()),
-                extracted_text_sha256: (!extracted.text.is_empty())
-                    .then(|| hex::encode(sha2::Sha256::digest(extracted.text.as_bytes()))),
-                raw: extracted.clone(),
-            });
-
-            let locations = crate::provenance::locations(&extracted, max_chars);
-            for (ordinal, chunk) in chunk_text(&extracted.text, max_chars).iter().enumerate() {
-                chunks.push(BuiltChunk {
-                    chunk_id: format!("{}#{ordinal}", s.source_id),
-                    source_id: s.source_id.clone(),
-                    source_path: s.filename.clone(),
-                    source_content_hash: s.content_hash.clone(),
-                    ordinal: u32::try_from(ordinal)
-                        .map_err(|_| KernelError::Storage("chunk ordinal exceeds uint32".into()))?,
-                    text: chunk.clone(),
-                    embedding: local_embed(chunk),
-                    metadata: locations[ordinal].clone(),
+        let mut pending = snapshot.into_iter();
+        while pending.len() > 0 {
+            let mut tasks = tokio::task::JoinSet::new();
+            let mut ordered = std::collections::VecDeque::new();
+            for source in pending.by_ref().take(limits.parallel_sources) {
+                let position = ordered.len();
+                ordered.push_back(None);
+                let pg = self.clone();
+                let stop = stop.clone();
+                let fence = fence.clone();
+                tasks.spawn(async move {
+                    let extracted = pg
+                        .extract_snapshot_source(&source, limits.slot_bytes(), &stop, &fence)
+                        .await;
+                    (position, source.prepared, extracted)
                 });
             }
+            let mut next = 0;
+            while let Some(joined) = tasks.join_next().await {
+                check_preparation_stop(stop, fence)?;
+                let (position, source, extracted) = joined.map_err(spool_task)?;
+                ordered[position - next] = Some((source, extracted?));
+                while let Some((source, extracted)) = ordered.front_mut().and_then(Option::take) {
+                    ordered.pop_front();
+                    before_source(sources.len(), source_count).await?;
+                    check_preparation_stop(stop, fence)?;
+                    deferred.observe(&source.source_id, &extracted)?;
+                    let stop = stop.clone();
+                    let owner = fence.clone();
+                    let written = tokio::task::spawn_blocking(move || {
+                        spool.append_source(&source, &extracted, max_chars, &stop, &owner)?;
+                        let mut outcome = outcome(&source, extracted);
+                        outcome.raw.text = String::new();
+                        outcome.raw.pages = Vec::new();
+                        Ok::<_, KernelError>((spool, source, outcome))
+                    })
+                    .await
+                    .map_err(spool_task)??;
+                    spool = written.0;
+                    sources.push(written.1);
+                    outcomes.push(written.2);
+                    next += 1;
+                }
+            }
         }
-
-        // The prepared build's spec records each source's outcome, so a
-        // rebuild after a deferral has a different version id and extracts
-        // the deferred documents again.
+        check_preparation_stop(stop, fence)?;
+        let spool = tokio::task::spawn_blocking(move || spool.finish_writes())
+            .await
+            .map_err(spool_task)??;
+        check_preparation_stop(stop, fence)?;
         deferred.finish(&self.tenant_id, &format!("collection:{collection_id}"));
-        Ok(PreparedBuild {
-            info,
-            sources,
-            chunks,
-            outcomes,
-            max_chars,
+        drop(stop_on_drop);
+        Ok(SpooledBuild {
+            summary: Box::new(PreparedBuild {
+                info,
+                sources,
+                chunks: Vec::new(),
+                outcomes,
+                max_chars,
+            }),
+            spool,
+            fence: fence.clone(),
+            collection_id: collection_id.to_string(),
+            stop: stop_parent.clone(),
+        })
+    }
+
+    async fn extract_snapshot_source(
+        &self,
+        source: &SnapshotSource,
+        slot_bytes: usize,
+        stop: &crate::Cancellation,
+        fence: &JobFence,
+    ) -> Result<munarium_extract::Extracted> {
+        let s = &source.prepared;
+        let bytes_len = usize::try_from(source.bytes_len)
+            .ok()
+            // The extractor owns a copy for its blocking task while the
+            // original remains available for document-intelligence fallback.
+            .filter(|&n| n <= slot_bytes / 4)
+            .ok_or_else(|| {
+                KernelError::Storage("source exceeds direct-build input limit".into())
+            })?;
+        let key =
+            munarium_core::sources::SourceKey::new(&self.tenant_id, &s.filename, &s.content_hash)?;
+        check_preparation_stop(stop, fence)?;
+        // A grown replacement may use the bytes reserved for the extraction
+        // copy during fetch. Only verified bytes reach extraction.
+        let bytes = self
+            .source_store()
+            .get_bounded(&key, slot_bytes / 2)
+            .await?;
+        check_preparation_stop(stop, fence)?;
+        if bytes.len() != bytes_len || hex::encode(Sha256::digest(&bytes)) != s.content_hash {
+            return Err(KernelError::Storage(
+                "fetched source differs from direct-build snapshot".into(),
+            ));
+        }
+        let mut extracted = self
+            .extract_source_stoppable(&s.media_type, &bytes, Some(stop))
+            .await;
+        const MAX_NOTE_BYTES: usize = 256;
+        extracted.note = match (extracted.status, extracted.note.take()) {
+            (munarium_extract::ExtractionStatus::Ok, _) | (_, None) => None,
+            (_, Some(note)) => Some(note[..note.floor_char_boundary(MAX_NOTE_BYTES)].to_owned()),
+        };
+        let charge = extracted
+            .text
+            .capacity()
+            .saturating_add(
+                extracted
+                    .pages
+                    .capacity()
+                    .saturating_mul(size_of::<munarium_extract::PageSpan>()),
+            )
+            .saturating_add(extracted.note.as_ref().map_or(0, String::capacity));
+        if charge > slot_bytes / 2 {
+            return Err(KernelError::Storage(
+                "extraction exceeds direct-build output limit".into(),
+            ));
+        }
+        Ok(extracted)
+    }
+
+    /// Open the attempt's chunks for the second sink after PostgreSQL commit.
+    pub async fn read_spooled_chunks<'a>(
+        &self,
+        build: &'a SpooledBuild,
+        collection_id: &str,
+        fence: &JobFence,
+    ) -> Result<SpooledChunks<'a>> {
+        build.require_owner(&self.tenant_id, collection_id, fence)?;
+        if !BuildJobs::new(self.pool().clone())
+            .is_current(fence)
+            .await?
+        {
+            return Err(fence.stale());
+        }
+        Ok(SpooledChunks {
+            build,
+            reader: build.spool.reader().await?,
         })
     }
 
@@ -285,6 +940,53 @@ impl PgRetrieval {
         build: &PreparedBuild,
         fence: Option<&JobFence>,
     ) -> Result<bool> {
+        self.commit_direct(
+            collection_id,
+            index_id,
+            manifest,
+            watermark_seq,
+            build,
+            fence,
+            None,
+        )
+        .await
+    }
+
+    /// Commit the spooled attempt as an inactive version. All logical writes,
+    /// including the frequency rows, share the locked claim transaction.
+    pub async fn commit_spooled_index(
+        &self,
+        collection_id: &str,
+        index_id: &str,
+        manifest: &serde_json::Value,
+        watermark_seq: u64,
+        build: &SpooledBuild,
+        fence: &JobFence,
+    ) -> Result<bool> {
+        build.require_owner(&self.tenant_id, collection_id, fence)?;
+        self.commit_direct(
+            collection_id,
+            index_id,
+            manifest,
+            watermark_seq,
+            &build.summary,
+            Some(fence),
+            Some(build),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_direct(
+        &self,
+        collection_id: &str,
+        index_id: &str,
+        manifest: &serde_json::Value,
+        watermark_seq: u64,
+        build: &PreparedBuild,
+        fence: Option<&JobFence>,
+        spooled: Option<&SpooledBuild>,
+    ) -> Result<bool> {
         if let Some(fence) = fence {
             fence.require_tenant(&self.tenant_id)?;
         }
@@ -302,6 +1004,9 @@ impl PgRetrieval {
                 // Dropping `tx` releases the lock; nothing was written.
                 return Err(fence.stale());
             }
+        }
+        if let Some(spooled) = spooled {
+            spooled.check_stop()?;
         }
         // The existence check IS the insert: `ON CONFLICT DO NOTHING` makes
         // two builders racing on one identity converge — the loser sees zero
@@ -343,8 +1048,45 @@ impl PgRetrieval {
             .map_err(storage_err)?;
         }
 
+        if let Some(spooled) = spooled {
+            self.insert_spooled_rows(&mut tx, index_id, spooled).await?;
+        } else {
+            self.insert_prepared_rows(&mut tx, collection_id, index_id, build)
+                .await?;
+        }
+
+        if fence.is_some() {
+            self.record_direct_lexeme_frequency(&mut tx, collection_id, index_id)
+                .await?;
+        }
+        if let Some(spooled) = spooled {
+            spooled.check_stop()?;
+        }
+        tx.commit().await.map_err(storage_err)?;
+
+        if fence.is_none() {
+            self.record_lexeme_frequency(collection_id, index_id)
+                .await?;
+        }
+        // Maintenance runs outside the publication transaction: VACUUM cannot
+        // run in one. It changes planner statistics, never logical rows.
+        let partition = partition_name(collection_id)?;
+        sqlx::query(&format!("VACUUM (ANALYZE) {partition}"))
+            .execute(self.pool())
+            .await
+            .map_err(storage_err)?;
+        Ok(true)
+    }
+
+    async fn insert_prepared_rows(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        collection_id: &str,
+        index_id: &str,
+        build: &PreparedBuild,
+    ) -> Result<()> {
         for outcome in &build.outcomes {
-            self.record_extraction(&mut *tx, &outcome.source_id, &outcome.raw)
+            self.record_extraction(&mut **tx, &outcome.source_id, &outcome.raw)
                 .await?;
             // Every outcome is produced from one of `build.sources`; a miss is
             // an inconsistent build, reported (and rolled back with `tx`)
@@ -360,7 +1102,7 @@ impl PgRetrieval {
                 )));
             };
             self.record_chunk_provenance(
-                &mut tx,
+                tx,
                 index_id,
                 &source.source_id,
                 &source.filename,
@@ -384,26 +1126,157 @@ impl PgRetrieval {
             );
             if batch.len() >= CHUNK_INSERT_BATCH {
                 batch
-                    .flush(&mut tx, &self.tenant_id, collection_id, index_id)
+                    .flush(tx, &self.tenant_id, collection_id, index_id)
                     .await?;
             }
         }
         batch
-            .flush(&mut tx, &self.tenant_id, collection_id, index_id)
-            .await?;
-        tx.commit().await.map_err(storage_err)?;
+            .flush(tx, &self.tenant_id, collection_id, index_id)
+            .await
+    }
 
-        // The same post-commit maintenance the ordinary build performs, for
-        // the same measured reasons (§13.5 entries 20-21): stop-term
-        // statistics, then fresh planner statistics for the partition.
-        self.record_lexeme_frequency(collection_id, index_id)
-            .await?;
-        let partition = partition_name(collection_id)?;
-        sqlx::query(&format!("VACUUM (ANALYZE) {partition}"))
-            .execute(self.pool())
+    async fn insert_spooled_rows(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        index_id: &str,
+        build: &SpooledBuild,
+    ) -> Result<()> {
+        for (source, outcome) in build.summary.sources.iter().zip(&build.summary.outcomes) {
+            build.check_stop()?;
+            // The committed chunks represent the frozen snapshot. Never
+            // write its extraction status onto a replacement source row.
+            let still_current: Option<bool> = sqlx::query_scalar(
+                "SELECT content_hash = $3 FROM sources
+                  WHERE tenant_id = $1 AND source_id = $2 FOR UPDATE",
+            )
+            .bind(&self.tenant_id)
+            .bind(&source.source_id)
+            .bind(&source.content_hash)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(storage_err)?;
-        Ok(true)
+            if still_current != Some(true) {
+                return Err(KernelError::Storage(
+                    "source changed before direct-build commit".into(),
+                ));
+            }
+            self.record_extraction(&mut **tx, &source.source_id, &outcome.raw)
+                .await?;
+        }
+
+        let mut reader = build.spool.reader().await?;
+        let mut batch = ChunkBatch::default();
+        let mut provenance = Vec::new();
+        let mut batch_bytes = 0;
+        while let Some((c, bytes)) = reader.next_chunk().await? {
+            build.check_stop()?;
+            if batch_bytes + bytes > build.spool.limits.slot_bytes()
+                || batch.len() >= CHUNK_INSERT_BATCH
+            {
+                self.flush_spooled_batch(
+                    tx,
+                    &build.collection_id,
+                    index_id,
+                    &mut batch,
+                    &mut provenance,
+                )
+                .await?;
+                batch_bytes = 0;
+            }
+            let ordinal = i32::try_from(c.ordinal).map_err(|_| {
+                KernelError::Storage("chunk ordinal exceeds PostgreSQL INTEGER".into())
+            })?;
+            provenance.push(serde_json::json!({
+                "chunk_id": c.chunk_id,
+                "source_path": c.source_path,
+                "metadata": c.metadata,
+            }));
+            batch.push(
+                c.chunk_id,
+                &c.source_id,
+                &c.source_content_hash,
+                ordinal,
+                &c.text,
+                Vector::from(c.embedding),
+            );
+            batch_bytes += bytes;
+        }
+        self.flush_spooled_batch(
+            tx,
+            &build.collection_id,
+            index_id,
+            &mut batch,
+            &mut provenance,
+        )
+        .await
+    }
+
+    async fn flush_spooled_batch(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        collection_id: &str,
+        index_id: &str,
+        chunks: &mut ChunkBatch,
+        provenance: &mut Vec<serde_json::Value>,
+    ) -> Result<()> {
+        if provenance.is_empty() {
+            return Ok(());
+        }
+        chunks
+            .flush(tx, &self.tenant_id, collection_id, index_id)
+            .await?;
+        sqlx::query(
+            "INSERT INTO chunk_provenance (tenant_id, index_version_id, chunk_id, source_path, metadata)
+             SELECT $1, $2, r.chunk_id, r.source_path, r.metadata
+               FROM jsonb_to_recordset($3) AS r(chunk_id text, source_path text, metadata jsonb)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&self.tenant_id).bind(index_id).bind(serde_json::Value::Array(std::mem::take(provenance)))
+        .execute(&mut **tx).await.map_err(storage_err)?;
+        Ok(())
+    }
+
+    async fn record_direct_lexeme_frequency(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        collection_id: &str,
+        index_id: &str,
+    ) -> Result<()> {
+        // Same threshold and sentinel as the ordinary build. This variant
+        // must use the connection holding the claim lock.
+        let literal = |value: &str| value.replace('\'', "''");
+        let inner = format!(
+            "SELECT ts FROM collection_chunks WHERE tenant_id = '{}' AND collection_id = '{}' \
+             AND index_version_id = '{}'",
+            literal(&self.tenant_id),
+            literal(collection_id),
+            literal(index_id),
+        );
+        sqlx::query(
+            "WITH total AS (
+                    SELECT count(*)::int AS n FROM collection_chunks
+                     WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3
+                 ), inserted AS (
+                    INSERT INTO index_lexeme_frequency
+                        (tenant_id, collection_id, index_version_id, lexeme, ndoc, nchunks)
+                    SELECT $1, $2, $3, s.word, s.ndoc, total.n
+                      FROM ts_stat($4::text) AS s, total
+                     WHERE s.ndoc >= GREATEST(2, total.n / 100)
+                    ON CONFLICT DO NOTHING
+                 )
+                 INSERT INTO index_lexeme_frequency
+                     (tenant_id, collection_id, index_version_id, lexeme, ndoc, nchunks)
+                 SELECT $1, $2, $3, '', 0, total.n FROM total
+                 ON CONFLICT DO NOTHING",
+        )
+        .bind(&self.tenant_id)
+        .bind(collection_id)
+        .bind(index_id)
+        .bind(inner)
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
     }
 
     /// Compare-and-swap activation (§7.3 logical activation, steps 2–6): flip
@@ -494,5 +1367,91 @@ impl PgRetrieval {
         .fetch_optional(self.pool())
         .await
         .map_err(storage_err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_spool_limits_accept_only_the_documented_boundaries() {
+        const MAX_PREPARATION_BYTES: usize = 1024 * 1024 * 1024;
+        assert_eq!(
+            DirectSpoolLimits::new(1, 4096, 1).unwrap().slot_bytes(),
+            4096
+        );
+        assert_eq!(
+            DirectSpoolLimits::new(32, 32 * 4096, 1)
+                .unwrap()
+                .slot_bytes(),
+            4096
+        );
+        assert!(DirectSpoolLimits::new(32, MAX_PREPARATION_BYTES, u64::MAX).is_ok());
+        for (sources, preparation, spool) in [
+            (0, 4096, 1),
+            (33, MAX_PREPARATION_BYTES, 1),
+            (32, 32 * 4096 - 1, 1),
+            (1, MAX_PREPARATION_BYTES + 1, 1),
+            (1, 4096, 0),
+        ] {
+            assert!(matches!(
+                DirectSpoolLimits::new(sources, preparation, spool),
+                Err(KernelError::InvalidInput(_))
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spool_root_refuses_mode_0755_without_creating_a_lock() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let staging = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!(
+                "direct-spool-mode-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+        let root = staging.join(SPOOL_DIR);
+        fs::create_dir_all(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        let result = spool_root_lock(&staging);
+        let refused = matches!(&result, Err(KernelError::Storage(message)) if message.contains("permits group or other access"));
+        drop(result);
+        let lock = root.join("reclaim.lock");
+        let created_lock = lock.exists();
+        if created_lock {
+            fs::remove_file(lock).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+        fs::remove_dir(staging).unwrap();
+        assert!(refused);
+        assert!(!created_lock);
+    }
+
+    #[test]
+    fn chunk_sink_matches_the_legacy_chunker_at_unicode_and_packing_boundaries() {
+        for text in [
+            "",
+            " \n\n\t",
+            "échorécho\n\n🐈\n\n abc \n\ndefghijklmnop",
+            "a\n\nb\n\nc",
+            "a\r\n\r\nb",
+        ] {
+            for max_chars in 0..=text.len().saturating_add(2) {
+                let mut chunks = Vec::new();
+                visit_chunks(text, max_chars, |chunk| {
+                    chunks.push(chunk);
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(
+                    chunks,
+                    chunk_text(text, max_chars),
+                    "chunk limit {max_chars}"
+                );
+            }
+        }
     }
 }

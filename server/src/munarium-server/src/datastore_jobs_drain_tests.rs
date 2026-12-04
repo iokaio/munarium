@@ -154,6 +154,7 @@ const SETTINGS: BuilderSettings = BuilderSettings {
     policy: ClaimPolicy::Fifo,
     events_per_tenant: None,
     lease_secs: 600,
+    direct_spool: None,
 };
 
 /// A draining builder claims nothing and returns. The control half shows

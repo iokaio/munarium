@@ -62,6 +62,27 @@ impl SourceStore for PgSourceStore {
         })
     }
 
+    async fn get_bounded(&self, key: &SourceKey, max_bytes: usize) -> Result<Vec<u8>> {
+        let cap = i64::try_from(max_bytes)
+            .map_err(|_| KernelError::Storage("source read limit exceeds BIGINT".into()))?;
+        let bytes: Option<Option<Vec<u8>>> = sqlx::query_scalar(
+            "SELECT CASE WHEN octet_length(bytes) <= $3 THEN bytes END
+               FROM source_blobs WHERE tenant_id = $1 AND blob_name = $2",
+        )
+        .bind(&key.tenant)
+        .bind(key.blob_name())
+        .bind(cap)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        bytes
+            .ok_or_else(|| KernelError::NotFound {
+                kind: "source blob",
+                id: key.blob_name(),
+            })?
+            .ok_or_else(|| KernelError::Storage("source exceeds direct-build input limit".into()))
+    }
+
     async fn exists(&self, key: &SourceKey) -> Result<bool> {
         let row: Option<(i32,)> =
             sqlx::query_as("SELECT 1 FROM source_blobs WHERE tenant_id = $1 AND blob_name = $2")
