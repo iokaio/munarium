@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "Parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "collections": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Collections",
+          "type": "array"
+        },
+        "effective_on": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Effective On"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "index_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Index Version"
+        },
+        "mode": {
+          "enum": [
+            "answer",
+            "search"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "office": {
+          "title": "Office",
+          "type": "boolean"
+        },
+        "top_k": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Top K"
+        }
+      },
+      "required": [
+        "mode",
+        "collections",
+        "effective_on",
+        "index_version",
+        "top_k",
+        "evidence_ids",
+        "office"
+      ],
+      "title": "Parameters",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "files": {
+      "additionalProperties": {
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+      },
+      "title": "Files",
+      "type": "object"
+    },
+    "generator_version": {
+      "minLength": 1,
+      "title": "Generator Version",
+      "type": "string"
+    },
+    "parameters": {
+      "$ref": "#/$defs/Parameters"
+    },
+    "query": {
+      "maxLength": 8000,
+      "minLength": 1,
+      "title": "Query",
+      "type": "string"
+    },
+    "server_version": {
+      "minLength": 1,
+      "title": "Server Version",
+      "type": "string"
+    },
+    "timestamp": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{6})?Z$",
+      "title": "Timestamp",
+      "type": "string"
+    },
+    "version": {
+      "const": "v0",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "generator_version",
+    "server_version",
+    "timestamp",
+    "query",
+    "parameters",
+    "files"
+  ],
+  "title": "Manifest",
+  "type": "object"
+}

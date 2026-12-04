@@ -1,0 +1,350 @@
+# SPDX-License-Identifier: Apache-2.0
+"""WP6 package receipts through the public SDK with a fictional Server."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime
+from importlib.resources import files
+from io import BytesIO
+from zipfile import ZipFile
+
+import httpx
+import pytest
+
+from munarium_client import ClientOptions, UnexpectedError, evidence_package
+from munarium_client.evidence_package import (
+    EvidencePackageError,
+    _office,
+    create_package,
+    verify_package,
+)
+from munarium_client.evidence_package._format import Manifest
+from munarium_client.evidence_package.cli import main
+from munarium_client.server_api import ServerApiClient
+
+TOKEN = "fictional bearer used in offline WP6 tests"
+OPTIONS = ClientOptions("https://server.invalid", token=TOKEN, uid="reader")
+STAMP = datetime.fromisoformat("2026-12-04T10:30:05-07:00")
+QUERY = "What is the launch window?"
+QUOTE = "The launch window starts in “Zürich”."
+LOCATOR = {"unit": "paragraph", "numbers": [5], "character_start": 40, "character_length": 110}
+SOURCE = {
+    "id": "p1",
+    "collection_id": "manuals-id",
+    "collection_name": "manuals",
+    "index_version": "pinned-1",
+    "source_id": "doc-1",
+    "source_path": "Launch guide.docx",
+    "source_content_hash": "b" * 64,
+    "chunk_id": "doc-1#2",
+    "metadata": {"location": LOCATOR, "unused": TOKEN},
+}
+CSV = (
+    '"amount","note","optional"\n"123456789012345678.0100","=1+1",\n"0.0000","Zürich, ""yes""",""\n'
+).encode()
+
+
+class FictionalServer:
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.checked = {
+            "content": {
+                "status": "review",
+                "answer": "Review the launch window.",
+                "citations": [{"id": "p1", "quote": QUOTE}, {"id": "p2", "quote": "Date pending."}],
+            },
+            "references": [
+                SOURCE,
+                SOURCE | {"id": "p2", "metadata": None},
+            ],
+            "effective_on": "2026-12-03",
+            "governance_revisions": {"manuals-id": 8},
+            "debug_headers": {"authorization": TOKEN},
+        }
+        self.table = {
+            "evidence_id": "ev-1",
+            "canon": "canon@1",
+            "contract_version": "1.0.0",
+            "tenant": "fictional-tenant",
+            "kind": "table",
+            "media_type": "text/csv; charset=utf-8",
+            "bytes_len": len(CSV),
+            "artifact_hash": "sha256:" + hashlib.sha256(CSV).hexdigest(),
+            "logical_result_hash": "sha256:" + "a" * 64,
+            "schema": {
+                "columns": [
+                    {"id": "a", "name": "amount", "type": "decimal", "scale": 4, "nullable": False},
+                    {"id": "b", "name": "note", "type": "string", "nullable": False},
+                    {"id": "c", "name": "optional", "type": "string", "nullable": True},
+                ]
+            },
+            "source": {"source_id": "source-1", "source_version": 2, "adapter": "landing"},
+            "versions": {"query_contract": "contract@2"},
+            "identity": {"rows": 2, "row_id_rule": "position", "order_by": ["a"]},
+            "completeness": {"truncated": True, "declared_max_rows": 2},
+            "authorization_class": {"access_level": 2, "compartments": ["launch"]},
+            "execution": {"started_at": "2026-12-03T15:00:00Z", "effective_principal": TOKEN},
+            "snapshot_vector": [{"source_id": "source-1", "replay_level": "sealed_result"}],
+        }
+        self.rows = {
+            "evidence_id": "ev-1",
+            "from": 0,
+            "total": 2,
+            "has_more": False,
+            "rows": [
+                {"amount": "123456789012345678.0100", "note": "=1+1", "optional": ""},
+                {"amount": "0.0000", "note": 'Zürich, "yes"', "optional": ""},
+            ],
+        }
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        assert request.headers["authorization"] == f"Bearer {TOKEN}"
+        assert request.headers["x-munarium-uid"] == "reader"
+        route = request.url.path
+        if route == "/version":
+            return httpx.Response(200, json={"name": "munarium", "version": "1.5.2"})
+        if route == "/v1.2/query":
+            assert request.method == "POST"
+            assert json.loads(request.content)["collections"] == ["manuals"]
+            return httpx.Response(200, json=self.checked)
+        if route == "/v1.2/search":
+            assert json.loads(request.content) == {
+                "query": QUERY,
+                "collection": "manuals",
+                "index_version": "pinned-1",
+                "top_k": 3,
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "hits": [SOURCE | {"text": QUOTE, "score": 1.0}],
+                    "envelope": {
+                        "chunk_ids": ["doc-1#2"],
+                        "source_ids": ["doc-1"],
+                        "source_paths": ["Launch guide.docx"],
+                        "source_content_hashes": ["b" * 64],
+                        "index_version": "pinned-1",
+                        "event_watermark": 17,
+                    },
+                    "vocabulary_revision": 7,
+                },
+            )
+        if route == "/v1/evidence/ev-1":
+            return httpx.Response(200, json=self.table)
+        if route == "/v1/evidence/ev-1/rows":
+            assert dict(request.url.params) == {"from": "0", "limit": "1000"}
+            return httpx.Response(200, json=self.rows)
+        if route == "/v1/evidence/ev-blocked":
+            return httpx.Response(403, json={"type": "https://server.invalid/evidence-forbidden"})
+        pytest.fail(f"Unexpected request to {route}")
+
+
+@pytest.fixture
+def server(monkeypatch):
+    server = FictionalServer()
+    with httpx.Client(transport=httpx.MockTransport(server)) as client:
+        monkeypatch.setattr(
+            evidence_package,
+            "ServerApiClient",
+            lambda options, **kwargs: ServerApiClient(options, http_client=client, **kwargs),
+        )
+        yield server
+
+
+def export(path, **options):
+    return create_package(
+        OPTIONS, path, query=QUERY, collections=["manuals"], timestamp=STAMP, **options
+    )
+
+
+def members(path):
+    with ZipFile(path) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
+
+
+def test_package_matches_schema_and_rebuilds_byte_for_byte(server, tmp_path):
+    first = export(tmp_path / "first.zip", evidence_ids=["ev-1", "ev-1"])
+    second = export(tmp_path / "second.zip", evidence_ids=["ev-1"])
+    assert first.read_bytes() == second.read_bytes()
+    assert verify_package(first) == []
+    contents = members(first)
+    schema = json.loads(
+        files("munarium_client.evidence_package").joinpath("manifest-v0.schema.json").read_bytes()
+    )
+    assert schema.pop("$schema") == "https://json-schema.org/draft/2020-12/schema"
+    assert schema == Manifest.model_json_schema()
+    manifest = Manifest.model_validate_json(contents["manifest.json"])
+    assert manifest.version == "v0"
+    assert manifest.generator_version == "1.5.0"
+    assert manifest.server_version == "1.5.2"
+    assert manifest.timestamp == "2026-12-04T17:30:05Z"
+    assert manifest.parameters.evidence_ids == ["ev-1"]
+    assert manifest.files == {
+        name: hashlib.sha256(data).hexdigest()
+        for name, data in contents.items()
+        if name != "manifest.json"
+    }
+    assert contents["matrix/01.csv"] == CSV
+    payload = json.loads(contents["evidence.json"])
+    assert payload["status"] == "review"
+    assert payload["provenance"]["effective_on"] == "2026-12-03"
+    assert payload["citations"][0]["locator"] == LOCATOR
+    assert payload["citations"][0]["provenance"]["index_version"] == "pinned-1"
+    assert payload["citations"][1]["locator"] is None
+    assert payload["matrix"][0]["rows"] == [
+        ["123456789012345678.0100", "=1+1", None],
+        ["0.0000", 'Zürich, "yes"', ""],
+    ]
+    assert payload["matrix"][0]["provenance"]["completeness"]["truncated"] is True
+    assert "Chunk location unknown" in contents["excerpts.txt"].decode()
+    assert QUOTE in contents["excerpts.txt"].decode()
+    assert all(TOKEN.encode() not in data for data in contents.values())
+
+
+@pytest.mark.parametrize(
+    ("fault", "problem"),
+    [
+        ("modified", "modified file: excerpts.txt"),
+        ("missing", "missing file: excerpts.txt"),
+        ("extra", "extra file: matrix/08.csv"),
+    ],
+)
+def test_verify_reports_modified_missing_and_extra(server, tmp_path, capsys, fault, problem):
+    package = export(tmp_path / "original.zip")
+    assert main(["verify", str(package)]) == 0
+    entries = members(package)
+    if fault == "modified":
+        entries["excerpts.txt"] += b"Changed"
+    elif fault == "missing":
+        del entries["excerpts.txt"]
+    else:
+        entries["matrix/08.csv"] = b"Unexpected"
+    changed = tmp_path / "changed.zip"
+    with ZipFile(changed, "w") as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    assert verify_package(changed) == [problem]
+    assert main(["verify", str(changed)]) == 1
+    assert problem in capsys.readouterr().err
+
+
+def test_search_keeps_retrieval_pins_without_making_an_answer(server, tmp_path):
+    out = export(tmp_path / "hits.zip", mode="search", index_version="pinned-1", top_k=3)
+    payload = json.loads(members(out)["evidence.json"])
+    assert payload["status"] == "search_results" and payload["answer"] is None
+    assert payload["provenance"]["envelope"]["event_watermark"] == 17
+    assert payload["citations"][0]["locator"] == LOCATOR
+    assert [r.url.path for r in server.requests] == ["/version", "/v1.2/search"]
+
+
+def test_corrupt_seal_never_gets_a_canonical_csv_label(server, tmp_path):
+    server.table["artifact_hash"] = "sha256:" + "c" * 64
+    entries = members(export(tmp_path / "fallback.zip", evidence_ids=["ev-1"]))
+    assert "matrix/01.csv" not in entries
+    table = json.loads(entries["evidence.json"])["matrix"][0]
+    assert table["status"] == "decoded_rows_only"
+    assert table["rows"][0][-1] == table["rows"][1][-1] == ""
+
+
+@pytest.mark.parametrize(
+    ("changes", "status"),
+    [
+        ({"media_type": "application/vnd.apache.parquet"}, "unsupported_row_format"),
+        ({"bytes_len": 33 * 1024 * 1024}, "table_exceeds_export_limit"),
+        ({"identity": {"rows": 3, "row_id_rule": "position"}}, "inconsistent_row_projection"),
+    ],
+)
+def test_reports_unavailable_matrix_rows(server, tmp_path, changes, status):
+    server.table.update(changes)
+    entries = members(export(tmp_path / "partial.zip", evidence_ids=["ev-1"]))
+    table = json.loads(entries["evidence.json"])["matrix"][0]
+    assert table["status"] == status and table["rows"] is None
+    assert "matrix/01.csv" not in entries
+
+
+def test_refused_evidence_does_not_publish_a_package(server, tmp_path):
+    output = tmp_path / "mixed.zip"
+    with pytest.raises(UnexpectedError) as error:
+        export(output, evidence_ids=["ev-1", "ev-blocked"])
+    assert error.value.status == 403
+    assert not output.exists()
+    assert server.requests[-1].url.path == "/v1/evidence/ev-blocked"
+
+
+def test_refuses_when_exportable_text_contains_configured_token(server, tmp_path):
+    server.checked["content"]["answer"] = f"The Server echoed {TOKEN}"
+    path = tmp_path / "echo.zip"
+    with pytest.raises(EvidencePackageError, match="configured bearer token") as error:
+        export(path)
+    assert TOKEN not in str(error.value)
+    assert not list(tmp_path.iterdir())
+
+
+def test_command_reports_missing_extra_before_reading_server(server, monkeypatch, tmp_path, capsys):
+    def without_office(module):
+        raise ModuleNotFoundError(module)
+
+    monkeypatch.setattr(_office, "import_module", without_office)
+    monkeypatch.setenv("MUNARIUM_TOKEN", TOKEN)
+    monkeypatch.setenv("MUNARIUM_UID", "reader")
+    output = tmp_path / "cli.zip"
+    argv = [
+        "create",
+        str(output),
+        "--endpoint",
+        OPTIONS.endpoint,
+        "--query",
+        QUERY,
+        "--collection",
+        "manuals",
+    ]
+    assert main([*argv, "--office"]) == 1
+    assert "munarium-client[office]" in capsys.readouterr().err
+    assert not server.requests
+    assert main(argv) == 0
+    assert verify_package(output) == []
+    assert all(TOKEN.encode() not in data for data in members(output).values())
+
+
+def test_refuses_to_replace_a_package(server, tmp_path):
+    out = tmp_path / "keep.zip"
+    out.write_bytes(b"existing")
+    with pytest.raises(FileExistsError):
+        export(out)
+    assert out.read_bytes() == b"existing"
+    assert not server.requests
+
+
+def test_office_round_trip_passive_and_byte_identical(server, tmp_path):
+    docx = pytest.importorskip("docx")
+    openpyxl = pytest.importorskip("openpyxl")
+    pptx = pytest.importorskip("pptx")
+    path = export(tmp_path / "office.zip", office=True, evidence_ids=["ev-1"])
+    second = export(tmp_path / "rebuild.zip", office=True, evidence_ids=["ev-1"])
+    assert path.read_bytes() == second.read_bytes()
+    assert verify_package(path) == []
+    entries = members(path)
+    word = docx.Document(BytesIO(entries["report.docx"]))
+    assert QUOTE in [p.text for p in word.paragraphs]
+    assert any("[p1] Launch guide.docx" in p.text for p in word.paragraphs)
+    book = openpyxl.load_workbook(BytesIO(entries["tables.xlsx"]))
+    assert book["Citations"]["D2"].value == QUOTE
+    assert book["Table 1"]["A2"].value == "123456789012345678.0100"
+    assert book["Table 1"]["B2"].value == "=1+1"
+    assert book["Table 1"]["B2"].data_type == "s"
+    assert book["Table 1"]["C2"].value == "[null]"
+    assert book["Table 1"]["C3"].value == "[empty string]"
+    deck = pptx.Presentation(BytesIO(entries["summary.pptx"]))
+    texts = [shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame]
+    assert any(QUOTE in text and "[p1] Launch guide.docx" in text for text in texts)
+    for name in ["report.docx", "tables.xlsx", "summary.pptx"]:
+        with ZipFile(BytesIO(entries[name])) as archive:
+            assert b"2026-12-04T17:30:05Z" in archive.read("docProps/core.xml")
+            for inner in archive.namelist():
+                data = archive.read(inner)
+                assert TOKEN.encode() not in data
+                assert b'TargetMode="External"' not in data
+                assert "vbaProject" not in inner
