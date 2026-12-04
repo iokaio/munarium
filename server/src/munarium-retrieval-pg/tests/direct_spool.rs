@@ -192,6 +192,57 @@ fn limits() -> DirectSpoolLimits {
     DirectSpoolLimits::new(2, 2 * 1024 * 1024, 4 * 1024 * 1024).unwrap()
 }
 
+#[tokio::test]
+async fn cached_csv_and_live_extraction_fit_the_same_spool_budget() {
+    let Some(mut fixture) = Fixture::new().await else {
+        return;
+    };
+    let csv = "x\n".repeat(4096);
+    let (id, _, _) = fixture
+        .pg
+        .put_source("", "text/csv", "many.csv", None, csv.as_bytes())
+        .await
+        .unwrap();
+    fixture
+        .pg
+        .bind_source(&fixture.collection, &id, None)
+        .await
+        .unwrap();
+    let live = ExtractorRegistry::new().extract_located(
+        "text/csv",
+        "many.csv",
+        csv.as_bytes(),
+        &Cancellation::new(),
+    );
+    let output_bytes = live.coordinate_bytes() + live.extracted.text.capacity();
+    // Enough room for the live allocation, but less than charging "CSV"
+    // separately for every cell after a cache round trip.
+    let limits = DirectSpoolLimits::new(1, 2 * (output_bytes + 4096), 16 * 1024 * 1024).unwrap();
+    fixture.pg = fixture.pg.clone().with_exact_spans(64);
+    drop(fixture.prepare(limits).await.unwrap());
+    fixture.pg = fixture.pg.clone().with_extraction_reuse(true);
+    drop(fixture.prepare(limits).await.unwrap());
+    let has_cached_csv: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM extraction_cache_sources WHERE tenant_id=$1 AND source_id=$2)",
+    )
+    .bind(&fixture.fence.tenant_id)
+    .bind(&id)
+    .fetch_one(fixture.pg.pool())
+    .await
+    .unwrap();
+    assert!(has_cached_csv);
+    fixture.pg = fixture
+        .with_before_read(|_| async {
+            Err(KernelError::Storage(
+                "warm spool fetched source bytes".into(),
+            ))
+        })
+        .with_exact_spans(64)
+        .with_extraction_reuse(true);
+    drop(fixture.prepare(limits).await.unwrap());
+    fixture.finish().await;
+}
+
 struct ControlledReads<F> {
     pg: PgSourceStore,
     before_read: F,

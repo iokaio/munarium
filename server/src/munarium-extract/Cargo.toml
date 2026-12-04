@@ -9,6 +9,7 @@ description = "Text extraction for indexable documents: DOCX and PDF today, OCR 
 [dependencies]
 munarium-core = { path = "../munarium-core" }
 tracing = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 
 # DOCX = a ZIP holding word/document.xml.
 #
@@ -64,12 +65,13 @@ image = { version = "0.25", optional = true, default-features = false, features 
 # the graph via `image`, so this adds nothing new.
 tiff = { version = "0.11", optional = true }
 lopdf = { version = "0.42", optional = true, default-features = false }
+sha2 = { workspace = true, optional = true }
 
 [features]
 default = []
 # OCR for scanned PDFs and TIFFs. Off by default: it adds ~10 MB of model
 # runtime to the image and is CPU-expensive, so it is an explicit choice.
-ocr = ["dep:ocrs", "dep:rten", "dep:image", "dep:tiff", "dep:lopdf"]
+ocr = ["dep:ocrs", "dep:rten", "dep:image", "dep:tiff", "dep:lopdf", "dep:sha2"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }

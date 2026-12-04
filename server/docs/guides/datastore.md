@@ -886,6 +886,86 @@ the returned `index_version_id`, `committed` and `expected_active`. Verify shape
 and retrieval behavior before production use; direct building is not a substitute
 for the runbook's approval and acceptance process.
 
+### Enroll builds in the reuse recipe
+
+Set `MUNARIUM_INDEX_RECIPE=reuse@1` after applying migration 0090. The
+default is `legacy`. Drain older builder replicas before enabling the recipe.
+Ordinary and runbook builds use the Server setting. Direct and semantic jobs
+record the choice at enqueue. The new recipe binds the effective `max_chars`
+and the selected `para@2` or `exact@1` chunker. Existing index IDs and pins
+remain readable. Verify and activate new versions through the scope's usual
+approval steps.
+
+Legacy direct `para@2` builds can publish conflicting artifacts under one
+`idx2-` ID if one collection snapshot is built with different limits and those
+limits produce different chunk counts. Keep the same `max_chars` for legacy
+retries. Enroll and rebuild with `reuse@1` before changing that limit on the
+same inputs.
+
+The extraction cache key combines tenant, collection, verified source SHA-256
+and the extraction descriptor digest. The descriptor covers the ordered
+extractor versions and limits, isolation profile, OCR escalation policy and
+provider identity, media type, and file suffix for located extraction. Changing
+these inputs invalidates the relevant entries. A chunker limit change can reuse
+the same extraction and builds a new index. Cache hits bind the current source
+ID and path, and recheck denial for that source and the collection.
+
+The cache is available for PostgreSQL source blobs and uses the same database
+at-rest policy. Admission requires a complete, successful extraction from bytes
+that match the snapshot hash. The cache stores up to 16 MiB of text and 1 MiB
+of encoded coordinates per entry. OCR results and unlocated PDF text stay on the
+extraction path because they can omit pages. Shape-only indexes and other source
+backends use the recipe identity and verify fetched bytes without caching.
+
+Successful PostgreSQL deny-and-erase cleanup removes linked cache entries for
+the source's earlier revisions as well as its current one. [Source retention](../ops/source-retention.md)
+
+#### Prune the extraction cache
+
+Each eligible content revision can add a cache row of up to about 17 MiB of
+text and coordinates, plus database and index overhead. Old revisions can
+accumulate without a total size limit in a frequently edited collection.
+Automatic eviction is follow-up work. The cache records neither creation nor
+last-use time, so this procedure prunes by current source revision.
+
+Run the transaction periodically for each enrolled collection during a
+low-traffic maintenance window. In `psql`, set `ON_ERROR_STOP` and supply
+`tenant` and `collection_id` as variables. The table locks let plain reads
+continue and prevent changes to source revisions and cache links while the
+prune runs. If the lock statement reports contention, roll back and retry
+in a later window.
+
+```sql
+BEGIN;
+
+LOCK TABLE sources, collection_sources, extraction_cache, extraction_cache_sources
+    IN EXCLUSIVE MODE NOWAIT;
+
+DELETE FROM extraction_cache AS cache
+WHERE cache.tenant_id = :'tenant'
+  AND cache.collection_id = :'collection_id'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM extraction_cache_sources AS link
+      JOIN collection_sources AS binding
+        ON (binding.tenant_id, binding.collection_id, binding.source_id) =
+           (link.tenant_id, link.collection_id, link.source_id)
+      JOIN sources AS source
+        ON (source.tenant_id, source.source_id) = (link.tenant_id, link.source_id)
+      WHERE (link.tenant_id, link.collection_id, link.content_sha256, link.descriptor_sha256) =
+            (cache.tenant_id, cache.collection_id, cache.content_sha256, cache.descriptor_sha256)
+        AND source.content_hash = encode(cache.content_sha256, 'hex')
+  );
+
+COMMIT;
+```
+
+An entry stays if any linked source is still bound to the collection with
+that content hash. Deleting a cache row cascades to its source links.
+`source_blobs`, index versions, chunks and pinned artifacts keep their
+independent lifetimes. PostgreSQL vacuum makes deleted row space reusable.
+A subsequent build can extract the text again if the same bytes are ingested.
+
 ## 6. Prewarm, promote and select Datastore serving
 
 Change the Server's `MUNARIUM_RETRIEVAL_MODE` to `datastore` in Compose and recreate

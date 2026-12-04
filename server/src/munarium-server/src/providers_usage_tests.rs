@@ -22,7 +22,13 @@ pub(crate) async fn test_state_with_diagnostics(
     auth: AuthMode,
     managed: bool,
 ) -> Arc<AppState> {
-    AppState::new(Config {
+    AppState::new(test_config(database_url, auth, managed))
+        .await
+        .unwrap()
+}
+
+pub(crate) fn test_config(database_url: Option<String>, auth: AuthMode, managed: bool) -> Config {
+    Config {
         http_addr: "127.0.0.1:0".into(),
         grpc_addr: None,
         ops_addr: "127.0.0.1:0".into(),
@@ -54,9 +60,7 @@ pub(crate) async fn test_state_with_diagnostics(
         max_tokens: dto::MaxTokensBudgets::default(),
         instance_id: "usage-test".into(),
         doc_intel: DocIntelConfig::None,
-    })
-    .await
-    .unwrap()
+    }
 }
 
 struct Abort(tokio::task::JoinHandle<()>);

@@ -39,6 +39,16 @@ pub(crate) fn job_build_recipe(
     retrieval: munarium_retrieval::Retrieval,
     job: &BuildJob,
 ) -> Result<(munarium_retrieval::Retrieval, usize, bool)> {
+    let reuse = match job.params.get("recipe") {
+        None => false,
+        Some(recipe) if recipe.as_str() == Some(munarium_retrieval::REUSE_RECIPE_VERSION) => true,
+        _ => {
+            return Err(KernelError::InvalidInput(
+                "invalid queued index recipe".into(),
+            ))
+        }
+    };
+    let retrieval = retrieval.with_extraction_reuse(reuse);
     let max_chars = usize::try_from(job.params["max_chars"].as_u64().unwrap_or(400))
         .map_err(|_| KernelError::InvalidInput("max_chars exceeds the platform limit".into()))?;
     match job.params.get("chunker") {
@@ -739,6 +749,12 @@ pub async fn enqueue_job(
     {
         state.ensure_shapes_loaded(&ctx.tenant_id).await?;
         let retrieval = state.retrieval_for(&ctx.tenant_id)?;
+        if retrieval.reference().extraction_reuse_enabled() {
+            params.insert(
+                "recipe".into(),
+                munarium_retrieval::REUSE_RECIPE_VERSION.into(),
+            );
+        }
         if let Some(info) = match retrieval.collection_by_id(collection).await {
             Ok(info) => Some(info),
             Err(KernelError::NotFound { .. }) => None,

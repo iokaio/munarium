@@ -169,6 +169,17 @@ impl DocumentIntelligence for AzureDocIntel {
         "azure-docintel"
     }
 
+    fn recipe_identity(&self) -> String {
+        use sha2::Digest;
+        format!(
+            "{};endpoint_sha256={:x};max_bytes={};timeout_ns={}",
+            self.fingerprint,
+            sha2::Sha256::digest(self.cfg.endpoint.trim_end_matches('/').as_bytes()),
+            self.cfg.max_bytes,
+            self.cfg.timeout.as_nanos(),
+        )
+    }
+
     async fn analyze(&self, media_type: &str, bytes: &[u8]) -> Result<AnalyzedDocument> {
         if bytes.len() > self.cfg.max_bytes {
             return Err(KernelError::InvalidInput(format!(
@@ -337,6 +348,54 @@ mod tests {
             p.analyze_url(),
             "https://di-example.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-read:analyze?api-version=2024-11-30"
         );
+    }
+
+    #[test]
+    fn recipe_identity_binds_effective_settings_without_disclosing_endpoint_or_key() {
+        use sha2::Digest;
+        let mut base = cfg();
+        let endpoint_marker = "di-example.cognitiveservices.azure.com";
+        let key_marker = "fictional-recipe-key";
+        base.auth = DocIntelAuth::Key {
+            key: key_marker.into(),
+        };
+        let identity = |config| AzureDocIntel::new(config).unwrap().recipe_identity();
+        let initial = identity(base.clone());
+        assert!(!initial.contains(endpoint_marker));
+        assert!(!initial.contains(key_marker));
+        assert!(initial.contains(&format!(
+            "{:x}",
+            sha2::Sha256::digest(base.endpoint.as_bytes())
+        )));
+        assert!(initial.contains(API_VERSION));
+        assert!(initial.contains(&base.model));
+        let rotated = AzureDocIntelConfig {
+            auth: DocIntelAuth::Key {
+                key: "fictional-rotated-key".into(),
+            },
+            ..base.clone()
+        };
+        assert_eq!(identity(rotated), initial);
+        for changed in [
+            AzureDocIntelConfig {
+                endpoint: "https://other.example".into(),
+                ..base.clone()
+            },
+            AzureDocIntelConfig {
+                model: "fixture-model".into(),
+                ..base.clone()
+            },
+            AzureDocIntelConfig {
+                max_bytes: base.max_bytes + 1,
+                ..base.clone()
+            },
+            AzureDocIntelConfig {
+                timeout: base.timeout + Duration::from_nanos(1),
+                ..base
+            },
+        ] {
+            assert_ne!(identity(changed), initial);
+        }
     }
 
     #[test]

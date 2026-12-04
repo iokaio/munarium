@@ -6,7 +6,7 @@ use munarium_core::{
     sources::{SourceKey, SourceStore},
     KernelError, Result,
 };
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
 
 pub const DENIED_PREFIX: &str = "source-denied: ";
@@ -14,6 +14,23 @@ pub fn denied() -> KernelError {
     KernelError::InvalidInput(format!(
         "{DENIED_PREFIX}source content is unavailable under the tenant retention policy"
     ))
+}
+
+/// Serialize source-derived cache access with denial and original cleanup.
+pub async fn lock_source(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: &str,
+    path: &str,
+) -> Result<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('source-retention/' || $1 || '/' || $2, 0))",
+    )
+    .bind(tenant)
+    .bind(path)
+    .execute(&mut **tx)
+    .await
+    .map_err(storage_err)?;
+    Ok(())
 }
 
 pub async fn assert_sources(pool: &PgPool, tenant: &str, ids: &[String]) -> Result<()> {
@@ -118,14 +135,7 @@ pub async fn change(pool: &PgPool, tenant: &str, path: &str, action: &str) -> Re
         ));
     }
     let mut tx = pool.begin().await.map_err(storage_err)?;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('source-retention/' || $1 || '/' || $2, 0))",
-    )
-    .bind(tenant)
-    .bind(path)
-    .execute(&mut *tx)
-    .await
-    .map_err(storage_err)?;
+    lock_source(&mut tx, tenant, path).await?;
     if action == "deny-and-erase-pg-original" {
         let backend: Option<String> = sqlx::query_scalar(
             "SELECT storage_backend FROM sources WHERE tenant_id=$1 AND source_id=$2",
@@ -168,14 +178,7 @@ pub async fn cleanup_one(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> 
         return Ok(false);
     };
     let mut tx = pool.begin().await.map_err(storage_err)?;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('source-retention/' || $1 || '/' || $2, 0))",
-    )
-    .bind(tenant)
-    .bind(&path)
-    .execute(&mut *tx)
-    .await
-    .map_err(storage_err)?;
+    lock_source(&mut tx, tenant, &path).await?;
     let hold: Option<bool> = sqlx::query_scalar("SELECT hold FROM source_retention WHERE tenant_id=$1 AND source_id=$2 AND cleanup_state='pending' FOR UPDATE")
         .bind(tenant).bind(id).fetch_optional(&mut *tx).await.map_err(storage_err)?;
     let Some(hold) = hold else {
@@ -201,6 +204,17 @@ pub async fn cleanup_one(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> 
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
+    sqlx::query(
+        "DELETE FROM extraction_cache c USING extraction_cache_sources s
+         WHERE s.tenant_id=$1 AND s.source_id=$2
+           AND (c.tenant_id,c.collection_id,c.content_sha256,c.descriptor_sha256) =
+               (s.tenant_id,s.collection_id,s.content_sha256,s.descriptor_sha256)",
+    )
+    .bind(tenant)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(storage_err)?;
     sqlx::query("UPDATE source_retention SET cleanup_state='completed',cleanup_blocked=NULL,updated_at=now() WHERE tenant_id=$1 AND source_id=$2")
         .bind(tenant).bind(id).execute(&mut *tx).await.map_err(storage_err)?;
     tx.commit().await.map_err(storage_err)?;

@@ -124,6 +124,7 @@ The fixed registry in [metrics.rs](../../src/munarium-server/src/metrics.rs) emi
 | `munarium_pg_index_build_total`, `munarium_pg_index_build_duration_seconds` | Opt-in PostgreSQL collection and shape attempts, by kind and outcome, with exclusive phase durations and a total | Covers the builder call through readback |
 | `munarium_pg_index_build_sources_total`, `munarium_pg_index_build_source_bytes_total` | Intended and reconciled sources, and source bytes read, by kind and build outcome | Bytes include reads on failed attempts and retries |
 | `munarium_pg_index_build_goodput_chunks_total` | Newly committed chunks from complete PostgreSQL builds, by kind | Goodput here measures construction. Measure verification, approval and searchability separately |
+| `munarium_pg_extraction_cache_total` | Extraction-cache events by bounded reason | Scope denials and hash mismatches are counted separately from hits and misses |
 | `munarium_artifact_publication_blocked_total` | Builds whose result was a fleet-blocked artifact, by damage `mode` (`observe`/`enforce`) and `action` (`published`/`refused`) ([artifact damage](../ops/artifact-damage.md#builds-of-a-blocked-artifact)) | Counted only when damage handling is on; the artifact and incident ids are in the log, never in a label |
 
 Counters and histograms live in process memory and reset on restart. Gauges are
@@ -490,6 +491,29 @@ alternates arm order and measures through observer recording. The predeclared
 limit on median paired overhead is the greater of 1 ms and 5% of median baseline
 time. Repeat on the target hardware with a representative corpus before using
 the result for release qualification.
+
+### Measure extraction reuse
+
+Enroll PostgreSQL collection builds with `MUNARIUM_INDEX_RECIPE=reuse@1` and
+enable `MUNARIUM_PG_INDEX_BUILD_METRICS=true`. Compare a cold build with a
+build after changing one source. Hold tenant, collection, extractor settings
+and media types fixed. A repeat that reuses the entire logical version may skip
+all cache probes. Use a direct build or a new logical recipe to measure a warm
+extraction path. Compare chunk counts, extraction outcomes and citation
+coordinates along with elapsed time and source bytes read.
+
+`munarium_pg_extraction_cache_total` has a bounded `reason` label. `hit`
+means the build used a previously stored extraction. `miss_absent` means the
+scope had no row for the content digest. `miss_descriptor` means the scope had
+that digest under a different extraction descriptor. `blocked_retention`
+counts a refused scope or source read. `hash_mismatch` means fetched bytes
+differed from the snapshot and can follow a miss. Counts are cumulative per
+replica.
+
+The key includes tenant, collection, verified content SHA-256 and extraction
+descriptor. The cache retains eligible PostgreSQL text and coordinates under
+source-blob storage policy. Deny-and-erase cleanup purges linked entries.
+Embedding and artifact work still run when required. [Datastore recipe and retention](datastore.md#enroll-builds-in-the-reuse-recipe)
 
 ## 7. High-volume retrieval
 

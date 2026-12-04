@@ -232,6 +232,15 @@ async fn exact_direct_recipe_binds_max_chars_even_when_chunks_match() {
 
 #[tokio::test]
 async fn exact_spool_publishes_the_same_chunks_and_receipts_as_memory() {
+    assert_exact_spool_equivalence(false).await;
+}
+
+#[tokio::test]
+async fn reuse_recipe_exact_spool_publishes_the_same_chunks_and_receipts_as_memory() {
+    assert_exact_spool_equivalence(true).await;
+}
+
+async fn assert_exact_spool_equivalence(reuse: bool) {
     use munarium_retrieval::{direct::DirectSpoolLimits, Retrieval, RetrievalMode};
     use munarium_store_pg::jobs::{BuildJobs, JobFence};
 
@@ -258,8 +267,9 @@ async fn exact_spool_publishes_the_same_chunks_and_receipts_as_memory() {
         generation: 1,
     });
     let limits = DirectSpoolLimits::new(2, 1024 * 1024, 1024 * 1024).unwrap();
-    let retrieval =
-        Retrieval::new(fixture.pg.clone(), RetrievalMode::Postgres).with_exact_spans(400);
+    let retrieval = Retrieval::new(fixture.pg.clone(), RetrievalMode::Postgres)
+        .with_exact_spans(400)
+        .with_extraction_reuse(reuse);
     let first = retrieval
         .build_collection_direct_with_limits(
             &context,
@@ -302,6 +312,65 @@ async fn exact_spool_publishes_the_same_chunks_and_receipts_as_memory() {
         .cancel(tenant, &job)
         .await
         .unwrap());
+}
+
+#[tokio::test]
+async fn reuse_recipe_separates_direct_versions_and_artifacts_by_effective_limit() {
+    let text = format!(
+        "{}\n\n{}",
+        "Fictional harbor notes. ".repeat(12).trim_end(),
+        "Fictional orchard notes. ".repeat(12).trim_end()
+    );
+    let Some(mut fixture) = Fixture::new(text.as_bytes()).await else {
+        return;
+    };
+    fixture.pg = fixture.pg.with_extraction_reuse(true);
+    let first = fixture.build(DIRECT_MAX_CHARS).await;
+    let later = fixture.build(RUNBOOK_MAX_CHARS).await;
+    assert_ne!(first.index_version_id, later.index_version_id);
+    for (build, limit, count) in [(first, DIRECT_MAX_CHARS, 2), (later, RUNBOOK_MAX_CHARS, 1)] {
+        assert!(build.committed);
+        assert_eq!(build.version.manifest["max_chars"], limit);
+        let spec = fixture.published_spec(&build).await;
+        assert_eq!(spec.chunker.version, CHUNKER_VERSION);
+        assert_eq!(spec.chunker.params["max_chars"], Param::Int(limit as i64));
+        assert_eq!(fixture.texts(&build.index_version_id).await.len(), count);
+        assert!(
+            matches!(build.artifact, MirrorOutcome::Published { chunks, .. } if chunks == count as u64)
+        );
+        let rows = fixture
+            .context
+            .catalog
+            .artifacts_for_version(&build.index_version_id)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, ArtifactState::Verified);
+    }
+}
+
+#[tokio::test]
+async fn reuse_recipe_binds_exact_chunker_and_its_effective_limit() {
+    let Some(mut fixture) = Fixture::new(b"Fictional harbor notes.").await else {
+        return;
+    };
+    fixture.pg = fixture.pg.with_extraction_reuse(true);
+    let para = fixture.build(DIRECT_MAX_CHARS).await;
+    fixture.pg = fixture.pg.with_exact_spans(80);
+    let exact = fixture.build(DIRECT_MAX_CHARS).await;
+    let spec = fixture.published_spec(&exact).await;
+    assert_ne!(para.index_version_id, exact.index_version_id);
+    assert_eq!(spec.chunker.name, "exact");
+    assert_eq!(spec.chunker.version, "exact@1");
+    assert_eq!(spec.chunker.params["max_chars"], Param::Int(80));
+    assert_eq!(exact.version.manifest["max_chars"], 80);
+    fixture.pg = fixture.pg.with_exact_spans(81);
+    let changed = fixture.build(DIRECT_MAX_CHARS).await;
+    assert_ne!(exact.index_version_id, changed.index_version_id);
+    assert_eq!(
+        fixture.published_spec(&changed).await.chunker.params["max_chars"],
+        Param::Int(81)
+    );
 }
 
 #[tokio::test]

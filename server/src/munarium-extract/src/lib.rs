@@ -64,7 +64,7 @@ pub const EXTRACTOR_SET_VERSION: &str = "extract@1";
 /// How the text was obtained. Recorded on the source row because an OCR'd
 /// document and a text-layer document are not equivalent evidence, and
 /// anything reasoning over citations deserves to know which it got.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ExtractionMethod {
     /// Bytes were already text (markdown, plain text, CSV…).
     Text,
@@ -325,7 +325,7 @@ impl Drop for CancelOnDrop {
 }
 
 /// One page (PDF) or logical block (DOCX) within the extracted text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PageSpan {
     /// 1-based.
     pub number: usize,
@@ -345,6 +345,12 @@ pub trait TextExtractor: Send + Sync {
     /// output includes those settings here.
     fn identity(&self) -> String {
         self.id().to_string()
+    }
+
+    /// Complete identity for governed reuse. Override when the legacy identity
+    /// omits effective settings.
+    fn reuse_identity(&self) -> String {
+        self.identity()
     }
 
     /// Extract, stopping early when `cancel` is set. In-process extractors
@@ -439,6 +445,21 @@ impl ExtractorRegistry {
         let mut ids: Vec<String> = self.extractors.iter().map(|e| e.identity()).collect();
         ids.sort_unstable();
         format!("{EXTRACTOR_SET_VERSION}[{}]", ids.join(","))
+    }
+
+    /// Unlike the historical identity, this descriptor preserves dispatch order.
+    pub fn reuse_extractors(&self) -> Vec<(&[&str], String)> {
+        self.extractors
+            .iter()
+            .map(|extractor| (extractor.media_types(), extractor.reuse_identity()))
+            .collect()
+    }
+
+    /// The workbook worker is a separate dispatch path from the PDF registry entry.
+    pub fn reuse_workbook_worker(&self) -> Option<String> {
+        self.workbook_worker
+            .as_ref()
+            .map(TextExtractor::reuse_identity)
     }
 
     /// Extract, never panicking and never failing the caller: a bad document
@@ -718,6 +739,28 @@ mod tests {
         );
         assert!(!v.contains("pdf-text@1"), "{v}");
         assert_eq!(r.extractors.len(), 2);
+    }
+
+    #[test]
+    fn reuse_workbook_identity_tracks_dispatch_independently_of_the_pdf_entry() {
+        let isolated =
+            IsolatedPdfExtractor::new("munarium-server".into(), IsolatedPdfLimits::DEFAULT_PROFILE)
+                .expect("valid limits");
+        let identity = isolated.reuse_identity();
+        let mut registry = ExtractorRegistry::with_extractors(vec![Box::new(isolated.clone())]);
+        let legacy = registry.version();
+        let pdf = [(&["application/pdf"][..], identity.clone())];
+        assert_eq!(registry.reuse_extractors(), pdf);
+        assert_eq!(registry.reuse_workbook_worker(), None);
+        // Populate the dispatch slot directly to test identity without starting
+        // a workbook worker or requiring OS isolation on the test host.
+        registry.workbook_worker = Some(isolated);
+        assert_eq!(
+            registry.reuse_workbook_worker().as_deref(),
+            Some(identity.as_str())
+        );
+        assert_eq!(registry.reuse_extractors(), pdf);
+        assert_eq!(registry.version(), legacy);
     }
 
     #[test]

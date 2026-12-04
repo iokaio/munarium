@@ -21,6 +21,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ### Other changes
 
+- Add the opt-in `reuse@1` index recipe. It binds effective chunker settings,
+  including `max_chars`, across build paths and reuses complete extraction
+  results within a PostgreSQL tenant and collection. PostgreSQL original
+  cleanup also deletes linked extraction cache entries.
+
 - Add the opt-in `exact@1` chunker for format-specific paragraph, line,
   spreadsheet cell and PDF page locators in search-hit metadata. Migration
   0089 records per-version source outcomes for report-only verification.

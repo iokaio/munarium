@@ -707,39 +707,39 @@
     },
     "source_retention": {
       "retrieval_exclusion": {
-        "read": "Permanent stable-path denial gates supported source reads, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
-        "cleanup": "Only explicitly requested PostgreSQL source_blobs originals are deleted, with completion in the same transaction. Other derived copies remain under their own policies. Pending failures are retried; no deadline or all-copy claim.",
+        "read": "Permanent stable-path denial gates supported source reads, extraction cache hits, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
+        "cleanup": "Explicit PostgreSQL original cleanup deletes source_blobs and linked extraction cache entries in the same transaction as completion. Cache eviction only removes extraction entries and source links. Other derived copies follow their own policies. Pending failures are retried; no deadline or all-copy claim.",
         "holds": "Source-original holds and multiple collection bindings block pending cleanup. Hold and cleanup share a path lock; evidence retention remains separate.",
         "restore": "Export every journal page independently; isolate restored instances and replay holds then denials and required cleanup before serving. Missing authoritative journal means restore is unqualified.",
-        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. No actual backup or all-copy erasure qualification."
+        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. IX-2 PostgreSQL tests cover hit refusal after snapshot and cache erasure across revisions. No actual backup or all-copy erasure qualification."
       },
       "access_revocation": {
-        "read": "Permanent stable-path denial gates supported source reads, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
-        "cleanup": "Only explicitly requested PostgreSQL source_blobs originals are deleted, with completion in the same transaction. Other derived copies remain under their own policies. Pending failures are retried; no deadline or all-copy claim.",
+        "read": "Permanent stable-path denial gates supported source reads, extraction cache hits, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
+        "cleanup": "Explicit PostgreSQL original cleanup deletes source_blobs and linked extraction cache entries in the same transaction as completion. Cache eviction only removes extraction entries and source links. Other derived copies follow their own policies. Pending failures are retried; no deadline or all-copy claim.",
         "holds": "Source-original holds and multiple collection bindings block pending cleanup. Hold and cleanup share a path lock; evidence retention remains separate.",
         "restore": "Export every journal page independently; isolate restored instances and replay holds then denials and required cleanup before serving. Missing authoritative journal means restore is unqualified.",
-        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. No actual backup or all-copy erasure qualification."
+        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. IX-2 PostgreSQL tests cover hit refusal after snapshot and cache erasure across revisions. No actual backup or all-copy erasure qualification."
       },
       "logical_removal": {
-        "read": "Permanent stable-path denial gates supported source reads, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
-        "cleanup": "Only explicitly requested PostgreSQL source_blobs originals are deleted, with completion in the same transaction. Other derived copies remain under their own policies. Pending failures are retried; no deadline or all-copy claim.",
+        "read": "Permanent stable-path denial gates supported source reads, extraction cache hits, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
+        "cleanup": "Explicit PostgreSQL original cleanup deletes source_blobs and linked extraction cache entries in the same transaction as completion. Cache eviction only removes extraction entries and source links. Other derived copies follow their own policies. Pending failures are retried; no deadline or all-copy claim.",
         "holds": "Source-original holds and multiple collection bindings block pending cleanup. Hold and cleanup share a path lock; evidence retention remains separate.",
         "restore": "Export every journal page independently; isolate restored instances and replay holds then denials and required cleanup before serving. Missing authoritative journal means restore is unqualified.",
-        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. No actual backup or all-copy erasure qualification."
+        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. IX-2 PostgreSQL tests cover hit refusal after snapshot and cache erasure across revisions. No actual backup or all-copy erasure qualification."
       },
       "physical_erasure": {
-        "read": "Permanent stable-path denial gates supported source reads, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
-        "cleanup": "Only explicitly requested PostgreSQL source_blobs originals are deleted, with completion in the same transaction. Other derived copies remain under their own policies. Pending failures are retried; no deadline or all-copy claim.",
+        "read": "Permanent stable-path denial gates supported source reads, extraction cache hits, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
+        "cleanup": "Explicit PostgreSQL original cleanup deletes source_blobs and linked extraction cache entries in the same transaction as completion. Cache eviction only removes extraction entries and source links. Other derived copies follow their own policies. Pending failures are retried; no deadline or all-copy claim.",
         "holds": "Source-original holds and multiple collection bindings block pending cleanup. Hold and cleanup share a path lock; evidence retention remains separate.",
         "restore": "Export every journal page independently; isolate restored instances and replay holds then denials and required cleanup before serving. Missing authoritative journal means restore is unqualified.",
-        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. No actual backup or all-copy erasure qualification."
+        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. IX-2 PostgreSQL tests cover hit refusal after snapshot and cache erasure across revisions. No actual backup or all-copy erasure qualification."
       },
       "protected_retention": {
-        "read": "Permanent stable-path denial gates supported source reads, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
-        "cleanup": "Only explicitly requested PostgreSQL source_blobs originals are deleted, with completion in the same transaction. Other derived copies remain under their own policies. Pending failures are retried; no deadline or all-copy claim.",
+        "read": "Permanent stable-path denial gates supported source reads, extraction cache hits, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
+        "cleanup": "Explicit PostgreSQL original cleanup deletes source_blobs and linked extraction cache entries in the same transaction as completion. Cache eviction only removes extraction entries and source links. Other derived copies follow their own policies. Pending failures are retried; no deadline or all-copy claim.",
         "holds": "Source-original holds and multiple collection bindings block pending cleanup. Hold and cleanup share a path lock; evidence retention remains separate.",
         "restore": "Export every journal page independently; isolate restored instances and replay holds then denials and required cleanup before serving. Missing authoritative journal means restore is unqualified.",
-        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. No actual backup or all-copy erasure qualification."
+        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. IX-2 PostgreSQL tests cover hit refusal after snapshot and cache erasure across revisions. No actual backup or all-copy erasure qualification."
       }
     },
     "platform_custody": {
@@ -1175,6 +1175,39 @@
       "policy": "source_and_evidence_bytes",
       "origins": [
         "src/munarium-store-pg/migrations/0006_retrieval.sql"
+      ]
+    },
+    "extraction_cache": {
+      "columns": {
+        "tenant_id": "text",
+        "collection_id": "text",
+        "content_sha256": "bytea",
+        "descriptor_sha256": "bytea",
+        "text_bytes": "bytea",
+        "coordinates": "bytea"
+      },
+      "content": "Rebuildable extraction text and bounded coordinates encoded as bytes. Keyed by tenant, collection, verified source digest and extraction descriptor.",
+      "json_content": {},
+      "owner": "Tenant and collection owners. Database operator applies the PostgreSQL source-blob at-rest policy.",
+      "policy": "source_retention",
+      "origins": [
+        "src/munarium-store-pg/migrations/0090_extraction_cache.sql"
+      ]
+    },
+    "extraction_cache_sources": {
+      "columns": {
+        "tenant_id": "text",
+        "source_id": "text",
+        "collection_id": "text",
+        "content_sha256": "bytea",
+        "descriptor_sha256": "bytea"
+      },
+      "content": "Stable source identity links to extraction cache entries admitted or used across source revisions. Eviction deletes these links with the entry.",
+      "json_content": {},
+      "owner": "Tenant and collection owners. Source original cleanup uses these links to erase cached derivatives.",
+      "policy": "source_retention",
+      "origins": [
+        "src/munarium-store-pg/migrations/0090_extraction_cache.sql"
       ]
     },
     "index_versions": {

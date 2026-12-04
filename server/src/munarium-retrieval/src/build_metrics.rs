@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub use munarium_retrieval_pg::index_build_metrics::{
-    IndexBuildKind, IndexBuildMetrics, IndexBuildObserver, IndexBuildOutcome, IndexBuildPhase,
-    SourceOutcomes,
+    ExtractionCacheReason, IndexBuildKind, IndexBuildMetrics, IndexBuildObserver,
+    IndexBuildOutcome, IndexBuildPhase, SourceOutcomes,
 };
 
 /// What one build did, in resources.

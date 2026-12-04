@@ -445,6 +445,44 @@ impl Config {
     }
 }
 
+pub(crate) fn extraction_reuse_from_env() -> Result<bool, String> {
+    extraction_reuse_from(|key| std::env::var(key))
+}
+
+fn extraction_reuse_from(
+    lookup: impl FnOnce(&str) -> Result<String, std::env::VarError>,
+) -> Result<bool, String> {
+    match lookup("MUNARIUM_INDEX_RECIPE").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("legacy") => Ok(false),
+        Ok(munarium_retrieval::REUSE_RECIPE_VERSION) => Ok(true),
+        _ => Err("MUNARIUM_INDEX_RECIPE must be legacy or reuse@1".into()),
+    }
+}
+
+#[cfg(test)]
+mod extraction_reuse_tests {
+    use super::*;
+
+    #[test]
+    fn index_recipe_enrollment_requires_explicit_reuse_version() {
+        let lookup = |value: Option<&str>| {
+            extraction_reuse_from(|key| {
+                assert_eq!(key, "MUNARIUM_INDEX_RECIPE");
+                value
+                    .map(str::to_owned)
+                    .ok_or(std::env::VarError::NotPresent)
+            })
+        };
+        assert_eq!(lookup(None), Ok(false));
+        assert_eq!(lookup(Some("legacy")), Ok(false));
+        assert_eq!(lookup(Some("reuse@1")), Ok(true));
+        assert_eq!(
+            lookup(Some("reuse@2")),
+            Err("MUNARIUM_INDEX_RECIPE must be legacy or reuse@1".into())
+        );
+    }
+}
+
 /// `MUNARIUM_SOURCE_STORE` = az | pg | mem | s3 | gcs | file.
 ///
 /// Defaults to `pg` under the memory ledger (nothing to serve bytes from

@@ -29,11 +29,13 @@ use munarium_core::retrieval::IndexVersion;
 use munarium_core::{KernelError, Result};
 use munarium_datastore::model::{
     Chunker, Embedder, ExtractionOutcome, ExtractionStatus, Extractor, IndexOptions,
-    LexicalAnalysis, Metric, Normalization, ShapeRef, Snapshot, SourceRef, StopTerms,
+    LexicalAnalysis, Metric, Normalization, Param, ShapeRef, Snapshot, SourceRef, StopTerms,
 };
 use munarium_datastore::PreparedChunk;
 use munarium_retrieval_pg::direct::{BuiltChunk, PreparedBuild, PreparedSummary, SpooledBuild};
-use munarium_retrieval_pg::PgRetrieval;
+use munarium_retrieval_pg::{
+    PgRetrieval, CHUNKER_VERSION, EXACT_CHUNKER_VERSION, REUSE_RECIPE_VERSION,
+};
 use munarium_store_pg::jobs::{JobFence, ProgressPhase};
 
 use crate::mirror::{
@@ -180,10 +182,13 @@ async fn build_direct(
             .await?,
             fence,
         ),
-        _ => Preparation::Memory(
-            pg.extract_collection_prepared_stoppable(collection_id, max_chars, checkpoint, &stop)
-                .await?,
-        ),
+        _ => {
+            let prepared = pg
+                .extract_collection_prepared_stoppable(collection_id, max_chars, checkpoint, &stop)
+                .await;
+            ctx.stop_if_signalled()?;
+            Preparation::Memory(prepared?)
+        }
     };
     // A stop during the last source: its extraction was cancelled, and
     // nothing of it may be committed.
@@ -194,21 +199,16 @@ async fn build_direct(
     };
 
     // The REAL spec, from what extraction actually did.
-    let spec = direct_spec(
-        collection_id,
-        watermark_seq,
-        &build,
-        &pg.extractor_version(),
-    );
+    let spec = direct_spec(collection_id, watermark_seq, &build, pg)?;
     let index_version_id = spec
         .index_version_id()
         .map_err(|e| KernelError::InvalidInput(format!("canonical spec: {e}")))?;
 
-    let manifest = serde_json::json!({
+    let mut manifest = serde_json::json!({
         "collection_id": collection_id,
         "collection_name": build.info.name,
         "shape_ref": build.info.shape_ref,
-        "chunker": munarium_retrieval_pg::CHUNKER_VERSION,
+        "chunker": CHUNKER_VERSION,
         "extractors": pg.extractor_version(),
         "embedder": {
             "provider": "local",
@@ -222,6 +222,13 @@ async fn build_direct(
         "direct": true,
         "spec_version": spec.spec_version,
     });
+    if pg.extraction_reuse_enabled() {
+        manifest["recipe"] = serde_json::json!(REUSE_RECIPE_VERSION);
+        manifest["chunker"] = serde_json::json!(spec.chunker.version);
+        manifest["max_chars"] = serde_json::json!(build.max_chars);
+        manifest["extraction_profile_sha256"] =
+            serde_json::json!(spec.extractor.config["profile_sha256"]);
+    }
 
     // The short half. A queued build commits under its job claim's lock, with
     // the version's job and generation attribution, or not at all
@@ -337,9 +344,34 @@ fn direct_spec(
     collection_id: &str,
     watermark_seq: u64,
     build: &PreparedSummary<'_>,
-    extractor_version: &str,
-) -> munarium_datastore::model::BuildSpec {
-    munarium_datastore::model::BuildSpec {
+    pg: &PgRetrieval,
+) -> Result<munarium_datastore::model::BuildSpec> {
+    let mut chunker = Chunker {
+        name: "para".into(),
+        version: CHUNKER_VERSION.into(),
+        params: Default::default(),
+    };
+    let mut extractor_config = std::collections::BTreeMap::new();
+    if pg.extraction_reuse_enabled() {
+        let max_chars = i64::try_from(build.max_chars).map_err(|_| {
+            KernelError::InvalidInput("max_chars exceeds the build spec integer range".into())
+        })?;
+        chunker.version = pg.chunker_version().into();
+        if chunker.version == EXACT_CHUNKER_VERSION {
+            chunker.name = "exact".into();
+        }
+        chunker
+            .params
+            .insert("recipe".into(), Param::Text(REUSE_RECIPE_VERSION.into()));
+        chunker
+            .params
+            .insert("max_chars".into(), Param::Int(max_chars));
+        extractor_config.insert(
+            "profile_sha256".into(),
+            Param::Text(pg.extraction_profile_sha256()),
+        );
+    }
+    Ok(munarium_datastore::model::BuildSpec {
         spec_version: 1,
         scope: munarium_datastore::model::Scope {
             kind: munarium_datastore::model::ScopeKind::Collection,
@@ -361,15 +393,11 @@ fn direct_spec(
             shape_ref: build.info.shape_ref.clone(),
             version: 1,
         },
-        chunker: Chunker {
-            name: "para".into(),
-            version: munarium_retrieval_pg::CHUNKER_VERSION.into(),
-            params: Default::default(),
-        },
+        chunker,
         extractor: Extractor {
             name: "munarium-extract".into(),
-            version: extractor_version.to_string(),
-            config: Default::default(),
+            version: pg.extractor_version(),
+            config: extractor_config,
             per_source: build
                 .outcomes
                 .iter()
@@ -406,5 +434,5 @@ fn direct_spec(
             },
         },
         reconstructed: false,
-    }
+    })
 }

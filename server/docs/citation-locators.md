@@ -25,9 +25,12 @@ that version when building the index. `max_chars` limits the UTF-8 bytes per
 chunk. The chunker always keeps a Unicode scalar intact. The shape's
 `max_chars` applies to runbook and shape builds. Direct and semantic jobs
 record the collection shape's profile at enqueue time, using the job's
-explicit `max_chars` when supplied. Existing shapes and queued jobs retain
-their legacy recipe. Build a new index to obtain new metadata, and follow
-the scope's existing verification and activation steps.
+explicit `max_chars` when supplied. The located extraction profile is
+`located@4`. With the separate `reuse@1` recipe opt-in, a direct build
+also records `exact@1` and its effective limit in `BuildSpec.chunker`.
+Cached coordinates are rebound to the source path and identity in the new
+index. Follow the scope's verification and activation steps to publish new
+metadata. [Recipe enrollment](guides/datastore.md#enroll-builds-in-the-reuse-recipe)
 
 Each chunk is a contiguous slice of the pinned extraction. In
 `metadata.location`, `utf8_start` and `utf8_length` use bytes.

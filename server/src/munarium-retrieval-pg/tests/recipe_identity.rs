@@ -16,6 +16,9 @@ use munarium_retrieval_pg::{PgRetrieval, CHUNKER_VERSION, DEFERRED_SOURCES_MEMBE
 use munarium_store_pg::{source_retention, PgStore};
 use serde_json::json;
 
+#[path = "recipe_identity/reuse.rs"]
+mod reuse;
+
 // Effective Server inputs (direct/semantic jobs and a runbook with no shape override).
 const JOB_MAX_CHARS: usize = 400;
 const RUNBOOK_MAX_CHARS: usize = 2000;

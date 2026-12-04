@@ -516,6 +516,16 @@ impl TextExtractor for IsolatedPdfExtractor {
         self.identity.clone()
     }
 
+    fn reuse_identity(&self) -> String {
+        format!(
+            "{};wall_ns={};slots={};wait_ns={}",
+            self.identity,
+            self.limits.wall_clock.as_nanos(),
+            self.limits.max_concurrent,
+            self.limits.queue_wait.as_nanos(),
+        )
+    }
+
     fn extract(&self, bytes: &[u8]) -> Result<Extracted> {
         Ok(self.run(bytes, &Cancellation::new()).extracted)
     }

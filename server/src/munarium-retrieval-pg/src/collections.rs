@@ -873,8 +873,7 @@ impl PgRetrieval {
         use crate::index_build_metrics::IndexBuildPhase;
 
         let max_chars = self.chunk_limit(max_chars);
-        self.assert_scope_readable("collection", collection_id)
-            .await?;
+        self.assert_collection_build_readable(collection_id).await?;
         let watermark_seq = crate::pg_watermark(watermark_seq)?;
         let info = self.collection_by_id(collection_id).await?;
         let sources = sqlx::query(
@@ -928,8 +927,6 @@ impl PgRetrieval {
             identity.push_str("|semantic:");
             identity.push_str(&space.identity);
         }
-        let (index_id, exists) = self.resolve_recipe_version(&identity).await?;
-
         let mut manifest = serde_json::json!({
             "collection_id": collection_id,
             "collection_name": info.name,
@@ -940,6 +937,8 @@ impl PgRetrieval {
             "source_set": source_hashes,
             "max_chars": max_chars,
         });
+        self.bind_reuse_recipe(&mut identity, &mut manifest, max_chars);
+        let (index_id, exists) = self.resolve_recipe_version(&identity).await?;
         if self.exact_max_chars.is_some() {
             manifest["location_coverage_sources"] = serde_json::json!(sources.len());
         }
@@ -971,30 +970,31 @@ impl PgRetrieval {
             let mut batch = ChunkBatch::default();
             for row in &sources {
                 timer.begin_source();
-                let sid: String = row.get("source_id");
-                let path: String = row.get("filename");
-                let hash: String = row.get("content_hash");
-                let media_type: String = row.get("media_type");
-                let key = munarium_core::sources::SourceKey::new(&self.tenant_id, &path, &hash)?;
-                let bytes = self.sources.get(&key).await?;
-                timer.source_fetched(bytes.len());
-                self.assert_build_bytes(&bytes, &hash)?;
+                let source = crate::direct::PreparedSource {
+                    source_id: row.get("source_id"),
+                    filename: row.get("filename"),
+                    content_hash: row.get("content_hash"),
+                    media_type: row.get("media_type"),
+                };
+                let sid = &source.source_id;
+                let path = &source.filename;
+                let hash = &source.content_hash;
                 // DOCX/PDF become text here; anything already text passes
                 // through. A failure is recorded per source and the build
                 // continues — one bad document never fails the build.
                 let extracted = self
-                    .extract_build_source(&media_type, &path, &bytes, None)
-                    .await;
-                deferred.observe(&sid, &extracted.extracted)?;
+                    .read_collection_extraction(collection_id, &source, None, None, Some(timer))
+                    .await?;
+                deferred.observe(sid, &extracted.extracted)?;
                 timer.phase(IndexBuildPhase::Prepare);
                 let chunks = self.prepare_index_chunks(&extracted, max_chars)?;
                 timer.phase(IndexBuildPhase::Write);
-                self.record_extraction(&mut *tx, &sid, &extracted.extracted)
+                self.record_extraction(&mut *tx, sid, &extracted.extracted)
                     .await?;
-                self.record_chunk_provenance(&mut tx, &index_id, &sid, &path, chunks.metadata)
+                self.record_chunk_provenance(&mut tx, &index_id, sid, path, chunks.metadata)
                     .await?;
                 if let Some(outcome) = chunks.outcome {
-                    self.record_source_outcome(&mut tx, &index_id, &sid, &hash, &path, &outcome)
+                    self.record_source_outcome(&mut tx, &index_id, sid, hash, path, &outcome)
                         .await?;
                 }
                 timer.phase(IndexBuildPhase::Prepare);
@@ -1003,8 +1003,8 @@ impl PgRetrieval {
                     // with identical bytes would otherwise collide here.
                     batch.push(
                         format!("{sid}#{ordinal}"),
-                        &sid,
-                        &hash,
+                        sid,
+                        hash,
                         i32::try_from(ordinal).map_err(|_| {
                             KernelError::Storage("chunk ordinal exceeds PostgreSQL INTEGER".into())
                         })?,

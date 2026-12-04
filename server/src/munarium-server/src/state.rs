@@ -160,6 +160,7 @@ pub struct AppState {
     /// `MUNARIUM_PDF_EXTRACTION=isolated`, the admission cap covers PDF and
     /// eligible `exact@1` workbook extraction across the process.
     extractors: Arc<munarium_extract::ExtractorRegistry>,
+    extraction_reuse: bool,
     /// Which engine serves retrieval. Resolved once at startup and carried on
     /// every coordinator handle, so a request cannot observe a mode change
     /// halfway through. `Postgres` unless configured otherwise.
@@ -403,7 +404,25 @@ impl AppState {
             .map_err(KernelError::InvalidInput)?;
         // The MCP endpoint (ClearView A1-A9), validated by main the same way.
         let mcp = crate::mcp::McpSettings::from_env().map_err(KernelError::InvalidInput)?;
-        Self::build(config, admission, console, mcp).await
+        let extraction_reuse =
+            crate::config::extraction_reuse_from_env().map_err(KernelError::InvalidInput)?;
+        Self::build(config, admission, console, mcp, extraction_reuse).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn new_with_index_recipe(
+        config: Config,
+        extraction_reuse: bool,
+    ) -> Result<Arc<Self>> {
+        let admission = crate::admission::AdmissionConfig::legacy(config.max_concurrency);
+        Self::build(
+            config,
+            admission,
+            crate::console_sessions::ConsoleSessionSettings::default(),
+            crate::mcp::McpSettings::default(),
+            extraction_reuse,
+        )
+        .await
     }
 
     /// Builds the state with explicit MCP settings (tests: replicas with the
@@ -416,6 +435,7 @@ impl AppState {
             admission,
             crate::console_sessions::ConsoleSessionSettings::default(),
             mcp,
+            false,
         )
         .await
     }
@@ -432,6 +452,7 @@ impl AppState {
             admission,
             crate::console_sessions::ConsoleSessionSettings::default(),
             mcp,
+            false,
         )
         .await
     }
@@ -449,6 +470,7 @@ impl AppState {
             admission,
             console,
             crate::mcp::McpSettings::default(),
+            false,
         )
         .await
     }
@@ -458,6 +480,7 @@ impl AppState {
         admission: crate::admission::AdmissionConfig,
         console: crate::console_sessions::ConsoleSessionSettings,
         mcp: crate::mcp::McpSettings,
+        extraction_reuse: bool,
     ) -> Result<Arc<Self>> {
         if admission.ceiling != config.max_concurrency {
             return Err(KernelError::InvalidInput(
@@ -737,6 +760,7 @@ impl AppState {
             budgets,
             doc_intel,
             extractors,
+            extraction_reuse,
             retrieval_mode,
             datastore_capabilities,
             shadow: std::sync::OnceLock::new(),
@@ -1130,7 +1154,8 @@ impl AppState {
             self.sources.clone(),
         )
         .with_doc_intel(self.doc_intel.clone())
-        .with_extractors(Arc::clone(&self.extractors));
+        .with_extractors(Arc::clone(&self.extractors))
+        .with_extraction_reuse(self.extraction_reuse);
         if self.metrics.index_build_enabled() {
             pg = pg.with_index_build_observer(self.metrics.clone());
         }
