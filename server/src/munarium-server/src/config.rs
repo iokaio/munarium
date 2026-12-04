@@ -5,10 +5,16 @@ use munarium_retrieval::direct::DirectSpoolLimits;
 
 /// Queued PostgreSQL direct preparation is opt-in on builders.
 pub(crate) fn direct_spool_from_env() -> munarium_core::Result<Option<DirectSpoolLimits>> {
-    use munarium_core::KernelError;
-    use std::env::{var, VarError};
+    direct_spool_from_lookup(|key| std::env::var(key))
+}
 
-    match var("MUNARIUM_DATASTORE_DIRECT_SPOOL").as_deref() {
+fn direct_spool_from_lookup(
+    lookup: impl Fn(&str) -> Result<String, std::env::VarError>,
+) -> munarium_core::Result<Option<DirectSpoolLimits>> {
+    use munarium_core::KernelError;
+    use std::env::VarError;
+
+    match lookup("MUNARIUM_DATASTORE_DIRECT_SPOOL").as_deref() {
         Err(VarError::NotPresent) | Ok("off") => return Ok(None),
         Ok("enabled") => {}
         _ => {
@@ -18,8 +24,12 @@ pub(crate) fn direct_spool_from_env() -> munarium_core::Result<Option<DirectSpoo
         }
     }
 
-    fn number<T: std::str::FromStr>(key: &str, default: T) -> munarium_core::Result<T> {
-        match var(key) {
+    fn number<T: std::str::FromStr>(
+        lookup: &impl Fn(&str) -> Result<String, VarError>,
+        key: &str,
+        default: T,
+    ) -> munarium_core::Result<T> {
+        match lookup(key) {
             Err(VarError::NotPresent) => Ok(default),
             value => value
                 .ok()
@@ -29,12 +39,14 @@ pub(crate) fn direct_spool_from_env() -> munarium_core::Result<Option<DirectSpoo
     }
 
     DirectSpoolLimits::new(
-        number("MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES", 2)?,
+        number(&lookup, "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES", 2)?,
         number(
+            &lookup,
             "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES",
             256 * 1024 * 1024,
         )?,
         number(
+            &lookup,
             "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES",
             8 * 1024 * 1024 * 1024,
         )?,
@@ -1423,5 +1435,66 @@ mod doc_intel_tests {
         std::env::set_var("MUNARIUM_REPLICA_COUNT", "0");
         assert!(parse_replica_count().is_err());
         clear_cluster_vars();
+    }
+}
+
+#[cfg(test)]
+mod direct_spool_tests {
+    use super::*;
+
+    const MODE: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL";
+    const SOURCES: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES";
+    const PREPARATION: &str = "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES";
+    const QUOTA: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES";
+
+    fn lookup(settings: &[(&str, &str)]) -> munarium_core::Result<Option<DirectSpoolLimits>> {
+        direct_spool_from_lookup(|key| {
+            settings
+                .iter()
+                .find_map(|&(k, v)| (k == key).then(|| v.to_owned()))
+                .ok_or(std::env::VarError::NotPresent)
+        })
+    }
+
+    #[test]
+    fn defaults_off_and_explicit_enablement_has_default_limits() {
+        assert_eq!(lookup(&[]).unwrap(), None);
+        assert_eq!(lookup(&[(MODE, "off"), (SOURCES, "unused")]).unwrap(), None);
+        assert_eq!(
+            lookup(&[(MODE, "enabled")]).unwrap(),
+            Some(DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * 1024 * 1024 * 1024).unwrap())
+        );
+        assert!(lookup(&[(MODE, "automatic")])
+            .unwrap_err()
+            .to_string()
+            .contains(MODE));
+    }
+
+    #[test]
+    fn enabled_spool_refuses_non_integers_and_out_of_range_limits() {
+        for key in [SOURCES, PREPARATION, QUOTA] {
+            let err = lookup(&[(MODE, "enabled"), (key, "1.5")]).unwrap_err();
+            assert!(err.to_string().contains(key));
+        }
+        for (key, value) in [
+            (SOURCES, "0"),
+            (SOURCES, "33"),
+            (PREPARATION, "8191"),
+            (PREPARATION, "1073741825"),
+            (QUOTA, "0"),
+        ] {
+            assert!(
+                lookup(&[(MODE, "enabled"), (key, value)]).is_err(),
+                "{key}={value}"
+            );
+        }
+        let minimum = lookup(&[
+            (MODE, "enabled"),
+            (SOURCES, "1"),
+            (PREPARATION, "4096"),
+            (QUOTA, "1"),
+        ])
+        .unwrap();
+        assert_eq!(minimum, Some(DirectSpoolLimits::new(1, 4096, 1).unwrap()));
     }
 }

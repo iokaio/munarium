@@ -185,7 +185,8 @@ chunks from queued direct jobs to disk before committing PostgreSQL rows.
 The default `off` uses serial in-memory preparation. These settings affect
 execution only. Jobs with identical inputs and outcomes retain their logical
 version ID, chunk order, vectors, and provenance. Activation still requires
-the ordinary operator action.
+the ordinary operator action. Invalid enabled-spool settings prevent the
+builder from starting.
 
 | Variable | Default when enabled | Limit |
 |---|---|---|
@@ -202,7 +203,8 @@ Enabled builders reclaim only unlocked attempt spools on startup. On failure
 or cancellation, the builder drops its own spool. Size the volume for all
 concurrent attempts plus the ordinary artifact build workspace.
 
-The builder checks fetched bytes against the source snapshot before extraction.
+The builder checks fetched bytes against the source snapshot before extraction
+and checks for source replacement again before committing the prepared rows.
 If a source changes, retry the build to take a new snapshot. Source and spool
 limit errors, including disk exhaustion, fail the job with `storage_error`.
 The logical version stays inactive on commit and its writes require the

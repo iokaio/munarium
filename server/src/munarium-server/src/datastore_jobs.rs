@@ -20,6 +20,7 @@
 use std::sync::Arc;
 
 use munarium_core::{KernelError, Result};
+use munarium_retrieval::direct::DirectSpoolLimits;
 use munarium_store_pg::job_failure::{classify, client_failure, JobFailure};
 use munarium_store_pg::jobs::{
     BuildJob, BuildJobs, ClaimPolicy, EnqueueOutcome, JobFence, JobId, JobKind, JobSignal,
@@ -34,11 +35,18 @@ use munarium_api_types as dto;
 // Execution
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
+pub async fn run_one_job(
+    state: &AppState,
+    job: &BuildJob,
+    fence: Option<&JobFence>,
+    signal: Option<&JobSignal>,
+) -> Result<serde_json::Value> {
+    execute_job(state, job, fence, signal, None).await
+}
+
 /// Execute one claimed job through the ordinary operations, returning the
 /// bounded result the job row stores.
-///
-/// Public and free of loop machinery so a test can run a claimed job
-/// deterministically — the loop adds only scheduling.
 ///
 /// `fence` is the claim this execution runs under (ClearView R4). Every
 /// effect outside the job row — a direct build's logical-version commit, each
@@ -51,11 +59,12 @@ use munarium_api_types as dto;
 /// `signal` is the claim's worker-local stop signal (ClearView R6). The build
 /// checks it, and revalidates the claim, at each safe boundary and stops
 /// there once the job is cancelled or the claim retired.
-pub async fn run_one_job(
+async fn execute_job(
     state: &AppState,
     job: &BuildJob,
     fence: Option<&JobFence>,
     signal: Option<&JobSignal>,
+    direct_spool: Option<DirectSpoolLimits>,
 ) -> Result<serde_json::Value> {
     let tenant = job.tenant_id.as_str();
     match JobKind::parse(&job.kind)? {
@@ -103,14 +112,13 @@ pub async fn run_one_job(
             ctx.job_fence = fence.cloned();
             ctx.job_signal = signal.cloned();
             let retrieval = state.retrieval_for(tenant)?;
-            let spool = crate::config::direct_spool_from_env()?;
             let outcome = retrieval
                 .build_collection_direct_with_limits(
                     &ctx,
                     collection_id,
                     max_chars,
                     watermark_seq,
-                    spool,
+                    direct_spool,
                 )
                 .await?;
             Ok(serde_json::json!({
@@ -130,6 +138,7 @@ pub(crate) struct BuilderSettings {
     pub policy: ClaimPolicy,
     pub events_per_tenant: Option<i32>,
     pub lease_secs: i64,
+    pub direct_spool: Option<DirectSpoolLimits>,
 }
 
 impl BuilderSettings {
@@ -175,11 +184,16 @@ impl BuilderSettings {
             .and_then(|v| v.parse().ok())
             .unwrap_or(600i64)
             .max(30);
+        let direct_spool = match crate::config::direct_spool_from_env() {
+            Ok(limits) => limits,
+            Err(e) => return Some(Err(e.to_string())),
+        };
         Some(Ok(Self {
             poll_ms,
             policy,
             events_per_tenant,
             lease_secs,
+            direct_spool,
         }))
     }
 }
@@ -228,21 +242,15 @@ pub(crate) fn spawn_builder_with(
         policy,
         events_per_tenant,
         lease_secs,
+        direct_spool,
     } = settings;
     tracing::info!(scheduling = policy.as_str(), "build-job builder starting");
     let weak = Arc::downgrade(state);
     tokio::spawn(async move {
-        match crate::config::direct_spool_from_env() {
-            Ok(Some(_)) => {
-                match crate::datastore_builds::reclaim_direct_spools_at_startup().await {
-                    Ok(removed) => tracing::info!(removed, "reclaimed orphaned direct spools"),
-                    Err(e) => tracing::warn!(error = %e, "direct spool startup reclamation failed"),
-                }
-            }
-            Ok(None) => {}
-            Err(e) => {
-                tracing::error!(error = %e, "the builder was not started");
-                return;
+        if direct_spool.is_some() {
+            match crate::datastore_builds::reclaim_direct_spools_at_startup().await {
+                Ok(removed) => tracing::info!(removed, "reclaimed orphaned direct spools"),
+                Err(e) => tracing::warn!(error = %e, "direct spool startup reclamation failed"),
             }
         }
         if let Some(n) = events_per_tenant {
@@ -309,7 +317,8 @@ pub(crate) fn spawn_builder_with(
                     // SCALE-2: a stop signal stops the build at its next safe
                     // boundary.
                     let drain = spawn_drain_watch(weak.clone(), signal.clone());
-                    let outcome = run_one_job(&state, &job, Some(&fence), Some(&signal)).await;
+                    let outcome =
+                        execute_job(&state, &job, Some(&fence), Some(&signal), direct_spool).await;
                     drop(beat);
                     drop(drain);
                     if let Some(reason) = signal.stopped() {
