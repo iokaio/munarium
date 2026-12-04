@@ -69,12 +69,22 @@ Made on the open questions of the [competitive alignment](competitive-alignment.
 2. **Ledger evaluation (WP2):** a new D6 decision (population, useful effect, controls) precedes any preregistered qualifying run. Harness work continues now.
 3. **Citation locators (WP3):** locators are format-specific and very important: paragraph-number spans for DOCX and Markdown, line-number ranges for code, and column/row pairs and ranges for tables, spreadsheets and CSV. *To implement in v1.5.* PDF and other formats: *open.*
 4. **Compliance readiness (WP4):** Server only. *Revisit after the v1.5 release.*
-5. **Document stores (WP5):** add connectors for common document stores. *Selection open.*
+5. **Document stores (WP5):** Matrix connectors for SharePoint Online and OneDrive, Google Drive, Box, Dropbox, Confluence Cloud, and Azure Blob Storage, Amazon S3 and Google Cloud Storage as document stores, plus Azure Cosmos DB (NoSQL API) and Amazon DynamoDB source adapters. Notion is excluded. No vendor accounts are available, so each integration follows the vendor's current documentation and is tested against local fakes and official emulators. *To implement in v1.5.*
 6. **Evidence exports (WP6):** the evidence package (JSON plus Matrix canonical CSV) and Office output (Word, Excel and PowerPoint) both ship in v1.5; Office output is not deferred.
 7. **Packaging (WP7):** dropped. No packaging or marketplace assessment.
 8. **Preparation spool (IX-1):** opt-in, direct jobs only, off by default, with per-job limits. *Revisit after the v1.5 release.*
 9. **Derived-work reuse (IX-2):** in v1.5, under a new recipe version that binds `max_chars` and every chunker setting, with reuse limited to the same tenant and collection and cached text and vectors erased with the source.
 10. **Coverage checks (IX-3):** incomplete extraction or locator coverage is reported only; it does not block verification in this release.
+
+### 3 December 2026 implementation
+
+Units run on separate branches from `1fe76ea`, each reviewed independently before merging.
+
+- **U6 docs readiness** (`clearview/docs-readiness`) adds the [compliance readiness worklist](../compliance-readiness.md), the [citation locator inventory](../citation-locators.md) and Server and Matrix MCP endpoint guidance. It aligns the configuration docs with the frozen PDF defaults and the `extraction_deferred` job code. The review corrected two overclaims. Today only DOCX extraction (paragraphs) and the feature-gated local OCR extractor (pages) supply locator numbers; PDF text extraction and Document Intelligence escalation supply offsets with an empty number list. Typed assertions match a value against any cell of a cited row, with no column binding. Neither documentation check validates `#fragment` anchors.
+- **U4 IX-2 identity characterization** (`clearview/ix2-identity-matrix`) adds 13 PostgreSQL characterization tests. They record current behaviour, not a contract:
+  - Ordinary and semantic recipes bind the extractor profile and its limits. They omit the media type, OCR escalation and provider identity, and the effective `max_chars`.
+  - Direct `idx2-` identity binds the media type and the recorded extraction outcomes, and leaves chunker parameters empty.
+  - **Defect found:** a direct build at `max_chars` 2000 after 400 reuses the PostgreSQL version and its two chunks. It also publishes a second Verified Datastore artifact with one chunk under the same `idx2-` id, because the artifact plan hashes the observed chunk count. One logical version therefore has two conflicting artifacts. The test asserts this as a current defect. The IX-2 recipe version (decision 9) must bind `max_chars` and every chunker setting so the two specs differ.
 
 ### 21 November 2026 implementation
 
