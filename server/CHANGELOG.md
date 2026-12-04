@@ -14,6 +14,10 @@ for registry availability, digests and public signing instructions. The detailed
   builder verifies fetched source hashes, stages chunks in a quota-limited
   attempt spool, and commits under the existing job fence. See the
   [Datastore guide](docs/guides/datastore.md#postgresql-direct-build-preparation).
+- Add opt-in, bounded Datastore sealing for queued direct builds with the
+  preparation spool and exact vectors. Records and vectors stream into
+  attempt-owned staging, and component checksums are verified during upload.
+  See the [Datastore guide](docs/guides/datastore.md#bounded-datastore-direct-build-sealing).
 - Deduplicate exact passage inputs within each semantic build request, fill
   every matching chunk, and split serial requests at the configured JSON byte
   limit. Budget accounting follows the inputs sent to the endpoint.

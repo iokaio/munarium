@@ -29,7 +29,7 @@
 //! the right trade while whole-artifact hydration is the serving path anyway;
 //! the `Directory`-backed range-read path is explicitly a stage 10 experiment.
 
-use std::io::Write as _;
+use std::io::Write;
 use std::path::Path;
 
 use tantivy::collector::TopDocs;
@@ -215,7 +215,13 @@ fn schema() -> (Schema, Field, Field) {
 /// no symlinks has no decompression bomb and no path-traversal surface, and
 /// this one is read from an untrusted store.
 fn archive(dir: &Path) -> Result<Vec<u8>, Error> {
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut out = Vec::new();
+    write_archive(dir, &mut out)?;
+    Ok(out)
+}
+
+pub(crate) fn write_archive(dir: &Path, mut out: impl Write) -> Result<(), Error> {
+    let mut entries = Vec::new();
     for e in std::fs::read_dir(dir)? {
         let e = e?;
         if !e.file_type()?.is_file() {
@@ -231,7 +237,7 @@ fn archive(dir: &Path) -> Result<Vec<u8>, Error> {
         if name.ends_with(".lock") {
             continue;
         }
-        entries.push((name, std::fs::read(e.path())?));
+        entries.push((name, e.path()));
     }
     // Sorted so the archive is a function of the directory CONTENTS rather than
     // of readdir order. That is all sorting can buy here: Tantivy names each
@@ -240,15 +246,101 @@ fn archive(dir: &Path) -> Result<Vec<u8>, Error> {
     // not assumed -- see `two_builds_do_not_produce_identical_bytes`.
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut out = Vec::new();
-    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
-    for (name, bytes) in entries {
-        out.extend_from_slice(&(name.len() as u32).to_le_bytes());
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-        out.extend_from_slice(&bytes);
+    out.write_all(&(entries.len() as u32).to_le_bytes())?;
+    for (name, path) in entries {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        out.write_all(&(name.len() as u32).to_le_bytes())?;
+        out.write_all(name.as_bytes())?;
+        out.write_all(&len.to_le_bytes())?;
+        if std::io::copy(&mut file, &mut out)? != len {
+            return Err(Error::Integrity(
+                "lexical file length changed during seal".into(),
+            ));
+        }
     }
-    Ok(out)
+    Ok(())
+}
+
+/// A single worker with a byte- and count-bounded document queue. Each
+/// commit drains the queue. Keep its segments separate: a force-merge can
+/// require corpus-sized working state even if document admission is bounded.
+pub(crate) struct BoundedLexicalWriter {
+    writer: tantivy::IndexWriter,
+    fields: (Field, Field),
+    queued_bytes: usize,
+    queued_docs: usize,
+    batches: usize,
+}
+
+impl BoundedLexicalWriter {
+    const BATCH_BYTES: usize = 4 * 1024 * 1024;
+    const BATCH_DOCS: usize = 1024;
+    const MAX_BATCHES: usize = 4096;
+
+    pub(crate) fn new(dir: &Path) -> Result<Self, Error> {
+        let (schema, chunk, text) = schema();
+        let index = Index::create_in_dir(dir, schema)
+            .map_err(|e| Error::Invalid(format!("tantivy index create: {e}")))?;
+        register_tokenizer(&index);
+        let writer = index
+            .writer_with_num_threads(1, 50_000_000)
+            .map_err(|e| Error::Invalid(format!("tantivy writer: {e}")))?;
+        writer.set_merge_policy(Box::new(tantivy::merge_policy::NoMergePolicy));
+        Ok(Self {
+            writer,
+            fields: (chunk, text),
+            queued_bytes: 0,
+            queued_docs: 0,
+            batches: 0,
+        })
+    }
+
+    pub(crate) fn add(&mut self, record: &ChunkRecord) -> Result<bool, Error> {
+        let bytes = record.chunk_id.len() + record.text.len();
+        let committed =
+            self.queued_bytes + bytes > Self::BATCH_BYTES || self.queued_docs == Self::BATCH_DOCS;
+        if committed {
+            self.commit()?;
+        }
+        let mut doc = TantivyDocument::default();
+        doc.add_text(self.fields.0, &record.chunk_id);
+        doc.add_text(self.fields.1, &record.text);
+        self.writer
+            .add_document(doc)
+            .map_err(|e| Error::Invalid(format!("tantivy add: {e}")))?;
+        self.queued_bytes += bytes;
+        self.queued_docs += 1;
+        Ok(committed)
+    }
+
+    fn commit(&mut self) -> Result<(), Error> {
+        if self.batches == Self::MAX_BATCHES {
+            return Err(Error::Limit("bounded lexical batch limit exceeded".into()));
+        }
+        self.writer
+            .commit()
+            .map_err(|e| Error::Invalid(format!("tantivy commit: {e}")))?;
+        self.queued_bytes = 0;
+        self.queued_docs = 0;
+        self.batches += 1;
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self) -> Result<usize, Error> {
+        if self.queued_docs != 0 {
+            self.commit()?;
+        }
+        let segments = self
+            .writer
+            .index()
+            .searchable_segment_ids()
+            .map_err(|e| Error::Invalid(format!("tantivy segments: {e}")))?;
+        self.writer
+            .wait_merging_threads()
+            .map_err(|e| Error::Invalid(format!("tantivy writer join: {e}")))?;
+        Ok(segments.len())
+    }
 }
 
 fn unarchive(bytes: &[u8], dir: &Path) -> Result<(), Error> {

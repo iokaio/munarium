@@ -20,15 +20,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use munarium_retrieval::backfill::{backfill_collection, backfill_one};
-use munarium_retrieval::direct::build_collection_direct;
+use munarium_retrieval::direct::{build_collection_direct, DirectBuildOutcome, DirectSpoolLimits};
 use munarium_retrieval::mirror::{
     reconcile_attempts, BuildPhase, FaultHook, LocalStoreFactory, MirrorContext, MirrorOutcome,
     MirrorTarget, VectorPolicy,
 };
+use munarium_retrieval::{Retrieval, RetrievalMode};
 use munarium_retrieval_pg::required::RequiredVersionsPolicy;
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot};
-use munarium_store_pg::attempts::{AttemptState, BuildAttempts, IntentState};
+use munarium_store_pg::attempts::{
+    AttemptMode, AttemptState, BuildAttempts, ClaimOutcome, IntentState,
+};
 use munarium_store_pg::jobs::{
     BuildJobs, EnqueueOutcome, HistoryStatus, JobFence, JobId, JobKind, JobSignal, JobTarget,
     ProgressPhase, StopReason, STALE_GENERATION_MESSAGE,
@@ -822,6 +825,234 @@ async fn a_direct_build_cancelled_after_its_commit_reports_the_version_only() {
             .await
             .unwrap();
     assert_eq!(attempts, 0);
+}
+
+async fn build_bounded(
+    f: &Fixture,
+    ctx: &MirrorContext,
+    cap: u64,
+) -> munarium_core::Result<DirectBuildOutcome> {
+    let limits = DirectSpoolLimits::new(2, 1024 * 1024, 1024 * 1024)?.with_seal_bytes(cap)?;
+    Retrieval::new(f.pg.clone(), RetrievalMode::Postgres)
+        .build_collection_direct_with_limits(ctx, &f.collection_id, 400, 3, Some(limits))
+        .await
+}
+
+fn assert_bounded_staging_clean(f: &Fixture) {
+    let entries: Vec<_> = std::fs::read_dir(f.staging.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, ["direct-spool-v1"]);
+    assert!(std::fs::read_dir(f.staging.path().join("direct-spool-v1"))
+        .unwrap()
+        .all(|entry| !entry.unwrap().file_type().unwrap().is_dir()));
+}
+
+#[tokio::test]
+async fn bounded_direct_seal_publishes_verified_records_without_activation() {
+    guard!();
+    use munarium_datastore::{
+        shard::OpenShard,
+        verify::{Limits, ReaderCapabilities},
+    };
+    let f = fixture("bounded-ok", 0).await;
+    let claim = f.seed_claimed_job("direct", true, NODE_A).await;
+    let ctx = f.ctx(NODE_A, Some(&claim), None, None);
+    let outcome = build_bounded(&f, &ctx, 1024 * 1024).await.unwrap();
+    let MirrorOutcome::Published {
+        artifact_id,
+        bound_staged: true,
+        chunks,
+    } = outcome.artifact
+    else {
+        panic!("expected a staged publication, got {:?}", outcome.artifact)
+    };
+    assert!(chunks >= 2);
+    assert!(!outcome.version.active);
+    let row = ctx
+        .catalog
+        .artifact(&outcome.index_version_id, &artifact_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let store = ctx.stores.store_for_prefix(&row.artifact_uri).unwrap();
+    let shard = OpenShard::open(
+        store.as_ref(),
+        &artifact_id,
+        &ReaderCapabilities::v1(),
+        &Limits::default(),
+    )
+    .unwrap();
+    let mut pg_records = std::collections::HashMap::new();
+    f.pg.export_collection_chunks(&f.collection_id, &outcome.index_version_id, |row| {
+        pg_records.insert(row.chunk_id.clone(), row);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    for record in shard.records() {
+        let row = pg_records.remove(&record.chunk_id).unwrap();
+        assert_eq!(record.text, row.text);
+        assert_eq!(record.source_id, row.source_id);
+        assert_eq!(record.metadata["provenance"], row.metadata.to_string());
+    }
+    assert!(pg_records.is_empty());
+    assert!(ctx
+        .catalog
+        .binding(&outcome.index_version_id, BindingSlot::Serving)
+        .await
+        .unwrap()
+        .is_none());
+    assert_bounded_staging_clean(&f);
+    assert_eq!(f.cancel(&claim).await, (true, "cancelled".into()));
+}
+
+#[tokio::test]
+async fn bounded_direct_seal_quota_reports_storage_error_and_cleans_up() {
+    guard!();
+    let f = fixture("bounded-quota", 0).await;
+    let claim = f.seed_claimed_job("direct", true, NODE_A).await;
+    let ctx = f.ctx(NODE_A, Some(&claim), None, None);
+    let err = build_bounded(&f, &ctx, 2048).await.unwrap_err();
+    assert!(err.to_string().contains("byte budget exhausted"), "{err}");
+    assert_eq!(
+        munarium_store_pg::job_failure::classify(&err)
+            .code
+            .unwrap()
+            .as_str(),
+        "storage_error"
+    );
+    assert_eq!(std::fs::read_dir(f.artifacts.path()).unwrap().count(), 0);
+    assert_bounded_staging_clean(&f);
+    assert_eq!(f.cancel(&claim).await, (true, "cancelled".into()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bounded_direct_cancel_after_seal_cleans_up_without_publishing() {
+    guard!();
+    let f = Arc::new(fixture("bounded-cancel", 0).await);
+    let claim = f.seed_claimed_job("direct", true, NODE_A).await;
+    let (hook, pause) = pause_at(BuildPhase::AfterSeal);
+    let ctx = f.ctx(NODE_A, Some(&claim), None, Some(hook));
+    let fixture = Arc::clone(&f);
+    let old = tokio::spawn(async move { build_bounded(&fixture, &ctx, 1024 * 1024).await });
+    pause.reached.await.unwrap();
+    assert_eq!(f.cancel(&claim).await, (true, "cancelled".into()));
+    pause.resume.send(()).unwrap();
+    let err = old.await.unwrap().unwrap_err();
+    assert!(err.to_string().contains(STALE_GENERATION_MESSAGE), "{err}");
+    assert_eq!(std::fs::read_dir(f.artifacts.path()).unwrap().count(), 0);
+    assert_bounded_staging_clean(&f);
+    let history = f.history(&claim).await;
+    assert_eq!(history.versions.len(), 1);
+    assert!(history.versions[0].intent_state.is_none());
+}
+
+#[tokio::test]
+async fn bounded_direct_substituted_component_is_rejected_during_upload_and_recovery() {
+    guard!();
+    use munarium_datastore::shard::{MANIFEST, RECORDS_BODY};
+    let f = fixture("bounded-substitution", 0).await;
+    let claim = f.seed_claimed_job("direct", true, NODE_A).await;
+    let root = f.staging.path().to_owned();
+    let hook: FaultHook = Arc::new(move |phase| {
+        if phase == BuildPhase::AfterSeal {
+            let path = std::fs::read_dir(&root)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .map(|p| p.join(RECORDS_BODY))
+                .find(|p| p.is_file())
+                .unwrap();
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes[0] ^= 1;
+            std::fs::write(path, bytes).unwrap();
+        }
+        Ok(())
+    });
+    let ctx = f.ctx(NODE_A, Some(&claim), None, Some(hook));
+    let err = build_bounded(&f, &ctx, 1024 * 1024).await.unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("staged component hash or length mismatch"),
+        "{err}"
+    );
+    let attempt_ids = f.linked_attempts(&claim).await;
+    let [attempt_id] = attempt_ids.as_slice() else {
+        panic!("expected one bounded attempt")
+    };
+    let attempt = ctx.attempts.get(attempt_id).await.unwrap().unwrap();
+    assert_eq!(attempt.state, AttemptState::Sealed);
+    let artifact = ctx
+        .catalog
+        .artifact(
+            &attempt.index_version_id,
+            attempt.artifact_id.as_deref().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!f
+        .artifacts
+        .path()
+        .join(&artifact.artifact_uri)
+        .join(MANIFEST)
+        .exists());
+
+    sqlx::query("UPDATE index_build_attempts SET lease_expires_at = now() WHERE tenant_id = $1 AND attempt_id = $2")
+        .bind(&f.tenant).bind(attempt_id).execute(&f.pool).await.unwrap();
+    let recovery = f.ctx(NODE_A, None, None, None);
+    let report = reconcile_attempts(&recovery).await.unwrap();
+    assert_eq!(report.abandoned, 1);
+    assert!(!f
+        .artifacts
+        .path()
+        .join(&artifact.artifact_uri)
+        .join(MANIFEST)
+        .exists());
+    assert_bounded_staging_clean(&f);
+    assert_eq!(f.cancel(&claim).await, (true, "cancelled".into()));
+}
+
+#[tokio::test]
+async fn bounded_stage_cleanup_requires_owner_tenant_and_released_lock() {
+    guard!();
+    let f = fixture("bounded-orphan", 1).await;
+    let ctx = f.ctx(NODE_A, None, None, None);
+    let ClaimOutcome::Claimed(attempt_id) = ctx
+        .attempts
+        .claim(
+            f.version(),
+            &"ab".repeat(32),
+            AttemptMode::Direct,
+            NODE_A,
+            None,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a fresh attempt");
+    };
+    let stage = f.staging.path().join(&attempt_id);
+    std::fs::create_dir(&stage).unwrap();
+    let marker = stage.join(".bounded-seal");
+    let held = std::fs::File::create_new(&marker).unwrap();
+    held.lock().unwrap();
+    std::fs::write(stage.join("fictional-work"), b"test").unwrap();
+
+    sqlx::query("UPDATE index_build_attempts SET lease_expires_at = now() WHERE tenant_id = $1 AND attempt_id = $2")
+        .bind(&f.tenant).bind(&attempt_id).execute(&f.pool).await.unwrap();
+    assert_eq!(reconcile_attempts(&ctx).await.unwrap().expired, 1);
+    assert!(stage.exists(), "an expired but still locked stage is live");
+    drop(held);
+
+    let other = fixture("bounded-other-tenant", 0).await;
+    let mut foreign = other.ctx(NODE_A, None, None, None);
+    foreign.staging_root = ctx.staging_root.clone();
+    reconcile_attempts(&foreign).await.unwrap();
+    assert!(stage.exists(), "another tenant cannot reclaim this stage");
+    reconcile_attempts(&ctx).await.unwrap();
+    assert!(!stage.exists());
 }
 
 /// A direct build stops between sources: a cancel that commits while the

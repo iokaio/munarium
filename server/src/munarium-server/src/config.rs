@@ -38,7 +38,7 @@ fn direct_spool_from_lookup(
         }
     }
 
-    DirectSpoolLimits::new(
+    let limits = DirectSpoolLimits::new(
         number(&lookup, "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES", 2)?,
         number(
             &lookup,
@@ -50,8 +50,14 @@ fn direct_spool_from_lookup(
             "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES",
             8 * 1024 * 1024 * 1024,
         )?,
-    )
-    .map(Some)
+    )?;
+    const SEAL_BYTES: &str = "MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES";
+    if matches!(lookup(SEAL_BYTES), Err(VarError::NotPresent)) {
+        return Ok(Some(limits));
+    }
+    limits
+        .with_seal_bytes(number(&lookup, SEAL_BYTES, 0)?)
+        .map(Some)
 }
 
 #[derive(Debug, Clone)]
@@ -1446,6 +1452,7 @@ mod direct_spool_tests {
     const SOURCES: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES";
     const PREPARATION: &str = "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES";
     const QUOTA: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES";
+    const SEAL: &str = "MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES";
 
     fn lookup(settings: &[(&str, &str)]) -> munarium_core::Result<Option<DirectSpoolLimits>> {
         direct_spool_from_lookup(|key| {
@@ -1472,7 +1479,7 @@ mod direct_spool_tests {
 
     #[test]
     fn enabled_spool_refuses_non_integers_and_out_of_range_limits() {
-        for key in [SOURCES, PREPARATION, QUOTA] {
+        for key in [SOURCES, PREPARATION, QUOTA, SEAL] {
             let err = lookup(&[(MODE, "enabled"), (key, "1.5")]).unwrap_err();
             assert!(err.to_string().contains(key));
         }
@@ -1482,6 +1489,7 @@ mod direct_spool_tests {
             (PREPARATION, "8191"),
             (PREPARATION, "1073741825"),
             (QUOTA, "0"),
+            (SEAL, "0"),
         ] {
             assert!(
                 lookup(&[(MODE, "enabled"), (key, value)]).is_err(),
@@ -1496,5 +1504,19 @@ mod direct_spool_tests {
         ])
         .unwrap();
         assert_eq!(minimum, Some(DirectSpoolLimits::new(1, 4096, 1).unwrap()));
+    }
+
+    #[test]
+    fn bounded_seal_requires_the_preparation_spool_and_a_positive_cap() {
+        assert_eq!(lookup(&[(SEAL, "1000000")]).unwrap(), None);
+        assert_eq!(
+            lookup(&[(MODE, "enabled"), (SEAL, "1000000")]).unwrap(),
+            Some(
+                DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * 1024 * 1024 * 1024)
+                    .unwrap()
+                    .with_seal_bytes(1_000_000)
+                    .unwrap()
+            ),
+        );
     }
 }

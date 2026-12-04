@@ -209,8 +209,33 @@ If a source changes, retry the build to take a new snapshot. Source and spool
 limit errors, including disk exhaustion, fail the job with `storage_error`.
 The logical version stays inactive on commit and its writes require the
 current claim. The byte budget governs preparation buffers. Extractor working
-memory follows the selected extraction profile, and the Datastore artifact
-writer still buffers the prepared chunks during its later seal phase.
+memory follows the selected extraction profile.
+
+#### Bounded Datastore direct-build sealing
+
+On builders with `MUNARIUM_DATASTORE_DIRECT_SPOOL=enabled`, set
+`MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES` to a positive byte count to stream exact
+direct builds from the spool into file-backed artifact staging. Leave the
+setting unset to use the existing seal. Logical version IDs, record order,
+flat-vector bytes and provenance follow the same build inputs in both modes.
+Tantivy assigns fresh segment IDs on cold builds. The bounded path writes
+separate lexical segments, so newly built artifacts can have different hashes.
+
+Size the volume for both the PostgreSQL preparation spool and the seal budget
+for each concurrent attempt. The seal budget includes the temporary vector
+tail and the overlap between the Tantivy directory and its archive. The writer
+checks Tantivy's output after each bounded indexing batch. It admits up to
+4 MiB per serialized record and caps the in-memory chunk-ID and source-ID
+tables. The source inventory and extraction outcomes remain in memory for the
+canonical build specification. A quota or disk failure reports `storage_error`.
+If the vector policy selects DiskANN, use the ordinary seal for that build.
+
+The builder streams and verifies components before publishing the manifest.
+Cancellation before publication intent removes that attempt's scratch and
+publishes no artifact. The earlier PostgreSQL commit can still leave an
+inactive logical version. On restart, reconciliation reclaims a bounded
+staging directory only after its owner attempt is terminal and its lock is
+free.
 
 The reconciler handles interrupted build publication; it is not a general
 database-to-cache synchronization or backup service. For a queued build it
