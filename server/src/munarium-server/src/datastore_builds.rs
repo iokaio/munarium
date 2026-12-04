@@ -36,6 +36,27 @@ use crate::error::ApiError;
 use crate::state::AppState;
 use sqlx::Row as _;
 
+fn staging_root() -> Result<std::path::PathBuf> {
+    std::env::var("MUNARIUM_DATASTORE_STAGING_ROOT")
+        .or_else(|_| {
+            std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
+                .map(|r| format!("{}/staging", r.trim_end_matches(['/', '\\'])))
+        })
+        .map(std::path::PathBuf::from)
+        .map_err(|_| {
+            KernelError::InvalidInput(
+                "a mirror build needs MUNARIUM_DATASTORE_STAGING_ROOT (or \
+                 MUNARIUM_DATASTORE_LOCAL_ROOT, under which a staging/ directory is used): \
+                 content is sealed locally before it is published"
+                    .into(),
+            )
+        })
+}
+
+pub(crate) async fn reclaim_direct_spools_at_startup() -> Result<usize> {
+    munarium_retrieval::direct::reclaim_direct_spools(staging_root()?).await
+}
+
 /// Records build cost into the process metrics.
 ///
 /// Labels are `mode`, `outcome` and `phase` only. No tenant, collection,
@@ -182,19 +203,7 @@ impl AppState {
                     .into(),
             )
         })?;
-        let staging_root = std::env::var("MUNARIUM_DATASTORE_STAGING_ROOT")
-            .or_else(|_| {
-                std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
-                    .map(|r| format!("{}/staging", r.trim_end_matches(['/', '\\'])))
-            })
-            .map_err(|_| {
-                KernelError::InvalidInput(
-                    "a mirror build needs MUNARIUM_DATASTORE_STAGING_ROOT (or \
-                     MUNARIUM_DATASTORE_LOCAL_ROOT, under which a staging/ directory is used): \
-                     content is sealed locally before it is published"
-                        .into(),
-                )
-            })?;
+        let staging_root = staging_root()?;
 
         // ClearView ART1/ART2: publication refuses a fleet-blocked pin in
         // `enforce` and reports it in `observe`. Read at the server edge
@@ -214,7 +223,7 @@ impl AppState {
             attempts: BuildAttempts::new(pool.clone(), tenant_id),
             stores: self.artifact_store_factory()?,
             node_id: self.config.instance_id.clone(),
-            staging_root: std::path::PathBuf::from(staging_root),
+            staging_root,
             artifact_prefix: std::env::var("MUNARIUM_DATASTORE_ARTIFACT_PREFIX")
                 .unwrap_or_else(|_| "v1".to_string()),
             tenant_path_hash: tenant_path_hash(tenant_id),

@@ -1,6 +1,47 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Env-var config surface — the contract in README.md.
 
+use munarium_retrieval::direct::DirectSpoolLimits;
+
+/// Queued PostgreSQL direct preparation is opt-in on builders.
+pub(crate) fn direct_spool_from_env() -> munarium_core::Result<Option<DirectSpoolLimits>> {
+    use munarium_core::KernelError;
+    use std::env::{var, VarError};
+
+    match var("MUNARIUM_DATASTORE_DIRECT_SPOOL").as_deref() {
+        Err(VarError::NotPresent) | Ok("off") => return Ok(None),
+        Ok("enabled") => {}
+        _ => {
+            return Err(KernelError::InvalidInput(
+                "MUNARIUM_DATASTORE_DIRECT_SPOOL must be off or enabled".into(),
+            ))
+        }
+    }
+
+    fn number<T: std::str::FromStr>(key: &str, default: T) -> munarium_core::Result<T> {
+        match var(key) {
+            Err(VarError::NotPresent) => Ok(default),
+            value => value
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| KernelError::InvalidInput(format!("{key} must be an integer"))),
+        }
+    }
+
+    DirectSpoolLimits::new(
+        number("MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES", 2)?,
+        number(
+            "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES",
+            256 * 1024 * 1024,
+        )?,
+        number(
+            "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES",
+            8 * 1024 * 1024 * 1024,
+        )?,
+    )
+    .map(Some)
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub http_addr: String,

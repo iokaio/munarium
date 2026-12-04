@@ -2026,6 +2026,45 @@ async fn a_direct_build_lands_both_indexes_under_an_idx2_identity() {
         }
         other => panic!("a rebuild must converge, got {other:?}"),
     }
+
+    let job_id = format!("bjob-spool-{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO index_build_jobs
+            (tenant_id, job_id, kind, scope_kind, scope_id, state, claimed_by, claimed_at,
+             attempts, requested_by)
+         VALUES ($1,$2,'direct','collection',$3,'running',$4,'infinity',1,'test')",
+    )
+    .bind(&h.tenant)
+    .bind(&job_id)
+    .bind(&h.collection_id)
+    .bind(&h.ctx.node_id)
+    .execute(h.pg.pool())
+    .await
+    .unwrap();
+    let mut ctx = h.ctx.clone();
+    ctx.job_fence = Some(munarium_store_pg::jobs::JobFence {
+        tenant_id: h.tenant.clone(),
+        job_id: job_id.clone(),
+        node_id: ctx.node_id.clone(),
+        generation: 1,
+    });
+    let limits =
+        munarium_retrieval::direct::DirectSpoolLimits::new(2, 1024 * 1024, 1024 * 1024).unwrap();
+    let spooled = retrieval
+        .build_collection_direct_with_limits(&ctx, &h.collection_id, 400, 7, Some(limits))
+        .await
+        .unwrap();
+    assert_eq!(spooled.index_version_id, outcome.index_version_id);
+    assert!(!spooled.committed);
+    match spooled.artifact {
+        MirrorOutcome::AlreadyBuilt { artifact_id: a }
+        | MirrorOutcome::Converged { artifact_id: a } => assert_eq!(a, artifact_id),
+        other => panic!("spooled rebuild must converge, got {other:?}"),
+    }
+    assert!(munarium_store_pg::jobs::BuildJobs::new(h.pg.pool().clone())
+        .cancel(&h.tenant, &job_id)
+        .await
+        .unwrap());
 }
 
 /// The superseded-build behaviour (§7.3): a CAS against an expectation the

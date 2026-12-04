@@ -12,22 +12,29 @@ use std::collections::HashMap;
 /// a location in that case. UTF-8 bytes and Unicode scalar offsets are explicit.
 pub fn locations(extracted: &Extracted, max_chars: usize) -> Vec<Value> {
     let mut cursor = 0;
-    chunk_text(&extracted.text, max_chars).iter().map(|chunk| {
-        let found = extracted.text[cursor..].find(chunk).map(|n| cursor + n);
-        // After an unmatched normalized chunk, later repeated text could refer
-        // to that earlier chunk. Stop mapping rather than guess its position.
-        if found.is_none() { cursor = extracted.text.len(); }
-        let location = found.map(|start| {
-            let end = start + chunk.len();
-            cursor = end;
-            let blocks: Vec<usize> = extracted.pages.iter().filter(|p| p.start < end && p.end > start).map(|p| p.number).collect();
-            json!({"utf8_start": start, "utf8_length": chunk.len(),
-                "character_start": extracted.text[..start].chars().count(), "character_length": chunk.chars().count(),
-                "unit": if extracted.method == ExtractionMethod::Docx { "paragraph" } else { "page" },
-                "numbers": blocks})
-        });
-        json!({"location": location, "extraction_method": extracted.method.as_str()})
-    }).collect()
+    chunk_text(&extracted.text, max_chars)
+        .iter()
+        .map(|chunk| location(extracted, chunk, &mut cursor))
+        .collect()
+}
+
+pub(crate) fn location(extracted: &Extracted, chunk: &str, cursor: &mut usize) -> Value {
+    let found = extracted.text[*cursor..].find(chunk).map(|n| *cursor + n);
+    // After an unmatched normalized chunk, later repeated text could refer
+    // to that earlier chunk. Stop mapping rather than guess its position.
+    if found.is_none() {
+        *cursor = extracted.text.len();
+    }
+    let location = found.map(|start| {
+        let end = start + chunk.len();
+        *cursor = end;
+        let blocks: Vec<usize> = extracted.pages.iter().filter(|p| p.start < end && p.end > start).map(|p| p.number).collect();
+        json!({"utf8_start": start, "utf8_length": chunk.len(),
+            "character_start": extracted.text[..start].chars().count(), "character_length": chunk.chars().count(),
+            "unit": if extracted.method == ExtractionMethod::Docx { "paragraph" } else { "page" },
+            "numbers": blocks})
+    });
+    json!({"location": location, "extraction_method": extracted.method.as_str()})
 }
 
 impl PgRetrieval {

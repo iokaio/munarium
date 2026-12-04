@@ -103,8 +103,15 @@ pub async fn run_one_job(
             ctx.job_fence = fence.cloned();
             ctx.job_signal = signal.cloned();
             let retrieval = state.retrieval_for(tenant)?;
+            let spool = crate::config::direct_spool_from_env()?;
             let outcome = retrieval
-                .build_collection_direct(&ctx, collection_id, max_chars, watermark_seq)
+                .build_collection_direct_with_limits(
+                    &ctx,
+                    collection_id,
+                    max_chars,
+                    watermark_seq,
+                    spool,
+                )
                 .await?;
             Ok(serde_json::json!({
                 "index_version_id": outcome.index_version_id,
@@ -225,6 +232,19 @@ pub(crate) fn spawn_builder_with(
     tracing::info!(scheduling = policy.as_str(), "build-job builder starting");
     let weak = Arc::downgrade(state);
     tokio::spawn(async move {
+        match crate::config::direct_spool_from_env() {
+            Ok(Some(_)) => {
+                match crate::datastore_builds::reclaim_direct_spools_at_startup().await {
+                    Ok(removed) => tracing::info!(removed, "reclaimed orphaned direct spools"),
+                    Err(e) => tracing::warn!(error = %e, "direct spool startup reclamation failed"),
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!(error = %e, "the builder was not started");
+                return;
+            }
+        }
         if let Some(n) = events_per_tenant {
             match munarium_store_pg::jobs::set_event_retention(&pool, n).await {
                 Ok(()) => tracing::info!(events_per_tenant = n, "build-job event retention set"),

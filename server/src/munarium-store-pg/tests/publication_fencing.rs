@@ -41,6 +41,39 @@ async fn seed(pool: &sqlx::PgPool, tenant: &str, node: &str) -> JobFence {
     }
 }
 
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL with pgvector"]
+async fn cancelled_direct_claim_cannot_publish_without_an_existing_intent() {
+    let url = url().expect("disposable PostgreSQL URL");
+    let tenant = format!("tenant-direct-fence-{}", uuid::Uuid::new_v4().simple());
+    let store = PgStore::connect(&url, &tenant).await.unwrap();
+    let pool = store.pool().clone();
+    let jobs = BuildJobs::new(pool.clone());
+    let attempts = BuildAttempts::new(pool.clone(), &tenant);
+    let fence = seed(&pool, &tenant, "node-a").await;
+    sqlx::query(
+        "UPDATE index_build_jobs SET kind = 'direct', scope_kind = 'collection', scope_id = 'col-fence',
+                                    index_version_id = NULL
+          WHERE tenant_id = $1 AND job_id = $2",
+    )
+    .bind(&tenant).bind(&fence.job_id).execute(&pool).await.unwrap();
+    let version = "idx2-fence-fixture";
+    let linked = "att-before-cancel";
+    assert!(attempts.link_job(&fence, linked, version).await.unwrap());
+    assert!(jobs.cancel(&tenant, &fence.job_id).await.unwrap());
+    assert!(!attempts
+        .link_job(&fence, "att-after-cancel", version)
+        .await
+        .unwrap());
+    let digest = "a".repeat(64);
+    let key = format!("v1/t/collection/col-fence/{version}/{digest}/manifest.json");
+    assert!(!attempts
+        .commit_publication_intent(&fence, linked, version, &digest, &key, &digest)
+        .await
+        .unwrap());
+    assert!(attempts.publication_intent(linked).await.unwrap().is_none());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fenced_writes_serialize_with_retirement_of_the_claim() {
     let Some(url) = url() else {

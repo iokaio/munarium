@@ -79,6 +79,14 @@ pub trait SourceStore: Send + Sync {
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>>;
 
+    /// Read a complete object while bounding the buffer. Implementations that
+    /// only provide unbounded reads must refuse bounded preparation.
+    async fn get_bounded(&self, _key: &SourceKey, _max_bytes: usize) -> Result<Vec<u8>> {
+        Err(KernelError::Storage(
+            "this source store does not support bounded reads".into(),
+        ))
+    }
+
     async fn exists(&self, key: &SourceKey) -> Result<bool>;
 
     /// Idempotent: deleting an absent blob is Ok.

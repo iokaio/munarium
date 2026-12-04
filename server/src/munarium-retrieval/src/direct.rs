@@ -32,11 +32,40 @@ use munarium_datastore::model::{
     LexicalAnalysis, Metric, Normalization, ShapeRef, Snapshot, SourceRef, StopTerms,
 };
 use munarium_datastore::PreparedChunk;
-use munarium_retrieval_pg::direct::PreparedBuild;
+use munarium_retrieval_pg::direct::{BuiltChunk, PreparedBuild, PreparedSummary, SpooledBuild};
 use munarium_retrieval_pg::PgRetrieval;
-use munarium_store_pg::jobs::ProgressPhase;
+use munarium_store_pg::jobs::{JobFence, ProgressPhase};
 
 use crate::mirror::{direct_index, direct_plan, MirrorContext, MirrorOutcome, MirrorTarget};
+
+pub use munarium_retrieval_pg::direct::{reclaim_direct_spools, DirectSpoolLimits};
+
+enum Preparation<'a> {
+    Memory(PreparedBuild),
+    Spool(SpooledBuild, &'a JobFence),
+}
+
+impl crate::Retrieval {
+    /// The queued direct build with optional PostgreSQL preparation bounds.
+    pub async fn build_collection_direct_with_limits(
+        &self,
+        ctx: &MirrorContext,
+        collection_id: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+        limits: Option<DirectSpoolLimits>,
+    ) -> Result<DirectBuildOutcome> {
+        build_direct(
+            ctx,
+            &self.pg,
+            collection_id,
+            max_chars,
+            watermark_seq,
+            limits,
+        )
+        .await
+    }
+}
 
 /// What a direct build produced, all identities included.
 #[derive(Debug)]
@@ -65,6 +94,17 @@ pub async fn build_collection_direct(
     max_chars: usize,
     watermark_seq: u64,
 ) -> Result<DirectBuildOutcome> {
+    build_direct(ctx, pg, collection_id, max_chars, watermark_seq, None).await
+}
+
+async fn build_direct(
+    ctx: &MirrorContext,
+    pg: &PgRetrieval,
+    collection_id: &str,
+    max_chars: usize,
+    watermark_seq: u64,
+    limits: Option<DirectSpoolLimits>,
+) -> Result<DirectBuildOutcome> {
     // §7.2 step 1: record what is active BEFORE the work, so activation can
     // be a compare-and-swap against it.
     let expected_active = pg.current_active_collection_index(collection_id).await?;
@@ -84,23 +124,39 @@ pub async fn build_collection_direct(
         let stop = stop.clone();
         signal.on_stop(move |_| stop.cancel());
     }
-    let build = pg
-        .extract_collection_prepared_stoppable(
-            collection_id,
-            max_chars,
-            |done, total| {
-                ctx.checkpoint(
-                    ProgressPhase::Extracting,
-                    Some(done as u64),
-                    Some(total as u64),
-                )
-            },
-            &stop,
+    let checkpoint = |done, total| {
+        ctx.checkpoint(
+            ProgressPhase::Extracting,
+            Some(done as u64),
+            Some(total as u64),
         )
-        .await?;
+    };
+    let preparation = match (limits, &ctx.job_fence) {
+        (Some(limits), Some(fence)) => Preparation::Spool(
+            pg.extract_collection_spooled(
+                collection_id,
+                max_chars,
+                ctx.staging_root.clone(),
+                limits,
+                fence,
+                &stop,
+                checkpoint,
+            )
+            .await?,
+            fence,
+        ),
+        _ => Preparation::Memory(
+            pg.extract_collection_prepared_stoppable(collection_id, max_chars, checkpoint, &stop)
+                .await?,
+        ),
+    };
     // A stop during the last source: its extraction was cancelled, and
     // nothing of it may be committed.
     ctx.stop_if_signalled()?;
+    let build = match &preparation {
+        Preparation::Memory(build) => build.summary(),
+        Preparation::Spool(build, _) => build.summary(),
+    };
 
     // The REAL spec, from what extraction actually did.
     let spec = direct_spec(
@@ -135,16 +191,30 @@ pub async fn build_collection_direct(
     // The short half. A queued build commits under its job claim's lock, with
     // the version's job and generation attribution, or not at all
     // (ClearView R4); a synchronous build (`job_fence: None`) is unchanged.
-    let committed = pg
-        .commit_prepared_index_fenced(
-            collection_id,
-            &index_version_id,
-            &manifest,
-            watermark_seq,
-            &build,
-            ctx.job_fence.as_ref(),
-        )
-        .await?;
+    let committed = match &preparation {
+        Preparation::Spool(build, fence) => {
+            pg.commit_spooled_index(
+                collection_id,
+                &index_version_id,
+                &manifest,
+                watermark_seq,
+                build,
+                fence,
+            )
+            .await?
+        }
+        Preparation::Memory(build) => {
+            pg.commit_prepared_index_fenced(
+                collection_id,
+                &index_version_id,
+                &manifest,
+                watermark_seq,
+                build,
+                ctx.job_fence.as_ref(),
+            )
+            .await?
+        }
+    };
 
     // ClearView R6: the boundary between the PostgreSQL commit and the
     // artifact attempt. A build stopped here has a committed logical version
@@ -156,27 +226,19 @@ pub async fn build_collection_direct(
         .await?;
 
     // The artifact, from the SAME chunks — extraction never runs twice.
-    let chunks: Vec<PreparedChunk> = build
-        .chunks
-        .iter()
-        .map(|c| {
-            use sha2::Digest as _;
-            PreparedChunk {
-                chunk_id: c.chunk_id.clone(),
-                source_id: c.source_id.clone(),
-                source_path: c.source_path.clone(),
-                node_id: None,
-                ordinal: c.ordinal,
-                text: c.text.clone(),
-                text_sha256: sha2::Sha256::digest(c.text.as_bytes()).into(),
-                embedding: Some(c.embedding.clone()),
-                metadata: std::collections::BTreeMap::from([
-                    ("source_content_hash".into(), c.source_content_hash.clone()),
-                    ("provenance".into(), c.metadata.to_string()),
-                ]),
+    let chunks = match preparation {
+        Preparation::Memory(build) => build.chunks.into_iter().map(artifact_chunk).collect(),
+        Preparation::Spool(build, fence) => {
+            // Slice 2 owns the bounded Datastore writer. Until then this
+            // sink still needs one whole-build buffer after PostgreSQL commit.
+            let mut reader = pg.read_spooled_chunks(&build, collection_id, fence).await?;
+            let mut chunks = Vec::new();
+            while let Some(chunk) = reader.next_chunk().await? {
+                chunks.push(artifact_chunk(chunk));
             }
-        })
-        .collect();
+            chunks
+        }
+    };
     // The direct build is where the chunk count is finally known BEFORE the
     // plan is fixed, so the exact/approximate threshold is decided here and
     // recorded with the observed count (§6.3). The mirror path never takes
@@ -203,11 +265,29 @@ pub async fn build_collection_direct(
     })
 }
 
+fn artifact_chunk(c: BuiltChunk) -> PreparedChunk {
+    use sha2::Digest as _;
+    PreparedChunk {
+        chunk_id: c.chunk_id,
+        source_id: c.source_id,
+        source_path: c.source_path,
+        node_id: None,
+        ordinal: c.ordinal,
+        text_sha256: sha2::Sha256::digest(c.text.as_bytes()).into(),
+        text: c.text,
+        embedding: Some(c.embedding),
+        metadata: std::collections::BTreeMap::from([
+            ("source_content_hash".into(), c.source_content_hash),
+            ("provenance".into(), c.metadata.to_string()),
+        ]),
+    }
+}
+
 /// The direct build's spec: a record of the inputs, never a reconstruction.
 fn direct_spec(
     collection_id: &str,
     watermark_seq: u64,
-    build: &PreparedBuild,
+    build: &PreparedSummary<'_>,
     extractor_version: &str,
 ) -> munarium_datastore::model::BuildSpec {
     munarium_datastore::model::BuildSpec {
