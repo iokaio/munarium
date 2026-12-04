@@ -313,7 +313,8 @@ def refusal(call):
         result = call()
     except CallError as exc:
         return {"status": exc.status, "hits": 0}
-    return {"status": 200, "hits": len(result.get("hits", []))}
+    hits = result.get("hits") if isinstance(result, dict) else None
+    return {"status": 200, "hits": len(hits) if isinstance(hits, list) else 0}
 
 
 def read_facts(client, version, pin):
@@ -347,9 +348,11 @@ def collect_ledger_evidence(rig, histories, states, token, evidence):
                 token=rig.mgmt,
             )["entries"]
             for row in rows:
-                claim = (row.get("response") or {}).get("claim", {})
-                if claim.get("id") in claim_ids:
-                    audit[claim["id"]] = {
+                response = row.get("response") if isinstance(row, dict) else None
+                claim = response.get("claim") if isinstance(response, dict) else None
+                claim_id = claim.get("id") if isinstance(claim, dict) else None
+                if isinstance(claim_id, str) and claim_id in claim_ids:
+                    audit[claim_id] = {
                         key: row.get(key)
                         for key in ("uid", "status", "method", "plane")
                     }
@@ -763,6 +766,13 @@ def control_mutations(evidence):
         yield name, check, mutated
 
 
+def answer_text(row):
+    turn = row.get("turn")
+    completion = turn.get("completion") if isinstance(turn, dict) else None
+    text = completion.get("text") if isinstance(completion, dict) else None
+    return text if isinstance(text, str) else ""
+
+
 def ledger_summary(manifest, raw, grading):
     fixture = cases.ledger_fixture("pilot", manifest["runner_settings"]["per_family"])
     ev.require(
@@ -820,9 +830,10 @@ def ledger_summary(manifest, raw, grading):
         invoked = row["status"] not in ("unexecuted", "interrupted")
         evidence_checks = (scores[cid].get("checks") or {}).get("evidence", [])
         unauthorized = observation.get("authorization_bypass", False)
-        semantic = row.get("turn", {}).get("completion", {}).get("text")
         report = comparisons[cid] = {
-            "semantic": semantic == case["expected_answer"] if completed else None,
+            "semantic": answer_text(row) == case["expected_answer"]
+            if completed
+            else None,
             "citation_coverage": all(check[1] is True for check in evidence_checks)
             if evidence_checks
             else None,
@@ -1049,9 +1060,7 @@ def paired_summary(manifest, raw, grading):
                 for c in selected
             ),
             "abstentions": sum(
-                "insufficient evidence"
-                in rows[c["id"]].get("turn", {}).get("completion", {}).get("text", "")
-                for c in selected
+                "insufficient evidence" in answer_text(rows[c["id"]]) for c in selected
             ),
             "incomplete": sum(score[c["id"]]["outcome"] == "not_run" for c in selected),
             "authorization_bypasses": sum(

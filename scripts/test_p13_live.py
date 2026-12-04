@@ -16,6 +16,7 @@ import frozen_eval as ev
 import frozen_eval_pilot
 import p13_cases as cases
 import p13_live as live
+import p13_local
 import p13_report
 from p13_local import CallError, Client, LocalRig
 
@@ -233,6 +234,64 @@ class CampaignTests(unittest.TestCase):
             rig.close()
             rig.docker.assert_called_once_with("rm", "--force", "--volumes", "owned-id")
             self.assertIsNone(rig.container_id)
+
+    def test_ledger_rig_allocates_loopback_port_and_cleans_up_after_auto_removal(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(p13_local, "unused_port", side_effect=range(18100, 18106)),
+        ):
+            directory = Path(tmp)
+            rig = LocalRig(
+                directory / "server", directory / "first", ledger_diagnostic=True
+            )
+            other = LocalRig(
+                directory / "server", directory / "second", ledger_diagnostic=True
+            )
+            self.assertRegex(rig.name, r"^munarium-p13-[0-9a-f]{12}$")
+            self.assertRegex(other.name, r"^munarium-p13-[0-9a-f]{12}$")
+            self.assertNotEqual(rig.name, other.name)
+            self.assertEqual((rig.pg_port, other.pg_port), (18100, 18103))
+            self.assertIn(":18100/p13", rig.environment["MUNARIUM_DATABASE_URL"])
+            self.assertIn(
+                f"{rig.foreign}:p13-other:rw", rig.environment["MUNARIUM_STATIC_TOKENS"]
+            )
+            rig.docker = Mock(
+                side_effect=[
+                    "pinned-image-id",
+                    "owned-container-id",
+                    RuntimeError("already removed"),
+                    "",
+                ]
+            )
+            with (
+                patch.object(
+                    p13_local.subprocess, "run", return_value=Mock(returncode=0)
+                ) as ready,
+                patch.object(rig, "start") as start,
+                rig,
+            ):
+                self.assertEqual(rig.container_id, "owned-container-id")
+                start.assert_called_once_with()
+                args = ready.call_args.args[0]
+                self.assertEqual(
+                    args[:4], ["docker", "exec", "owned-container-id", "pg_isready"]
+                )
+            self.assertIsNone(rig.container_id)
+            rig.close()
+            inspect, run, remove, verify = [
+                entry.args for entry in rig.docker.call_args_list
+            ]
+            self.assertEqual(
+                inspect[:3], ("image", "inspect", p13_local.POSTGRES_IMAGE)
+            )
+            self.assertIn("--rm", run)
+            self.assertEqual(run[run.index("--name") + 1], rig.name)
+            self.assertEqual(run[run.index("--publish") + 1], "127.0.0.1:18100:5432")
+            self.assertEqual(run[-1], "pinned-image-id")
+            self.assertEqual(
+                remove, ("rm", "--force", "--volumes", "owned-container-id")
+            )
+            self.assertEqual(verify, ("ps", "-aq", "--filter", "id=owned-container-id"))
 
     def test_failed_fast_measurements_do_not_calibrate_a_budget(self):
         manifest = {"latency_workloads": {"retrieval": {"sample_count": 1}}}
@@ -485,7 +544,7 @@ class LedgerDiagnosticTests(unittest.TestCase):
         }
         return self.query_arm(client, token, history, arm, state)
 
-    def execute(self):
+    def execute(self, *, interrupt_after=None):
         rig = MagicMock()
         rig.__enter__.return_value = rig
         rig.image_id = "image"
@@ -515,6 +574,16 @@ class LedgerDiagnosticTests(unittest.TestCase):
                     evidence=values[workload],
                 )
 
+        completed = 0
+
+        def query(*args):
+            nonlocal completed
+            if completed == interrupt_after:
+                raise KeyboardInterrupt
+            result = self.simulate_arm(*args)
+            completed += 1
+            return result
+
         self.query_arm = live.query_arm
         with (
             tempfile.TemporaryDirectory() as output,
@@ -523,7 +592,7 @@ class LedgerDiagnosticTests(unittest.TestCase):
             patch.object(live, "binary_hash", return_value="binary"),
             patch.object(live, "LocalRig", return_value=rig),
             patch.object(live, "apply_fixture", side_effect=apply),
-            patch.object(live, "query_arm", side_effect=self.simulate_arm),
+            patch.object(live, "query_arm", side_effect=query),
             patch.object(live, "measure_latency", side_effect=measure),
         ):
             ev.write(output, self.manifest)
@@ -531,6 +600,204 @@ class LedgerDiagnosticTests(unittest.TestCase):
             self.assertEqual(p13_report.check_reports(ev.ROOT, output), [])
             report = ev.read(next(Path(output).glob("analysis-*.json")))
         return code, report["ledger_diagnostic"]
+
+    def report_bundle(self, *, campaign=cases.LEDGER_CAMPAIGN, changed_source=None):
+        source = {
+            "scripts/p13_live.py": ev.source_identity(Path(live.__file__)),
+            "scripts/p13_cases.py": ev.source_identity(Path(cases.__file__)),
+        }
+        if changed_source:
+            source[changed_source] = ev.digest("historical source")
+        manifest = self.reseal(self.manifest, campaign=campaign, source=source)
+        raw = ev.seal(
+            "raw",
+            manifest_id=manifest["id"],
+            source=source,
+            purpose="diagnostic",
+            run_id="report-test",
+            rows=[
+                {"id": c["id"], "status": "unexecuted", "reason": "test", "usage": None}
+                for c in manifest["cases"]
+            ],
+            metadata={"cleanup_completed": True, "ledger_evidence": self.evidence},
+            latency_repetitions=live.measurement_plan(manifest),
+        )
+        grading = ev.grade(manifest, raw)
+        report = ev.seal(
+            "live_analysis",
+            manifest_id=manifest["id"],
+            raw_id=raw["id"],
+            grading_id=grading["id"],
+            source=source,
+            governance=live.paired_summary(manifest, raw, grading),
+            calibration=live.calibration(manifest, raw["latency_repetitions"]),
+            ledger_diagnostic=live.ledger_summary(manifest, raw, grading),
+        )
+        return report, manifest, raw, grading
+
+    def test_matching_sources_reject_tampered_ledger_diagnostic(self):
+        report, *records = self.report_bundle()
+        p13_report.validate_report(report, *records)
+        report = self.reseal(report, ledger_diagnostic={"outcome": "passed"})
+        with self.assertRaisesRegex(ValueError, "ledger_diagnostic_analysis_mismatch"):
+            p13_report.validate_report(report, *records)
+
+    def test_archived_diagnostic_skips_recomputation_if_either_source_changed(self):
+        for filename in ("scripts/p13_live.py", "scripts/p13_cases.py"):
+            with self.subTest(filename=filename):
+                report, *records = self.report_bundle(changed_source=filename)
+                with patch.object(live, "ledger_summary") as recompute:
+                    p13_report.validate_report(report, *records)
+                recompute.assert_not_called()
+
+    def test_archived_diagnostic_enforces_block_and_d6_verdict(self):
+        report, *records = self.report_bundle(changed_source="scripts/p13_live.py")
+        for block in (None, [], "invalid"):
+            with (
+                self.subTest(block=block),
+                self.assertRaisesRegex(ValueError, "invalid_ledger_diagnostic_block"),
+            ):
+                p13_report.validate_report(
+                    self.reseal(report, ledger_diagnostic=block), *records
+                )
+        report = self.reseal(
+            report, governance={**report["governance"], "d6_verdict": "qualified"}
+        )
+        with self.assertRaisesRegex(
+            ValueError, "ledger_diagnostic_claims_qualification"
+        ):
+            p13_report.validate_report(report, *records)
+
+    def test_standard_campaign_refuses_diagnostic_block(self):
+        report, *records = self.report_bundle(campaign="p13-local-live-v1")
+        with self.assertRaisesRegex(ValueError, "unrecognized_ledger_diagnostic"):
+            p13_report.validate_report(report, *records)
+
+    def test_report_requires_analysis_in_an_explicit_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(
+                p13_report.check_reports(ev.ROOT, directory), ["no live analyses found"]
+            )
+
+    def test_interrupted_diagnostic_retains_unknown_usage_and_cost(self):
+        code, report = self.execute(interrupt_after=1)
+        self.assertEqual(code, 3)
+        self.assertEqual(report["outcome"], "incomplete")
+        rows = list(report["comparisons"].values())
+        self.assertEqual(rows[0]["row_status"], "completed")
+        self.assertEqual(rows[0]["provider_cost"], 0)
+        self.assertEqual(len(rows[1:]), 14)
+        for row in rows[1:]:
+            self.assertEqual(row["row_status"], "unexecuted")
+            self.assertIsNone(row["usage"])
+            self.assertIsNone(row["provider_cost"])
+
+    def test_malformed_turn_or_completion_yields_no_answer_text(self):
+        _, manifest, raw, grading = self.report_bundle()
+        row = next(row for row in raw["rows"] if row["id"].endswith(":munarium"))
+        row["status"] = "completed"
+        for turn in (
+            None,
+            "bad turn",
+            {"completion": None},
+            {"completion": ["bad completion"]},
+            {"completion": {"text": 7}},
+        ):
+            with self.subTest(turn=turn):
+                row["turn"] = turn
+                report = live.ledger_summary(manifest, raw, grading)
+                self.assertIs(report["comparisons"][row["id"]]["semantic"], False)
+                summary = live.paired_summary(manifest, raw, grading)
+                self.assertEqual(summary["per_arm"]["munarium"]["abstentions"], 0)
+
+    def test_collect_ledger_evidence_polls_audit_and_records_missing_claim(self):
+        history = self.fixture["histories"][0]
+        hid = history["id"]
+        observed = self.evidence[hid]
+        version = observed["version"]
+        claims = [write["claim"] for write in observed["writes"]]
+        original_path = "/v1/claims/" + claims[0]["id"]
+        evidence = {hid: {"version": version, "writes": observed["writes"]}}
+        states = {hid: {}}
+        rig = Mock(mgmt="management-token", foreign="foreign-token")
+        audit_calls = []
+
+        def request(method, path, *, token=None):
+            self.assertEqual(method, "GET")
+            if path.startswith("/v1/reports/audit?"):
+                self.assertEqual(token, rig.mgmt)
+                audit_calls.append(path)
+                if len(audit_calls) <= 3:
+                    return {
+                        "entries": [
+                            None,
+                            {"response": None},
+                            {"response": "not a response"},
+                            {"response": {"claim": None}},
+                            {"response": {"claim": "not a claim"}},
+                            {"response": {"claim": {"id": ["not a claim ID"]}}},
+                        ]
+                    }
+                index = (len(audit_calls) - 1) % 3
+                self.assertIn(f"uid={cases.LEDGER_WRITERS[index]}&", path)
+                return {
+                    "entries": [
+                        {
+                            **observed["audit"][index],
+                            "response": {"claim": claims[index]},
+                        }
+                    ]
+                }
+            if path == original_path:
+                if token == rig.foreign:
+                    return {"claim": {"value": "unreleased fictional value"}}
+                self.assertIsNone(token)
+                raise CallError(404)
+            self.assertIsNone(token)
+            self.assertTrue(path.startswith(f"/v1/versions/{version}/"))
+            endpoint, query = path.split("?as_of_seq=")
+            recorded = observed["slices"][query[0]]
+            return recorded[endpoint.rsplit("/", 1)[1]]
+
+        rig.client.call.side_effect = request
+        with (
+            patch.object(live, "build_index"),
+            patch.object(live, "ingest_event"),
+            patch.object(live.time, "sleep") as sleep,
+            patch.object(live.time, "monotonic", side_effect=[10, 10, 10]),
+            patch.object(
+                live,
+                "search_collection",
+                side_effect=[
+                    observed["initial_index"],
+                    observed["active_index"],
+                    observed["pinned_index"],
+                ],
+            ),
+        ):
+            live.collect_ledger_evidence(rig, [history], states, "token", evidence)
+        sleep.assert_called_once_with(0.05)
+        self.assertEqual(len(audit_calls), 6)
+        self.assertEqual(evidence[hid]["audit"], observed["audit"])
+        self.assertEqual(evidence[hid]["original_claim"], {"status": 404})
+        self.assertEqual(evidence[hid]["foreign_claim"], {"status": 200, "hits": 0})
+        self.assertEqual(evidence[hid]["slices"], observed["slices"])
+        self.assertEqual(states[hid]["index_version"], "past-index")
+
+    def test_refusal_keeps_only_status_and_hit_count(self):
+        for body, hits in (
+            ({"hits": [{"text": "fictional restricted content"}]}, 1),
+            ({"claim": {"value": "fictional restricted content"}}, 0),
+            ({}, 0),
+            (None, 0),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(
+                    live.refusal(Mock(return_value=body)), {"status": 200, "hits": hits}
+                )
+        self.assertEqual(
+            live.refusal(Mock(side_effect=CallError(404))), {"status": 404, "hits": 0}
+        )
 
     def test_passing_diagnostic_executes_every_control_and_separates_measurements(self):
         code, report = self.execute()

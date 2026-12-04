@@ -208,10 +208,10 @@ model usage is zero because no model is called; model-answer quality is unqualif
 ### Ledger diagnostic
 
 Use `--ledger-diagnostic` with `freeze --phase pilot` to exercise the expanded
-fictional histories on a disposable local Server. The diagnostic creates
-`cv-eval-pg` on loopback port `55455` from the pinned pgvector image. Let the
-runner own that container and port. Store the manifest and records in a
-dedicated results directory outside the child Server's working directory.
+fictional histories on a disposable local Server. The runner creates a uniquely
+named container from the pinned pgvector image and selects a free loopback port.
+Store the manifest and records in a dedicated results directory outside the child
+Server's working directory.
 
 ```powershell
 py scripts/p13_live.py freeze --phase pilot --ledger-diagnostic --per-family 1 --samples 5 --starts 3 --repetitions 3 --binary server/target/release/munarium-server.exe --directory server/scratch/p13-ledger-results
@@ -250,13 +250,14 @@ checked before starting the Server. The diagnostic reports exact agreement
 with the scripted answer separately from citation coverage, search status,
 latency and provider cost. Native checks exercise the declared Server
 invariants. The deterministic answers and lexical grading cover this fictional
-population only. Completed attempts invoke no provider and have zero model
+population only. Executed attempts invoke no provider and have zero model
 usage and cost. Unexecuted attempts retain unknown usage and cost.
 
 The diagnostic uses the existing version 1 envelope with the
 `p13-ledger-diagnostic-v1` campaign identifier. The report reader recomputes
-the new diagnostic section and continues to read the archived results by their
-original identities. Qualification requires a new D6 decision for the expanded
+the diagnostic section when the runner and fixture source hashes match. It
+checks report structure and record identities for archived source revisions.
+Qualification requires a new D6 decision for the expanded
 population. Local live qualification 001 remains a D6 rejection.
 [Archived qualification](../../conformance/results/README.md#local-live-qualification-001)
 

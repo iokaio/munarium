@@ -100,6 +100,9 @@ def validate_report(report, manifest, raw, grading):
         "analysis_source_mismatch",
     )
     validate_measurements(manifest, raw["latency_repetitions"])
+    live_source_matches = manifest["source"].get(
+        "scripts/p13_live.py"
+    ) == ev.source_identity(Path(live.__file__))
     if manifest["campaign"] == cases.LEDGER_CAMPAIGN:
         ev.validate_raw(manifest, raw)
         ev.envelope(grading, "grading")
@@ -110,18 +113,24 @@ def validate_report(report, manifest, raw, grading):
             "diagnostic_grading_reference_mismatch",
         )
         ev.require(
-            report["ledger_diagnostic"] == live.ledger_summary(manifest, raw, grading),
-            "ledger_diagnostic_analysis_mismatch",
+            isinstance(report.get("ledger_diagnostic"), dict),
+            "invalid_ledger_diagnostic_block",
         )
         ev.require(
             report["governance"]["d6_verdict"] == "diagnostic_only",
             "ledger_diagnostic_claims_qualification",
         )
+        if live_source_matches and manifest["source"].get(
+            "scripts/p13_cases.py"
+        ) == ev.source_identity(Path(cases.__file__)):
+            ev.require(
+                report["ledger_diagnostic"]
+                == live.ledger_summary(manifest, raw, grading),
+                "ledger_diagnostic_analysis_mismatch",
+            )
     else:
         ev.require("ledger_diagnostic" not in report, "unrecognized_ledger_diagnostic")
-    if manifest["source"].get("scripts/p13_live.py") == ev.source_identity(
-        Path(live.__file__)
-    ):
+    if live_source_matches:
         ev.require(
             report["governance"] == live.paired_summary(manifest, raw, grading),
             "governance_analysis_mismatch",

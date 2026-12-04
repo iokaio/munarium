@@ -81,13 +81,12 @@ class LocalRig:
         self.binary = Path(binary).resolve()
         self.directory = Path(directory).resolve()
         self.name = "munarium-p13-" + uuid.uuid4().hex[:12]
-        self.pg_port = 55455 if ledger_diagnostic else unused_port()
+        self.pg_port = unused_port()
         self.http_port, self.ops_port = [unused_port() for _ in range(2)]
         self.rw, self.mgmt, self.secret = [uuid.uuid4().hex for _ in range(3)]
         self.image = "pgvector/pgvector:pg16"
         if ledger_diagnostic:
             self.image = POSTGRES_IMAGE
-            self.name = "cv-eval-pg"
             self.foreign = uuid.uuid4().hex
         self.process = None
         self.container_id = None
