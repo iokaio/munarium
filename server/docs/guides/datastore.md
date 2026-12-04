@@ -917,11 +917,54 @@ of encoded coordinates per entry. OCR results and unlocated PDF text stay on the
 extraction path because they can omit pages. Shape-only indexes and other source
 backends use the recipe identity and verify fetched bytes without caching.
 
-Operators with database access can evict cache rows from `extraction_cache`.
-The database removes their source links, and a subsequent build can extract
-again. Source blobs, chunks and pinned artifacts have independent lifetimes.
 Successful PostgreSQL deny-and-erase cleanup removes linked cache entries for
 the source's earlier revisions as well as its current one. [Source retention](../ops/source-retention.md)
+
+#### Prune the extraction cache
+
+Each eligible content revision can add a cache row of up to about 17 MiB of
+text and coordinates, plus database and index overhead. Old revisions can
+accumulate without a total size limit in a frequently edited collection.
+Automatic eviction is follow-up work. The cache records neither creation nor
+last-use time, so this procedure prunes by current source revision.
+
+Run the transaction periodically for each enrolled collection during a
+low-traffic maintenance window. In `psql`, set `ON_ERROR_STOP` and supply
+`tenant` and `collection_id` as variables. The table locks let plain reads
+continue and prevent changes to source revisions and cache links while the
+prune runs. If the lock statement reports contention, roll back and retry
+in a later window.
+
+```sql
+BEGIN;
+
+LOCK TABLE sources, collection_sources, extraction_cache, extraction_cache_sources
+    IN EXCLUSIVE MODE NOWAIT;
+
+DELETE FROM extraction_cache AS cache
+WHERE cache.tenant_id = :'tenant'
+  AND cache.collection_id = :'collection_id'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM extraction_cache_sources AS link
+      JOIN collection_sources AS binding
+        ON (binding.tenant_id, binding.collection_id, binding.source_id) =
+           (link.tenant_id, link.collection_id, link.source_id)
+      JOIN sources AS source
+        ON (source.tenant_id, source.source_id) = (link.tenant_id, link.source_id)
+      WHERE (link.tenant_id, link.collection_id, link.content_sha256, link.descriptor_sha256) =
+            (cache.tenant_id, cache.collection_id, cache.content_sha256, cache.descriptor_sha256)
+        AND source.content_hash = encode(cache.content_sha256, 'hex')
+  );
+
+COMMIT;
+```
+
+An entry stays if any linked source is still bound to the collection with
+that content hash. Deleting a cache row cascades to its source links.
+`source_blobs`, index versions, chunks and pinned artifacts keep their
+independent lifetimes. PostgreSQL vacuum makes deleted row space reusable.
+A subsequent build can extract the text again if the same bytes are ingested.
 
 ## 6. Prewarm, promote and select Datastore serving
 
