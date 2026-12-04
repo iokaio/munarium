@@ -106,20 +106,16 @@ impl ExtractorRegistry {
             _ if generic => ext,
             _ => "",
         };
-        let data = match table {
-            "xlsx" => Some(read_xlsx(bytes, CELL_LIMIT)),
-            "xls" => Some(
-                workbook::check_xls(bytes)
-                    .and_then(|()| read_eager::<_, Xls<_>>(Cursor::new(bytes))),
-            ),
-            "ods" => Some(
-                workbook::check_ods(bytes)
-                    .and_then(|()| read_eager::<_, Ods<_>>(Cursor::new(bytes))),
-            ),
-            _ => None,
-        };
-        if let Some(data) = data {
-            return data.map_or_else(table_failure, Table::finish);
+        if let Some(format) = WorkbookFormat::from_extension(table) {
+            return self.workbook_worker.as_ref().map_or_else(
+                || {
+                    workbook_failure(
+                        crate::FailureClass::IsolationFailed,
+                        "spreadsheet_isolation_unavailable",
+                    )
+                },
+                |worker| worker.run_workbook(format, bytes, cancel),
+            );
         }
         if table == "csv" {
             return csv(bytes).map_or_else(
@@ -329,12 +325,55 @@ impl Table {
     }
 }
 
-fn table_failure(gap: &'static str) -> Located {
-    let mut result = Located::unknown(Extracted::failed(
-        ExtractionMethod::Table,
-        crate::FailureClass::ParserFailed,
-        gap,
-    ));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkbookFormat {
+    Xlsx,
+    Xls,
+    Ods,
+}
+
+impl WorkbookFormat {
+    pub(crate) fn from_extension(extension: &str) -> Option<Self> {
+        match extension {
+            "xlsx" => Some(Self::Xlsx),
+            "xls" => Some(Self::Xls),
+            "ods" => Some(Self::Ods),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            Self::Xlsx => "xlsx",
+            Self::Xls => "xls",
+            Self::Ods => "ods",
+        }
+    }
+}
+
+pub(crate) fn parse_workbook(format: WorkbookFormat, bytes: &[u8]) -> Located {
+    guard_workbook(|| match format {
+        WorkbookFormat::Xlsx => read_xlsx(bytes, CELL_LIMIT),
+        WorkbookFormat::Xls => {
+            workbook::check_xls(bytes).and_then(|()| read_eager::<_, Xls<_>>(Cursor::new(bytes)))
+        }
+        WorkbookFormat::Ods => {
+            workbook::check_ods(bytes).and_then(|()| read_eager::<_, Ods<_>>(Cursor::new(bytes)))
+        }
+    })
+}
+
+fn guard_workbook(read: impl FnOnce() -> Check<Table> + std::panic::UnwindSafe) -> Located {
+    std::panic::catch_unwind(read)
+        .unwrap_or(Err(WORKBOOK))
+        .map_or_else(
+            |gap| workbook_failure(crate::FailureClass::ParserFailed, gap),
+            Table::finish,
+        )
+}
+
+pub(crate) fn workbook_failure(class: crate::FailureClass, gap: &'static str) -> Located {
+    let mut result = Located::unknown(Extracted::failed(ExtractionMethod::Table, class, gap));
     result.partial = true;
     result.gap = Some(gap);
     result
@@ -401,14 +440,16 @@ fn absolute(origin: (u32, u32), row: usize, column: usize) -> Check<(u32, u32)> 
 }
 
 fn read_xlsx(bytes: &[u8], limit: u64) -> Check<Table> {
-    workbook::check_xlsx(bytes)?;
+    let ranges = workbook::check_xlsx(bytes, limit)?;
     let mut book = Xlsx::new(Cursor::new(bytes)).map_err(|_| WORKBOOK)?;
     let mut table = Table::default();
+    let mut remaining = limit;
     for name in book.sheet_names() {
-        if name.is_empty() {
+        let Some(arrays) = ranges.get(&name) else {
             table.mark_gap(WORKBOOK);
             continue;
-        }
+        };
+        let limit = remaining;
         let sheet: Arc<str> = name.into();
         let Ok(mut reader) = book.worksheet_cells_reader(&sheet) else {
             table.mark_gap(WORKBOOK);
@@ -427,12 +468,14 @@ fn read_xlsx(bytes: &[u8], limit: u64) -> Check<Table> {
         let mut bounds = Bounds::default();
         let mut read = 0;
         let gap = loop {
-            match reader.next_cell_with_formula() {
+            match reader.next_cell_with_formula_metadata() {
                 Ok(Some(cell)) => {
                     if let Err(gap) = bounds.add(cell.pos, limit) {
                         break Some(gap);
                     }
-                    let kind = if cell.formula.is_some() {
+                    let kind = if cell.formula.is_some()
+                        || arrays.iter().any(|range| range.contains(cell.pos))
+                    {
                         CellValueKind::CachedFormula
                     } else {
                         CellValueKind::Literal
@@ -472,6 +515,11 @@ fn read_xlsx(bytes: &[u8], limit: u64) -> Check<Table> {
                 table.spans.truncate(checkpoint.1);
             }
         }
+        // A rejected sheet can have consumed the rest of the work budget.
+        // Preflight already counted actual records across all unique targets.
+        remaining -= declared_bounds
+            .area(limit)?
+            .max(bounds.area(limit).unwrap_or(limit));
     }
     Ok(table)
 }
@@ -577,7 +625,26 @@ mod tests {
     use std::io::Write;
 
     fn extract(media: &str, path: &str, bytes: &[u8]) -> Located {
+        if let Some(format) = WorkbookFormat::from_extension(path.rsplit('.').next().unwrap_or(""))
+        {
+            return parse_workbook(format, bytes);
+        }
         ExtractorRegistry::new().extract_located(media, path, bytes, &Cancellation::new())
+    }
+
+    #[test]
+    fn no_worker_records_a_gap_without_parsing_workbooks() {
+        let located = ExtractorRegistry::new().extract_located(
+            "application/vnd.ms-excel",
+            "harbor.xls",
+            b"fictional non-workbook",
+            &Cancellation::new(),
+        );
+        assert_eq!(located.gap, Some("spreadsheet_isolation_unavailable"));
+        assert_eq!(
+            located.extracted.failure,
+            Some(crate::FailureClass::IsolationFailed)
+        );
     }
 
     #[test]
@@ -647,6 +714,12 @@ mod tests {
     }
 
     fn xlsx(sheet: &str) -> Vec<u8> {
+        xlsx_sheets(sheet, None)
+    }
+
+    fn xlsx_sheets(sheet: &str, second: Option<(&str, &str)>) -> Vec<u8> {
+        let shared = second.map_or("", |_| r#"<sheet name="Bay" sheetId="2" r:id="rId2"/>"#);
+        let second_target = second.map(|(target, _)| format!(r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="{target}"/>"#)).unwrap_or_default();
         zipped(&[
             (
                 "_rels/.rels",
@@ -654,14 +727,67 @@ mod tests {
             ),
             (
                 "xl/workbook.xml",
-                r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Harbor" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+                &format!(
+                    r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Harbor" sheetId="1" r:id="rId1"/>{shared}</sheets></workbook>"#
+                ),
             ),
             (
                 "xl/_rels/workbook.xml.rels",
-                r#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+                &format!(
+                    r#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>{second_target}</Relationships>"#
+                ),
             ),
             ("xl/worksheets/sheet1.xml", sheet),
+            (
+                "xl/worksheets/sheet2.xml",
+                second.map_or("", |(_, xml)| xml),
+            ),
         ])
+    }
+
+    #[test]
+    fn workbook_panics_are_unreadable() {
+        let workbook = guard_workbook(|| panic!("fixture parser failure"));
+        assert_eq!(workbook.gap, Some(WORKBOOK));
+        assert_eq!(
+            workbook.extracted.failure,
+            Some(crate::FailureClass::ParserFailed)
+        );
+    }
+
+    #[test]
+    fn xlsx_rejects_repeated_targets_and_combines_cell_counts() {
+        let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#;
+        let alias = xlsx_sheets(sheet, Some((r"WORKSHEETS\SHEET1.XML", "")));
+        assert!(matches!(read_xlsx(&alias, 10), Err(GRID_LIMIT)));
+        let distinct = xlsx_sheets(sheet, Some(("worksheets/sheet2.xml", sheet)));
+        assert!(matches!(read_xlsx(&distinct, 1), Err(GRID_LIMIT)));
+        assert_eq!(read_xlsx(&distinct, 2).unwrap().text, "1\n1");
+    }
+
+    #[test]
+    fn xlsx_shared_metadata_recognizes_cached_values_without_formula_translation() {
+        let bytes = xlsx(
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><f t="shared" si="1"/><v>2</v></c></row></sheetData></worksheet>"#,
+        );
+        let workbook = parse_workbook(WorkbookFormat::Xlsx, &bytes);
+        let Coordinates::Cells(cells) = workbook.coordinates else {
+            panic!("missing cells")
+        };
+        assert_eq!(cells[0].value_kind, CellValueKind::CachedFormula);
+    }
+
+    #[test]
+    fn xlsx_caps_array_metadata_before_reading_cells() {
+        let rows: String = (1..=65)
+            .map(|r| {
+                format!(
+                    r#"<row r="{r}"><c r="A{r}"><f t="array" ref="A{r}">1</f><v>1</v></c></row>"#
+                )
+            })
+            .collect();
+        let sheet = format!("<worksheet><sheetData>{rows}</sheetData></worksheet>");
+        assert!(matches!(read_xlsx(&xlsx(&sheet), 65), Err(GRID_LIMIT)));
     }
 
     #[test]

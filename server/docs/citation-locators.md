@@ -52,6 +52,9 @@ even when only part of its extracted value fits in the chunk.
 Each nonempty cell contributes at least one chunk. Large sheets can produce
 substantially more chunks and embeddings than paragraph indexing. Locators
 identify individual cells, including when adjacent cells are indexed.
+On 64-bit Linux, `MUNARIUM_PDF_EXTRACTION=isolated` enables workbook
+extraction for `exact@1`. Other configurations report a coverage gap for
+XLSX, XLS and ODS files.
 
 The chunker omits whitespace-only blocks, separators between extractor
 blocks and code line endings between chunks. PDF page coordinates refer to the text

@@ -998,7 +998,7 @@ mod tests {
         let report = pg.index_location_coverage(&index.id).await.unwrap();
         assert_eq!(report["status"], "incomplete");
         assert_eq!(
-            report["extraction_gap_reasons"]["spreadsheet_unreadable"],
+            report["extraction_gap_reasons"]["spreadsheet_isolation_unavailable"],
             1
         );
     }

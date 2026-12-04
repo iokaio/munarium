@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Opt-in PDF text extraction in a resource-limited child process (R3/B4).
+//! Opt-in PDF text and located workbook extraction in a resource-limited child.
 //!
 //! `pdf-text@1` parses tenant-supplied PDFs inside the server process. It
 //! contains a panic, but not unbounded allocation or a parse that never ends,
@@ -27,6 +27,7 @@
 //! with it never matches a v1.4 index. The limits are provisional; see
 //! `server/docs/design/pdf-isolation-measurements.md`.
 
+use crate::located::{parse_workbook, workbook_failure, Located, WorkbookFormat};
 use crate::pdf::{PdfTextExtractor, PDF_MEDIA};
 use crate::{
     Budget, Cancellation, Extracted, ExtractionMethod, ExtractionStatus, FailureClass,
@@ -44,6 +45,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod linux;
+mod workbook_frame;
 
 /// The private role argument. `munarium-server` dispatches on it before it
 /// starts its runtime, reads nothing else from its environment, and runs
@@ -185,11 +187,15 @@ pub struct IsolatedPdfPolicy {
 /// Linux, the production platform, and `none` everywhere else. Windows builds
 /// are for development and testing only and apply no OS limit.
 pub fn os_limits() -> &'static str {
-    if cfg!(all(target_os = "linux", target_pointer_width = "64")) {
+    if workbook_isolation_supported() {
         "rlimit"
     } else {
         "none"
     }
+}
+
+pub(crate) const fn workbook_isolation_supported() -> bool {
+    cfg!(all(target_os = "linux", target_pointer_width = "64"))
 }
 
 /// What one isolated extraction cost. Used by the measurement harness and
@@ -218,11 +224,25 @@ pub struct IsolatedRun {
 }
 
 /// The isolated profile's PDF extractor.
+#[derive(Clone)]
 pub struct IsolatedPdfExtractor {
     program: PathBuf,
     limits: IsolatedPdfLimits,
     admission: Arc<Admission>,
     identity: String,
+}
+
+#[derive(Clone, Copy)]
+enum Document {
+    Pdf { located: bool },
+    Workbook(WorkbookFormat),
+}
+
+struct ChildOutput {
+    observed: Observed,
+    overflow: bool,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
 }
 
 impl IsolatedPdfExtractor {
@@ -268,7 +288,16 @@ impl IsolatedPdfExtractor {
     fn run_profile(&self, bytes: &[u8], cancel: &Cancellation, located: bool) -> IsolatedRun {
         let started = Instant::now();
         let mut report = RunReport::default();
-        let extracted = self.run_admitted(bytes, cancel, started, &mut report, located);
+        let extracted = match self.run_admitted(
+            bytes,
+            cancel,
+            started,
+            &mut report,
+            Document::Pdf { located },
+        ) {
+            Ok(output) => output.classify(&self.limits),
+            Err(extracted) => extracted,
+        };
         if extracted.status != ExtractionStatus::Ok {
             tracing::warn!(
                 class = extracted.failure.map(|f| f.as_str()).unwrap_or("none"),
@@ -286,31 +315,83 @@ impl IsolatedPdfExtractor {
         IsolatedRun { extracted, report }
     }
 
+    pub(crate) fn run_workbook(
+        &self,
+        format: WorkbookFormat,
+        bytes: &[u8],
+        cancel: &Cancellation,
+    ) -> Located {
+        if !workbook_isolation_supported() {
+            return workbook_failure(
+                FailureClass::IsolationFailed,
+                "spreadsheet_isolation_unavailable",
+            );
+        }
+        let mut report = RunReport::default();
+        let failure = match self.run_admitted(
+            bytes,
+            cancel,
+            Instant::now(),
+            &mut report,
+            Document::Workbook(format),
+        ) {
+            Ok(output)
+                if !output.overflow
+                    && matches!(output.observed, Observed::Exited { success: true, .. })
+                    && output.stdout.starts_with(workbook_frame::HEADER) =>
+            {
+                return workbook_frame::decode(&output.stdout).unwrap_or_else(|_| {
+                    workbook_failure(
+                        FailureClass::IsolationFailed,
+                        "spreadsheet_isolation_failed",
+                    )
+                });
+            }
+            Ok(output) => output.classify(&self.limits),
+            Err(extracted) => extracted,
+        };
+        // A caught workbook parser failure arrives in a valid workbook frame.
+        // An abnormal exit without a frame means supervision lost the worker.
+        let class = match failure.failure {
+            None | Some(FailureClass::ParserFailed) => FailureClass::IsolationFailed,
+            Some(class) => class,
+        };
+        let gap = match class {
+            FailureClass::OverBudget(_) => "spreadsheet_over_budget",
+            FailureClass::Deferred => "spreadsheet_deferred",
+            FailureClass::Cancelled => "spreadsheet_cancelled",
+            FailureClass::ParserFailed | FailureClass::IsolationFailed => {
+                "spreadsheet_isolation_failed"
+            }
+        };
+        workbook_failure(class, gap)
+    }
+
     fn run_admitted(
         &self,
         bytes: &[u8],
         cancel: &Cancellation,
         started: Instant,
         report: &mut RunReport,
-        located: bool,
-    ) -> Extracted {
+        document: Document,
+    ) -> std::result::Result<ChildOutput, Extracted> {
         // The child must hold the whole document before it parses; one that
         // cannot fit is over budget without spending a process on it.
         if bytes.len() as u64 >= self.limits.memory_bytes {
-            return over_budget(
+            return Err(over_budget(
                 Budget::Input,
                 format!(
                     "document is {} bytes; the isolated memory limit is {} bytes",
                     bytes.len(),
                     self.limits.memory_bytes
                 ),
-            );
+            ));
         }
         let _permit = match self.admission.acquire(self.limits.queue_wait, cancel) {
             Ok(permit) => permit,
             Err(Refused::Deferred) => {
                 report.queued = started.elapsed();
-                return Extracted::failed(
+                return Err(Extracted::failed(
                     ExtractionMethod::PdfTextLayer,
                     FailureClass::Deferred,
                     format!(
@@ -318,15 +399,15 @@ impl IsolatedPdfExtractor {
                         self.limits.queue_wait.as_millis(),
                         self.limits.max_concurrent
                     ),
-                );
+                ));
             }
             Err(Refused::Cancelled) => {
                 report.queued = started.elapsed();
-                return cancelled();
+                return Err(cancelled());
             }
         };
         report.queued = started.elapsed();
-        let extracted = self.supervise(bytes, cancel, report, located);
+        let extracted = self.supervise(bytes, cancel, report, document);
         report.elapsed = started.elapsed().saturating_sub(report.queued);
         extracted
     }
@@ -336,8 +417,8 @@ impl IsolatedPdfExtractor {
         bytes: &[u8],
         cancel: &Cancellation,
         report: &mut RunReport,
-        located: bool,
-    ) -> Extracted {
+        document: Document,
+    ) -> std::result::Result<ChildOutput, Extracted> {
         let mut cmd = Command::new(&self.program);
         cmd.arg(CHILD_ROLE_ARG)
             .arg(format!("--input-bytes={}", bytes.len()))
@@ -349,13 +430,21 @@ impl IsolatedPdfExtractor {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if located {
-            cmd.arg("--located=1");
+        match document {
+            Document::Pdf { located: true } => {
+                cmd.arg("--located=1");
+            }
+            Document::Workbook(format) => {
+                cmd.arg(format!("--workbook={}", format.extension()));
+            }
+            Document::Pdf { located: false } => {}
         }
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
-                return isolation_failed(format!("could not start the extraction child: {e}"))
+                return Err(isolation_failed(format!(
+                    "could not start the extraction child: {e}"
+                )))
             }
         };
         report.child_pid = Some(child.id());
@@ -364,11 +453,14 @@ impl IsolatedPdfExtractor {
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             kill_and_reap(&mut child);
-            return isolation_failed("the extraction child has no pipes");
+            return Err(isolation_failed("the extraction child has no pipes"));
         };
 
         let overflow = AtomicBool::new(false);
-        let out_cap = self.limits.max_output_bytes.saturating_add(FRAME_OVERHEAD);
+        let out_cap = match document {
+            Document::Pdf { .. } => self.limits.max_output_bytes.saturating_add(FRAME_OVERHEAD),
+            Document::Workbook(_) => self.limits.max_output_bytes,
+        };
         let (ending, stdout, stderr) = std::thread::scope(|scope| {
             scope.spawn(move || {
                 let mut stdin = stdin;
@@ -389,12 +481,23 @@ impl IsolatedPdfExtractor {
         report.output_bytes = stdout.len();
         report.exit = ending.status().map(|s| s.to_string());
 
+        Ok(ChildOutput {
+            observed: ending.observed(),
+            overflow: overflow.load(Ordering::SeqCst),
+            stdout,
+            stderr,
+        })
+    }
+}
+
+impl ChildOutput {
+    fn classify(&self, limits: &IsolatedPdfLimits) -> Extracted {
         classify(
-            &ending.observed(),
-            overflow.load(Ordering::SeqCst),
-            &stdout,
-            &stderr,
-            &self.limits,
+            &self.observed,
+            self.overflow,
+            &self.stdout,
+            &self.stderr,
+            limits,
         )
     }
 }
@@ -1000,6 +1103,7 @@ struct ChildArgs {
     memory_bytes: u64,
     cpu_seconds: u64,
     located: bool,
+    workbook: Option<WorkbookFormat>,
 }
 
 impl ChildArgs {
@@ -1008,11 +1112,20 @@ impl ChildArgs {
         let mut memory_bytes = None;
         let mut cpu_seconds = None;
         let mut located = false;
+        let mut workbook = None;
         for arg in args {
             let arg = arg.to_str().ok_or("arguments must be UTF-8")?;
             let (key, value) = arg
                 .split_once('=')
                 .ok_or_else(|| format!("unexpected argument '{arg}'"))?;
+            if key == "--workbook" {
+                if workbook.is_some() {
+                    return Err("duplicate workbook mode".into());
+                }
+                workbook =
+                    Some(WorkbookFormat::from_extension(value).ok_or("unknown workbook format")?);
+                continue;
+            }
             let n: u64 = value
                 .parse()
                 .map_err(|_| format!("{key} must be a number"))?;
@@ -1026,11 +1139,15 @@ impl ChildArgs {
                 _ => return Err(format!("unexpected argument '{key}'")),
             }
         }
+        if located && workbook.is_some() {
+            return Err("conflicting extraction modes".into());
+        }
         Ok(Self {
             input_bytes: input_bytes.ok_or("--input-bytes is required")?,
             memory_bytes: memory_bytes.ok_or("--memory-bytes is required")?,
             cpu_seconds: cpu_seconds.ok_or("--cpu-seconds is required")?,
             located,
+            workbook,
         })
     }
 }
@@ -1046,6 +1163,10 @@ pub fn run_child(args: &[OsString]) -> i32 {
             return EXIT_USAGE;
         }
     };
+    if args.workbook.is_some() && !workbook_isolation_supported() {
+        eprintln!("extraction child: workbook isolation requires OS memory and CPU limits");
+        return EXIT_LIMITS;
+    }
     // Limits first: nothing below runs without them.
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     if let Err(e) = linux::apply(args.memory_bytes, args.cpu_seconds) {
@@ -1054,6 +1175,21 @@ pub fn run_child(args: &[OsString]) -> i32 {
     }
 
     let frame = match read_input(args.input_bytes) {
+        Ok(Some(input)) if args.workbook.is_some() => {
+            let Some(format) = args.workbook else {
+                return EXIT_USAGE;
+            };
+            let located = parse_workbook(format, &input);
+            let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+            return if workbook_frame::write(&mut out, &located)
+                .and_then(|()| out.flush())
+                .is_ok()
+            {
+                0
+            } else {
+                EXIT_IO
+            };
+        }
         Ok(Some(input)) => match if args.located {
             PdfTextExtractor.extract_located(&input, &Cancellation::new())
         } else {

@@ -266,6 +266,7 @@ fn child_arguments_parse_strictly() {
             memory_bytes: 20,
             cpu_seconds: 3,
             located: false,
+            workbook: None,
         })
     );
     assert!(ChildArgs::parse(&args[..2]).is_err());

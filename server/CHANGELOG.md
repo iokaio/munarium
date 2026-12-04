@@ -10,8 +10,9 @@ for registry availability, digests and public signing instructions. The detailed
 - Add the opt-in `exact@1` chunker for format-specific paragraph, line,
   spreadsheet cell and PDF page locators in search-hit metadata. Migration
   0089 records per-version source outcomes for report-only verification.
-  Workbook readers check dense ranges and expanded values before allocating
-  them. Build jobs preserve committed results when coverage cannot be read.
+  Workbook extraction uses the isolated worker on 64-bit Linux when enabled.
+  The worker checks grids, records and expanded values before parsing.
+  Build jobs preserve committed results when coverage cannot be read.
   See the [citation locator guide](docs/citation-locators.md).
 
 - Add an opt-in P13 ledger diagnostic for disputed claims, corrections, pinned

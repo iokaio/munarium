@@ -372,6 +372,7 @@ const TEXT_MEDIA_EXACT: &[&str] = &[
 /// Dispatches a source to the right extractor.
 pub struct ExtractorRegistry {
     extractors: Vec<Box<dyn TextExtractor>>,
+    workbook_worker: Option<IsolatedPdfExtractor>,
     /// How builds treat the isolated profile's refusals. The default unless
     /// [`ExtractorRegistry::with_isolated_policy`] sets it; it acts only on
     /// failure classes the isolated profile produces.
@@ -389,6 +390,7 @@ impl ExtractorRegistry {
     pub fn new() -> Self {
         Self {
             extractors: vec![Box::new(DocxExtractor), Box::new(PdfTextExtractor)],
+            workbook_worker: None,
             isolated_policy: IsolatedPdfPolicy::default(),
         }
     }
@@ -398,6 +400,7 @@ impl ExtractorRegistry {
     pub fn with_extractors(extractors: Vec<Box<dyn TextExtractor>>) -> Self {
         Self {
             extractors,
+            workbook_worker: None,
             isolated_policy: IsolatedPdfPolicy::default(),
         }
     }
@@ -412,6 +415,9 @@ impl ExtractorRegistry {
     pub fn with_isolated_pdf(mut self, extractor: IsolatedPdfExtractor) -> Self {
         self.extractors
             .retain(|e| !e.media_types().contains(&pdf::PDF_MEDIA));
+        if isolated::workbook_isolation_supported() {
+            self.workbook_worker = Some(extractor.clone());
+        }
         self.extractors.push(Box::new(extractor));
         self
     }
