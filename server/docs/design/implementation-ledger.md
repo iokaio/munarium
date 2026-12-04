@@ -109,6 +109,20 @@ Maintainer decisions recorded on 3 and 4 December 2026:
   - **Known limit:** a call interrupted while the session is being opened, before its ID is known, leaves a receipt without a session ID. That session stays open until it is closed natively or the Server's session expiry ends it.
   - **Validation:** 27 PostgreSQL MCP tests, both TypeScript SDK rehearsals (one session per SDK after replay), 483 Server unit tests, 12 `docs_coverage` tests, Clippy, formatting, and the runner, catalog, equivalence, format and `boundaries.retrieval` gates passed. An Antigravity review and a Copilot re-review were resolved, and the re-review verdict was merge.
 
+- **W2-A IX-3 exact spans** (`clearview/ix3-exact-spans`) adds the opt-in `exact@1` chunker. It records format-specific locators in search-hit metadata: DOCX paragraphs, text lines, spreadsheet cells, and PDF pages with a UTF-8 span. See the [citation locator guide](../citation-locators.md).
+  - **Identity:** `exact@1` builds bump the located recipe to `located@4` and bind the worker's OS limit mode and limits. Recipes without `max_chars` and the `extract@1` identity are unchanged, and the legacy golden vectors still pass.
+  - **Source outcomes:** migration 0089 records a per-version source outcome for report-only verification. Build jobs keep committed results when coverage cannot be read.
+  - **Spreadsheets:** XLSX, XLS and ODS cells are parsed with `calamine` only inside the isolated extraction worker on 64-bit Linux (`MUNARIUM_PDF_EXTRACTION=isolated`). The worker runs with memory, CPU, wall-clock and output limits.
+    - **Pre-parse checks:** before parsing, it checks sheet counts, grid and cell budgets, record and continuation counts, string lengths, formula tokens and expansion.
+    - **Panics:** a parser panic is reported as `spreadsheet_unreadable`.
+    - **Elsewhere:** on other platforms and the inline profile, workbooks are not parsed and record `spreadsheet_isolation_unavailable`.
+    - **Worker messages:** PDF and workbook results use separate message formats, and the Server rejects either format where the other is expected.
+  - **Validation:**
+    - Tests: 80 extractor tests, 16 `isolated_pdf` tests (one measurement test ignored), the retrieval and legacy golden tests, 485 Server unit tests after the merge, and 12 `docs_coverage` tests passed. The worker-protocol tests were mutation-checked.
+    - Static checks: Clippy, formatting, and the runner, catalog, equivalence, format and `boundaries.retrieval` gates passed.
+    - Reviews: five Antigravity review rounds were resolved. The spreadsheet denial-of-service findings were closed by moving parsing into the isolated worker. The final verdict was merge, and its two Minor findings and two Nits were fixed before merging.
+    - Not run: the Linux worker execution tests did not run on the Windows review host. The implementer's report records them as passing.
+
 ### 3 December 2026 implementation
 
 Units run on separate branches from `1fe76ea`, each reviewed independently before merging.
