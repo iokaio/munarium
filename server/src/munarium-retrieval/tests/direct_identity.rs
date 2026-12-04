@@ -2,10 +2,16 @@
 //! IX-2 characterization of the direct builder's current `idx2-` spec.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use munarium_core::docintel::{AnalyzedDocument, DocumentIntelligence};
+use munarium_core::KernelError;
 use munarium_datastore::model::{BuildSpec, ExtractionStatus, Param};
 use munarium_datastore::shard::BUILD_SPEC;
+use munarium_extract::{
+    Budget, DeferredPolicy, Extracted, ExtractionMethod, ExtractorRegistry, FailureClass,
+    IsolatedPdfExtractor, IsolatedPdfLimits, IsolatedPdfPolicy, TextExtractor,
+};
 use munarium_retrieval::direct::{build_collection_direct, DirectBuildOutcome};
 use munarium_retrieval::mirror::{LocalStoreFactory, MirrorContext, MirrorOutcome, VectorPolicy};
 use munarium_retrieval_pg::{PgRetrieval, CHUNKER_VERSION};
@@ -386,5 +392,251 @@ async fn characterizes_current_direct_spec_hashing_ocr_output_without_provider_i
     assert_eq!(
         new_spec, first_spec,
         "only the recorded extraction digest changed"
+    );
+}
+
+struct FailedPdf(FailureClass);
+
+impl TextExtractor for FailedPdf {
+    fn media_types(&self) -> &[&str] {
+        &["application/pdf"]
+    }
+
+    fn id(&self) -> &'static str {
+        "ix2-test-pdf@1"
+    }
+
+    fn extract(&self, _bytes: &[u8]) -> munarium_core::Result<Extracted> {
+        Ok(Extracted::failed(
+            ExtractionMethod::PdfTextLayer,
+            self.0,
+            "synthetic PDF failure",
+        ))
+    }
+}
+
+fn with_failed_pdf(
+    pg: &PgRetrieval,
+    failure: FailureClass,
+    policy: IsolatedPdfPolicy,
+) -> PgRetrieval {
+    let registry = ExtractorRegistry::with_extractors(vec![Box::new(FailedPdf(failure))]);
+    pg.clone()
+        .with_extractors(Arc::new(registry.with_isolated_policy(policy)))
+}
+
+#[tokio::test]
+async fn characterizes_direct_extractor_profile_and_limits() {
+    let Some(mut fixture) = Fixture::new(b"Fictional harbor notes.").await else {
+        return;
+    };
+    let pg = fixture.pg.clone();
+    let attach = |limits| {
+        let extractor = IsolatedPdfExtractor::from_current_exe(limits).unwrap();
+        pg.clone().with_extractors(Arc::new(
+            ExtractorRegistry::new().with_isolated_pdf(extractor),
+        ))
+    };
+    let baseline = fixture.build(DIRECT_MAX_CHARS).await;
+    let mut legacy_spec = fixture.published_spec(&baseline).await;
+
+    // A text source isolates the extractor descriptor from the extraction outcome.
+    let limits = IsolatedPdfLimits::DEFAULT_PROFILE;
+    fixture.pg = attach(limits);
+    let isolated = fixture.build(DIRECT_MAX_CHARS).await;
+    let isolated_spec = fixture.published_spec(&isolated).await;
+    assert_ne!(isolated.index_version_id, baseline.index_version_id);
+    assert_ne!(
+        isolated_spec.extractor.version,
+        legacy_spec.extractor.version
+    );
+    legacy_spec
+        .extractor
+        .version
+        .clone_from(&isolated_spec.extractor.version);
+    assert_eq!(isolated_spec, legacy_spec);
+
+    for (setting, changed) in [
+        (
+            "memory",
+            IsolatedPdfLimits {
+                memory_bytes: limits.memory_bytes + 1024,
+                ..limits
+            },
+        ),
+        (
+            "CPU",
+            IsolatedPdfLimits {
+                cpu_seconds: limits.cpu_seconds + 1,
+                ..limits
+            },
+        ),
+        (
+            "wall clock",
+            IsolatedPdfLimits {
+                wall_clock: limits.wall_clock + Duration::from_secs(1),
+                ..limits
+            },
+        ),
+        (
+            "output cap",
+            IsolatedPdfLimits {
+                max_output_bytes: limits.max_output_bytes + 1,
+                ..limits
+            },
+        ),
+    ] {
+        fixture.pg = attach(changed);
+        let built = fixture.build(DIRECT_MAX_CHARS).await;
+        let spec = fixture.published_spec(&built).await;
+        assert_ne!(
+            built.index_version_id, isolated.index_version_id,
+            "{setting}"
+        );
+        assert_ne!(
+            spec.extractor.version, isolated_spec.extractor.version,
+            "{setting}"
+        );
+        let mut expected = isolated_spec.clone();
+        expected
+            .extractor
+            .version
+            .clone_from(&spec.extractor.version);
+        assert_eq!(
+            spec, expected,
+            "only the extractor descriptor changed for {setting}"
+        );
+    }
+
+    for (setting, changed) in [
+        (
+            "concurrency",
+            IsolatedPdfLimits {
+                max_concurrent: limits.max_concurrent + 1,
+                ..limits
+            },
+        ),
+        (
+            "queue wait",
+            IsolatedPdfLimits {
+                queue_wait: limits.queue_wait + Duration::from_secs(1),
+                ..limits
+            },
+        ),
+    ] {
+        fixture.pg = attach(changed);
+        let built = fixture.build(DIRECT_MAX_CHARS).await;
+        assert_eq!(
+            built.index_version_id, isolated.index_version_id,
+            "{setting}"
+        );
+        assert!(
+            matches!(built.artifact, MirrorOutcome::AlreadyBuilt { .. }),
+            "{setting}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn characterizes_direct_ocr_escalation_by_recorded_outcome() {
+    let Some(mut fixture) = Fixture::new(b"Fictional control notes.").await else {
+        return;
+    };
+    fixture
+        .put("identity/trial.pdf", "application/pdf", b"%PDF-1.4")
+        .await;
+    let pg = fixture.pg.clone();
+    let configure = |escalate_over_budget| {
+        with_failed_pdf(
+            &pg,
+            FailureClass::OverBudget(Budget::Output),
+            IsolatedPdfPolicy {
+                escalate_over_budget,
+                ..Default::default()
+            },
+        )
+    };
+    let provider = Arc::new(OfflineOcr {
+        name: "ocr-a",
+        text: "Recovered harbor notes.",
+    });
+    fixture.pg = configure(false).with_doc_intel(Some(provider.clone()));
+    let first = fixture.build(DIRECT_MAX_CHARS).await;
+    let first_spec = fixture.published_spec(&first).await;
+    assert_eq!(
+        fixture.texts(&first.index_version_id).await,
+        ["Fictional control notes."]
+    );
+
+    fixture.pg = configure(true);
+    let no_provider = fixture.build(DIRECT_MAX_CHARS).await;
+    assert_eq!(no_provider.index_version_id, first.index_version_id);
+    assert!(matches!(
+        no_provider.artifact,
+        MirrorOutcome::AlreadyBuilt { .. }
+    ));
+
+    fixture.pg = configure(true).with_doc_intel(Some(provider));
+    let escalated = fixture.build(DIRECT_MAX_CHARS).await;
+    let escalated_spec = fixture.published_spec(&escalated).await;
+    assert_ne!(escalated.index_version_id, first.index_version_id);
+    assert_eq!(
+        escalated_spec.extractor.version,
+        first_spec.extractor.version
+    );
+    assert!(escalated_spec
+        .extractor
+        .per_source
+        .iter()
+        .any(|outcome| outcome.outcome == ExtractionStatus::Extracted
+            && outcome.method.as_deref() == Some("ocr")));
+}
+
+#[tokio::test]
+async fn characterizes_direct_refusal_when_deferred_policy_changes_to_fail() {
+    let Some(mut fixture) = Fixture::new(b"Fictional control notes.").await else {
+        return;
+    };
+    fixture
+        .put("identity/trial.pdf", "application/pdf", b"%PDF-1.4")
+        .await;
+    let pg = fixture.pg.clone();
+    let configure = |deferred| {
+        with_failed_pdf(
+            &pg,
+            FailureClass::Deferred,
+            IsolatedPdfPolicy {
+                deferred,
+                ..Default::default()
+            },
+        )
+    };
+    fixture.pg = configure(DeferredPolicy::Skip);
+    let skipped = fixture.build(DIRECT_MAX_CHARS).await;
+    let spec = fixture.published_spec(&skipped).await;
+    assert_eq!(
+        fixture.texts(&skipped.index_version_id).await,
+        ["Fictional control notes."]
+    );
+    assert!(spec
+        .extractor
+        .per_source
+        .iter()
+        .any(|outcome| outcome.outcome == ExtractionStatus::Failed));
+
+    fixture.pg = configure(DeferredPolicy::Fail);
+    assert_eq!(fixture.pg.extractor_version(), spec.extractor.version);
+    let error = build_collection_direct(
+        &fixture.context,
+        &fixture.pg,
+        &fixture.collection,
+        DIRECT_MAX_CHARS,
+        WATERMARK,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, KernelError::ExtractionDeferred(_)),
+        "{error:?}"
     );
 }
