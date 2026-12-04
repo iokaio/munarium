@@ -9,7 +9,7 @@ use munarium_datastore::shard::BUILD_SPEC;
 use munarium_retrieval::direct::{build_collection_direct, DirectBuildOutcome};
 use munarium_retrieval::mirror::{LocalStoreFactory, MirrorContext, MirrorOutcome, VectorPolicy};
 use munarium_retrieval_pg::{PgRetrieval, CHUNKER_VERSION};
-use munarium_store_pg::artifacts::ArtifactCatalog;
+use munarium_store_pg::artifacts::{ArtifactCatalog, ArtifactState};
 use munarium_store_pg::attempts::BuildAttempts;
 use munarium_store_pg::PgStore;
 
@@ -136,7 +136,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn characterizes_max_chars_omission_from_the_current_direct_spec() {
+async fn characterizes_current_direct_max_chars_artifact_collision() {
     let short = "Fictional harbor notes. ".repeat(12);
     let long = "Fictional orchard notes. ".repeat(12);
     let text = format!("{}\n\n{}", short.trim_end(), long.trim_end());
@@ -170,6 +170,53 @@ async fn characterizes_max_chars_omission_from_the_current_direct_spec() {
     assert_eq!(
         fixture.texts(&later.index_version_id).await,
         [short.trim_end(), long.trim_end()]
+    );
+
+    // Current defect: a changed observed chunk count moves the artifact plan to a new
+    // hash while the logical ID still selects the first build's PostgreSQL rows.
+    let MirrorOutcome::Published {
+        artifact_id: first_artifact,
+        chunks: 2,
+        ..
+    } = &first.artifact
+    else {
+        panic!(
+            "expected the original two-chunk publication, got {:?}",
+            first.artifact
+        );
+    };
+    let MirrorOutcome::Published {
+        artifact_id: conflicting_artifact,
+        chunks: 1,
+        ..
+    } = &later.artifact
+    else {
+        panic!(
+            "expected the conflicting one-chunk publication, got {:?}",
+            later.artifact
+        );
+    };
+    assert_ne!(first_artifact, conflicting_artifact);
+    assert_eq!(fixture.published_spec(&later).await, spec);
+    let artifacts = fixture
+        .context
+        .catalog
+        .artifacts_for_version(&first.index_version_id)
+        .await
+        .unwrap();
+    assert_eq!(artifacts.len(), 2);
+    assert!(artifacts
+        .iter()
+        .all(|row| row.state == ArtifactState::Verified));
+    assert!(artifacts
+        .iter()
+        .any(|row| row.artifact_id == *first_artifact));
+    assert!(artifacts
+        .iter()
+        .any(|row| row.artifact_id == *conflicting_artifact));
+    assert_ne!(
+        artifacts[0].artifact_plan_sha256,
+        artifacts[1].artifact_plan_sha256
     );
 
     let cold = Fixture::new(text.as_bytes()).await.unwrap();
@@ -317,6 +364,15 @@ async fn characterizes_current_direct_spec_hashing_ocr_output_without_provider_i
         "current spec omits provider identity when the outcome matches"
     );
     assert!(!same_text.committed);
+    assert!(
+        matches!(
+            (&first.artifact, &same_text.artifact),
+            (MirrorOutcome::Published { artifact_id: original, .. }, MirrorOutcome::AlreadyBuilt { artifact_id: reused })
+                if original == reused
+        ),
+        "same extraction and chunk count reuse the published artifact, got {:?}",
+        same_text.artifact
+    );
 
     fixture.pg = pg.with_doc_intel(provider("ocr-b", "Recovered orchard notes."));
     let different_text = fixture.build(DIRECT_MAX_CHARS).await;

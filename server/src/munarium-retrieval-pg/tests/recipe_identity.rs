@@ -26,6 +26,8 @@ struct Corpus {
     pg: PgRetrieval,
     tenant: String,
     collection: String,
+    source_id: String,
+    content_hash: String,
     bytes: Vec<u8>,
 }
 
@@ -43,19 +45,20 @@ impl Corpus {
             .await
             .unwrap()
             .id;
-        let corpus = Self {
+        let bytes = bytes.into();
+        let (source_id, content_hash, _) = pg
+            .put_source("", media_type, PATH, Some("para"), &bytes)
+            .await
+            .unwrap();
+        pg.bind_source(&collection, &source_id, None).await.unwrap();
+        Some(Self {
             pg,
             tenant,
             collection,
-            bytes: bytes.into(),
-        };
-        let (source, _, _) = corpus.put(media_type).await;
-        corpus
-            .pg
-            .bind_source(&corpus.collection, &source, None)
-            .await
-            .unwrap();
-        Some(corpus)
+            source_id,
+            content_hash,
+            bytes,
+        })
     }
 
     async fn put(&self, media_type: &str) -> (String, String, bool) {
@@ -76,6 +79,17 @@ impl Corpus {
             .build_semantic_index(&self.collection, JOB_MAX_CHARS, WATERMARK, space)
             .await
             .unwrap()
+    }
+
+    async fn build_both(&self, pg: &PgRetrieval) -> [IndexVersion; 2] {
+        let space =
+            SemanticSpace::from_descriptor(json!({"model": "fictional"}), SEMANTIC_DIMS).unwrap();
+        [
+            self.build(pg).await,
+            pg.build_semantic_index(&self.collection, JOB_MAX_CHARS, WATERMARK, &space)
+                .await
+                .unwrap(),
+        ]
     }
 
     async fn texts(&self, id: &str) -> Vec<String> {
@@ -101,12 +115,16 @@ async fn characterizes_media_type_omission_from_the_current_recipe() {
     else {
         return;
     };
-    let (source, hash, _) = corpus.put("text/plain").await;
-    let first = corpus.build(&corpus.pg).await;
-    assert_eq!(corpus.texts(&first.id).await, ["Fictional harbor notes."]);
+    let first = corpus.build_both(&corpus.pg).await;
+    for version in &first {
+        assert_eq!(corpus.texts(&version.id).await, ["Fictional harbor notes."]);
+    }
 
     // Same source, path, bytes, shape, settings and watermark. Only MIME dispatch changes.
-    assert_eq!(corpus.put("application/pdf").await, (source, hash, true));
+    let (source_id, content_hash, existed) = corpus.put("application/pdf").await;
+    assert_eq!(source_id, corpus.source_id);
+    assert_eq!(content_hash, corpus.content_hash);
+    assert!(existed);
     let prepared = corpus
         .pg
         .extract_collection_prepared(&corpus.collection, JOB_MAX_CHARS)
@@ -118,9 +136,13 @@ async fn characterizes_media_type_omission_from_the_current_recipe() {
         "the new media type yields no text"
     );
 
-    let rebuilt = corpus.build(&corpus.pg).await;
-    assert_eq!(rebuilt.id, first.id, "current recipe omits the media type");
-    assert_eq!(corpus.texts(&rebuilt.id).await, ["Fictional harbor notes."]);
+    for (original, rebuilt) in first.iter().zip(corpus.build_both(&corpus.pg).await) {
+        assert_eq!(
+            rebuilt.id, original.id,
+            "current recipe omits the media type"
+        );
+        assert_eq!(corpus.texts(&rebuilt.id).await, ["Fictional harbor notes."]);
+    }
 }
 
 #[tokio::test]
@@ -137,9 +159,11 @@ async fn characterizes_extractor_profile_and_limits_in_the_current_recipe() {
         )
     };
     let limits = IsolatedPdfLimits::DEFAULT_PROFILE;
-    let legacy = corpus.build(&corpus.pg).await;
-    let baseline = corpus.build(&isolated(limits)).await;
-    assert_ne!(legacy.id, baseline.id, "isolated extractor profile");
+    let legacy = corpus.build_both(&corpus.pg).await;
+    let baseline = corpus.build_both(&isolated(limits)).await;
+    for (legacy, baseline) in legacy.iter().zip(&baseline) {
+        assert_ne!(legacy.id, baseline.id, "isolated extractor profile");
+    }
 
     for (setting, changed) in [
         (
@@ -171,12 +195,18 @@ async fn characterizes_extractor_profile_and_limits_in_the_current_recipe() {
             },
         ),
     ] {
-        let built = corpus.build(&isolated(changed)).await;
-        assert_ne!(built.id, baseline.id, "changed {setting}");
-        assert_ne!(
-            built.manifest["extractors"], baseline.manifest["extractors"],
-            "changed {setting}"
-        );
+        for (built, baseline) in corpus
+            .build_both(&isolated(changed))
+            .await
+            .iter()
+            .zip(&baseline)
+        {
+            assert_ne!(built.id, baseline.id, "changed {setting}");
+            assert_ne!(
+                built.manifest["extractors"], baseline.manifest["extractors"],
+                "changed {setting}"
+            );
+        }
     }
     for (setting, changed) in [
         (
@@ -194,11 +224,14 @@ async fn characterizes_extractor_profile_and_limits_in_the_current_recipe() {
             },
         ),
     ] {
-        assert_eq!(
-            corpus.build(&isolated(changed)).await.id,
-            baseline.id,
-            "changed {setting}"
-        );
+        for (built, baseline) in corpus
+            .build_both(&isolated(changed))
+            .await
+            .iter()
+            .zip(&baseline)
+        {
+            assert_eq!(built.id, baseline.id, "changed {setting}");
+        }
     }
 }
 
@@ -222,7 +255,10 @@ impl TextExtractor for FailedPdf {
     }
 }
 
-struct OfflineOcr;
+struct OfflineOcr {
+    name: &'static str,
+    text: &'static str,
+}
 
 #[async_trait::async_trait]
 impl DocumentIntelligence for OfflineOcr {
@@ -231,14 +267,14 @@ impl DocumentIntelligence for OfflineOcr {
     }
 
     fn id(&self) -> &'static str {
-        "ix2-test-ocr"
+        self.name
     }
 
     async fn analyze(&self, _media_type: &str, _bytes: &[u8]) -> Result<AnalyzedDocument> {
         Ok(AnalyzedDocument {
-            text: "Recovered harbor notes.".into(),
+            text: self.text.into(),
             pages_analyzed: 1,
-            provider_fingerprint: "ix2-test-ocr/v1".into(),
+            provider_fingerprint: self.name.into(),
         })
     }
 }
@@ -248,7 +284,6 @@ async fn characterizes_ocr_escalation_and_provider_omissions_from_the_current_re
     let Some(corpus) = Corpus::new("application/pdf", b"%PDF-1.4".as_slice()).await else {
         return;
     };
-    let (trial_source, _, _) = corpus.put("application/pdf").await;
     let (control_source, _, _) = corpus
         .pg
         .put_source(
@@ -274,13 +309,23 @@ async fn characterizes_ocr_escalation_and_provider_omissions_from_the_current_re
             ..Default::default()
         }))
     };
-    let baseline = pg(false).with_doc_intel(Some(Arc::new(OfflineOcr)));
-    let allowed = pg(true).with_doc_intel(Some(Arc::new(OfflineOcr)));
+    let primary = Arc::new(OfflineOcr {
+        name: "ocr-a",
+        text: "Recovered harbor notes.",
+    });
+    let alternate = Arc::new(OfflineOcr {
+        name: "ocr-b",
+        text: "Recovered orchard notes.",
+    });
+    let baseline = pg(false).with_doc_intel(Some(primary.clone()));
+    let allowed = pg(true).with_doc_intel(Some(primary));
+    let other_provider = pg(true).with_doc_intel(Some(alternate));
     let no_provider = pg(true);
     for (retrieval, expected) in [
         (&baseline, None),
         (&no_provider, None),
         (&allowed, Some("Recovered harbor notes.")),
+        (&other_provider, Some("Recovered orchard notes.")),
     ] {
         let prepared = retrieval
             .extract_collection_prepared(&corpus.collection, JOB_MAX_CHARS)
@@ -290,27 +335,35 @@ async fn characterizes_ocr_escalation_and_provider_omissions_from_the_current_re
             prepared
                 .chunks
                 .iter()
-                .find(|chunk| chunk.source_id == trial_source)
+                .find(|chunk| chunk.source_id == corpus.source_id)
                 .map(|chunk| chunk.text.as_str()),
             expected
         );
     }
 
-    let first = corpus.build(&baseline).await;
-    let enabled = corpus.build(&allowed).await;
-    let disconnected = corpus.build(&no_provider).await;
-    assert_eq!(
-        first.id, enabled.id,
-        "escalation policy alone shares the current recipe"
-    );
-    assert_eq!(
-        enabled.id, disconnected.id,
-        "provider presence alone shares the current recipe"
-    );
-    assert_eq!(
-        corpus.texts(&enabled.id).await,
-        ["Fictional control notes."]
-    );
+    let first = corpus.build_both(&baseline).await;
+    let enabled = corpus.build_both(&allowed).await;
+    for (original, version) in first.iter().zip(&enabled) {
+        assert_eq!(
+            original.id, version.id,
+            "escalation policy alone shares the current recipe"
+        );
+        assert_eq!(
+            corpus.texts(&version.id).await,
+            ["Fictional control notes."]
+        );
+    }
+    for (retrieval, setting) in [
+        (&no_provider, "provider presence"),
+        (&other_provider, "provider identity"),
+    ] {
+        for (original, rebuilt) in enabled.iter().zip(corpus.build_both(retrieval).await) {
+            assert_eq!(
+                original.id, rebuilt.id,
+                "changing {setting} shares the current recipe"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -329,9 +382,11 @@ async fn characterizes_deferred_policy_on_rebuild_of_a_skipped_version() {
     let skip = pg(DeferredPolicy::Skip);
     let fail = pg(DeferredPolicy::Fail);
     assert_eq!(skip.extractor_version(), fail.extractor_version());
-    let (source, _, _) = corpus.put("application/pdf").await;
     let first = corpus.build(&skip).await;
-    assert_eq!(first.manifest[DEFERRED_SOURCES_MEMBER], json!([source]));
+    assert_eq!(
+        first.manifest[DEFERRED_SOURCES_MEMBER],
+        json!([corpus.source_id])
+    );
     let error = fail
         .build_collection_index(&corpus.collection, JOB_MAX_CHARS, WATERMARK, false)
         .await
@@ -457,6 +512,7 @@ async fn characterizes_semantic_descriptor_fields_in_the_current_recipe() {
 
 #[tokio::test]
 async fn current_recipe_reuse_observes_tenant_scope_and_source_denial() {
+    // This checks authorization invariants even when a recipe is eligible for reuse.
     let Some(corpus) = Corpus::new("text/plain", b"Fictional harbor notes.".as_slice()).await
     else {
         return;
