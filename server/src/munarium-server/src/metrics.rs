@@ -325,12 +325,37 @@ fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 }
 
 impl Metrics {
-    pub(crate) fn from_env() -> Self {
-        Self {
-            index_build_enabled: std::env::var("MUNARIUM_PG_INDEX_BUILD_METRICS").as_deref()
-                == Ok("true"),
+    const INDEX_BUILD_SETTING: &str = "MUNARIUM_PG_INDEX_BUILD_METRICS";
+
+    pub(crate) fn from_env() -> Result<Self, String> {
+        let value = match std::env::var(Self::INDEX_BUILD_SETTING) {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(format!(
+                    "{} must be true or false",
+                    Self::INDEX_BUILD_SETTING
+                ));
+            }
+        };
+        Self::from_lookup(|_| value)
+    }
+
+    pub(crate) fn from_lookup(lookup: impl FnOnce(&str) -> Option<String>) -> Result<Self, String> {
+        let index_build_enabled = match lookup(Self::INDEX_BUILD_SETTING).as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(_) => {
+                return Err(format!(
+                    "{} must be true or false",
+                    Self::INDEX_BUILD_SETTING
+                ))
+            }
+        };
+        Ok(Self {
+            index_build_enabled,
             ..Self::default()
-        }
+        })
     }
 
     pub(crate) fn index_build_enabled(&self) -> bool {
@@ -625,75 +650,156 @@ pub fn render_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::datastore_builds::MetricsObserver;
+    use munarium_retrieval::build_metrics::BuildObserver;
     use std::time::Duration;
+
+    fn sample_index_build_report(
+        kind: IndexBuildKind,
+        outcome: IndexBuildOutcome,
+    ) -> IndexBuildMetrics {
+        use IndexBuildOutcome::*;
+
+        let sources = match (kind, outcome) {
+            (IndexBuildKind::Shape, Cancelled) => SourceOutcomes {
+                intended: 2,
+                cancelled: 1,
+                uncommitted: 1,
+                ..Default::default()
+            },
+            (IndexBuildKind::Collection, Failed) => SourceOutcomes {
+                intended: 2,
+                failed: 1,
+                not_attempted: 1,
+                ..Default::default()
+            },
+            (_, AlreadyBuilt) => SourceOutcomes {
+                intended: 2,
+                reused: 2,
+                ..Default::default()
+            },
+            (_, Partial) => SourceOutcomes {
+                intended: 2,
+                indexed: 1,
+                empty: 1,
+                ..Default::default()
+            },
+            (_, Deferred) => SourceOutcomes {
+                intended: 2,
+                indexed: 1,
+                deferred: 1,
+                ..Default::default()
+            },
+            // Failure and cancellation can happen after the chunks commit.
+            (_, Completed | Failed | Cancelled) => SourceOutcomes {
+                intended: 2,
+                indexed: 2,
+                ..Default::default()
+            },
+        };
+        let phases = [Duration::from_millis(10); IndexBuildPhase::ALL.len()];
+        IndexBuildMetrics {
+            kind,
+            outcome,
+            sources,
+            source_bytes: if outcome == AlreadyBuilt { 0 } else { 20 },
+            committed_chunks: if sources.indexed > 0 { 3 } else { 0 },
+            phases,
+            total: phases.into_iter().sum(),
+        }
+    }
 
     fn sampled_index_build_metrics() -> Metrics {
         let metrics = Metrics::default();
-        assert!(!metrics.index_build_enabled());
-        let phases = [Duration::from_millis(10); IndexBuildPhase::ALL.len()];
-        for outcome in [
-            IndexBuildOutcome::Completed,
-            IndexBuildOutcome::AlreadyBuilt,
-            IndexBuildOutcome::Partial,
-            IndexBuildOutcome::Deferred,
-            IndexBuildOutcome::Failed,
-            IndexBuildOutcome::Cancelled,
-        ] {
-            let sources = match outcome {
-                IndexBuildOutcome::Completed => SourceOutcomes {
-                    intended: 2,
-                    indexed: 2,
-                    ..Default::default()
-                },
-                IndexBuildOutcome::AlreadyBuilt => SourceOutcomes {
-                    intended: 2,
-                    reused: 2,
-                    ..Default::default()
-                },
-                IndexBuildOutcome::Partial => SourceOutcomes {
-                    intended: 2,
-                    indexed: 1,
-                    empty: 1,
-                    ..Default::default()
-                },
-                IndexBuildOutcome::Deferred => SourceOutcomes {
-                    intended: 2,
-                    indexed: 1,
-                    deferred: 1,
-                    ..Default::default()
-                },
-                IndexBuildOutcome::Failed => SourceOutcomes {
-                    intended: 2,
-                    failed: 1,
-                    not_attempted: 1,
-                    ..Default::default()
-                },
-                IndexBuildOutcome::Cancelled => SourceOutcomes {
-                    intended: 2,
-                    indexed: 2,
-                    ..Default::default()
-                },
-            };
-            // A build can commit its chunks before it fails or is cancelled in
-            // the terminal stages. Those chunks still cannot qualify as goodput.
-            metrics.index_build_finished(&IndexBuildMetrics {
-                kind: IndexBuildKind::Collection,
-                outcome,
-                sources,
-                source_bytes: 20,
-                committed_chunks: 3,
-                phases,
-                total: phases.into_iter().sum(),
-            });
+        for kind in [IndexBuildKind::Collection, IndexBuildKind::Shape] {
+            for outcome in [
+                IndexBuildOutcome::Completed,
+                IndexBuildOutcome::AlreadyBuilt,
+                IndexBuildOutcome::Partial,
+                IndexBuildOutcome::Deferred,
+                IndexBuildOutcome::Failed,
+                IndexBuildOutcome::Cancelled,
+            ] {
+                metrics.index_build_finished(&sample_index_build_report(kind, outcome));
+            }
         }
         metrics
     }
 
     #[test]
-    fn pg_index_build_metrics_have_only_the_declared_labels() {
+    fn pg_index_build_metrics_switch_accepts_only_true_false_or_unset() {
+        for (value, expected) in [(None, false), (Some("false"), false), (Some("true"), true)] {
+            let metrics = Metrics::from_lookup(|key| {
+                assert_eq!(key, "MUNARIUM_PG_INDEX_BUILD_METRICS");
+                value.map(str::to_owned)
+            })
+            .unwrap();
+            assert_eq!(metrics.index_build_enabled(), expected);
+        }
+        for value in ["", "1", "yes", "TRUE"] {
+            let error = Metrics::from_lookup(|_| Some(value.to_owned()))
+                .err()
+                .unwrap();
+            assert_eq!(
+                error,
+                "MUNARIUM_PG_INDEX_BUILD_METRICS must be true or false"
+            );
+        }
+    }
+
+    #[test]
+    fn pg_index_build_metrics_observer_drops_disabled_observations() {
+        let report = sample_index_build_report(IndexBuildKind::Shape, IndexBuildOutcome::Completed);
+        for value in [None, Some("false"), Some("true")] {
+            let metrics = Arc::new(Metrics::from_lookup(|_| value.map(str::to_owned)).unwrap());
+            MetricsObserver::new(metrics.clone()).index_build_finished(&report);
+            let mut out = String::new();
+            metrics.render_recorded(&mut out, &mut Vec::new());
+            if value == Some("true") {
+                assert!(out.contains(
+                    "munarium_pg_index_build_total{kind=\"shape\",outcome=\"completed\"} 1"
+                ));
+            } else {
+                assert!(out.is_empty(), "disabled observer recorded {out}");
+            }
+        }
+    }
+
+    #[test]
+    fn pg_index_build_metrics_render_all_families_with_metadata_and_declared_labels() {
         let metrics = sampled_index_build_metrics();
         let mut out = String::new();
         metrics.render_recorded(&mut out, &mut Vec::new());
+        for (name, kind, suffix) in [
+            ("munarium_pg_index_build_total", "counter", ""),
+            (
+                "munarium_pg_index_build_duration_seconds",
+                "histogram",
+                "_count",
+            ),
+            ("munarium_pg_index_build_sources_total", "counter", ""),
+            ("munarium_pg_index_build_source_bytes_total", "counter", ""),
+            (
+                "munarium_pg_index_build_goodput_chunks_total",
+                "counter",
+                "",
+            ),
+        ] {
+            assert!(
+                out.contains(&format!("# HELP {name} ")),
+                "missing help for {name}"
+            );
+            assert!(
+                out.contains(&format!("# TYPE {name} {kind}\n")),
+                "missing type for {name}"
+            );
+            for build_kind in ["collection", "shape"] {
+                assert!(
+                    out.contains(&format!("\n{name}{suffix}{{kind=\"{build_kind}\"")),
+                    "missing {build_kind} samples for {name}"
+                );
+            }
+        }
         for line in out.lines().filter(|line| !line.starts_with('#')) {
             let (name, rest) = line.split_once('{').unwrap();
             let (label_text, _) = rest.split_once('}').unwrap();
@@ -724,7 +830,7 @@ mod tests {
         let mut out = String::new();
         metrics.render_recorded(&mut out, &mut Vec::new());
         let samples: Vec<_> = out.lines().filter(|line| !line.starts_with('#')).collect();
-        assert_eq!(metrics.counter_sum("munarium_pg_index_build_total", ""), 6);
+        assert_eq!(metrics.counter_sum("munarium_pg_index_build_total", ""), 12);
         let goodput: Vec<_> = samples
             .iter()
             .filter(|line| line.starts_with("munarium_pg_index_build_goodput_chunks_total"))
@@ -732,46 +838,61 @@ mod tests {
             .collect();
         assert_eq!(
             goodput,
-            ["munarium_pg_index_build_goodput_chunks_total{kind=\"collection\"} 3"]
+            [
+                "munarium_pg_index_build_goodput_chunks_total{kind=\"collection\"} 3",
+                "munarium_pg_index_build_goodput_chunks_total{kind=\"shape\"} 3",
+            ]
         );
-        for outcome in [
-            "completed",
-            "already_built",
-            "partial",
-            "deferred",
-            "failed",
-            "cancelled",
-        ] {
-            let source_samples = samples.iter().filter(|line| {
-                line.starts_with("munarium_pg_index_build_sources_total{")
-                    && line.contains(&format!("outcome=\"{outcome}\","))
-            });
-            let (mut intended, mut accounted_for) = (0, 0);
-            for sample in source_samples {
-                let count: u64 = sample.rsplit_once(' ').unwrap().1.parse().unwrap();
-                if sample.contains("source_outcome=\"intended\"") {
-                    intended += count;
-                } else {
-                    accounted_for += count;
+        for kind in ["collection", "shape"] {
+            for outcome in [
+                "completed",
+                "already_built",
+                "partial",
+                "deferred",
+                "failed",
+                "cancelled",
+            ] {
+                let base = format!("kind=\"{kind}\",outcome=\"{outcome}\"");
+                let source_samples = samples.iter().filter(|line| {
+                    line.starts_with("munarium_pg_index_build_sources_total{")
+                        && line.contains(&base)
+                });
+                let (mut intended, mut accounted_for) = (0, 0);
+                for sample in source_samples {
+                    let count: u64 = sample.rsplit_once(' ').unwrap().1.parse().unwrap();
+                    if sample.contains("source_outcome=\"intended\"") {
+                        intended += count;
+                    } else {
+                        accounted_for += count;
+                    }
+                }
+                assert_eq!((intended, accounted_for), (2, 2), "{base}");
+                if outcome != "already_built" {
+                    let line = format!("munarium_pg_index_build_source_bytes_total{{{base}}} 20");
+                    assert!(samples.contains(&line.as_str()), "missing sample {line}");
                 }
             }
-            assert_eq!((intended, accounted_for), (2, 2), "{outcome}");
-        }
-        let duration_samples = samples.iter().filter(|line| {
-            line.starts_with("munarium_pg_index_build_duration_seconds_sum{")
-                && line.contains("outcome=\"completed\"")
-        });
-        let (mut total, mut phases) = (0.0, 0.0);
-        for sample in duration_samples {
-            let seconds: f64 = sample.rsplit_once(' ').unwrap().1.parse().unwrap();
-            if sample.contains("phase=\"total\"") {
-                total += seconds;
-            } else {
-                phases += seconds;
+            let base = format!("kind=\"{kind}\",outcome=\"completed\"");
+            let duration_samples = samples.iter().filter(|line| {
+                line.starts_with("munarium_pg_index_build_duration_seconds_sum{")
+                    && line.contains(&base)
+            });
+            let (mut total, mut phases) = (0.0, 0.0);
+            for sample in duration_samples {
+                let seconds: f64 = sample.rsplit_once(' ').unwrap().1.parse().unwrap();
+                if sample.contains("phase=\"total\"") {
+                    total += seconds;
+                } else {
+                    phases += seconds;
+                }
             }
+            assert_eq!(total, 0.08, "{base}");
+            assert!((phases - total).abs() < 0.000_01, "{base}");
         }
-        assert_eq!(total, 0.08);
-        assert!((phases - total).abs() < 0.000_01);
+        for outcome in ["cancelled", "uncommitted"] {
+            let line = format!("munarium_pg_index_build_sources_total{{kind=\"shape\",outcome=\"cancelled\",source_outcome=\"{outcome}\"}} 1");
+            assert!(samples.contains(&line.as_str()), "missing sample {line}");
+        }
     }
 
     /// Fresh builds over identical fixture bytes, alternating observer order.

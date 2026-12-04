@@ -1115,7 +1115,9 @@ impl PgRetrieval {
                 timer.phase(IndexBuildPhase::Prepare);
                 let chunks = chunk_text(&extracted.text, max_chars);
                 for (ordinal, chunk) in chunks.iter().enumerate() {
-                    timer.phase(IndexBuildPhase::Prepare);
+                    if ordinal > 0 {
+                        timer.phase(IndexBuildPhase::Prepare);
+                    }
                     let insert = sqlx::query(
                         "INSERT INTO index_chunks
                             (tenant_id, index_version_id, chunk_id, source_id, source_hash, ordinal, text, embedding)
@@ -1143,10 +1145,12 @@ impl PgRetrieval {
             timer.phase(IndexBuildPhase::Commit);
             tx.commit().await.map_err(storage_err)?;
             timer.committed();
-            deferred.finish(&self.tenant_id, &format!("shape:{shape_ref}"));
         }
 
         timer.phase(IndexBuildPhase::Finish);
+        if !deferred.skipped().is_empty() {
+            deferred.finish(&self.tenant_id, &format!("shape:{shape_ref}"));
+        }
         // refresh the watermark on re-activation of an identical version
         sqlx::query(
             "UPDATE index_versions SET watermark_seq = $3 WHERE tenant_id = $1 AND id = $2",

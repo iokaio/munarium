@@ -437,6 +437,7 @@ the approved version.
 Set `MUNARIUM_PG_INDEX_BUILD_METRICS=true` before starting Server to observe
 ordinary collection and legacy shape builds. The default is off. Labels on the
 new series are fixed enums for kind, build outcome, phase and source outcome.
+Server rejects any setting other than `true` or `false` at startup.
 
 Each attempt partitions wall time from builder entry through return or future
 drop into eight exclusive phases.
@@ -447,7 +448,7 @@ drop into eight exclusive phases.
 | `fetch` | Source key preparation and byte reads |
 | `extract` | Local extraction including queue or worker wait, plus document-intelligence escalation when used |
 | `prepare` | Chunking, local embeddings and insert parameter preparation |
-| `write` | Transaction setup, extraction and provenance records, and chunk inserts |
+| `write` | Transaction setup, extraction records, provenance offset computation and records, and chunk inserts |
 | `commit` | Chunk transaction commit |
 | `maintenance` | Collection lexeme statistics and `VACUUM (ANALYZE)` |
 | `finish` | Watermark update, requested cutover and version readback |

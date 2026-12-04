@@ -229,7 +229,9 @@ impl Drop for IndexBuildTimer<'_> {
                 _ => sources.failed += 1,
             }
         }
-        sources.not_attempted = sources.intended - sources.accounted_for();
+        let accounted = sources.accounted_for();
+        debug_assert!(accounted <= sources.intended);
+        sources.not_attempted = sources.intended.saturating_sub(accounted);
         m.observer.index_build_finished(&IndexBuildMetrics {
             kind: m.kind,
             outcome: m.outcome,
@@ -239,5 +241,42 @@ impl Drop for IndexBuildTimer<'_> {
             phases,
             total: now.duration_since(m.started),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_build_metrics_debug_carries_no_identifiers() {
+        let report = IndexBuildMetrics {
+            kind: IndexBuildKind::Shape,
+            outcome: IndexBuildOutcome::Completed,
+            sources: SourceOutcomes {
+                intended: 1,
+                indexed: 1,
+                ..Default::default()
+            },
+            source_bytes: 128,
+            committed_chunks: 2,
+            phases: [Duration::ZERO; IndexBuildPhase::ALL.len()],
+            total: Duration::ZERO,
+        };
+        let debug = format!("{report:?}").to_ascii_lowercase();
+        for forbidden in [
+            "tenant",
+            "collection",
+            "version",
+            "path",
+            "text",
+            "source_id",
+            "artifact",
+        ] {
+            assert!(
+                !debug.contains(forbidden),
+                "identifier field {forbidden} in {debug}"
+            );
+        }
     }
 }

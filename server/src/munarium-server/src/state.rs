@@ -466,6 +466,8 @@ impl AppState {
         }
         mcp.check_compatible(&config)
             .map_err(KernelError::InvalidInput)?;
+        let metrics =
+            Arc::new(crate::metrics::Metrics::from_env().map_err(KernelError::InvalidInput)?);
         let mcp = crate::mcp::McpRuntime::new(mcp, admission.ordinary());
         let stores = match config.store {
             StoreKind::Memory => StoreRegistry::Mem(RwLock::new(HashMap::new())),
@@ -520,7 +522,6 @@ impl AppState {
                 None
             }
         };
-        let metrics = Arc::new(crate::metrics::Metrics::from_env());
         let interactions_tx = crate::interactions::spawn_writer(
             match &stores {
                 StoreRegistry::Pg(base) => Some(base.pool().clone()),
