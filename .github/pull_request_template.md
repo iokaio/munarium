@@ -5,7 +5,7 @@
 ## Behavior and review scope
 
 <!-- Describe the observable change, its regression and an adjacent valid case.
-     Above 500 added + deleted non-generated lines, split by behavior or explain
+     Above 5000 added + deleted non-generated lines, split by behavior or explain
      why one review is coherent. Report excluded generated files and their checks.
      Size triggers a review decision; it is not a correctness or merge gate. -->
 

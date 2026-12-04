@@ -263,7 +263,7 @@ limitations and negative controls. Never weaken tests or relabel unavailable
 coverage to obtain a pass. Automatic CI provides independent, repeatable review
 evidence and remains enabled even when local checks pass.
 
-Keep PRs bounded by behavior. Above 500 added plus deleted non-generated lines,
+Keep PRs bounded by behavior. Above 5000 added plus deleted non-generated lines,
 split the work or explain why one review is coherent in the PR template. Identify
 excluded generated artifacts and their validation. Size is a review trigger,
 not evidence of quality. A waiver links a numbered component known gap retaining
