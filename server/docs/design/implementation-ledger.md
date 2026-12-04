@@ -76,6 +76,24 @@ Made on the open questions of the [competitive alignment](competitive-alignment.
 9. **Derived-work reuse (IX-2):** in v1.5, under a new recipe version that binds `max_chars` and every chunker setting, with reuse limited to the same tenant and collection and cached text and vectors erased with the source.
 10. **Coverage checks (IX-3):** incomplete extraction or locator coverage is reported only; it does not block verification in this release.
 
+### 4 December 2026 implementation
+
+Wave 2 units run on separate branches from `32ebb55`. Each is reviewed independently before it merges.
+
+Maintainer decisions recorded on 3 and 4 December 2026:
+- PDF citations use the page number plus a UTF-8 text span within the extracted page text.
+- `calamine` is approved for spreadsheet locators. `python-docx`, `openpyxl` and `python-pptx` are approved as an optional Python client extra.
+- The 1.5 Server MCP surface is six tools: `list`, `search`, `ask`, `get_session`, `close_session` and `get_evidence`. `authorize_publication` stays on native REST only.
+
+- **W2-C WP6 evidence packages** (`clearview/wp6-evidence-package`) add an experimental `v0` evidence package to the Python client, as an API and a `munarium-evidence` CLI. It is built only over public SDK reads.
+  - **Contents:** a JSON manifest that validates against a shipped `v0` JSON Schema, Matrix canonical CSV, cited excerpts with their locators, and optional DOCX, XLSX and PPTX renderings.
+  - **Office extra:** the renderings come from the `munarium-client[office]` extra. The base install never imports Office libraries.
+  - **Verification:** `verify` streams each member, enforcing the real decompressed size and a 1 MiB manifest limit. It recomputes every hash and refuses modified, missing, extra, duplicate, symlink and path-traversal members.
+  - **Formula injection:** spreadsheet cells are written as text with a quote prefix, so values beginning with `=`, `+`, `-`, `@`, tab or CR stay literal. The README warns that CSV files and CSV re-exports keep raw values.
+  - **Determinism:** rebuilds are byte-identical for the same inputs. Office digests depend on the platform's zlib build.
+  - **Notices:** the transitive licenses of the Office extra are recorded in the client notices (lxml BSD-3-Clause, Pillow MIT-CMU, XlsxWriter BSD-2-Clause, et-xmlfile MIT, typing-extensions PSF-2.0).
+  - **Validation:** with Office installed, 255 tests passed and the live tests were skipped. Without it, 252 passed. Ruff, strict mypy, the compatibility, license and link checks also passed. An Antigravity review and a Copilot re-review were resolved, and the re-review verdict was merge.
+
 ### 3 December 2026 implementation
 
 Units run on separate branches from `1fe76ea`, each reviewed independently before merging.
