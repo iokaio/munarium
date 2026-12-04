@@ -693,6 +693,31 @@ fn db_url(test: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn semantic_job_snapshots_exact_recipe_and_reports_location_coverage() {
+    let Some(url) = db_url("ix3_exact_location_coverage") else {
+        return;
+    };
+    let h = harness_with_sources(url, true, &[("harbor.md", "Fictional harbor settlement.")]).await;
+    crate::runbooks_api::op_apply_shape(
+        &h.state, &h.tenant,
+        "apiVersion: munarium.ioka.io/v1\nkind: Shape\nmetadata: {name: article, version: 1}\nspec:\n  chunking: {strategy: 'exact@1', max_chars: 64}\n",
+        None, None,
+    ).await.unwrap();
+    let stub = start_stub().await;
+    configure_semantic(&h, &stub, 32, 1024).await;
+    bind_embedding(&h, 0, EMBED_MODEL, "Passage: ").await;
+    let job = enqueue_semantic(&h).await;
+    assert_eq!(job.params["chunker"], "exact@1");
+    assert_eq!(job.params["max_chars"], 64);
+    let result = crate::datastore_jobs::run_one_job(&h.state, &job, None, None)
+        .await
+        .unwrap();
+    assert_eq!(result["complete"], true);
+    assert_eq!(result["location_coverage"]["status"], "complete");
+    assert_eq!(result["location_coverage"]["located_chunks"], 1);
+}
+
+#[tokio::test]
 async fn semantic_inference_byte_splits_preserve_vectors_and_charge_only_sent_inputs() {
     let Some(url) = db_url("ix4_byte_splits") else {
         return;

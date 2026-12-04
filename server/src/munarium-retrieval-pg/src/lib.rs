@@ -71,6 +71,7 @@ pub use munarium_extract::Cancellation;
 pub use munarium_store_pg::PgSourceStore;
 
 pub const CHUNKER_VERSION: &str = "para@2";
+pub const EXACT_CHUNKER_VERSION: &str = munarium_shapes::EXACT_SPAN_CHUNKER;
 pub const LOCAL_EMBEDDER: &str = "local-hash@1";
 pub const EMBED_DIMS: usize = 256;
 
@@ -351,6 +352,7 @@ pub struct PgRetrieval {
     /// None is the default and a complete configuration.
     pub(crate) doc_intel: Option<Arc<dyn DocumentIntelligence>>,
     pub(crate) index_build_observer: Option<Arc<dyn IndexBuildObserver>>,
+    exact_max_chars: Option<usize>,
 }
 
 impl PgRetrieval {
@@ -373,6 +375,7 @@ impl PgRetrieval {
             extractors: Arc::new(munarium_extract::ExtractorRegistry::new()),
             doc_intel: None,
             index_build_observer: None,
+            exact_max_chars: None,
         }
     }
 
@@ -398,6 +401,54 @@ impl PgRetrieval {
         self
     }
 
+    /// Select the exact-span recipe for this build handle. The limit is
+    /// stored with the profile so a direct BuildSpec can bind it before commit.
+    pub fn with_exact_spans(mut self, max_chars: usize) -> Self {
+        self.exact_max_chars = Some(max_chars);
+        self
+    }
+
+    fn chunker_version(&self) -> &'static str {
+        if self.exact_max_chars.is_some() {
+            EXACT_CHUNKER_VERSION
+        } else {
+            CHUNKER_VERSION
+        }
+    }
+
+    fn chunk_limit(&self, legacy_limit: usize) -> usize {
+        self.exact_max_chars.unwrap_or(legacy_limit)
+    }
+
+    fn index_recipe_sources(&self, legacy: &[String], sources: &[sqlx::postgres::PgRow]) -> String {
+        if self.exact_max_chars.is_none() {
+            return legacy.join(",");
+        }
+        let snapshot: Vec<_> = sources
+            .iter()
+            .map(|row| {
+                [
+                    row.get::<&str, _>("source_id"),
+                    row.get("content_hash"),
+                    row.get("filename"),
+                    row.get("media_type"),
+                ]
+            })
+            .collect();
+        hex::encode(sha2::Sha256::digest(
+            serde_json::json!(snapshot).to_string().as_bytes(),
+        ))
+    }
+
+    fn assert_build_bytes(&self, bytes: &[u8], hash: &str) -> Result<()> {
+        if self.exact_max_chars.is_some() && hex::encode(sha2::Sha256::digest(bytes)) != hash {
+            return Err(KernelError::Storage(
+                "fetched source differs from the index snapshot".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn source_store(&self) -> &Arc<dyn SourceStore> {
         &self.sources
     }
@@ -414,7 +465,13 @@ impl PgRetrieval {
     /// The extractor-set version, which joins the index identity so an
     /// extractor improvement forces a rebuild instead of serving stale text.
     pub fn extractor_version(&self) -> String {
-        self.extractors.version()
+        let registry = self.extractors.version();
+        match self.exact_max_chars {
+            Some(max_chars) => {
+                format!("{registry}|located@4|{EXACT_CHUNKER_VERSION}|max_chars={max_chars}")
+            }
+            None => registry,
+        }
     }
 
     /// Extract a source's text, escalating to the document-intelligence
@@ -431,7 +488,9 @@ impl PgRetrieval {
         media_type: &str,
         bytes: &[u8],
     ) -> munarium_extract::Extracted {
-        self.extract_source_stoppable(media_type, bytes, None).await
+        self.extract_index_source(media_type, "", bytes, None, false)
+            .await
+            .extracted
     }
 
     /// [`extract_source`](Self::extract_source) that also stops when `stop`
@@ -440,12 +499,15 @@ impl PgRetrieval {
     /// kills and reaps an isolated PDF child at once instead of waiting for
     /// it to finish. The in-process v1.4 extractors cannot be interrupted
     /// and ignore it.
-    pub(crate) async fn extract_source_stoppable(
+    async fn extract_index_source(
         &self,
         media_type: &str,
+        path: &str,
         bytes: &[u8],
         stop: Option<&munarium_extract::Cancellation>,
-    ) -> munarium_extract::Extracted {
+        exact: bool,
+    ) -> munarium_extract::Located {
+        use munarium_extract::{Extracted, Located};
         // Local extraction is synchronous CPU work — a PDF parse with no time
         // bound, a DOCX inflate and XML walk — and it ran on the async worker
         // that also serves /readyz, heartbeats and every other request on
@@ -466,9 +528,14 @@ impl PgRetrieval {
         let _cancel_on_drop = cancel.guard();
         let extractors = Arc::clone(&self.extractors);
         let media = media_type.to_string();
+        let path = path.to_string();
         let owned = bytes.to_vec();
         let local = match tokio::task::spawn_blocking(move || {
-            extractors.extract_cancellable(&media, &owned, &cancel)
+            if exact {
+                extractors.extract_located(&media, &path, &owned, &cancel)
+            } else {
+                Located::unknown(extractors.extract_cancellable(&media, &owned, &cancel))
+            }
         })
         .await
         {
@@ -476,10 +543,10 @@ impl PgRetrieval {
             // A panic inside an extractor is a failed document, not a failed
             // build — the same rule `ExtractorRegistry::extract` applies to
             // an extractor error.
-            Err(e) => munarium_extract::Extracted::empty(
+            Err(e) => Located::unknown(Extracted::empty(
                 munarium_extract::ExtractionMethod::Text,
                 format!("extraction task failed: {e}"),
-            ),
+            )),
         };
         // v1.4's rule, unchanged for every v1.4 result: anything but `ok`
         // may escalate. The isolated profile never escalates a document it
@@ -493,15 +560,17 @@ impl PgRetrieval {
             return local;
         }
         let policy = self.extractors.isolated_policy();
-        if !local.escalation_eligible(&policy) {
-            if let Some(munarium_extract::FailureClass::OverBudget(budget)) = local.failure {
+        if !local.extracted.escalation_eligible(&policy) {
+            if let Some(munarium_extract::FailureClass::OverBudget(budget)) =
+                local.extracted.failure
+            {
                 // The refusal names the bound; the note is the profile's own
                 // text (sizes and limits), never document content.
                 tracing::warn!(
                     tenant = %self.tenant_id,
                     provider = provider.id(),
                     budget = budget.as_str(),
-                    note = local.note.as_deref().unwrap_or(""),
+                    note = local.extracted.note.as_deref().unwrap_or(""),
                     "over-budget document not escalated to document intelligence \
                      (MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET=false)"
                 );
@@ -515,14 +584,14 @@ impl PgRetrieval {
                     pages = analyzed.pages_analyzed,
                     "document intelligence recovered text local extraction could not"
                 );
-                munarium_extract::Extracted {
+                Located::unknown(Extracted {
                     text: analyzed.text,
                     status: munarium_extract::ExtractionStatus::Ok,
                     method: munarium_extract::ExtractionMethod::Ocr,
                     pages: Vec::new(),
                     note: Some(analyzed.provider_fingerprint),
                     failure: None,
-                }
+                })
             }
             Ok(analyzed) => {
                 // The service read it and found nothing. That is an answer,
@@ -542,6 +611,23 @@ impl PgRetrieval {
                 local
             }
         }
+    }
+
+    async fn extract_build_source(
+        &self,
+        media_type: &str,
+        path: &str,
+        bytes: &[u8],
+        stop: Option<&Cancellation>,
+    ) -> munarium_extract::Located {
+        self.extract_index_source(
+            media_type,
+            path,
+            bytes,
+            stop,
+            self.exact_max_chars.is_some(),
+        )
+        .await
     }
 
     /// The id a recipe-hash (`idx-`) build of `identity` uses, and whether
@@ -962,7 +1048,10 @@ impl PgRetrieval {
         .fetch_one(&self.pool)
         .await
         .map_err(storage_err)?;
-        Ok(serde_json::json!({ "chunks": count, "self_probe_hits": hits }))
+        Ok(
+            serde_json::json!({ "chunks": count, "self_probe_hits": hits,
+            "location_coverage": self.index_location_coverage(index_id).await? }),
+        )
     }
 
     /// Drop chunk data for inactive versions beyond the newest `keep`
@@ -1026,6 +1115,7 @@ impl PgRetrieval {
         activate: bool,
         timer: &mut IndexBuildTimer<'_>,
     ) -> Result<IndexVersion> {
+        let max_chars = self.chunk_limit(max_chars);
         self.assert_scope_readable("shape", shape_ref).await?;
         let watermark_seq = pg_watermark(watermark_seq)?;
         let sources = sqlx::query(
@@ -1060,21 +1150,24 @@ impl PgRetrieval {
                 )
             })
             .collect();
-        let identity = format!(
-            "{shape_ref}|{CHUNKER_VERSION}|{LOCAL_EMBEDDER}|{}|{}",
-            self.extractors.version(),
-            source_set.join(",")
-        );
+        let chunker = self.chunker_version();
+        let extractors = self.extractor_version();
+        let recipe_sources = self.index_recipe_sources(&source_set, &sources);
+        let identity =
+            format!("{shape_ref}|{chunker}|{LOCAL_EMBEDDER}|{extractors}|{recipe_sources}");
         let (index_id, exists) = self.resolve_recipe_version(&identity).await?;
 
-        let manifest = serde_json::json!({
+        let mut manifest = serde_json::json!({
             "shape_ref": shape_ref,
-            "chunker": CHUNKER_VERSION,
-            "extractors": self.extractors.version(),
+            "chunker": chunker,
+            "extractors": extractors,
             "embedder": { "provider": "local", "model": LOCAL_EMBEDDER, "dims": EMBED_DIMS },
             "source_set": source_hashes,
             "max_chars": max_chars,
         });
+        if self.exact_max_chars.is_some() {
+            manifest["location_coverage_sources"] = serde_json::json!(sources.len());
+        }
 
         let mut deferred = DeferredDocuments::new(self.extractors.isolated_policy());
         if exists {
@@ -1104,17 +1197,24 @@ impl PgRetrieval {
                 let key = SourceKey::new(&self.tenant_id, &path, &hash)?;
                 let bytes = self.sources.get(&key).await?;
                 timer.source_fetched(bytes.len());
-                let extracted = self.extract_source(&media_type, &bytes).await;
-                deferred.observe(&sid, &extracted)?;
-                timer.phase(IndexBuildPhase::Write);
-                self.record_extraction(&mut *tx, &sid, &extracted).await?;
-                self.record_chunk_provenance(
-                    &mut tx, &index_id, &sid, &path, &extracted, max_chars,
-                )
-                .await?;
+                self.assert_build_bytes(&bytes, &hash)?;
+                let extracted = self
+                    .extract_build_source(&media_type, &path, &bytes, None)
+                    .await;
+                deferred.observe(&sid, &extracted.extracted)?;
                 timer.phase(IndexBuildPhase::Prepare);
-                let chunks = chunk_text(&extracted.text, max_chars);
-                for (ordinal, chunk) in chunks.iter().enumerate() {
+                let chunks = self.prepare_index_chunks(&extracted, max_chars)?;
+                timer.phase(IndexBuildPhase::Write);
+                self.record_extraction(&mut *tx, &sid, &extracted.extracted)
+                    .await?;
+                self.record_chunk_provenance(&mut tx, &index_id, &sid, &path, chunks.metadata)
+                    .await?;
+                if let Some(outcome) = chunks.outcome {
+                    self.record_source_outcome(&mut tx, &index_id, &sid, &hash, &path, &outcome)
+                        .await?;
+                }
+                timer.phase(IndexBuildPhase::Prepare);
+                for (ordinal, chunk) in chunks.texts.iter().enumerate() {
                     if ordinal > 0 {
                         timer.phase(IndexBuildPhase::Prepare);
                     }
@@ -1138,7 +1238,7 @@ impl PgRetrieval {
                     timer.phase(IndexBuildPhase::Write);
                     insert.execute(&mut *tx).await.map_err(storage_err)?;
                 }
-                timer.finish_source(&extracted, chunks.len());
+                timer.finish_source(&extracted.extracted, chunks.texts.len());
             }
             timer.phase(IndexBuildPhase::Write);
             self.record_deferred(&mut *tx, &index_id, &deferred).await?;

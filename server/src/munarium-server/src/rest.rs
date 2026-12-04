@@ -1168,11 +1168,8 @@ async fn build_index(
     ctx.require_rw()?;
     state.ensure_shapes_loaded(&ctx.tenant_id).await?;
     let retrieval = state.retrieval_for(&ctx.tenant_id)?;
-    let max_chars = state
-        .shapes
-        .get(&ctx.tenant_id, &shape_ref)
-        .and_then(|s| s.doc.spec.chunking.as_ref().map(|c| c.max_chars))
-        .unwrap_or(2000);
+    let (retrieval, max_chars) =
+        crate::runbooks_api::shape_build_recipe(&state, &ctx.tenant_id, &shape_ref, retrieval);
     // the envelope's event watermark: the named lineage's head at build time
     let watermark = match &q.version_id {
         Some(v) => store.head(v).await?,

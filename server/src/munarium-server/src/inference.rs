@@ -1896,11 +1896,6 @@ pub async fn run_semantic_job(
         .and_then(|v| v.as_str())
         .unwrap_or(&job.requested_by)
         .to_string();
-    let max_chars = job
-        .params
-        .get("max_chars")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(400) as usize;
     let watermark_seq = job
         .params
         .get("watermark_seq")
@@ -1939,6 +1934,7 @@ pub async fn run_semantic_job(
     let space = space_for(&settings, &config, &fingerprint)
         .map_err(|f| KernelError::InvalidInput(format!("semantic index build: {f}")))?;
     let retrieval = state.retrieval_for(tenant)?;
+    let (retrieval, max_chars, exact) = crate::datastore_jobs::job_build_recipe(retrieval, job)?;
     let index = retrieval
         .build_semantic_index(collection, max_chars, watermark_seq, &space)
         .await?;
@@ -1995,13 +1991,18 @@ pub async fn run_semantic_job(
         }
     }
     tx.commit().await.map_err(storage)?;
-    Ok(serde_json::json!({
+    let mut result = serde_json::json!({
         "index_version_id": index.id,
         "semantic_identity": space.identity,
         "chunks": coverage.chunks,
         "vectors": coverage.vectors,
         "complete": coverage.complete(),
-    }))
+    });
+    if exact {
+        result["location_coverage"] =
+            crate::datastore_jobs::committed_location_coverage(&retrieval, &index.id).await;
+    }
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------

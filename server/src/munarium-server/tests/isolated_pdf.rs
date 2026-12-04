@@ -51,6 +51,59 @@ fn extractor(limits: IsolatedPdfLimits) -> IsolatedPdfExtractor {
     IsolatedPdfExtractor::new(binary(), limits).expect("valid limits")
 }
 
+#[test]
+fn workbook_uses_the_same_worker_and_obeys_the_output_cap() {
+    use base64::Engine as _;
+    use munarium_extract::{CellValueKind, Coordinates, ExtractorRegistry};
+
+    // One ODS cell with a fictional numeric formula and cached value.
+    let ods = base64::engine::general_purpose::STANDARD.decode(concat!(
+        "UEsDBBQAAAAIAAAAIQCFbDmKLAAAAC4AAAAIAAAAbWltZXR5cGUFwYEJACAIBMCNbCbRh4RSSWv+7jhzmXBb+HiuFFxW",
+        "FAnXkLvhTZUHrDWB/lBLAwQUAAAACAAAACEAtwA3AEAAAABYAAAAFQAAAE1FVEEtSU5GL21hbmlmZXN0LnhtbLPJTczL",
+        "TEstLrGCMRQqcnPyiuFcW6XSojyr/MTizGKrvMTc1GKrkmSr/ILUvJT85NLc1LwSK1T1VoZ6Bkr6dgBQSwMEFAAAAAgA",
+        "AAAhAGlk8ki0AAAAnQEAAAsAAABjb250ZW50LnhtbI2RwQ6CMAyGX4X0ahDxZrPt7GuM0UWSsZJtqLy9CGggauJlW9v/",
+        "+7umgq1tDGHNpm/Jp9ywT+Od3VvnI85VCX3wyDo2Eb1uKWIyyB35F4VrNZb7Ayx80pX7G5/EE63EYlVxPbyD2AXSdbwQ",
+        "JSVm8XRm8/tpLeGsQ8UBNoI88G2bMORctthetespT0M30taxTrCpSDjB0sFyaHunJbBFWe6OUChRfPRZZ8bo2+eLzXjF",
+        "jx2oB1BLAQIUABQAAAAIAAAAIQCFbDmKLAAAAC4AAAAIAAAAAAAAAAAAAACAAQAAAABtaW1ldHlwZVBLAQIUABQAAAAI",
+        "AAAAIQC3ADcAQAAAAFgAAAAVAAAAAAAAAAAAAACAAVIAAABNRVRBLUlORi9tYW5pZmVzdC54bWxQSwECFAAUAAAACAAA",
+        "ACEAaWTySLQAAACdAQAACwAAAAAAAAAAAAAAgAHFAAAAY29udGVudC54bWxQSwUGAAAAAAMAAwCyAAAAogEAAAAA",
+    )).unwrap();
+    let extract = |limits| {
+        ExtractorRegistry::new()
+            .with_isolated_pdf(extractor(limits))
+            .extract_located(
+                "application/vnd.oasis.opendocument.spreadsheet",
+                "harbor.ods",
+                &ods,
+                &Cancellation::new(),
+            )
+    };
+    let limits = IsolatedPdfLimits::DEFAULT_PROFILE;
+    let workbook = extract(limits);
+    if munarium_extract::isolated::os_limits() == "none" {
+        assert_eq!(workbook.gap, Some("spreadsheet_isolation_unavailable"));
+        return;
+    }
+    assert_eq!(workbook.extracted.text, "9");
+    let Coordinates::Cells(cells) = workbook.coordinates else {
+        panic!("missing workbook coordinates")
+    };
+    assert_eq!(
+        (cells[0].sheet.as_ref(), cells[0].row, cells[0].column),
+        ("Harbor", 1, 1)
+    );
+    assert_eq!(cells[0].value_kind, CellValueKind::CachedFormula);
+    let refused = extract(IsolatedPdfLimits {
+        max_output_bytes: 1,
+        ..limits
+    });
+    assert_eq!(refused.gap, Some("spreadsheet_over_budget"));
+    assert_eq!(
+        refused.extracted.failure,
+        Some(FailureClass::OverBudget(Budget::Output))
+    );
+}
+
 /// A one-page PDF around `content`, with a correct xref table.
 fn pdf_with_content(content: &str) -> Vec<u8> {
     let mut objects: Vec<String> = vec![

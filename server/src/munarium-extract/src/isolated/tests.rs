@@ -97,6 +97,21 @@ fn frames_round_trip() {
             note: Some("pdf has no usable text layer".into()),
             text: String::new(),
         },
+        Frame::Located {
+            text: "écho".into(),
+            pages: vec![
+                crate::PageSpan {
+                    number: 1,
+                    start: 0,
+                    end: 0,
+                },
+                crate::PageSpan {
+                    number: 2,
+                    start: 0,
+                    end: 5,
+                },
+            ],
+        },
         Frame::Parser("pdf text extraction: bad xref".into()),
         Frame::OverMemory,
     ];
@@ -122,6 +137,78 @@ fn damaged_frames_are_refused() {
     huge.push(0);
     huge.extend_from_slice(&u64::MAX.to_le_bytes());
     assert!(decode(&huge).is_err());
+    let invalid_page = encode(&Frame::Located {
+        text: "écho".into(),
+        pages: vec![crate::PageSpan {
+            number: 1,
+            start: 1,
+            end: 5,
+        }],
+    });
+    assert!(decode(&invalid_page).is_err());
+}
+
+#[test]
+fn pdf_decoder_rejects_a_workbook_frame() {
+    let mut stdout = Vec::new();
+    workbook_frame::write(
+        &mut stdout,
+        &workbook_failure(FailureClass::ParserFailed, crate::workbook::WORKBOOK),
+    )
+    .unwrap();
+    assert_eq!(decode(&stdout).unwrap_err(), "missing frame header");
+}
+
+fn successful_worker_output(stdout: Vec<u8>) -> ChildOutput {
+    ChildOutput {
+        observed: exited(true, Some(0), None),
+        overflow: false,
+        stdout,
+        stderr: Vec::new(),
+    }
+}
+
+#[test]
+fn workbook_result_rejects_pdf_frames() {
+    let frames = [
+        Frame::Text {
+            status: ExtractionStatus::Ok,
+            note: None,
+            text: "text".into(),
+        },
+        Frame::Located {
+            text: "text".into(),
+            pages: vec![crate::PageSpan {
+                number: 1,
+                start: 0,
+                end: 4,
+            }],
+        },
+        Frame::Parser("bad PDF".into()),
+        Frame::OverMemory,
+    ];
+    for frame in frames {
+        let result = successful_worker_output(encode(&frame)).classify_workbook(&limits());
+        assert_eq!(
+            result.extracted.failure,
+            Some(FailureClass::IsolationFailed),
+            "{frame:?}"
+        );
+        assert_eq!(result.gap, Some("spreadsheet_isolation_failed"));
+    }
+}
+
+#[test]
+fn workbook_over_memory_frame_reports_the_memory_budget() {
+    let mut stdout = Vec::new();
+    workbook_frame::write_over_memory(&mut stdout).unwrap();
+    assert!(decode(&stdout).is_err());
+    let result = successful_worker_output(stdout).classify_workbook(&limits());
+    assert_eq!(
+        result.extracted.failure,
+        Some(FailureClass::OverBudget(Budget::Memory))
+    );
+    assert_eq!(result.gap, Some("spreadsheet_over_budget"));
 }
 
 #[test]
@@ -240,13 +327,52 @@ fn child_arguments_parse_strictly() {
         Ok(ChildArgs {
             input_bytes: 10,
             memory_bytes: 20,
-            cpu_seconds: 3
+            cpu_seconds: 3,
+            located: false,
+            workbook: None,
         })
     );
     assert!(ChildArgs::parse(&args[..2]).is_err());
     let extra: Vec<OsString> = vec!["--input-bytes=1".into(), "--shell=sh".into()];
     assert!(ChildArgs::parse(&extra).is_err());
     assert_eq!(run_child(&extra), EXIT_USAGE);
+}
+
+#[test]
+fn child_arguments_parse_only_one_known_workbook_mode() {
+    let parse = |options: &[&str]| {
+        let args = ["--input-bytes=10", "--memory-bytes=20", "--cpu-seconds=3"]
+            .into_iter()
+            .chain(options.iter().copied())
+            .map(OsString::from)
+            .collect::<Vec<_>>();
+        ChildArgs::parse(&args)
+    };
+    for (option, format) in [
+        ("--workbook=xlsx", WorkbookFormat::Xlsx),
+        ("--workbook=xls", WorkbookFormat::Xls),
+        ("--workbook=ods", WorkbookFormat::Ods),
+    ] {
+        let args = parse(&[option]).unwrap();
+        assert_eq!(args.workbook, Some(format));
+        assert!(!args.located);
+        assert_eq!(
+            parse(&["--located=1", option]).unwrap_err(),
+            "conflicting extraction modes"
+        );
+        assert_eq!(
+            parse(&[option, "--located=1"]).unwrap_err(),
+            "conflicting extraction modes"
+        );
+        assert_eq!(
+            parse(&[option, option]).unwrap_err(),
+            "duplicate workbook mode"
+        );
+    }
+    assert_eq!(
+        parse(&["--workbook=csv"]).unwrap_err(),
+        "unknown workbook format"
+    );
 }
 
 #[test]

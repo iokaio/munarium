@@ -81,6 +81,14 @@ pub struct ChunkingSpec {
     pub max_chars: usize,
 }
 
+pub const EXACT_SPAN_CHUNKER: &str = "exact@1";
+
+impl ChunkingSpec {
+    pub fn uses_exact_spans(&self) -> bool {
+        self.strategy == EXACT_SPAN_CHUNKER
+    }
+}
+
 fn default_chunker() -> String {
     "para@1".into()
 }

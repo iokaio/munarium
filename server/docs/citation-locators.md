@@ -3,9 +3,8 @@
 
 A citation can identify an indexed chunk, quote text in it or name a row in a
 sealed result. Display the precision the response supplies and leave finer
-positions unknown. The current inventory describes the ClearView source at
-`1fe76ea` and the public Matrix publisher source at
-`0cc2812c555ff4fb730d29810510a453eab9765b`.
+positions unknown. Document index builds can opt into `exact@1` for citations
+that preserve format-specific coordinates.
 [Document file references](guides/collection-vocabularies.md#mapping-references-to-original-files) ·
 [Model evidence](model-evidence.md) · [Matrix publisher pin](../src/munarium-core/src/matrix_pin.rs)
 
@@ -19,7 +18,65 @@ positions unknown. The current inventory describes the ClearView source at
 | Sealed structured evidence | Matrix defines row identity from declared keys or a declared positional rule and assigns stable column IDs within the contract. The sealed manifest identifies the artifact and typed columns. Session citations and typed assertions use `evidence/<id>#<row_id>` to identify a served row. [Matrix result types](https://github.com/iokaio/munarium-matrix/blob/main/src/munarium-matrix-core/src/result.rs) · [Matrix sealer](https://github.com/iokaio/munarium-matrix/blob/main/src/munarium-matrix-workers/src/evidence.rs) | The public citation label has row precision. For an assertion with one row reference, Server checks for a verbatim match in any cell of that row after trimming surrounding whitespace. Assertions have no column binding. For multi-row derivations, Server validates the row references only. Arithmetic verification is unavailable. The Server row reader pages canonical CSV by zero-based position in the sealed artifact, which is distinct from a keyed row ID. Parquet is replayed byte-for-byte and has no row decoding on that route. A truncated result covers only the retained rows. [Server citation and assertion checks](../src/munarium-server/src/verification.rs) · [Server row reader](../src/munarium-server/src/evidence_routes.rs) · [Matrix coverage rules](https://github.com/iokaio/munarium-matrix/blob/main/docs/architecture.md#seven-guarantees) |
 | MCP | Server's `search`, `ask`, and session and evidence tools inherit the precision of their native results or bounded projections. A keyed recovery receipt carries outcome identifiers. Matrix's separate MCP profile exposes its sealed evidence ID and rows. [Server tool catalog and results](ops/mcp.md#tools) · [Server recovery receipts](ops/mcp.md#interrupted-calls-and-operation-keys-53) · [Matrix MCP implementation](https://github.com/iokaio/munarium-matrix/blob/main/src/munarium-matrix-server/src/mcp.rs) | A recovery receipt carries no cited text or new locator. Apply the document, session or sealed-row limits to the underlying result. |
 
-## Interpret and resolve a document locator
+## Enable exact document locators
+
+Publish a new shape version with `spec.chunking.strategy: exact@1` and use
+that version when building the index. `max_chars` limits the UTF-8 bytes per
+chunk. The chunker always keeps a Unicode scalar intact. The shape's
+`max_chars` applies to runbook and shape builds. Direct and semantic jobs
+record the collection shape's profile at enqueue time, using the job's
+explicit `max_chars` when supplied. Existing shapes and queued jobs retain
+their legacy recipe. Build a new index to obtain new metadata, and follow
+the scope's existing verification and activation steps.
+
+Each chunk is a contiguous slice of the pinned extraction. In
+`metadata.location`, `utf8_start` and `utf8_length` use bytes.
+`character_start` and `character_length` use Unicode scalar values.
+Starts are zero-based and ranges are half-open. These offsets refer to
+extracted text, including for documents stored in binary formats.
+
+| Source | Fields in `metadata.location` | What the coordinates count |
+|---|---|---|
+| DOCX and Markdown | `unit: paragraph`, `numbers` | One-based DOCX extracted paragraphs or Markdown blocks separated by blank lines. A long paragraph can span multiple chunks. |
+| Code | `unit: line`, `line`, `numbers` | Inclusive one-based line ranges. `numbers` carries the endpoints. Multiple chunks from a long line share its line number. |
+| CSV, XLSX, XLS and ODS | `unit: cell`, `cell` | Sheet name, one-based `row` and `column`, and an A1 `address`. CSV uses the logical sheet name `CSV` and counts records, including multiline quoted fields. |
+| PDF text layer and locally extracted OCR with page spans | `unit: page`, `numbers`, `page` | One-based page number and zero-based UTF-8 byte and scalar spans relative to that page's extracted text. |
+| Plain text and extraction without format coordinates | `unit: null` | Only the global extracted-text offsets are available. |
+
+The original's indexed hash and source ID pin the file. Workbook cells
+report `cell.value_kind` as `literal`, `cached_formula`, or `unknown` when
+formula metadata cannot be read. A formula cites its stored cached value.
+The extractor skips formulas without cached content
+and reports an extraction gap. A spreadsheet citation identifies the cell
+even when only part of its extracted value fits in the chunk.
+Each nonempty cell contributes at least one chunk. Large sheets can produce
+substantially more chunks and embeddings than paragraph indexing. Locators
+identify individual cells, including when adjacent cells are indexed.
+On 64-bit Linux, `MUNARIUM_PDF_EXTRACTION=isolated` enables workbook
+extraction for `exact@1`. Other configurations report a coverage gap for
+XLSX, XLS and ODS files.
+
+The chunker omits whitespace-only blocks, separators between extractor
+blocks and code line endings between chunks. PDF page coordinates refer to the text
+after per-page hard-wrap normalization. Document Intelligence escalation
+can recover text without page boundaries. See the extraction profile
+for format coverage and limits.
+[Extraction guide](guides/document-intelligence.md#exact-span-extraction)
+
+## Verify locator coverage
+
+The runbook verification result includes `location_coverage` for the pinned
+index. Direct and semantic build jobs also record it for `exact@1`. Coverage reports the
+intended and recorded sources, extraction gaps, chunks with format
+coordinates, and mismatches with the immutable build receipts. Verification
+can proceed with incomplete coverage subject to the existing self-probe and
+approval rules. If the post-commit coverage read fails, the job result
+records `unavailable` and a reason while preserving the build result.
+Legacy indexes report `granularity unavailable` in this
+check. A legacy hit can still carry its original optional locator.
+[PostgreSQL provenance](../src/munarium-retrieval-pg/src/provenance.rs)
+
+## Interpret a legacy document locator
 
 - An existing `metadata.location` describes a zero-based half-open span in the
   index's **extracted text**. `utf8_start` and `utf8_length` count bytes.
@@ -57,33 +114,8 @@ positions unknown. The current inventory describes the ClearView source at
   the indexed hash. If the original is denied, absent or replaced, treat it as
   unavailable for that reference. [Original-file resolution](guides/collection-vocabularies.md#mapping-references-to-original-files)
 
-- Workbook, sheet and cell or range identity are unknown for current document
+- Workbook, sheet and cell or range identity are unknown for legacy document
   citations. A flattened CSV or a Matrix row materialized as document text
   supplies text for chunking. Use sealed Matrix results for structured row
   identity. [Extractor registry](../src/munarium-extract/src/lib.rs) ·
   [Matrix materialization](https://github.com/iokaio/munarium-matrix/blob/main/docs/architecture.md#three-modes)
-
-## Decided v1.5 target
-
-The 3 December 2026 decision sets format-specific precision for v1.5. The
-locator fields and wire representation are still to be designed.
-[Maintainer decision](design/implementation-ledger.md#maintainer-decisions-3-december-2026)
-
-| Source format | Planned locator precision |
-|---|---|
-| DOCX and Markdown | Paragraph-number spans |
-| Code | Line-number ranges |
-| Tables, spreadsheets and CSV | Column/row pairs and ranges |
-| PDF and other formats | Open |
-
-The design still needs a locator version, numbering and range conventions,
-a first spreadsheet format, OCR uncertainty rules and a decision on answer-span
-validation.
-Workbook locators need a pinned content hash and stable sheet identity, with
-literal values, stored formulas and cached results represented distinctly.
-Qualification needs coverage for normalization, separators, repeated passages
-and missing locations. In v1.5, coverage reporting will flag incomplete
-extraction and locator coverage. Verification can proceed with those gaps.
-[Locator proposal](design/competitive-alignment.md#3-citations-preserve-exact-spans-and-cells) ·
-[Exact-span indexing proposal](design/indexing-alignment.md#ix-3-p1--construct-chunks-with-exact-spans-and-verify-coverage) ·
-[Maintainer decisions on locators and coverage](design/implementation-ledger.md#maintainer-decisions-3-december-2026)

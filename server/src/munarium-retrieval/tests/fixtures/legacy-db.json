@@ -1,0 +1,260 @@
+{
+  "collection": {
+    "chunks": [
+      [
+        "src-02fbc6d78124979a#0",
+        "plain.txt",
+        "05728ecc3efd16825b2bd511ea0a05044efae1520d4eed061b0ab197bd47f2a9",
+        "East quay\n\nWest quay",
+        {
+          "extraction_method": "text",
+          "location": {
+            "character_length": 20,
+            "character_start": 0,
+            "numbers": [],
+            "unit": "page",
+            "utf8_length": 20,
+            "utf8_start": 0
+          }
+        }
+      ],
+      [
+        "src-5fc232fe4a75d85c#0",
+        "whitespace.md",
+        "c7ea589c429067f3c57d9a8300c8ff2ad23fbf02448056a6828c48bd257a0505",
+        "First\n\nSecond",
+        {
+          "extraction_method": "text",
+          "location": null
+        }
+      ],
+      [
+        "src-7ed3cbcb9fbe44d4#0",
+        "docket.pdf",
+        "9696719d2ea8a82320a04ad4e441bd6b37c59e121aa53c13b274a806f76ac5e5",
+        "Harbor settlement docket and notes",
+        {
+          "extraction_method": "pdf-text",
+          "location": {
+            "character_length": 34,
+            "character_start": 0,
+            "numbers": [],
+            "unit": "page",
+            "utf8_length": 34,
+            "utf8_start": 0
+          }
+        }
+      ],
+      [
+        "src-af1af93a8b11ff08#0",
+        "roster.docx",
+        "7798f6ca385e9715716092743f4c9a1f32c7288f73936eab931731ee600ef990",
+        "Harbor roster\n\nNorth berth",
+        {
+          "extraction_method": "docx",
+          "location": {
+            "character_length": 26,
+            "character_start": 0,
+            "numbers": [
+              1,
+              2
+            ],
+            "unit": "paragraph",
+            "utf8_length": 26,
+            "utf8_start": 0
+          }
+        }
+      ],
+      [
+        "src-b6d86d8b6b25f7a4#0",
+        "unicode.txt",
+        "eebe6e0628063399a51dff90143be1657be430dd92f561fe4027b0432a5dd397",
+        "é🐈é🐈",
+        {
+          "extraction_method": "text",
+          "location": {
+            "character_length": 4,
+            "character_start": 0,
+            "numbers": [],
+            "unit": "page",
+            "utf8_length": 12,
+            "utf8_start": 0
+          }
+        }
+      ]
+    ],
+    "id": "idx-b59c07e4d0d243e8"
+  },
+  "direct": {
+    "chunks": [
+      [
+        "src-02fbc6d78124979a#0",
+        "plain.txt",
+        "05728ecc3efd16825b2bd511ea0a05044efae1520d4eed061b0ab197bd47f2a9",
+        "East quay\n\nWest quay",
+        {
+          "extraction_method": "text",
+          "location": {
+            "character_length": 20,
+            "character_start": 0,
+            "numbers": [],
+            "unit": "page",
+            "utf8_length": 20,
+            "utf8_start": 0
+          }
+        }
+      ],
+      [
+        "src-5fc232fe4a75d85c#0",
+        "whitespace.md",
+        "c7ea589c429067f3c57d9a8300c8ff2ad23fbf02448056a6828c48bd257a0505",
+        "First\n\nSecond",
+        {
+          "extraction_method": "text",
+          "location": null
+        }
+      ],
+      [
+        "src-7ed3cbcb9fbe44d4#0",
+        "docket.pdf",
+        "9696719d2ea8a82320a04ad4e441bd6b37c59e121aa53c13b274a806f76ac5e5",
+        "Harbor settlement docket and notes",
+        {
+          "extraction_method": "pdf-text",
+          "location": {
+            "character_length": 34,
+            "character_start": 0,
+            "numbers": [],
+            "unit": "page",
+            "utf8_length": 34,
+            "utf8_start": 0
+          }
+        }
+      ],
+      [
+        "src-af1af93a8b11ff08#0",
+        "roster.docx",
+        "7798f6ca385e9715716092743f4c9a1f32c7288f73936eab931731ee600ef990",
+        "Harbor roster\n\nNorth berth",
+        {
+          "extraction_method": "docx",
+          "location": {
+            "character_length": 26,
+            "character_start": 0,
+            "numbers": [
+              1,
+              2
+            ],
+            "unit": "paragraph",
+            "utf8_length": 26,
+            "utf8_start": 0
+          }
+        }
+      ],
+      [
+        "src-b6d86d8b6b25f7a4#0",
+        "unicode.txt",
+        "eebe6e0628063399a51dff90143be1657be430dd92f561fe4027b0432a5dd397",
+        "é🐈é🐈",
+        {
+          "extraction_method": "text",
+          "location": {
+            "character_length": 4,
+            "character_start": 0,
+            "numbers": [],
+            "unit": "page",
+            "utf8_length": 12,
+            "utf8_start": 0
+          }
+        }
+      ]
+    ],
+    "id": "idx2-6418e39b54c055da871c4ac82a21892e11d7222a8413122de6aa25a9d31480db"
+  },
+  "shape": {
+    "chunks": [
+      [
+        "src-02fbc6d78124979a#0",
+        "plain.txt",
+        "05728ecc3efd16825b2bd511ea0a05044efae1520d4eed061b0ab197bd47f2a9",
+        "East quay\n\nWest quay",
+        {
+          "extraction_method": "text",
+          "location": {
+            "character_length": 20,
+            "character_start": 0,
+            "numbers": [],
+            "unit": "page",
+            "utf8_length": 20,
+            "utf8_start": 0
+          }
+        }
+      ],
+      [
+        "src-5fc232fe4a75d85c#0",
+        "whitespace.md",
+        "c7ea589c429067f3c57d9a8300c8ff2ad23fbf02448056a6828c48bd257a0505",
+        "First\n\nSecond",
+        {
+          "extraction_method": "text",
+          "location": null
+        }
+      ],
+      [
+        "src-7ed3cbcb9fbe44d4#0",
+        "docket.pdf",
+        "9696719d2ea8a82320a04ad4e441bd6b37c59e121aa53c13b274a806f76ac5e5",
+        "Harbor settlement docket and notes",
+        {
+          "extraction_method": "pdf-text",
+          "location": {
+            "character_length": 34,
+            "character_start": 0,
+            "numbers": [],
+            "unit": "page",
+            "utf8_length": 34,
+            "utf8_start": 0
+          }
+        }
+      ],
+      [
+        "src-af1af93a8b11ff08#0",
+        "roster.docx",
+        "7798f6ca385e9715716092743f4c9a1f32c7288f73936eab931731ee600ef990",
+        "Harbor roster\n\nNorth berth",
+        {
+          "extraction_method": "docx",
+          "location": {
+            "character_length": 26,
+            "character_start": 0,
+            "numbers": [
+              1,
+              2
+            ],
+            "unit": "paragraph",
+            "utf8_length": 26,
+            "utf8_start": 0
+          }
+        }
+      ],
+      [
+        "src-b6d86d8b6b25f7a4#0",
+        "unicode.txt",
+        "eebe6e0628063399a51dff90143be1657be430dd92f561fe4027b0432a5dd397",
+        "é🐈é🐈",
+        {
+          "extraction_method": "text",
+          "location": {
+            "character_length": 4,
+            "character_start": 0,
+            "numbers": [],
+            "unit": "page",
+            "utf8_length": 12,
+            "utf8_start": 0
+          }
+        }
+      ]
+    ],
+    "id": "idx-704b7d71ddcf084b"
+  }
+}

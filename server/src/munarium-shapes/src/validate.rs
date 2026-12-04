@@ -117,7 +117,7 @@ pub fn validate_shape(shape: &Shape) -> Vec<ShapeFinding> {
 
     // ---- chunking --------------------------------------------------------
     if let Some(chunking) = &doc.spec.chunking {
-        if chunking.strategy != "para@1" {
+        if chunking.strategy != "para@1" && !chunking.uses_exact_spans() {
             out.push(finding(
                 Severity::Info,
                 "chunking.strategy-inert",
@@ -208,6 +208,24 @@ mod tests {
     fn a_sample_style_shape_is_clean() {
         let findings = validate_shape(&shape(CLEAN_SPEC));
         assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn only_the_explicit_exact_strategy_selects_spans() {
+        let default = shape("  chunking: {}");
+        let chunking = default.doc.spec.chunking.as_ref().unwrap();
+        assert_eq!(chunking.strategy, "para@1");
+        assert_eq!(chunking.max_chars, 2000);
+        assert!(!chunking.uses_exact_spans());
+        let exact = shape("  chunking: { strategy: 'exact@1' }");
+        assert!(exact.doc.spec.chunking.as_ref().unwrap().uses_exact_spans());
+        assert!(validate_shape(&exact)
+            .iter()
+            .all(|finding| finding.code != "chunking.strategy-inert"));
+        let unsupported = shape("  chunking: { strategy: 'exact@2' }");
+        assert!(validate_shape(&unsupported)
+            .iter()
+            .any(|finding| finding.code == "chunking.strategy-inert"));
     }
 
     #[test]

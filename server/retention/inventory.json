@@ -1192,7 +1192,7 @@
       },
       "content": "Manifest holds source set/build/provenance data; current pointer differs from immutable history.",
       "json_content": {
-        "manifest": "Source identities, build settings and provenance; extensible nested structure."
+        "manifest": "Source identities, build settings and provenance, including location_coverage_sources for exact-span indexes; extensible nested structure."
       },
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "catalog",
@@ -2108,12 +2108,36 @@
       },
       "content": "Original source_path and immutable page/section/parser metadata may preserve document labels.",
       "json_content": {
-        "metadata": "SourceLocation/extraction page/section/parser labels; source_path stored separately."
+        "metadata": "Extraction method and optional location with profile, byte and scalar offsets, line and page coordinates, and cell details including user-authored sheet names; source_path stored separately."
       },
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "chunks",
       "origins": [
         "src/munarium-store-pg/migrations/0032_chunk_provenance.sql"
+      ]
+    },
+    "index_source_outcomes": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "source_id": "text",
+        "source_hash": "text",
+        "source_path": "text",
+        "extraction_status": "text",
+        "extraction_method": "text",
+        "extracted_text_sha256": "bytea",
+        "partial": "boolean",
+        "chunk_count": "bigint",
+        "located_count": "bigint",
+        "span_sha256": "bytea",
+        "extraction_gap": "text"
+      },
+      "content": "Pinned source identity and path, extraction status, method and bounded gap reason, text and span digests, and coverage counts. Outcomes stay with the version across source replacement and chunk retirement.",
+      "json_content": {},
+      "owner": "Tenant index owner and database operator. Current scope and source denial govern coverage reads.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0089_index_source_outcomes.sql"
       ]
     },
     "vocabulary_settings": {

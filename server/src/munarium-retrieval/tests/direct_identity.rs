@@ -142,6 +142,169 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn exact_direct_recipe_binds_max_chars_even_when_chunks_match() {
+    let Some(fixture) = Fixture::new(b"Fictional harbor notes.").await else {
+        return;
+    };
+    fixture
+        .put("notes.md", "text/markdown", "écho\n\nécho".as_bytes())
+        .await;
+    let build = async |limit| {
+        build_collection_direct(
+            &fixture.context,
+            &fixture.pg.clone().with_exact_spans(limit),
+            &fixture.collection,
+            limit,
+            WATERMARK,
+        )
+        .await
+        .unwrap()
+    };
+    let a = build(400).await;
+    let b = build(2000).await;
+    assert_ne!(a.index_version_id, b.index_version_id);
+    assert_eq!(
+        fixture.texts(&a.index_version_id).await,
+        fixture.texts(&b.index_version_id).await
+    );
+    assert_eq!(a.version.manifest["chunker"], "exact@1");
+    assert_eq!(b.version.manifest["max_chars"], 2000);
+    assert_ne!(
+        fixture.published_spec(&a).await.extractor.version,
+        fixture.published_spec(&b).await.extractor.version
+    );
+    let coverage = fixture
+        .pg
+        .index_location_coverage(&a.index_version_id)
+        .await
+        .unwrap();
+    assert_eq!(coverage["status"], "incomplete");
+    assert_eq!(coverage["invalid_sources"], 0);
+    assert_eq!(coverage["located_chunks"], 2);
+
+    let pg = fixture.pg.clone().with_exact_spans(400);
+    let mut prepared = pg
+        .extract_collection_prepared(&fixture.collection, 400)
+        .await
+        .unwrap();
+    let c = prepared
+        .chunks
+        .iter_mut()
+        .find(|c| c.source_path == "notes.md")
+        .unwrap();
+    c.metadata["location"]["utf8_start"] = serde_json::json!(9999);
+    let err = pg
+        .commit_prepared_index(
+            &fixture.collection,
+            "forged-ix3",
+            &a.version.manifest,
+            WATERMARK,
+            &prepared,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("differ from their source outcome"));
+    assert!(fixture.pg.index_version_by_id("forged-ix3").await.is_err());
+
+    let mut prepared = pg
+        .extract_collection_prepared(&fixture.collection, 400)
+        .await
+        .unwrap();
+    prepared
+        .chunks
+        .iter_mut()
+        .find(|c| c.source_path == "notes.md")
+        .unwrap()
+        .source_path = PATH.into();
+    let err = pg
+        .commit_prepared_index(
+            &fixture.collection,
+            "foreign-ix3",
+            &a.version.manifest,
+            WATERMARK,
+            &prepared,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("pinned source"));
+    assert!(fixture.pg.index_version_by_id("foreign-ix3").await.is_err());
+}
+
+#[tokio::test]
+async fn exact_spool_publishes_the_same_chunks_and_receipts_as_memory() {
+    use munarium_retrieval::{direct::DirectSpoolLimits, Retrieval, RetrievalMode};
+    use munarium_store_pg::jobs::{BuildJobs, JobFence};
+
+    let Some(fixture) = Fixture::new(b"Fictional harbor notes.").await else {
+        return;
+    };
+    fixture
+        .put("ledger.csv", "text/csv", b"Berth,Status\n12,Open")
+        .await;
+    let tenant = fixture.context.catalog.tenant_id();
+    let job = format!("ix3-spool-{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO index_build_jobs
+         (tenant_id,job_id,kind,scope_kind,scope_id,state,claimed_by,claimed_at,attempts,requested_by)
+         VALUES ($1,$2,'direct','collection',$3,'running',$4,'infinity',1,'test')",
+    )
+    .bind(tenant).bind(&job).bind(&fixture.collection).bind(&fixture.context.node_id)
+    .execute(fixture.pg.pool()).await.unwrap();
+    let mut context = fixture.context.clone();
+    context.job_fence = Some(JobFence {
+        tenant_id: tenant.into(),
+        job_id: job.clone(),
+        node_id: context.node_id.clone(),
+        generation: 1,
+    });
+    let limits = DirectSpoolLimits::new(2, 1024 * 1024, 1024 * 1024).unwrap();
+    let retrieval =
+        Retrieval::new(fixture.pg.clone(), RetrievalMode::Postgres).with_exact_spans(400);
+    let first = retrieval
+        .build_collection_direct_with_limits(
+            &context,
+            &fixture.collection,
+            400,
+            WATERMARK,
+            Some(limits),
+        )
+        .await
+        .unwrap();
+    assert!(first.committed);
+    let coverage = fixture
+        .pg
+        .index_location_coverage(&first.index_version_id)
+        .await
+        .unwrap();
+    assert_eq!(coverage["located_chunks"], 4);
+    assert_eq!(coverage["invalid_sources"], 0);
+    assert_eq!(coverage["source_outcomes"], 2);
+    let second = retrieval
+        .build_collection_direct_with_limits(
+            &fixture.context,
+            &fixture.collection,
+            400,
+            WATERMARK,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!second.committed);
+    assert_eq!(first.index_version_id, second.index_version_id);
+    let MirrorOutcome::Published { artifact_id, .. } = first.artifact else {
+        panic!("cold spooled build must publish");
+    };
+    assert!(matches!(second.artifact,
+        MirrorOutcome::AlreadyBuilt { artifact_id: id } | MirrorOutcome::Converged { artifact_id: id }
+            if id == artifact_id
+    ));
+    assert!(BuildJobs::new(fixture.pg.pool().clone())
+        .cancel(tenant, &job)
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
 async fn characterizes_current_direct_max_chars_artifact_collision() {
     let short = "Fictional harbor notes. ".repeat(12);
     let long = "Fictional orchard notes. ".repeat(12);

@@ -648,11 +648,12 @@ fn doc_intel_from_env() -> Result<DocIntelConfig, String> {
 /// `MUNARIUM_PDF_EXTRACTION` = inline | isolated. **Default: inline.**
 ///
 /// `inline` keeps v1.4 PDF extraction and its index identity. `isolated`
-/// opts into the child-process profile; its bounds come from the
-/// `MUNARIUM_PDF_EXTRACTION_*` settings below, whose defaults are
-/// provisional (server/docs/design/pdf-isolation-measurements.md). The
-/// bounds are read only under `isolated`, as are the two build policies
-/// (maintainer decision, 20 November 2026):
+/// uses the child worker for PDFs and enables `exact@1` workbook extraction
+/// on 64-bit Linux. The shared worker uses the `MUNARIUM_PDF_EXTRACTION_*`
+/// settings below. The defaults are documented in
+/// server/docs/design/pdf-isolation-measurements.md. The bounds and the two
+/// build policies apply only under `isolated` (maintainer decision,
+/// 20 November 2026).
 ///
 /// - `MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET` = true | false.
 ///   **Default: false**: an over-budget document is not escalated to paid

@@ -316,6 +316,13 @@ impl Retrieval {
         &self.pg
     }
 
+    /// Select the exact-span recipe for one build while keeping the facade's
+    /// serving and activation policy.
+    pub fn with_exact_spans(mut self, max_chars: usize) -> Self {
+        self.pg = self.pg.with_exact_spans(max_chars);
+        self
+    }
+
     pub async fn assert_scope_readable(&self, kind: &str, id: &str) -> Result<()> {
         self.pg.assert_scope_readable(kind, id).await
     }
