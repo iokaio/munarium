@@ -69,7 +69,7 @@ spec:
   inference:
     embedDimensions: 1024      # required with models.embed
     maxBatch: 32               # inputs per embedding request
-    maxRequestBytes: 65536     # serialized JSON request limit
+    maxRequestBytes: 65536     # serving refuses over limit, builds split between inputs, no truncation
     maxAttempts: 2             # physical attempts per call within one deadline (1-3)
     allowTestBackend: false    # true accepts "retrieval_model": false (test doubles only)
   budgets:
@@ -212,11 +212,15 @@ chunks at a time. Within each request it sends identical passage inputs,
 including the binding's prefix, once and writes the validated vector to every
 matching chunk. That mapping lives only for one request in one collection build.
 
-Requests run serially. The builder caps the full JSON body at `maxRequestBytes`,
-including the model name, prefix, and escaping. That also bounds the reservation
-estimate at `ceil(maxRequestBytes / 4) + 32` tokens per attempt. Actual token use
-depends on the endpoint. An input that exceeds the byte limit on its own stops
-the build before dispatch.
+Requests run serially. `maxRequestBytes` caps the full JSON body, including
+the model name, prefix, and escaping. The same `ProviderConfig` limit applies
+to serving query embedding and reranking, which refuse oversized requests.
+Semantic builds split between whole inputs. Server never truncates an input to
+fit the limit. An input that exceeds the limit on its own stops the build before
+dispatch. Lowering the limit makes build requests smaller and can cause serving
+refusals for long queries or large rerank candidate sets. The byte limit bounds
+the reservation estimate at `ceil(maxRequestBytes / 4) + 32` tokens per attempt.
+Actual token use depends on the endpoint.
 
 Each physical attempt reserves budget for the inputs sent on that request and
 is attributed to the initiating caller (`alice`) and the job id. Each batch of
