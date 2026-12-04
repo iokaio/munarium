@@ -262,9 +262,13 @@ impl IsolatedPdfExtractor {
     /// Extract one PDF in a child process. Never panics and never fails: every
     /// outcome is an [`Extracted`] with a [`FailureClass`] when it has no text.
     pub fn run(&self, bytes: &[u8], cancel: &Cancellation) -> IsolatedRun {
+        self.run_profile(bytes, cancel, false)
+    }
+
+    fn run_profile(&self, bytes: &[u8], cancel: &Cancellation, located: bool) -> IsolatedRun {
         let started = Instant::now();
         let mut report = RunReport::default();
-        let extracted = self.run_admitted(bytes, cancel, started, &mut report);
+        let extracted = self.run_admitted(bytes, cancel, started, &mut report, located);
         if extracted.status != ExtractionStatus::Ok {
             tracing::warn!(
                 class = extracted.failure.map(|f| f.as_str()).unwrap_or("none"),
@@ -288,6 +292,7 @@ impl IsolatedPdfExtractor {
         cancel: &Cancellation,
         started: Instant,
         report: &mut RunReport,
+        located: bool,
     ) -> Extracted {
         // The child must hold the whole document before it parses; one that
         // cannot fit is over budget without spending a process on it.
@@ -321,12 +326,18 @@ impl IsolatedPdfExtractor {
             }
         };
         report.queued = started.elapsed();
-        let extracted = self.supervise(bytes, cancel, report);
+        let extracted = self.supervise(bytes, cancel, report, located);
         report.elapsed = started.elapsed().saturating_sub(report.queued);
         extracted
     }
 
-    fn supervise(&self, bytes: &[u8], cancel: &Cancellation, report: &mut RunReport) -> Extracted {
+    fn supervise(
+        &self,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        report: &mut RunReport,
+        located: bool,
+    ) -> Extracted {
         let mut cmd = Command::new(&self.program);
         cmd.arg(CHILD_ROLE_ARG)
             .arg(format!("--input-bytes={}", bytes.len()))
@@ -338,6 +349,9 @@ impl IsolatedPdfExtractor {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if located {
+            cmd.arg("--located=1");
+        }
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -404,6 +418,10 @@ impl TextExtractor for IsolatedPdfExtractor {
 
     fn extract_cancellable(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
         Ok(self.run(bytes, cancel).extracted)
+    }
+
+    fn extract_located(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
+        Ok(self.run_profile(bytes, cancel, true).extracted)
     }
 }
 
@@ -594,6 +612,9 @@ fn classify(
                 note,
                 failure: None,
             },
+            Ok(Frame::Located { text, pages }) => {
+                Extracted::ok(text, ExtractionMethod::PdfTextLayer, pages)
+            }
             Ok(Frame::Parser(message)) => Extracted::failed(
                 ExtractionMethod::PdfTextLayer,
                 FailureClass::ParserFailed,
@@ -812,6 +833,10 @@ enum Frame {
         note: Option<String>,
         text: String,
     },
+    Located {
+        text: String,
+        pages: Vec<crate::PageSpan>,
+    },
     Parser(String),
     OverMemory,
 }
@@ -844,6 +869,16 @@ fn encode(frame: &Frame) -> Vec<u8> {
             let m = truncate(message, NOTE_CAP);
             out.extend_from_slice(&(m.len() as u32).to_le_bytes());
             out.extend_from_slice(m.as_bytes());
+        }
+        Frame::Located { text, pages } => {
+            out.push(b'L');
+            out.extend_from_slice(&(text.len() as u64).to_le_bytes());
+            out.extend_from_slice(text.as_bytes());
+            for page in pages {
+                out.extend_from_slice(&(page.number as u64).to_le_bytes());
+                out.extend_from_slice(&(page.start as u64).to_le_bytes());
+                out.extend_from_slice(&(page.end as u64).to_le_bytes());
+            }
         }
         Frame::OverMemory => out.push(b'M'),
     }
@@ -888,6 +923,29 @@ fn decode(bytes: &[u8]) -> std::result::Result<Frame, String> {
         b'P' => {
             let n = r.u32()? as usize;
             Frame::Parser(r.utf8(n)?)
+        }
+        b'L' => {
+            let len = usize::try_from(r.u64()?).map_err(|_| "text length overflows")?;
+            let text = r.utf8(len)?;
+            let mut pages = Vec::new();
+            let mut previous_end = 0;
+            while r.at < bytes.len() {
+                let number = usize::try_from(r.u64()?).map_err(|_| "page number overflows")?;
+                let start = usize::try_from(r.u64()?).map_err(|_| "page start overflows")?;
+                let end = usize::try_from(r.u64()?).map_err(|_| "page end overflows")?;
+                if number != pages.len() + 1
+                    || start < previous_end
+                    || text.get(start..end).is_none()
+                {
+                    return Err("invalid extracted PDF page span".into());
+                }
+                pages.push(crate::PageSpan { number, start, end });
+                previous_end = end;
+            }
+            if pages.is_empty() || previous_end != text.len() {
+                return Err("located PDF frame omits pages".into());
+            }
+            Frame::Located { text, pages }
         }
         b'M' => Frame::OverMemory,
         other => return Err(format!("unknown frame kind {other}")),
@@ -941,6 +999,7 @@ struct ChildArgs {
     input_bytes: usize,
     memory_bytes: u64,
     cpu_seconds: u64,
+    located: bool,
 }
 
 impl ChildArgs {
@@ -948,6 +1007,7 @@ impl ChildArgs {
         let mut input_bytes = None;
         let mut memory_bytes = None;
         let mut cpu_seconds = None;
+        let mut located = false;
         for arg in args {
             let arg = arg.to_str().ok_or("arguments must be UTF-8")?;
             let (key, value) = arg
@@ -962,6 +1022,7 @@ impl ChildArgs {
                 }
                 "--memory-bytes" => memory_bytes = Some(n),
                 "--cpu-seconds" => cpu_seconds = Some(n),
+                "--located" if n == 1 => located = true,
                 _ => return Err(format!("unexpected argument '{key}'")),
             }
         }
@@ -969,6 +1030,7 @@ impl ChildArgs {
             input_bytes: input_bytes.ok_or("--input-bytes is required")?,
             memory_bytes: memory_bytes.ok_or("--memory-bytes is required")?,
             cpu_seconds: cpu_seconds.ok_or("--cpu-seconds is required")?,
+            located,
         })
     }
 }
@@ -992,7 +1054,15 @@ pub fn run_child(args: &[OsString]) -> i32 {
     }
 
     let frame = match read_input(args.input_bytes) {
-        Ok(Some(input)) => match PdfTextExtractor.extract(&input) {
+        Ok(Some(input)) => match if args.located {
+            PdfTextExtractor.extract_located(&input, &Cancellation::new())
+        } else {
+            PdfTextExtractor.extract(&input)
+        } {
+            Ok(e) if !e.pages.is_empty() => Frame::Located {
+                text: e.text,
+                pages: e.pages,
+            },
             Ok(e) => Frame::Text {
                 status: e.status,
                 note: e.note,

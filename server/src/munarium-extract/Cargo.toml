@@ -41,6 +41,9 @@ quick-xml = "0.41"
 # upload. Anyone who can ingest a PDF could have killed the server.
 pdf-extract = "0.12"
 
+# Opt-in located spreadsheet extraction. No chrono, pictures or native codecs.
+calamine = { version = "=0.39.0", default-features = false }
+
 # --- OCR (feature `ocr`) -----------------------------------------------------
 # ocrs is pure-Rust OCR (text detection + recognition) on the rten runtime.
 # It is the ONLY credible option here: every Tesseract route (leptess,

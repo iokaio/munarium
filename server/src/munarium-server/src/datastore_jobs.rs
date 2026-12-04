@@ -35,6 +35,27 @@ use munarium_api_types as dto;
 // Execution
 // ---------------------------------------------------------------------------
 
+pub(crate) fn job_build_recipe(
+    retrieval: munarium_retrieval::Retrieval,
+    job: &BuildJob,
+) -> Result<(munarium_retrieval::Retrieval, usize, bool)> {
+    let max_chars = usize::try_from(job.params["max_chars"].as_u64().unwrap_or(400))
+        .map_err(|_| KernelError::InvalidInput("max_chars exceeds the platform limit".into()))?;
+    match job.params.get("chunker") {
+        None => Ok((retrieval, max_chars, false)),
+        Some(profile)
+            if profile.as_str() == Some(munarium_shapes::EXACT_SPAN_CHUNKER)
+                && job.params["max_chars"].is_u64()
+                && max_chars >= 16 =>
+        {
+            Ok((retrieval.with_exact_spans(max_chars), max_chars, true))
+        }
+        _ => Err(KernelError::InvalidInput(
+            "invalid queued chunker recipe".into(),
+        )),
+    }
+}
+
 #[cfg(test)]
 pub async fn run_one_job(
     state: &AppState,
@@ -98,11 +119,6 @@ async fn execute_job(
             let collection_id = job.scope_id.as_deref().ok_or_else(|| {
                 KernelError::InvalidInput("a direct job names a collection".into())
             })?;
-            let max_chars = job
-                .params
-                .get("max_chars")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(400) as usize;
             let watermark_seq = job
                 .params
                 .get("watermark_seq")
@@ -112,6 +128,7 @@ async fn execute_job(
             ctx.job_fence = fence.cloned();
             ctx.job_signal = signal.cloned();
             let retrieval = state.retrieval_for(tenant)?;
+            let (retrieval, max_chars, exact) = job_build_recipe(retrieval, job)?;
             let outcome = retrieval
                 .build_collection_direct_with_limits(
                     &ctx,
@@ -121,12 +138,19 @@ async fn execute_job(
                     direct_spool,
                 )
                 .await?;
-            Ok(serde_json::json!({
+            let mut result = serde_json::json!({
                 "index_version_id": outcome.index_version_id,
                 "committed": outcome.committed,
                 "expected_active": outcome.expected_active,
                 "artifact": format!("{:?}", outcome.artifact),
-            }))
+            });
+            if exact {
+                result["location_coverage"] = retrieval
+                    .reference()
+                    .index_location_coverage(&outcome.index_version_id)
+                    .await?;
+            }
+            Ok(result)
         }
     }
 }
@@ -678,6 +702,36 @@ pub async fn enqueue_job(
     let mut params = serde_json::Map::new();
     if let Some(m) = req.max_chars {
         params.insert("max_chars".into(), m.into());
+    }
+    if let Some(collection) = req
+        .collection_id
+        .as_deref()
+        .filter(|_| matches!(kind, JobKind::Direct | JobKind::Semantic))
+    {
+        state.ensure_shapes_loaded(&ctx.tenant_id).await?;
+        let retrieval = state.retrieval_for(&ctx.tenant_id)?;
+        if let Some(info) = match retrieval.collection_by_id(collection).await {
+            Ok(info) => Some(info),
+            Err(KernelError::NotFound { .. }) => None,
+            Err(e) => return Err(e.into()),
+        } {
+            let shape = state.shapes.get(&ctx.tenant_id, &info.shape_ref);
+            if let Some(chunking) = shape
+                .as_ref()
+                .and_then(|s| s.doc.spec.chunking.as_ref())
+                .filter(|c| c.uses_exact_spans())
+            {
+                let max_chars = req.max_chars.unwrap_or(chunking.max_chars as u64);
+                if max_chars < 16 {
+                    return Err(KernelError::InvalidInput(
+                        "exact@1 max_chars must be at least 16".into(),
+                    )
+                    .into());
+                }
+                params.insert("chunker".into(), munarium_shapes::EXACT_SPAN_CHUNKER.into());
+                params.insert("max_chars".into(), max_chars.into());
+            }
+        }
     }
     if let Some(w) = req.watermark_seq {
         params.insert("watermark_seq".into(), w.into());

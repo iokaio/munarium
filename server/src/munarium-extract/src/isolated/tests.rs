@@ -97,6 +97,21 @@ fn frames_round_trip() {
             note: Some("pdf has no usable text layer".into()),
             text: String::new(),
         },
+        Frame::Located {
+            text: "écho".into(),
+            pages: vec![
+                crate::PageSpan {
+                    number: 1,
+                    start: 0,
+                    end: 0,
+                },
+                crate::PageSpan {
+                    number: 2,
+                    start: 0,
+                    end: 5,
+                },
+            ],
+        },
         Frame::Parser("pdf text extraction: bad xref".into()),
         Frame::OverMemory,
     ];
@@ -122,6 +137,15 @@ fn damaged_frames_are_refused() {
     huge.push(0);
     huge.extend_from_slice(&u64::MAX.to_le_bytes());
     assert!(decode(&huge).is_err());
+    let invalid_page = encode(&Frame::Located {
+        text: "écho".into(),
+        pages: vec![crate::PageSpan {
+            number: 1,
+            start: 1,
+            end: 5,
+        }],
+    });
+    assert!(decode(&invalid_page).is_err());
 }
 
 #[test]
@@ -240,7 +264,8 @@ fn child_arguments_parse_strictly() {
         Ok(ChildArgs {
             input_bytes: 10,
             memory_bytes: 20,
-            cpu_seconds: 3
+            cpu_seconds: 3,
+            located: false,
         })
     );
     assert!(ChildArgs::parse(&args[..2]).is_err());

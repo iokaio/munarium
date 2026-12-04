@@ -38,6 +38,7 @@ use munarium_core::{KernelError, Result};
 
 mod docx;
 pub mod isolated;
+mod located;
 #[cfg(feature = "ocr")]
 mod ocr;
 mod pdf;
@@ -47,6 +48,7 @@ pub use isolated::{
     DeferredPolicy, IsolatedPdfExtractor, IsolatedPdfLimits, IsolatedPdfPolicy, IsolatedRun,
     RunReport,
 };
+pub use located::{CellSpan, Coordinates, Located};
 #[cfg(feature = "ocr")]
 pub use ocr::{OcrExtractor, OcrModels, DEFAULT_MAX_PAGES};
 pub use pdf::PdfTextExtractor;
@@ -68,6 +70,7 @@ pub enum ExtractionMethod {
     Docx,
     PdfTextLayer,
     Ocr,
+    Table,
 }
 
 impl ExtractionMethod {
@@ -77,6 +80,7 @@ impl ExtractionMethod {
             ExtractionMethod::Docx => "docx",
             ExtractionMethod::PdfTextLayer => "pdf-text",
             ExtractionMethod::Ocr => "ocr",
+            ExtractionMethod::Table => "table",
         }
     }
 }
@@ -348,6 +352,10 @@ pub trait TextExtractor: Send + Sync {
         let _ = cancel;
         self.extract(bytes)
     }
+
+    fn extract_located(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
+        self.extract_cancellable(bytes, cancel)
+    }
 }
 
 /// Media types treated as already-text: decoded UTF-8 (lossy), no handler.
@@ -441,14 +449,17 @@ impl ExtractorRegistry {
         bytes: &[u8],
         cancel: &Cancellation,
     ) -> Extracted {
-        let media = media_type
-            .split(';')
-            .next()
-            .unwrap_or(media_type)
-            .trim()
-            .to_ascii_lowercase();
+        self.extract_profile(&normalized_media(media_type), bytes, cancel, false)
+    }
 
-        if is_text_media(&media) {
+    fn extract_profile(
+        &self,
+        media: &str,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        located: bool,
+    ) -> Extracted {
+        if is_text_media(media) {
             return Extracted::ok(
                 String::from_utf8_lossy(bytes).into_owned(),
                 ExtractionMethod::Text,
@@ -457,8 +468,13 @@ impl ExtractorRegistry {
         }
 
         for extractor in &self.extractors {
-            if extractor.media_types().iter().any(|m| *m == media) {
-                return match extractor.extract_cancellable(bytes, cancel) {
+            if extractor.media_types().contains(&media) {
+                let result = if located {
+                    extractor.extract_located(bytes, cancel)
+                } else {
+                    extractor.extract_cancellable(bytes, cancel)
+                };
+                return match result {
                     Ok(extracted) => extracted,
                     Err(e) => Extracted {
                         text: String::new(),
@@ -486,6 +502,15 @@ impl ExtractorRegistry {
             Vec::new(),
         )
     }
+}
+
+fn normalized_media(media_type: &str) -> String {
+    media_type
+        .split(';')
+        .next()
+        .unwrap_or(media_type)
+        .trim()
+        .to_ascii_lowercase()
 }
 
 fn is_text_media(media: &str) -> bool {

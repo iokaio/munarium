@@ -9,8 +9,8 @@
 //! exactly one partition. The partition is also the unit the DBA detaches in
 //! the manual deletion runbook — no API deletes index data.
 
-use crate::{chunk_text, local_embed, storage_err, PgRetrieval, LOCAL_EMBEDDER};
-use crate::{CHUNKER_VERSION, EMBED_DIMS};
+use crate::EMBED_DIMS;
+use crate::{local_embed, storage_err, PgRetrieval, LOCAL_EMBEDDER};
 use munarium_core::retrieval::{
     CollectionInfo, CollectionSearchResult, LexicalQueryPlan, MergeWeights, PreparedSearchQuery,
     QueryEmbedder, QueryExpansionRule, SearchHit, SearchParams, SearchResult,
@@ -872,6 +872,7 @@ impl PgRetrieval {
     ) -> Result<munarium_core::retrieval::IndexVersion> {
         use crate::index_build_metrics::IndexBuildPhase;
 
+        let max_chars = self.chunk_limit(max_chars);
         self.assert_scope_readable("collection", collection_id)
             .await?;
         let watermark_seq = crate::pg_watermark(watermark_seq)?;
@@ -916,11 +917,12 @@ impl PgRetrieval {
         // The extractor version joins the identity: improving DOCX/PDF/OCR
         // extraction changes the TEXT for the same bytes, so it must produce
         // a new index rather than silently serving the old chunks.
+        let chunker = self.chunker_version();
+        let extractors = self.extractor_version();
+        let recipe_sources = self.index_recipe_sources(&source_set, &sources);
         let mut identity = format!(
-            "{collection_id}|{}|{CHUNKER_VERSION}|{LOCAL_EMBEDDER}|{}|{}",
-            info.shape_ref,
-            self.extractors.version(),
-            source_set.join(",")
+            "{collection_id}|{}|{chunker}|{LOCAL_EMBEDDER}|{extractors}|{recipe_sources}",
+            info.shape_ref
         );
         if let Some(space) = semantic {
             identity.push_str("|semantic:");
@@ -932,12 +934,15 @@ impl PgRetrieval {
             "collection_id": collection_id,
             "collection_name": info.name,
             "shape_ref": info.shape_ref,
-            "chunker": CHUNKER_VERSION,
-            "extractors": self.extractors.version(),
+            "chunker": chunker,
+            "extractors": extractors,
             "embedder": { "provider": "local", "model": LOCAL_EMBEDDER, "dims": EMBED_DIMS },
             "source_set": source_hashes,
             "max_chars": max_chars,
         });
+        if self.exact_max_chars.is_some() {
+            manifest["location_coverage_sources"] = serde_json::json!(sources.len());
+        }
         if let (Some(space), Some(object)) = (semantic, manifest.as_object_mut()) {
             object.insert("semantic".into(), space.manifest());
         }
@@ -973,20 +978,27 @@ impl PgRetrieval {
                 let key = munarium_core::sources::SourceKey::new(&self.tenant_id, &path, &hash)?;
                 let bytes = self.sources.get(&key).await?;
                 timer.source_fetched(bytes.len());
+                self.assert_build_bytes(&bytes, &hash)?;
                 // DOCX/PDF become text here; anything already text passes
                 // through. A failure is recorded per source and the build
                 // continues — one bad document never fails the build.
-                let extracted = self.extract_source(&media_type, &bytes).await;
-                deferred.observe(&sid, &extracted)?;
-                timer.phase(IndexBuildPhase::Write);
-                self.record_extraction(&mut *tx, &sid, &extracted).await?;
-                self.record_chunk_provenance(
-                    &mut tx, &index_id, &sid, &path, &extracted, max_chars,
-                )
-                .await?;
+                let extracted = self
+                    .extract_build_source(&media_type, &path, &bytes, None)
+                    .await;
+                deferred.observe(&sid, &extracted.extracted)?;
                 timer.phase(IndexBuildPhase::Prepare);
-                let chunks = chunk_text(&extracted.text, max_chars);
-                for (ordinal, chunk) in chunks.iter().enumerate() {
+                let chunks = self.prepare_index_chunks(&extracted, max_chars)?;
+                timer.phase(IndexBuildPhase::Write);
+                self.record_extraction(&mut *tx, &sid, &extracted.extracted)
+                    .await?;
+                self.record_chunk_provenance(&mut tx, &index_id, &sid, &path, chunks.metadata)
+                    .await?;
+                if let Some(outcome) = chunks.outcome {
+                    self.record_source_outcome(&mut tx, &index_id, &sid, &hash, &path, &outcome)
+                        .await?;
+                }
+                timer.phase(IndexBuildPhase::Prepare);
+                for (ordinal, chunk) in chunks.texts.iter().enumerate() {
                     // chunk_id keys on source_id, not the hash: two sources
                     // with identical bytes would otherwise collide here.
                     batch.push(
@@ -1007,7 +1019,7 @@ impl PgRetrieval {
                         timer.phase(IndexBuildPhase::Prepare);
                     }
                 }
-                timer.finish_source(&extracted, chunks.len());
+                timer.finish_source(&extracted.extracted, chunks.texts.len());
             }
             timer.phase(IndexBuildPhase::Write);
             batch
@@ -1144,7 +1156,10 @@ impl PgRetrieval {
         .fetch_one(&self.pool)
         .await
         .map_err(storage_err)?;
-        Ok(serde_json::json!({ "chunks": count, "self_probe_hits": hits }))
+        Ok(
+            serde_json::json!({ "chunks": count, "self_probe_hits": hits,
+            "location_coverage": self.index_location_coverage(index_id).await? }),
+        )
     }
 
     /// Drop chunk data for inactive collection versions beyond the newest

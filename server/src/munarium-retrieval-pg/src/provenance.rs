@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Locations describe the exact extracted text of a pinned index, not mutable files.
-use crate::{chunk_text, storage_err, PgRetrieval};
-use munarium_core::{retrieval::SearchHit, Result};
-use munarium_extract::{Extracted, ExtractionMethod};
+use crate::{chunk_text, storage_err, PgRetrieval, EXACT_CHUNKER_VERSION};
+use munarium_core::{retrieval::SearchHit, KernelError, Result};
+use munarium_extract::{CellSpan, Coordinates, Extracted, ExtractionMethod, Located};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// Only exact, ordered matches get offsets. Paragraph whitespace normalization
 /// can make a packed chunk non-contiguous in the extracted text; never invent
@@ -37,25 +39,431 @@ pub(crate) fn location(extracted: &Extracted, chunk: &str, cursor: &mut usize) -
     json!({"location": location, "extraction_method": extracted.method.as_str()})
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SpanAudit {
+    digest: Sha256,
+    pub(crate) chunks: i64,
+    located: i64,
+}
+
+impl SpanAudit {
+    pub(crate) fn add(&mut self, chunk: &str, metadata: &Value) {
+        let mut canonical = metadata.clone();
+        canonical.sort_all_objects();
+        self.digest.update(Sha256::digest(chunk.as_bytes()));
+        self.digest
+            .update(Sha256::digest(canonical.to_string().as_bytes()));
+        self.chunks += 1;
+        if metadata["location"]["unit"].is_string() {
+            self.located += 1;
+        }
+    }
+
+    fn hash(&self) -> Vec<u8> {
+        self.digest.clone().finalize().to_vec()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SourceOutcome {
+    status: &'static str,
+    method: &'static str,
+    text_hash: Vec<u8>,
+    partial: bool,
+    audit: SpanAudit,
+}
+
+impl SourceOutcome {
+    pub(crate) fn matches(&self, audit: &SpanAudit) -> bool {
+        self.audit.chunks == audit.chunks && self.audit.hash() == audit.hash()
+    }
+}
+
+enum Block<'a> {
+    Unknown,
+    Paragraph(usize),
+    Line { first: usize, last: usize },
+    Page(usize),
+    Cell(&'a CellSpan),
+}
+
+fn exact_slice(text: &str, span: Range<usize>, chunk: &str) -> Result<()> {
+    if !chunk.is_empty() && text.get(span) == Some(chunk) {
+        return Ok(());
+    }
+    Err(KernelError::Storage(
+        "chunk span does not match the extracted text".into(),
+    ))
+}
+
+fn cell_address(mut column: u32, row: u32) -> String {
+    let mut letters = Vec::new();
+    while column > 0 {
+        column -= 1;
+        letters.push(char::from(b'A' + (column % 26) as u8));
+        column /= 26;
+    }
+    let mut cell: String = letters.into_iter().rev().collect();
+    cell.push_str(&row.to_string());
+    cell
+}
+
+/// Visit text and metadata together. Exact chunks are contiguous slices of a
+/// parser block. The byte limit can be exceeded only by a single UTF-8 scalar.
+pub(crate) fn visit_index_chunks(
+    source: &Located,
+    exact: bool,
+    max_chars: usize,
+    mut visit: impl FnMut(String, Value) -> Result<()>,
+) -> Result<Option<SourceOutcome>> {
+    let extracted = &source.extracted;
+    let text = &extracted.text;
+    if !exact {
+        let mut cursor = 0;
+        crate::direct::visit_chunks(text, max_chars, |chunk| {
+            let metadata = location(extracted, &chunk, &mut cursor);
+            visit(chunk, metadata)
+        })?;
+        return Ok(None);
+    }
+
+    let mut cursor = 0;
+    let mut scalar = 0;
+    let mut audit = SpanAudit::default();
+    let mut partial = source.partial;
+    let mut block = |range: Range<usize>, block: Block<'_>| -> Result<()> {
+        let value = text.get(range.clone()).ok_or_else(|| {
+            KernelError::Storage("extractor returned an invalid block span".into())
+        })?;
+        if range.start < cursor {
+            return Err(KernelError::Storage(
+                "extractor returned overlapping block spans".into(),
+            ));
+        }
+        partial |= !text[cursor..range.start].trim().is_empty();
+        scalar += text[cursor..range.start].chars().count();
+        cursor = range.start;
+        if value.trim().is_empty() {
+            scalar += value.chars().count();
+            cursor = range.end;
+            return Ok(());
+        }
+
+        let (unit, numbers) = match block {
+            Block::Paragraph(n) => (Some("paragraph"), vec![n]),
+            Block::Line { first, last } if first == last => (Some("line"), vec![first]),
+            Block::Line { first, last } => (Some("line"), vec![first, last]),
+            Block::Page(n) => (Some("page"), vec![n]),
+            Block::Cell(_) => (Some("cell"), Vec::new()),
+            Block::Unknown => (None, Vec::new()),
+        };
+        let mut page_scalar = 0;
+        while cursor < range.end {
+            let rest = &text[cursor..range.end];
+            let len = rest
+                .floor_char_boundary(max_chars)
+                .max(rest.ceil_char_boundary(1));
+            let chunk = &rest[..len];
+            exact_slice(text, cursor..cursor + len, chunk)?;
+            let character_length = chunk.chars().count();
+            let mut location = json!({
+                "profile": EXACT_CHUNKER_VERSION, "unit": unit, "numbers": numbers,
+                "utf8_start": cursor, "utf8_length": len,
+                "character_start": scalar, "character_length": character_length,
+            });
+            match &block {
+                Block::Line { first, last } => {
+                    location["line"] = json!({ "start": first, "end": last });
+                }
+                Block::Page(n) => {
+                    location["page"] = json!({
+                        "number": n, "utf8_start": cursor - range.start, "utf8_length": len,
+                        "character_start": page_scalar, "character_length": character_length,
+                    });
+                }
+                Block::Cell(cell) => {
+                    location["cell"] = json!({
+                        "sheet": cell.sheet.as_ref(), "row": cell.row, "column": cell.column,
+                        "address": cell_address(cell.column, cell.row),
+                        "value_kind": if cell.cached_formula { "cached_formula" } else { "literal" },
+                    });
+                }
+                _ => {}
+            }
+            let metadata =
+                json!({ "location": location, "extraction_method": extracted.method.as_str() });
+            audit.add(chunk, &metadata);
+            visit(chunk.to_owned(), metadata)?;
+            cursor += len;
+            scalar += character_length;
+            page_scalar += character_length;
+        }
+        Ok(())
+    };
+    match &source.coordinates {
+        Coordinates::Unknown => block(0..text.len(), Block::Unknown)?,
+        Coordinates::Paragraph | Coordinates::Page => {
+            for span in &extracted.pages {
+                let coordinate = match &source.coordinates {
+                    Coordinates::Paragraph => Block::Paragraph(span.number),
+                    _ => Block::Page(span.number),
+                };
+                block(span.start..span.end, coordinate)?;
+            }
+        }
+        Coordinates::Line => {
+            let mut start = 0;
+            let mut pending: Option<(Range<usize>, usize, usize)> = None;
+            for (index, line) in text.split_inclusive('\n').enumerate() {
+                let content = line.trim_end_matches(['\r', '\n']);
+                let end = start + content.len();
+                let number = index + 1;
+                if !content.trim().is_empty() {
+                    match &mut pending {
+                        Some((range, _, last)) if end - range.start <= max_chars => {
+                            range.end = end;
+                            *last = number;
+                        }
+                        _ => {
+                            if let Some((range, first, last)) = pending.take() {
+                                block(range, Block::Line { first, last })?;
+                            }
+                            pending = Some((start..end, number, number));
+                        }
+                    }
+                }
+                start += line.len();
+            }
+            if let Some((range, first, last)) = pending {
+                block(range, Block::Line { first, last })?;
+            }
+        }
+        Coordinates::Cells(cells) => {
+            for cell in cells {
+                block(cell.start..cell.end, Block::Cell(cell))?;
+            }
+        }
+    }
+    partial |= !text[cursor..].trim().is_empty();
+    Ok(Some(SourceOutcome {
+        status: extracted.status_label(),
+        method: extracted.method.as_str(),
+        text_hash: Sha256::digest(text.as_bytes()).to_vec(),
+        partial,
+        audit,
+    }))
+}
+
+pub(crate) struct PreparedChunks {
+    pub(crate) texts: Vec<String>,
+    pub(crate) metadata: Vec<Value>,
+    pub(crate) outcome: Option<SourceOutcome>,
+}
+
 impl PgRetrieval {
+    pub(crate) fn prepare_index_chunks(
+        &self,
+        source: &Located,
+        max_chars: usize,
+    ) -> Result<PreparedChunks> {
+        let mut texts = Vec::new();
+        let mut metadata = Vec::new();
+        let outcome = visit_index_chunks(
+            source,
+            self.exact_max_chars.is_some(),
+            max_chars,
+            |text, location| {
+                texts.push(text);
+                metadata.push(location);
+                Ok(())
+            },
+        )?;
+        Ok(PreparedChunks {
+            texts,
+            metadata,
+            outcome,
+        })
+    }
+
+    pub(crate) async fn record_source_outcome(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        index: &str,
+        source: &str,
+        hash: &str,
+        path: &str,
+        outcome: &SourceOutcome,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO index_source_outcomes
+               (tenant_id, index_version_id, source_id, source_hash, source_path,
+                extraction_status, extraction_method, extracted_text_sha256, partial,
+                chunk_count, located_count, span_sha256)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(&self.tenant_id)
+        .bind(index)
+        .bind(source)
+        .bind(hash)
+        .bind(path)
+        .bind(outcome.status)
+        .bind(outcome.method)
+        .bind(&outcome.text_hash)
+        .bind(outcome.partial)
+        .bind(outcome.audit.chunks)
+        .bind(outcome.audit.located)
+        .bind(outcome.audit.hash())
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
+    }
+
+    /// Compare the stored chunks with the receipts computed from their exact
+    /// source slices, without reopening originals or repeating OCR.
+    pub async fn index_location_coverage(&self, index: &str) -> Result<Value> {
+        let row = sqlx::query("SELECT collection_id, shape_ref, manifest FROM index_versions WHERE tenant_id=$1 AND id=$2")
+            .bind(&self.tenant_id).bind(index).fetch_optional(self.pool()).await.map_err(storage_err)?
+            .ok_or_else(|| KernelError::NotFound { kind: "index", id: index.to_string() })?;
+        let manifest: Value = row.get("manifest");
+        let Some(intended) = manifest["location_coverage_sources"].as_u64() else {
+            return Ok(json!({ "status": "granularity unavailable" }));
+        };
+        let collection: Option<String> = row.get("collection_id");
+        let shape: String = row.get("shape_ref");
+        if let Some(id) = &collection {
+            self.assert_scope_readable("collection", id).await?;
+        } else {
+            self.assert_scope_readable("shape", &shape).await?;
+        }
+        let outcomes = sqlx::query(
+            "SELECT source_id, source_hash, source_path, extraction_status, partial,
+                    chunk_count, located_count, span_sha256
+               FROM index_source_outcomes WHERE tenant_id=$1 AND index_version_id=$2",
+        )
+        .bind(&self.tenant_id)
+        .bind(index)
+        .fetch_all(self.pool())
+        .await
+        .map_err(storage_err)?;
+        let source_ids: Vec<_> = outcomes
+            .iter()
+            .map(|r| r.get::<String, _>("source_id"))
+            .collect();
+        self.assert_sources_readable(&source_ids).await?;
+
+        // Table names are constants chosen by the registered version's scope.
+        let table = if collection.is_some() {
+            "collection_chunks"
+        } else {
+            "index_chunks"
+        };
+        let collection_filter = if collection.is_some() {
+            "AND c.collection_id=$5"
+        } else {
+            ""
+        };
+        let query = format!(
+            "SELECT c.chunk_id, c.ordinal, c.source_hash, c.text, p.source_path, p.metadata
+             FROM {table} c
+             LEFT JOIN chunk_provenance p USING (tenant_id, index_version_id, chunk_id)
+             WHERE c.tenant_id=$1 AND c.index_version_id=$2 AND c.source_id=$3 AND c.ordinal>$4
+             {collection_filter} ORDER BY c.ordinal LIMIT 256"
+        );
+        let mut extraction_gaps = 0;
+        let mut invalid_sources = 0;
+        let mut chunks = 0i64;
+        let mut located = 0i64;
+        for row in &outcomes {
+            let source: &str = row.get("source_id");
+            let hash: &str = row.get("source_hash");
+            let path: &str = row.get("source_path");
+            let expected_span_hash: Vec<u8> = row.get("span_sha256");
+            let mut audit = SpanAudit::default();
+            let mut valid = true;
+            let mut after = -1i32;
+            loop {
+                let mut page = sqlx::query(&query)
+                    .bind(&self.tenant_id)
+                    .bind(index)
+                    .bind(source)
+                    .bind(after);
+                if let Some(collection) = &collection {
+                    page = page.bind(collection);
+                }
+                let rows = page.fetch_all(self.pool()).await.map_err(storage_err)?;
+                for chunk in &rows {
+                    let ordinal: i32 = chunk.get("ordinal");
+                    let id: &str = chunk.get("chunk_id");
+                    valid &= i64::from(ordinal) == audit.chunks
+                        && id == format!("{source}#{ordinal}")
+                        && chunk.get::<&str, _>("source_hash") == hash
+                        && chunk.get::<Option<&str>, _>("source_path") == Some(path);
+                    let metadata: Option<Value> = chunk.get("metadata");
+                    audit.add(chunk.get("text"), &metadata.unwrap_or(Value::Null));
+                    after = ordinal;
+                }
+                if rows.len() < 256 {
+                    break;
+                }
+            }
+            valid &= audit.chunks == row.get::<i64, _>("chunk_count")
+                && audit.hash() == expected_span_hash;
+            invalid_sources += u64::from(!valid);
+            extraction_gaps += u64::from(
+                row.get::<&str, _>("extraction_status") != "ok" || row.get::<bool, _>("partial"),
+            );
+            chunks += audit.chunks;
+            if valid {
+                located += row.get::<i64, _>("located_count");
+            }
+        }
+        let total_query = format!(
+            "SELECT count(*) FROM {table} WHERE tenant_id=$1 AND index_version_id=$2{}",
+            if collection.is_some() {
+                " AND collection_id=$3"
+            } else {
+                ""
+            }
+        );
+        let mut total = sqlx::query_scalar(&total_query)
+            .bind(&self.tenant_id)
+            .bind(index);
+        if let Some(collection) = collection {
+            total = total.bind(collection);
+        }
+        let total: i64 = total.fetch_one(self.pool()).await.map_err(storage_err)?;
+        let missing_outcomes = intended.saturating_sub(outcomes.len() as u64);
+        let complete = intended == outcomes.len() as u64
+            && extraction_gaps == 0
+            && invalid_sources == 0
+            && total == chunks
+            && total == located;
+        Ok(json!({
+            "status": if complete { "complete" } else { "incomplete" },
+            "intended_sources": intended, "source_outcomes": outcomes.len(),
+            "missing_outcomes": missing_outcomes, "extraction_gaps": extraction_gaps,
+            "invalid_sources": invalid_sources, "chunks": total, "located_chunks": located,
+            "chunks_without_outcome": total.saturating_sub(chunks).max(0),
+        }))
+    }
+
     pub(crate) async fn record_chunk_provenance(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         index: &str,
         source: &str,
         path: &str,
-        extracted: &Extracted,
-        max_chars: usize,
+        rows: Vec<Value>,
     ) -> Result<()> {
-        let rows: Vec<Value> = locations(extracted, max_chars)
-            .into_iter()
-            .enumerate()
-            .map(|(n, metadata)| json!({"chunk_id": format!("{source}#{n}"), "metadata": metadata}))
-            .collect();
+        if rows.is_empty() {
+            return Ok(());
+        }
         sqlx::query("INSERT INTO chunk_provenance (tenant_id, index_version_id, chunk_id, source_path, metadata)
-            SELECT $1, $2, r.chunk_id, $3, r.metadata FROM jsonb_to_recordset($4) AS r(chunk_id text, metadata jsonb)
+            SELECT $1, $2, $3 || '#' || (r.ordinal - 1)::text, $4, r.metadata
+              FROM jsonb_array_elements($5) WITH ORDINALITY AS r(metadata, ordinal)
             ON CONFLICT DO NOTHING")
-            .bind(&self.tenant_id).bind(index).bind(path).bind(json!(rows)).execute(&mut **tx).await.map_err(storage_err)?;
+            .bind(&self.tenant_id).bind(index).bind(source).bind(path).bind(json!(rows)).execute(&mut **tx).await.map_err(storage_err)?;
         Ok(())
     }
 
@@ -76,6 +484,13 @@ impl PgRetrieval {
             .map(|r| (r.get("chunk_id"), (r.get("source_path"), r.get("metadata"))))
             .collect();
         for hit in hits {
+            if hit
+                .chunk_id
+                .rsplit_once('#')
+                .is_none_or(|(source, _)| source != hit.source_id)
+            {
+                continue;
+            }
             if let Some((path, metadata)) = by_id.get(&hit.chunk_id) {
                 hit.source_path = path.clone();
                 hit.metadata = Some(metadata.clone());
@@ -157,5 +572,183 @@ mod tests {
             failure: None,
         };
         assert!(locations(&extracted, 100)[0]["location"].is_null());
+    }
+
+    fn exact_chunks(media: &str, text: &str, max_chars: usize) -> Vec<(String, Value)> {
+        let source = munarium_extract::ExtractorRegistry::new().extract_located(
+            media,
+            "fixture",
+            text.as_bytes(),
+            &Default::default(),
+        );
+        let mut chunks = Vec::new();
+        visit_index_chunks(&source, true, max_chars, |text, metadata| {
+            chunks.push((text, metadata["location"].clone()));
+            Ok(())
+        })
+        .unwrap();
+        chunks
+    }
+
+    #[test]
+    fn exact_spans_keep_unicode_and_repeated_occurrences_distinct() {
+        let text = "é🐈\r\n  \r\né🐈";
+        let chunks = exact_chunks("text/markdown", text, 10);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].0, chunks[1].0);
+        assert_eq!(chunks[0].1["utf8_length"], 6);
+        assert_eq!(chunks[0].1["character_length"], 2);
+        assert_eq!(chunks[1].1["utf8_start"], 12);
+        assert_eq!(chunks[1].1["character_start"], 8);
+        assert_eq!(chunks[1].1["numbers"], json!([2]));
+    }
+
+    #[test]
+    fn coordinates_are_never_inferred_from_repeated_text_or_bad_offsets() {
+        assert!(exact_slice("é🐈", 1..6, "🐈").is_err());
+        assert!(exact_slice("é🐈", 2..7, "🐈").is_err());
+        assert!(exact_slice("é🐈", 0..2, "é🐈").is_err());
+        assert!(exact_slice("é🐈", 2..6, "🐈").is_ok());
+        let plain = exact_chunks("text/plain", "a\nb", 3);
+        assert!(plain[0].1["unit"].is_null());
+        assert_eq!(plain[0].1["numbers"], json!([]));
+        let code = exact_chunks("text/x-rust", "let a = 1;\r\n\r\nlet a = 1;", 12);
+        assert_eq!(code[1].1["numbers"], json!([3]));
+        assert_eq!(code[1].1["utf8_start"], 14);
+        let packed = exact_chunks("text/x-rust", "one\r\n\r\ntwo", 50);
+        assert_eq!(packed[0].0, "one\r\n\r\ntwo");
+        assert_eq!(packed[0].1["line"], json!({ "start": 1, "end": 3 }));
+        let csv = exact_chunks("text/csv", "a,\n,b", 50);
+        assert_eq!(
+            csv[1].1["cell"],
+            json!({"sheet":"CSV","row":2,"column":2,"address":"B2","value_kind":"literal"})
+        );
+        assert_eq!(cell_address(28, 3), "AB3");
+    }
+
+    #[tokio::test]
+    async fn exact_coverage_is_pinned_scoped_and_sensitive_to_forgery() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+            return;
+        };
+        let tenant = format!("ix3-{}", uuid::Uuid::new_v4().simple());
+        let store = munarium_store_pg::PgStore::connect(&url, &tenant)
+            .await
+            .unwrap();
+        let pg = PgRetrieval::new(store.pool().clone(), &tenant);
+        let collection = pg
+            .ensure_collection("fixture", "notes@1", 0, &[], None)
+            .await
+            .unwrap();
+        let bytes = "écho  \n\n  écho".as_bytes();
+        let (source, hash, _) = pg
+            .put_source("", "text/markdown", "notes.md", Some("notes@1"), bytes)
+            .await
+            .unwrap();
+        pg.bind_source(&collection.id, &source, None).await.unwrap();
+
+        let legacy = pg.build_index("notes@1", 2000, 0, false).await.unwrap();
+        let (text, metadata): (String, Value) = sqlx::query_as(
+            "SELECT c.text,p.metadata FROM index_chunks c JOIN chunk_provenance p
+                USING (tenant_id,index_version_id,chunk_id)
+             WHERE c.tenant_id=$1 AND c.index_version_id=$2",
+        )
+        .bind(&tenant)
+        .bind(&legacy.id)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(text.as_bytes(), "écho\n\nécho".as_bytes());
+        assert_eq!(
+            metadata,
+            json!({"location":null,"extraction_method":"text"})
+        );
+        assert_eq!(legacy.manifest["chunker"], "para@2");
+        assert_eq!(
+            pg.verify_index(&legacy.id).await.unwrap()["location_coverage"]["status"],
+            "granularity unavailable"
+        );
+
+        let exact = pg.clone().with_exact_spans(2000);
+        let exact_shape = exact.build_index("notes@1", 2000, 0, false).await.unwrap();
+        assert_ne!(legacy.id, exact_shape.id);
+        assert_eq!(
+            exact.verify_index(&exact_shape.id).await.unwrap()["location_coverage"]["status"],
+            "complete"
+        );
+        let build = exact
+            .build_collection_index(&collection.id, 2000, 0, false)
+            .await
+            .unwrap();
+        let other_limit = pg
+            .clone()
+            .with_exact_spans(2100)
+            .build_collection_index(&collection.id, 2100, 0, false)
+            .await
+            .unwrap();
+        assert_ne!(build.id, other_limit.id);
+        assert_eq!(
+            exact.verify_collection_index(&build.id).await.unwrap()["location_coverage"]
+                ["located_chunks"],
+            2
+        );
+
+        let stranger = PgRetrieval::new(store.pool().clone(), &format!("{tenant}-other"));
+        assert!(matches!(
+            stranger.index_location_coverage(&build.id).await,
+            Err(KernelError::NotFound { .. })
+        ));
+        let foreign_insert = sqlx::query(
+            "INSERT INTO index_source_outcomes
+             SELECT $2, index_version_id, source_id, source_hash, source_path, extraction_status,
+               extraction_method, extracted_text_sha256, partial, chunk_count, located_count, span_sha256
+             FROM index_source_outcomes WHERE tenant_id=$1 AND index_version_id=$3",
+        ).bind(&tenant).bind(&stranger.tenant_id).bind(&build.id).execute(pg.pool()).await;
+        assert_eq!(
+            foreign_insert
+                .unwrap_err()
+                .as_database_error()
+                .unwrap()
+                .code()
+                .as_deref(),
+            Some("23503")
+        );
+
+        pg.put_source(
+            "",
+            "text/markdown",
+            "notes.md",
+            Some("notes@1"),
+            b"A replacement",
+        )
+        .await
+        .unwrap();
+        let pinned: String = sqlx::query_scalar(
+            "SELECT source_hash FROM index_source_outcomes WHERE tenant_id=$1 AND index_version_id=$2 AND source_id=$3",
+        ).bind(&tenant).bind(&build.id).bind(&source).fetch_one(pg.pool()).await.unwrap();
+        assert_eq!(pinned, hash);
+        assert_eq!(
+            pg.index_location_coverage(&build.id).await.unwrap()["status"],
+            "complete"
+        );
+
+        sqlx::query(
+            "UPDATE chunk_provenance SET metadata=jsonb_set(metadata,'{location,utf8_start}','99999')
+             WHERE tenant_id=$1 AND index_version_id=$2 AND chunk_id=$3",
+        ).bind(&tenant).bind(&build.id).bind(format!("{source}#0")).execute(pg.pool()).await.unwrap();
+        let report = pg.verify_collection_index(&build.id).await.unwrap();
+        assert_eq!(report["location_coverage"]["status"], "incomplete");
+        assert_eq!(report["location_coverage"]["invalid_sources"], 1);
+        munarium_store_pg::source_retention::change(pg.pool(), &tenant, "notes.md", "deny")
+            .await
+            .unwrap();
+        assert_eq!(
+            pg.index_location_coverage(&build.id)
+                .await
+                .unwrap_err()
+                .to_string(),
+            munarium_store_pg::source_retention::denied().to_string()
+        );
     }
 }

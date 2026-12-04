@@ -161,6 +161,26 @@ Enabling a provider without its endpoint is a **startup error**, not a warning.
 A silently-disabled escalation looks exactly like "this corpus has no text",
 which is the failure mode hardest to notice.
 
+## Exact-span extraction
+
+Shapes using `exact@1` can index UTF-8 CSV and XLSX, XLS or ODS workbooks.
+Workbook extraction reads the stored values and reports a missing formula
+cache as a gap. Empty cells contribute no text. CSV supports quoted commas,
+escaped quotes and quoted line breaks. The parser accepts UTF-8 with or
+without a BOM. XLSX and ODS archives have a 128 MiB uncompressed limit.
+Table extraction caps the indexed representation at 64 MiB and one million
+nonempty cells.
+
+Both local PDF text-layer extractors process pages independently in this
+profile. A blank page preserves its original page number and contributes
+an extraction gap. The isolated worker's configured output bound also
+limits the page coordinates returned with its text. Legacy extraction
+keeps its existing PDF normalization. The local raster OCR profile reports
+coverage as incomplete because it returns coordinates only for pages that
+yield text. Provider-extracted text supplies global text offsets when its
+page boundaries are unknown.
+[Citation locators](../citation-locators.md#enable-exact-document-locators)
+
 ## Isolated PDF extraction
 
 Local PDF extraction (`pdf-text@1`) runs in the server process with no time,

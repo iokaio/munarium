@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.5.0 — unreleased
 
+- Add the opt-in `exact@1` chunker for format-specific paragraph, line,
+  spreadsheet cell and PDF page locators in search-hit metadata. Migration
+  0089 records per-version source outcomes for report-only verification.
+  See the [citation locator guide](docs/citation-locators.md).
+
 - Add an opt-in P13 ledger diagnostic for disputed claims, corrections, pinned
   source replay and revoked access. It records native checks and five mandatory
   negative controls alongside the scripted answer and citation results.

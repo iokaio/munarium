@@ -38,12 +38,12 @@ use munarium_core::{KernelError, Result};
 
 use munarium_store_pg::jobs::{lock_generation, BuildJobs, JobFence};
 
-use crate::chunk_text;
 use crate::collections::{partition_name, ChunkBatch, CHUNK_INSERT_BATCH};
+use crate::provenance::{visit_index_chunks, SourceOutcome, SpanAudit};
 use crate::{local_embed, storage_err, PgRetrieval};
 
 /// One source of a prepared build, as identity.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedSource {
     pub source_id: String,
     pub filename: String,
@@ -75,6 +75,7 @@ pub struct PreparedExtraction {
     /// The raw extraction result, kept so the commit can record it through
     /// the same `record_extraction` the ordinary build uses.
     pub(crate) raw: munarium_extract::Extracted,
+    located_outcome: Option<(PreparedSource, SourceOutcome)>,
 }
 
 /// Everything extraction produced, held in memory between the two halves.
@@ -85,6 +86,8 @@ pub struct PreparedBuild {
     pub chunks: Vec<BuiltChunk>,
     pub outcomes: Vec<PreparedExtraction>,
     pub max_chars: usize,
+    exact: bool,
+    tenant_id: String,
 }
 
 /// The preparation fields used to compute a direct build's identity.
@@ -319,11 +322,12 @@ impl DirectSpool {
     fn append_source(
         &mut self,
         source: &PreparedSource,
-        extracted: &munarium_extract::Extracted,
+        extracted: &munarium_extract::Located,
+        exact: bool,
         max_chars: usize,
         stop: &crate::Cancellation,
         fence: &JobFence,
-    ) -> Result<()> {
+    ) -> Result<Option<SourceOutcome>> {
         check_preparation_stop(stop, fence)?;
         let file = OpenOptions::new()
             .append(true)
@@ -334,15 +338,12 @@ impl DirectSpool {
             bytes: Vec::new(),
             limit: self.limits.slot_bytes(),
         };
-        let mut cursor = 0;
         let mut ordinal = 0;
-        visit_chunks(&extracted.text, max_chars, |text| {
+        let outcome = visit_index_chunks(extracted, exact, max_chars, |text, metadata| {
             if stop.is_cancelled() {
                 return Err(fence.stale());
             }
-            let chunk = built_chunk(source, ordinal, text, |text| {
-                crate::provenance::location(extracted, text, &mut cursor)
-            })?;
+            let chunk = built_chunk(source, ordinal, text, metadata)?;
             record.bytes.clear();
             serde_json::to_writer(&mut record, &chunk).map_err(|e| {
                 KernelError::Storage(format!("cannot encode direct spool record: {e}"))
@@ -361,7 +362,8 @@ impl DirectSpool {
             ordinal += 1;
             Ok(())
         })?;
-        writer.flush().map_err(spool_io)
+        writer.flush().map_err(spool_io)?;
+        Ok(outcome)
     }
 
     async fn reader(&self) -> Result<DirectSpoolReader> {
@@ -430,7 +432,7 @@ impl Write for RecordBuffer {
 
 /// The para chunker in sink form. Keep only the unfinished packed paragraph
 /// and emit long-paragraph splits directly from the input slice.
-fn visit_chunks(
+pub(crate) fn visit_chunks(
     text: &str,
     max_chars: usize,
     mut visit: impl FnMut(String) -> Result<()>,
@@ -526,7 +528,7 @@ fn built_chunk(
     source: &PreparedSource,
     ordinal: usize,
     text: String,
-    location: impl FnOnce(&str) -> serde_json::Value,
+    metadata: serde_json::Value,
 ) -> Result<BuiltChunk> {
     Ok(BuiltChunk {
         chunk_id: format!("{}#{ordinal}", source.source_id),
@@ -536,24 +538,52 @@ fn built_chunk(
         ordinal: u32::try_from(ordinal)
             .map_err(|_| KernelError::Storage("chunk ordinal exceeds uint32".into()))?,
         embedding: local_embed(&text),
-        metadata: location(&text),
+        metadata,
         text,
     })
 }
 
-fn outcome(source: &PreparedSource, raw: munarium_extract::Extracted) -> PreparedExtraction {
+fn audit_prepared_chunk(
+    audit: &mut SpanAudit,
+    source: &PreparedSource,
+    chunk: &BuiltChunk,
+) -> Result<()> {
+    let ordinal = audit.chunks;
+    if chunk.source_id != source.source_id
+        || chunk.source_path != source.filename
+        || chunk.source_content_hash != source.content_hash
+        || i64::from(chunk.ordinal) != ordinal
+        || chunk.chunk_id != format!("{}#{ordinal}", source.source_id)
+    {
+        return Err(KernelError::Storage(
+            "prepared chunk does not match its pinned source".into(),
+        ));
+    }
+    audit.add(&chunk.text, &chunk.metadata);
+    Ok(())
+}
+
+fn outcome(
+    source: &PreparedSource,
+    mut raw: munarium_extract::Extracted,
+    located: Option<SourceOutcome>,
+) -> PreparedExtraction {
     let status = match raw.status {
         munarium_extract::ExtractionStatus::Ok => "extracted",
         munarium_extract::ExtractionStatus::Empty => "empty",
         munarium_extract::ExtractionStatus::Failed => "failed",
     };
+    let extracted_text_sha256 =
+        (!raw.text.is_empty()).then(|| hex::encode(Sha256::digest(raw.text.as_bytes())));
+    raw.text = String::new();
+    raw.pages = Vec::new();
     PreparedExtraction {
         source_id: source.source_id.clone(),
         status,
         method: Some(raw.method.as_str().to_string()),
-        extracted_text_sha256: (!raw.text.is_empty())
-            .then(|| hex::encode(Sha256::digest(raw.text.as_bytes()))),
+        extracted_text_sha256,
         raw,
+        located_outcome: located.map(|outcome| (source.clone(), outcome)),
     }
 }
 
@@ -628,6 +658,8 @@ impl PgRetrieval {
         Fut: std::future::Future<Output = Result<()>>,
     {
         let (info, snapshot) = self.direct_snapshot(collection_id).await?;
+        let max_chars = self.chunk_limit(max_chars);
+        let exact = self.exact_max_chars.is_some();
         let sources: Vec<_> = snapshot.into_iter().map(|s| s.prepared).collect();
         let mut chunks = Vec::new();
         let mut outcomes = Vec::with_capacity(sources.len());
@@ -640,19 +672,18 @@ impl PgRetrieval {
                 &s.content_hash,
             )?;
             let bytes = self.source_store().get(&key).await?;
+            self.assert_build_bytes(&bytes, &s.content_hash)?;
             let extracted = self
-                .extract_source_stoppable(&s.media_type, &bytes, stop)
+                .extract_build_source(&s.media_type, &s.filename, &bytes, stop)
                 .await;
-            deferred.observe(&s.source_id, &extracted)?;
-            let locations = crate::provenance::locations(&extracted, max_chars);
-            for (ordinal, (text, metadata)) in chunk_text(&extracted.text, max_chars)
-                .into_iter()
-                .zip(locations)
-                .enumerate()
-            {
-                chunks.push(built_chunk(s, ordinal, text, |_| metadata)?);
-            }
-            outcomes.push(outcome(s, extracted));
+            deferred.observe(&s.source_id, &extracted.extracted)?;
+            let mut ordinal = 0;
+            let receipt = visit_index_chunks(&extracted, exact, max_chars, |text, metadata| {
+                chunks.push(built_chunk(s, ordinal, text, metadata)?);
+                ordinal += 1;
+                Ok(())
+            })?;
+            outcomes.push(outcome(s, extracted.extracted, receipt));
         }
 
         // The prepared build's spec records each source's outcome, so a
@@ -665,6 +696,8 @@ impl PgRetrieval {
             chunks,
             outcomes,
             max_chars,
+            exact,
+            tenant_id: self.tenant_id.clone(),
         })
     }
 
@@ -731,6 +764,8 @@ impl PgRetrieval {
         Fut: std::future::Future<Output = Result<()>>,
     {
         fence.require_tenant(&self.tenant_id)?;
+        let max_chars = self.chunk_limit(max_chars);
+        let exact = self.exact_max_chars.is_some();
         let jobs = BuildJobs::new(self.pool().clone());
         if stop.is_cancelled() || !jobs.is_current(fence).await? {
             return Err(fence.stale());
@@ -776,14 +811,13 @@ impl PgRetrieval {
                     ordered.pop_front();
                     before_source(sources.len(), source_count).await?;
                     check_preparation_stop(stop, fence)?;
-                    deferred.observe(&source.source_id, &extracted)?;
+                    deferred.observe(&source.source_id, &extracted.extracted)?;
                     let stop = stop.clone();
                     let owner = fence.clone();
                     let written = tokio::task::spawn_blocking(move || {
-                        spool.append_source(&source, &extracted, max_chars, &stop, &owner)?;
-                        let mut outcome = outcome(&source, extracted);
-                        outcome.raw.text = String::new();
-                        outcome.raw.pages = Vec::new();
+                        let receipt = spool
+                            .append_source(&source, &extracted, exact, max_chars, &stop, &owner)?;
+                        let outcome = outcome(&source, extracted.extracted, receipt);
                         Ok::<_, KernelError>((spool, source, outcome))
                     })
                     .await
@@ -809,6 +843,8 @@ impl PgRetrieval {
                 chunks: Vec::new(),
                 outcomes,
                 max_chars,
+                exact,
+                tenant_id: self.tenant_id.clone(),
             }),
             spool,
             fence: fence.clone(),
@@ -823,7 +859,7 @@ impl PgRetrieval {
         slot_bytes: usize,
         stop: &crate::Cancellation,
         fence: &JobFence,
-    ) -> Result<munarium_extract::Extracted> {
+    ) -> Result<munarium_extract::Located> {
         let s = &source.prepared;
         let bytes_len = usize::try_from(source.bytes_len)
             .ok()
@@ -848,9 +884,10 @@ impl PgRetrieval {
                 "fetched source differs from direct-build snapshot".into(),
             ));
         }
-        let mut extracted = self
-            .extract_source_stoppable(&s.media_type, &bytes, Some(stop))
+        let mut located = self
+            .extract_build_source(&s.media_type, &s.filename, &bytes, Some(stop))
             .await;
+        let extracted = &mut located.extracted;
         const MAX_NOTE_BYTES: usize = 256;
         extracted.note = match (extracted.status, extracted.note.take()) {
             (munarium_extract::ExtractionStatus::Ok, _) | (_, None) => None,
@@ -865,13 +902,14 @@ impl PgRetrieval {
                     .capacity()
                     .saturating_mul(size_of::<munarium_extract::PageSpan>()),
             )
-            .saturating_add(extracted.note.as_ref().map_or(0, String::capacity));
+            .saturating_add(extracted.note.as_ref().map_or(0, String::capacity))
+            .saturating_add(located.coordinate_bytes());
         if charge > slot_bytes / 2 {
             return Err(KernelError::Storage(
                 "extraction exceeds direct-build output limit".into(),
             ));
         }
-        Ok(extracted)
+        Ok(located)
     }
 
     /// Open the attempt's chunks for the second sink after PostgreSQL commit.
@@ -987,6 +1025,15 @@ impl PgRetrieval {
         fence: Option<&JobFence>,
         spooled: Option<&SpooledBuild>,
     ) -> Result<bool> {
+        if build.tenant_id != self.tenant_id
+            || build.info.id != collection_id
+            || build.exact != self.exact_max_chars.is_some()
+            || (build.exact && self.exact_max_chars != Some(build.max_chars))
+        {
+            return Err(KernelError::InvalidInput(
+                "prepared build does not match the target recipe or scope".into(),
+            ));
+        }
         if let Some(fence) = fence {
             fence.require_tenant(&self.tenant_id)?;
         }
@@ -1013,6 +1060,12 @@ impl PgRetrieval {
         // rows and reports `false`, exactly as a retry after a completed
         // commit does — where a separate SELECT-then-INSERT turned the race
         // into a primary-key violation for a build that had in fact converged.
+        let mut manifest = manifest.clone();
+        if build.exact {
+            manifest["chunker"] = serde_json::json!(crate::EXACT_CHUNKER_VERSION);
+            manifest["max_chars"] = serde_json::json!(build.max_chars);
+            manifest["location_coverage_sources"] = serde_json::json!(build.sources.len());
+        }
         let inserted = sqlx::query(
             "INSERT INTO index_versions
                 (tenant_id, id, shape_ref, collection_id, manifest, watermark_seq, active)
@@ -1023,7 +1076,7 @@ impl PgRetrieval {
         .bind(index_id)
         .bind(&build.info.shape_ref)
         .bind(collection_id)
-        .bind(manifest)
+        .bind(&manifest)
         .bind(watermark_seq)
         .execute(&mut *tx)
         .await
@@ -1085,31 +1138,65 @@ impl PgRetrieval {
         index_id: &str,
         build: &PreparedBuild,
     ) -> Result<()> {
-        for outcome in &build.outcomes {
+        if build.outcomes.len() != build.sources.len() {
+            return Err(KernelError::Storage(
+                "prepared build omits source outcomes".into(),
+            ));
+        }
+        let mut chunks_by_source = std::collections::HashMap::<&str, Vec<&BuiltChunk>>::new();
+        for chunk in &build.chunks {
+            chunks_by_source
+                .entry(&chunk.source_id)
+                .or_default()
+                .push(chunk);
+        }
+        for (source, outcome) in build.sources.iter().zip(&build.outcomes) {
+            let chunks = chunks_by_source
+                .remove(source.source_id.as_str())
+                .unwrap_or_default();
+            if source.source_id != outcome.source_id {
+                return Err(KernelError::Storage(
+                    "prepared extraction belongs to a different source".into(),
+                ));
+            }
             self.record_extraction(&mut **tx, &outcome.source_id, &outcome.raw)
                 .await?;
-            // Every outcome is produced from one of `build.sources`; a miss is
-            // an inconsistent build, reported (and rolled back with `tx`)
-            // rather than a panic inside the transaction.
-            let Some(source) = build
-                .sources
-                .iter()
-                .find(|s| s.source_id == outcome.source_id)
-            else {
-                return Err(KernelError::Storage(format!(
-                    "build outcome names source {} that the build did not prepare",
-                    outcome.source_id
-                )));
-            };
+            if let Some((pinned, receipt)) = &outcome.located_outcome {
+                let mut audit = SpanAudit::default();
+                for chunk in &chunks {
+                    audit_prepared_chunk(&mut audit, pinned, chunk)?;
+                }
+                if pinned != source || !receipt.matches(&audit) {
+                    return Err(KernelError::Storage(
+                        "prepared chunks differ from their source outcome".into(),
+                    ));
+                }
+                self.record_source_outcome(
+                    tx,
+                    index_id,
+                    &source.source_id,
+                    &source.content_hash,
+                    &source.filename,
+                    receipt,
+                )
+                .await?;
+            }
             self.record_chunk_provenance(
                 tx,
                 index_id,
                 &source.source_id,
                 &source.filename,
-                &outcome.raw,
-                build.max_chars,
+                chunks
+                    .into_iter()
+                    .map(|chunk| chunk.metadata.clone())
+                    .collect(),
             )
             .await?;
+        }
+        if !chunks_by_source.is_empty() {
+            return Err(KernelError::Storage(
+                "prepared chunks include an unknown source".into(),
+            ));
         }
 
         let mut batch = ChunkBatch::default();
@@ -1141,6 +1228,7 @@ impl PgRetrieval {
         index_id: &str,
         build: &SpooledBuild,
     ) -> Result<()> {
+        let mut audits = std::collections::HashMap::new();
         for (source, outcome) in build.summary.sources.iter().zip(&build.summary.outcomes) {
             build.check_stop()?;
             // The committed chunks represent the frozen snapshot. Never
@@ -1162,6 +1250,21 @@ impl PgRetrieval {
             }
             self.record_extraction(&mut **tx, &source.source_id, &outcome.raw)
                 .await?;
+            if let Some((pinned, receipt)) = &outcome.located_outcome {
+                audits.insert(
+                    pinned.source_id.as_str(),
+                    (pinned, receipt, SpanAudit::default()),
+                );
+                self.record_source_outcome(
+                    tx,
+                    index_id,
+                    &source.source_id,
+                    &source.content_hash,
+                    &source.filename,
+                    receipt,
+                )
+                .await?;
+            }
         }
 
         let mut reader = build.spool.reader().await?;
@@ -1170,6 +1273,12 @@ impl PgRetrieval {
         let mut batch_bytes = 0;
         while let Some((c, bytes)) = reader.next_chunk().await? {
             build.check_stop()?;
+            if build.summary.exact {
+                let (source, _, audit) = audits.get_mut(c.source_id.as_str()).ok_or_else(|| {
+                    KernelError::Storage("prepared chunks include an unknown source".into())
+                })?;
+                audit_prepared_chunk(audit, source, &c)?;
+            }
             if batch_bytes + bytes > build.spool.limits.slot_bytes()
                 || batch.len() >= CHUNK_INSERT_BATCH
             {
@@ -1200,6 +1309,14 @@ impl PgRetrieval {
                 Vector::from(c.embedding),
             );
             batch_bytes += bytes;
+        }
+        if audits
+            .values()
+            .any(|(_, outcome, audit)| !outcome.matches(audit))
+        {
+            return Err(KernelError::Storage(
+                "prepared chunks differ from their source outcome".into(),
+            ));
         }
         self.flush_spooled_batch(
             tx,
@@ -1373,6 +1490,7 @@ impl PgRetrieval {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunk_text;
 
     #[test]
     fn direct_spool_limits_accept_only_the_documented_boundaries() {

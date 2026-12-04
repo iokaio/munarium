@@ -165,6 +165,22 @@ fn local_name(name: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn located_docx_uses_extracted_paragraphs() {
+        let xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>écho</w:t></w:r></w:p><w:p><w:r><w:t>écho</w:t></w:r></w:p></w:body></w:document>"#;
+        let out = crate::ExtractorRegistry::new().extract_located(
+            DOCX_MEDIA,
+            "echo.docx",
+            &docx(xml),
+            &crate::Cancellation::new(),
+        );
+        assert!(matches!(out.coordinates, crate::Coordinates::Paragraph));
+        assert_eq!(out.extracted.text, "écho\n\nécho");
+        let pages = out.extracted.pages;
+        assert_eq!((pages[0].number, pages[0].start, pages[0].end), (1, 0, 5));
+        assert_eq!((pages[1].number, pages[1].start, pages[1].end), (2, 7, 12));
+    }
     use crate::ExtractionStatus;
     use std::io::Write;
 

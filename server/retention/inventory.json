@@ -2116,6 +2116,29 @@
         "src/munarium-store-pg/migrations/0032_chunk_provenance.sql"
       ]
     },
+    "index_source_outcomes": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "source_id": "text",
+        "source_hash": "text",
+        "source_path": "text",
+        "extraction_status": "text",
+        "extraction_method": "text",
+        "extracted_text_sha256": "bytea",
+        "partial": "boolean",
+        "chunk_count": "bigint",
+        "located_count": "bigint",
+        "span_sha256": "bytea"
+      },
+      "content": "Pinned source identity and path, extraction status and method, text and span digests, and coverage counts. Outcomes stay with the version across source replacement and chunk retirement.",
+      "json_content": {},
+      "owner": "Tenant index owner and database operator. Current scope and source denial govern coverage reads.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0089_index_source_outcomes.sql"
+      ]
+    },
     "vocabulary_settings": {
       "columns": {
         "tenant_id": "text",
