@@ -6,7 +6,7 @@
 //! revisions (A3-T1), the compiled table (§6), the memory-only A6 refusal and
 //! the candidate's token lifetime parsing and issuance (A7-T1).
 //! The PostgreSQL tests need `MUNARIUM_TEST_DATABASE_URL` and skip loudly
-//! without it: the eleven-tool suite with native parity (A5-T1/A5-T4), session
+//! without it: the six-tool suite with native parity (A5-T1/A5-T4), session
 //! authority, durable admission under injected faults (A6-T1/A6-T2),
 //! generation opt-in with a recording provider (A2-T1), allowances under
 //! retries and concurrency (A8/A9), interrupted-call recovery across two
@@ -410,44 +410,56 @@ async fn a1_entry_scope_and_credential_refusals() {
         tool_names(&rpc(&router, &mcp_only, "tools/list", json!({})).await).len(),
         0
     );
-    // ...and a direct call is refused before dispatch for lack of `query`.
-    let res = tool(&router, &mcp_only, "list_collections", json!({})).await;
+    // Direct calls need the same operation scope as listing.
+    let res = tool(&router, &mcp_only, "list", json!({"kind": "collections"})).await;
     assert_eq!(problem_slug(&res), "scope-missing");
-
-    // `mcp` + `query`: the nine query tools, never the evidence readers.
-    let both = token(t, "u", 0, &["mcp", "query"], None);
-    let names = tool_names(&rpc(&router, &both, "tools/list", json!({})).await);
+    let query = token(t, "u", 0, &["mcp", "query"], None);
+    let readers = token(t, "u", 0, &["mcp", "evidence_read"], None);
+    let both = token(t, "u", 0, &["mcp", "query", "evidence_read"], None);
+    let query_tools = ["list", "search", "ask", "get_session", "close_session"];
     assert_eq!(
-        names,
-        vec![
-            "list_collections",
-            "list_runbooks",
-            "search_collection",
-            "ask_collections",
-            "open_session",
-            "ask_session",
+        tool_names(&rpc(&router, &query, "tools/list", json!({})).await),
+        query_tools
+    );
+    assert_eq!(
+        tool_names(&rpc(&router, &readers, "tools/list", json!({})).await),
+        ["get_evidence"]
+    );
+    let listed = rpc(&router, &both, "tools/list", json!({})).await;
+    assert_eq!(
+        tool_names(&listed),
+        [
+            "list",
+            "search",
+            "ask",
             "get_session",
             "close_session",
-            "authorize_publication"
+            "get_evidence"
         ]
     );
+    for tool in listed.body["result"]["tools"].as_array().unwrap() {
+        let read_only = matches!(
+            tool["name"].as_str().unwrap(),
+            "list" | "search" | "get_session" | "get_evidence"
+        );
+        assert_eq!(tool["annotations"]["readOnlyHint"], read_only, "{tool}");
+        assert_eq!(
+            tool["annotations"]["destructiveHint"],
+            tool["name"] == "close_session",
+            "{tool}"
+        );
+        assert_eq!(tool["annotations"]["idempotentHint"], true, "{tool}");
+        assert_eq!(tool["annotations"]["openWorldHint"], false, "{tool}");
+    }
     let res = tool(
         &router,
-        &both,
+        &query,
         "get_evidence",
-        json!({"evidence_id": "ev-x"}),
+        json!({"evidence_id": "ev-x", "rows": {}}),
     )
     .await;
     assert_eq!(problem_slug(&res), "scope-missing", "{res}");
 
-    // `mcp` + read-only evidence: exactly the two readers. A v1.4 `evidence`
-    // token with `mcp` is NOT admitted to them (0025 open choice: only the
-    // read-only grant opens the MCP readers).
-    let readers = token(t, "u", 0, &["mcp", "evidence_read"], None);
-    assert_eq!(
-        tool_names(&rpc(&router, &readers, "tools/list", json!({})).await),
-        vec!["get_evidence", "read_evidence_rows"]
-    );
     let sealer = token(t, "u", 0, &["mcp", "evidence"], None);
     assert!(tool_names(&rpc(&router, &sealer, "tools/list", json!({})).await).is_empty());
 
@@ -560,7 +572,7 @@ async fn a3_protocol_fixtures_for_both_revisions() {
     let r = send_raw(&router, "POST", Some(&t), &h, body("tools/list", json!({}))).await;
     assert_eq!(r.body["error"]["code"], -32020);
     // Mcp-Name differs, or is missing: -32020. A base64-encoded name decodes.
-    for name in [None, Some("list_runbooks")] {
+    for name in [None, Some("get_session")] {
         let mut h: Vec<(&str, &str)> = JSON_HEADERS.to_vec();
         h.extend([
             ("mcp-protocol-version", MODERN),
@@ -574,14 +586,14 @@ async fn a3_protocol_fixtures_for_both_revisions() {
             "POST",
             Some(&t),
             &h,
-            body("tools/call", json!({"name": "list_collections"})),
+            body("tools/call", json!({"name": "list"})),
         )
         .await;
         assert_eq!(r.body["error"]["code"], -32020, "{name:?}");
     }
     assert_eq!(
-        decode_header_value("=?base64?bGlzdF9jb2xsZWN0aW9ucw==?=").as_deref(),
-        Some("list_collections")
+        decode_header_value("=?base64?bGlzdA==?=").as_deref(),
+        Some("list")
     );
     // Unsupported modern version: -32022 with the supported list.
     let mut v = modern("tools/list", json!({}));
@@ -813,7 +825,10 @@ async fn a3_protocol_fixtures_for_both_revisions() {
         json!({})
     );
     let l = legacy(&router, &t, "tools/list", json!({})).await;
-    assert_eq!(tool_names(&l).len(), 9);
+    assert_eq!(
+        tool_names(&l),
+        ["list", "search", "ask", "get_session", "close_session"]
+    );
     assert!(l.body["result"].get("resultType").is_none());
     assert!(l.body["result"].get("ttlMs").is_none());
     assert!(l.body["result"].get("cacheScope").is_none());
@@ -833,6 +848,72 @@ async fn a3_protocol_fixtures_for_both_revisions() {
     );
 }
 
+#[tokio::test]
+async fn consolidated_tool_arguments_are_validated_before_admission() {
+    let mut settings = enabled();
+    settings.paid_tools = true;
+    let state = mem_state(settings).await;
+    let router = crate::rest::router(state.clone());
+    let tok = token(
+        "tenant-args",
+        "reader",
+        0,
+        &["mcp", "query", "evidence_read"],
+        None,
+    );
+    for removed in [
+        "list_collections",
+        "list_runbooks",
+        "search_collection",
+        "ask_collections",
+        "open_session",
+        "ask_session",
+        "authorize_publication",
+        "read_evidence_rows",
+    ] {
+        let reply = rpc(&router, &tok, "tools/call", json!({"name": removed})).await;
+        assert_eq!(reply.body["error"]["code"], -32602);
+        assert_eq!(
+            reply.body["error"]["message"],
+            format!("Unknown tool: {removed}")
+        );
+    }
+    for (name, args) in [
+        (
+            "ask",
+            json!({"operation_key": fresh_key(), "collections": ["alpha"],
+                        "question": "q", "runbook": "handbook", "query": "q"}),
+        ),
+        (
+            "ask",
+            json!({"operation_key": fresh_key(), "question": "q"}),
+        ),
+        (
+            "ask",
+            json!({"operation_key": fresh_key(), "session_id": "ses-x", "query": "q"}),
+        ),
+        (
+            "ask",
+            json!({"operation_key": fresh_key(), "collections": ["alpha"],
+                        "question": "q", "session_id": "ses-x"}),
+        ),
+        ("list", json!({"kind": "sessions"})),
+        ("list", json!({})),
+        (
+            "get_evidence",
+            json!({"evidence_id": "ev", "rows": {"limit": 201}}),
+        ),
+        (
+            "get_evidence",
+            json!({"evidence_id": "ev", "rows": {"cursor": -1}}),
+        ),
+    ] {
+        let result = tool(&router, &tok, name, args).await;
+        assert_eq!(problem_slug(&result), "invalid-input", "{name}: {result}");
+    }
+    assert_eq!(counter(&state, "munarium_mcp_audit_refusals_total", ""), 0);
+}
+
 /// A6-T1 (memory-only): with no durable audit store every tool call is
 /// refused, content-free, and nothing is dispatched. Discovery and listing
 /// are protocol operations and still work.
@@ -842,27 +923,20 @@ async fn a6_a_memory_only_deployment_refuses_every_tool() {
     let router = crate::rest::router(state.clone());
     let t = token("tenant-m", "u", 0, &["mcp", "query", "evidence_read"], None);
     for (name, args) in [
-        ("list_collections", json!({})),
-        ("list_runbooks", json!({})),
+        ("list", json!({"kind": "collections"})),
+        ("list", json!({"kind": "runbooks"})),
         (
-            "search_collection",
+            "search",
             json!({"operation_key": fresh_key(), "query": "q", "collection": "c"}),
         ),
-        (
-            "open_session",
-            json!({"operation_key": fresh_key(), "runbook": "r"}),
-        ),
+        ("ask", json!({"operation_key": fresh_key()})),
         ("get_session", json!({"session_id": "ses-x"})),
         (
             "close_session",
             json!({"operation_key": fresh_key(), "session_id": "ses-x"}),
         ),
-        (
-            "authorize_publication",
-            json!({"collection": "c", "publication_id": "p"}),
-        ),
         ("get_evidence", json!({"evidence_id": "ev"})),
-        ("read_evidence_rows", json!({"evidence_id": "ev"})),
+        ("get_evidence", json!({"evidence_id": "ev", "rows": {}})),
     ] {
         let res = tool(&router, &t, name, args).await;
         assert_eq!(problem_slug(&res), "mcp-audit-unavailable", "{name}: {res}");
@@ -875,16 +949,16 @@ async fn a6_a_memory_only_deployment_refuses_every_tool() {
             "munarium_mcp_audit_refusals_total",
             "no-durable-store"
         ),
-        9
+        8
     );
-    // Generating tools: with paid tools off only the recovery form is
-    // offered; a direct execution is refused before admission.
+    // With paid tools off, ask offers only recovery. A direct execution is
+    // refused before admission.
     let list = rpc(&router, &t, "tools/list", json!({})).await;
     let ask = list.body["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["name"] == "ask_session")
+        .find(|t| t["name"] == "ask")
         .unwrap()
         .clone();
     assert_eq!(
@@ -895,18 +969,18 @@ async fn a6_a_memory_only_deployment_refuses_every_tool() {
     let res = tool(
         &router,
         &t,
-        "ask_session",
-        json!({"operation_key": fresh_key(), "session_id": "s", "query": "q"}),
+        "ask",
+        json!({"operation_key": fresh_key(), "runbook": "r", "session_id": "s", "query": "q"}),
     )
     .await;
     assert_eq!(problem_slug(&res), "mcp-tool-unavailable");
     // Invalid arguments are a tool error before admission.
-    let res = tool(&router, &t, "search_collection", json!({"operation_key": fresh_key(), "query": "q", "collection": "c", "route": "/v1/providers"})).await;
+    let res = tool(&router, &t, "search", json!({"operation_key": fresh_key(), "query": "q", "collection": "c", "route": "/v1/providers"})).await;
     assert_eq!(problem_slug(&res), "invalid-input");
     let res = tool(
         &router,
         &t,
-        "search_collection",
+        "search",
         json!({"query": "q", "collection": "c"}),
     )
     .await;
@@ -922,23 +996,10 @@ async fn a6_a_memory_only_deployment_refuses_every_tool() {
 /// listing is deterministic and tenant-data free.
 #[test]
 fn the_compiled_table_is_closed() {
-    use crate::mcp_tools::{Handler, CATALOG, ROUTE_ALLOWLIST};
-    assert_eq!(CATALOG.len(), 11);
-    let contract: Vec<String> = crate::openapi::doc().paths.paths.keys().cloned().collect();
-    let mut routed = 0;
+    use crate::mcp_tools::{CATALOG, ROUTE_ALLOWLIST};
+    assert_eq!(CATALOG.len(), 6);
+    let contract = crate::openapi::doc();
     for t in CATALOG {
-        if let Handler::Routed { method, template } = t.handler {
-            routed += 1;
-            assert!(
-                ROUTE_ALLOWLIST.contains(&(method, template)),
-                "{} -> {method} {template} is not allowlisted",
-                t.name
-            );
-            assert!(
-                contract.iter().any(|p| p == template),
-                "{template} is not a native route"
-            );
-        }
         assert!(
             t.scope == munarium_access::SCOPE_QUERY
                 || t.scope == munarium_access::SCOPE_EVIDENCE_READ,
@@ -946,8 +1007,10 @@ fn the_compiled_table_is_closed() {
             t.name
         );
     }
-    assert_eq!(routed, ROUTE_ALLOWLIST.len());
+    let routes = crate::mcp_tools::tested_routes();
+    assert_eq!(routes, ROUTE_ALLOWLIST.iter().copied().collect());
     for (_, template) in ROUTE_ALLOWLIST {
+        assert!(contract.paths.paths.contains_key(*template), "{template}");
         for excluded in [
             "/v1/indexes",
             "/v1/index-",
@@ -1202,7 +1265,7 @@ async fn fixture(url: String, settings: McpSettings) -> Fixture {
             .unwrap();
     }
     let ra = crate::rest::router(a.clone());
-    // `ask_collections` (POST /v1.2/query) without a governance policy uses
+    // A stateless `ask` (POST /v1.2/query) without a governance policy uses
     // the tenant's vocabulary model routing: point it at the recorder, with
     // background vocabulary generation off.
     let get = ra
@@ -1334,6 +1397,22 @@ fn session_of(result: &Value) -> String {
         .to_string()
 }
 
+async fn native_session(f: &Fixture, bearer: &str, uid: &str, runbook: &str) -> String {
+    let (status, body) = f
+        .native(
+            "POST",
+            &format!("/v1/runbooks/{runbook}/sessions"),
+            bearer,
+            uid,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    serde_json::from_slice::<munarium_api_types::CreateSessionResponse>(&body)
+        .unwrap()
+        .session_id
+}
+
 fn paid() -> McpSettings {
     McpSettings {
         enabled: true,
@@ -1366,7 +1445,7 @@ async fn a2_live_policy_mismatch_refuses_generation_until_fleet_converges() {
         })
     };
     for router in [&ra, &rb] {
-        let result = tool(router, &tok, "ask_collections", question()).await;
+        let result = tool(router, &tok, "ask", question()).await;
         assert_eq!(
             problem_slug(&result),
             "mcp-generation-not-authorized",
@@ -1397,7 +1476,7 @@ async fn a2_live_policy_mismatch_refuses_generation_until_fleet_converges() {
     .execute(a.pg_pool().unwrap())
     .await
     .unwrap();
-    let result = tool(&ra, &tok, "ask_collections", question()).await;
+    let result = tool(&ra, &tok, "ask", question()).await;
     assert_eq!(result["isError"], false, "{result}");
     assert!(f.rec.arrivals.load(Ordering::SeqCst) > 0);
     let report = crate::scale_diagnostics::op_scale_report(&a, &f.tenant).await;
@@ -1407,11 +1486,11 @@ async fn a2_live_policy_mismatch_refuses_generation_until_fleet_converges() {
     );
 }
 
-/// A5-T1 / A5-T4: all eleven tools through `/mcp`, each compared with its
+/// A5-T1 / A5-T4: all six tools through `/mcp`, each compared with its
 /// actual native result where one exists; the filtered listings and their
 /// page boundaries; the session projection's native field values.
 #[tokio::test]
-async fn a5_the_eleven_tools_with_native_parity() {
+async fn a5_the_six_tools_with_native_parity() {
     let Some(url) = database() else { return };
     let mut settings = paid();
     let t = format!("mcp-{}", uuid::Uuid::new_v4().simple());
@@ -1428,8 +1507,13 @@ async fn a5_the_eleven_tools_with_native_parity() {
     let tok = f.reader(uid);
     let r = &f.ra;
 
-    // list_collections: authorized before paging; `hidden` never appears.
-    let page1 = tool(r, &tok, "list_collections", json!({"limit": 1})).await;
+    // Filtering by clearance and compartment precedes counts and cursors.
+    f.a.retrieval_for(&f.tenant)
+        .unwrap()
+        .ensure_collection("aardvark", "article@1", 0, &["restricted".into()], None)
+        .await
+        .unwrap();
+    let page1 = tool(r, &tok, "list", json!({"kind": "collections", "limit": 1})).await;
     assert_eq!(page1["_meta"][crate::mcp_tools::RESULT_KIND], "projection");
     let p = &page1["structuredContent"];
     assert_eq!(p["total"], 2, "{page1}");
@@ -1438,8 +1522,8 @@ async fn a5_the_eleven_tools_with_native_parity() {
     let page2 = tool(
         r,
         &tok,
-        "list_collections",
-        json!({"limit": 1, "cursor": cursor}),
+        "list",
+        json!({"kind": "collections", "limit": 1, "cursor": cursor}),
     )
     .await;
     assert_eq!(page2["structuredContent"]["collections"][0]["name"], "beta");
@@ -1451,15 +1535,58 @@ async fn a5_the_eleven_tools_with_native_parity() {
     );
     // A cursor bound to another caller's authority is refused, not reused.
     let other = f.tok(uid, 5, &["mcp", "query"]);
-    let res = tool(r, &other, "list_collections", json!({"cursor": cursor})).await;
+    let res = tool(
+        r,
+        &other,
+        "list",
+        json!({"kind": "collections", "cursor": cursor}),
+    )
+    .await;
     assert_eq!(problem_slug(&res), "invalid-input");
+    let wrong_kind = tool(
+        r,
+        &tok,
+        "list",
+        json!({"kind": "runbooks", "cursor": cursor}),
+    )
+    .await;
+    assert_eq!(problem_slug(&wrong_kind), "invalid-input");
+    let mut compartment_claims = munarium_access::verify(SECRET, &tok).unwrap();
+    compartment_claims.cmp = vec!["restricted".into()];
+    let compartment_reader = munarium_access::mint(SECRET, &compartment_claims).unwrap();
+    let compartment_page = tool(
+        r,
+        &compartment_reader,
+        "list",
+        json!({"kind": "collections", "limit": 1}),
+    )
+    .await;
+    assert_eq!(compartment_page["structuredContent"]["total"], 3);
+    assert_eq!(
+        compartment_page["structuredContent"]["collections"][0]["name"],
+        "aardvark"
+    );
+    let compartment_cursor = tool(
+        r,
+        &compartment_reader,
+        "list",
+        json!({"kind": "collections", "cursor": cursor}),
+    )
+    .await;
+    assert_eq!(problem_slug(&compartment_cursor), "invalid-input");
     // A cleared caller sees `hidden` too, beyond the first page.
-    let cleared = tool(r, &other, "list_collections", json!({"limit": 2})).await;
+    let cleared = tool(
+        r,
+        &other,
+        "list",
+        json!({"kind": "collections", "limit": 2}),
+    )
+    .await;
     assert_eq!(cleared["structuredContent"]["total"], 3);
 
-    // list_runbooks: `secret` (only hidden collections) is not listed, and
+    // List runbooks. `secret` (only hidden collections) is not listed, and
     // the projection carries no YAML.
-    let rb = tool(r, &tok, "list_runbooks", json!({})).await;
+    let rb = tool(r, &tok, "list", json!({"kind": "runbooks"})).await;
     let names: Vec<&str> = rb["structuredContent"]["runbooks"]
         .as_array()
         .unwrap()
@@ -1469,11 +1596,11 @@ async fn a5_the_eleven_tools_with_native_parity() {
     assert_eq!(names, vec!["expander", "handbook"]);
     assert!(!rb.to_string().contains("apiVersion"));
 
-    // search_collection: native parity, byte-for-byte text.
+    // Compare search with the native response.
     let args = json!({"query": "orchid archive", "collection": "alpha", "top_k": 3});
     let mut call = args.clone();
     call["operation_key"] = fresh_key();
-    let mcp = tool(r, &tok, "search_collection", call).await;
+    let mcp = tool(r, &tok, "search", call).await;
     assert_eq!(mcp["_meta"][crate::mcp_tools::RESULT_KIND], "native");
     let (status, native) = f
         .native("POST", "/v1.2/search", &tok, uid, Some(args))
@@ -1491,7 +1618,7 @@ async fn a5_the_eleven_tools_with_native_parity() {
     let hidden = tool(
         r,
         &tok,
-        "search_collection",
+        "search",
         json!({"operation_key": fresh_key(), "query": "orchid", "collection": "hidden"}),
     )
     .await;
@@ -1511,12 +1638,12 @@ async fn a5_the_eleven_tools_with_native_parity() {
         serde_json::from_slice::<Value>(&native).unwrap()
     );
 
-    // ask_collections: a budgeted synthetic provider; same shape as native.
+    // Compare a stateless ask using a budgeted synthetic provider with the native shape.
     let before = f.rec.arrivals.load(Ordering::SeqCst);
     let ask = tool(
         r,
         &tok,
-        "ask_collections",
+        "ask",
         json!({"operation_key": fresh_key(), "question": "What is described?", "collections": ["alpha"]}),
     )
     .await;
@@ -1537,21 +1664,22 @@ async fn a5_the_eleven_tools_with_native_parity() {
     let arrivals = f.rec.arrivals.load(Ordering::SeqCst) - before;
     assert!(arrivals >= 1);
 
-    // open_session / ask_session / get_session / close_session.
+    // Open and ask, then continue the same session.
     let opened = tool(
         r,
         &tok,
-        "open_session",
-        json!({"operation_key": fresh_key(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": fresh_key(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     assert_eq!(opened["isError"], false, "{opened}");
     let session = session_of(&opened);
+    assert_eq!(opened["structuredContent"]["coverage"]["policy"], "require");
     let turn = tool(
         r,
         &tok,
-        "ask_session",
-        json!({"operation_key": fresh_key(), "session_id": session, "query": "orchid archive", "complete": true}),
+        "ask",
+        json!({"operation_key": fresh_key(), "runbook": "handbook", "session_id": session, "query": "orchid archive", "complete": true}),
     )
     .await;
     assert_eq!(turn["isError"], false, "{turn}");
@@ -1621,15 +1749,8 @@ async fn a5_the_eleven_tools_with_native_parity() {
         "idempotent close"
     );
 
-    // authorize_publication: refusal parity for an unknown publication.
-    let pubn = tool(
-        r,
-        &tok,
-        "authorize_publication",
-        json!({"collection": "alpha", "publication_id": "pub-none"}),
-    )
-    .await;
-    let (status, native) = f
+    // The publication route remains native.
+    let (status, _) = f
         .native(
             "GET",
             "/v1.2/collections/alpha/publications/pub-none",
@@ -1638,16 +1759,9 @@ async fn a5_the_eleven_tools_with_native_parity() {
             None,
         )
         .await;
-    assert_eq!(
-        pubn["structuredContent"],
-        serde_json::from_slice::<Value>(&native).unwrap()
-    );
-    assert_eq!(
-        pubn["structuredContent"]["status"].as_u64(),
-        Some(status as u64)
-    );
+    assert_eq!(status, 404);
 
-    // get_evidence / read_evidence_rows: a synthetic sealed CSV.
+    // Read the manifest and rows of a synthetic sealed CSV.
     let evidence_id = seal(&f).await;
     let manifest = tool(r, &tok, "get_evidence", json!({"evidence_id": evidence_id})).await;
     let (status, native) = f
@@ -1667,8 +1781,8 @@ async fn a5_the_eleven_tools_with_native_parity() {
     let rows = tool(
         r,
         &tok,
-        "read_evidence_rows",
-        json!({"evidence_id": evidence_id, "from": 0, "limit": 1}),
+        "get_evidence",
+        json!({"evidence_id": evidence_id, "rows": {"cursor": 0, "limit": 1}}),
     )
     .await;
     let (_, native) = f
@@ -1680,25 +1794,75 @@ async fn a5_the_eleven_tools_with_native_parity() {
             None,
         )
         .await;
+    let mut page: Value = serde_json::from_slice(&native).unwrap();
+    page["next_cursor"] = json!(1);
+    assert_eq!(rows["structuredContent"], page);
+    let rows = tool(
+        r,
+        &tok,
+        "get_evidence",
+        json!({"evidence_id": evidence_id, "rows": {"cursor": page["next_cursor"], "limit": 1}}),
+    )
+    .await;
+    assert_eq!(rows["structuredContent"]["from"], 1);
     assert_eq!(
-        rows["structuredContent"],
-        serde_json::from_slice::<Value>(&native).unwrap()
+        rows["structuredContent"]["rows"].as_array().unwrap().len(),
+        1
     );
+    assert_eq!(rows["structuredContent"]["rows"][0]["region"], "AMER");
+    assert!(rows["structuredContent"]["next_cursor"].is_null());
 
-    // Each admitted call recorded once, on the mcp plane, content-free.
-    let rows: Vec<(String, Option<Value>)> = sqlx::query_as(
-        "SELECT method, request FROM interactions WHERE tenant_id = $1 AND plane = 'mcp'",
+    // The tool and action appear in the interaction log and the durable
+    // invocation has the new tool name, the execution form and the caller.
+    let durable: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mcp_invocations WHERE tenant_id = $1 AND uid = $2
+         AND tool = 'ask' AND form = 'execute' AND outcome = 'completed'",
     )
     .bind(&f.tenant)
-    .fetch_all(f.a.pg_pool().unwrap())
+    .bind(uid)
+    .fetch_one(f.a.pg_pool().unwrap())
     .await
-    .unwrap_or_default();
-    // The writer is asynchronous; when rows have landed they carry no body.
-    for (method, request) in rows {
-        assert!(method.starts_with("tools/call "));
-        let text = request.map(|r| r.to_string()).unwrap_or_default();
-        assert!(!text.contains("orchid"), "{text}");
-    }
+    .unwrap();
+    assert_eq!(durable, 3);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let records: Vec<(String, Value)> = sqlx::query_as(
+                "SELECT method, request FROM interactions WHERE tenant_id = $1 AND uid = $2
+                 AND plane = 'mcp' AND method IN ('tools/call list', 'tools/call ask', 'tools/call get_evidence')",
+            )
+            .bind(&f.tenant)
+            .bind(uid)
+            .fetch_all(f.a.pg_pool().unwrap())
+            .await
+            .unwrap();
+            let actions: Vec<_> = records
+                .iter()
+                .filter_map(|(method, request)| {
+                    let name = request["tool"].as_str()?;
+                    assert_eq!(method, &format!("tools/call {name}"));
+                    assert!(!request.to_string().contains("orchid"));
+                    Some((name, request["action"].as_str()?))
+                })
+                .collect();
+            if [
+                ("list", "collections"),
+                ("list", "runbooks"),
+                ("ask", "collections"),
+                ("ask", "open_and_ask"),
+                ("ask", "ask_turn"),
+                ("get_evidence", "manifest"),
+                ("get_evidence", "rows"),
+            ]
+            .into_iter()
+            .all(|action| actions.contains(&action))
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("MCP interaction records contain the tool and action");
     let (status, report) = f
         .native(
             "GET",
@@ -1831,8 +1995,8 @@ async fn a4_the_read_only_evidence_grant() {
     let ok = tool(
         &f.ra,
         &readers,
-        "read_evidence_rows",
-        json!({"evidence_id": id}),
+        "get_evidence",
+        json!({"evidence_id": id, "rows": {}}),
     )
     .await;
     assert_eq!(ok["isError"], false, "{ok}");
@@ -1850,14 +2014,14 @@ async fn a4_the_read_only_evidence_grant() {
 #[tokio::test]
 async fn a1_session_authority_and_renewal() {
     let Some(url) = database() else { return };
-    let f = fixture(url, enabled()).await;
+    let f = fixture(url, paid()).await;
     let r = &f.ra;
     let wide = f.tok("owner", 3, &["mcp", "query"]);
     let opened = tool(
         r,
         &wide,
-        "open_session",
-        json!({"operation_key": fresh_key(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": fresh_key(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     let session = session_of(&opened);
@@ -1895,14 +2059,32 @@ async fn a1_session_authority_and_renewal() {
     let res = tool(
         r,
         &restricted,
-        "open_session",
-        json!({"operation_key": fresh_key(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": fresh_key(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     assert_eq!(
         res["isError"], true,
         "the native runbook check applies: {res}"
     );
+    let ask_turn = |credential: String, id: String, runbook: &str| {
+        let args = json!({"operation_key": fresh_key(), "runbook": runbook, "session_id": id,
+                          "query": "orchid", "complete": false});
+        async move { tool(r, &credential, "ask", args).await }
+    };
+    let intruder = f.tok("intruder", 9, &["mcp", "query"]);
+    let foreign_tenant = token("other-tenant", "owner", 9, &["mcp", "query"], None);
+    let missing = ask_turn(wide.clone(), "ses-missing".into(), "handbook").await;
+    assert_eq!(problem_slug(&missing), "forbidden");
+    for (credential, runbook) in [
+        (intruder, "handbook"),
+        (foreign_tenant, "handbook"),
+        (wide.clone(), "expander"),
+        (f.tok("owner", 0, &["mcp", "query"]), "handbook"),
+    ] {
+        let refused = ask_turn(credential, session.clone(), runbook).await;
+        assert_eq!(refused, missing, "same refusal as an unknown session");
+    }
     // Turns and closes get the same check, after admission and before any
     // native work: the refused close leaves the session open.
     let res = tool(
@@ -1962,14 +2144,14 @@ async fn a6_durable_admission_under_faults() {
     let opened = tool(
         &r,
         &tok,
-        "open_session",
-        json!({"operation_key": fresh_key(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": fresh_key(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     let session = session_of(&opened);
     let (admitted_before, outcome): (bool, Option<String>) = sqlx::query_as(
         "SELECT admitted_at <= dispatched_at, outcome FROM mcp_invocations
-          WHERE tenant_id = $1 AND tool = 'open_session'",
+          WHERE tenant_id = $1 AND tool = 'ask'",
     )
     .bind(&f.tenant)
     .fetch_one(a.pg_pool().unwrap())
@@ -1977,10 +2159,7 @@ async fn a6_durable_admission_under_faults() {
     .unwrap();
     assert!(admitted_before);
     assert_eq!(outcome.as_deref(), Some("completed"));
-    assert_eq!(
-        counter(&a, "munarium_mcp_dispatches_total", "open_session"),
-        1
-    );
+    assert_eq!(counter(&a, "munarium_mcp_dispatches_total", "ask"), 1);
 
     for (fault, label) in [
         ("fail", "store-error"),
@@ -2003,15 +2182,15 @@ async fn a6_durable_admission_under_faults() {
         let dispatches = counter(&a, "munarium_mcp_dispatches_total", "");
         let k = fresh_key();
         for (name, args) in [
-            ("list_collections", json!({})),
-            ("list_runbooks", json!({})),
+            ("list", json!({"kind": "collections"})),
+            ("list", json!({"kind": "runbooks"})),
             (
-                "open_session",
-                json!({"operation_key": k.clone(), "runbook": "handbook"}),
+                "ask",
+                json!({"operation_key": k.clone(), "runbook": "handbook", "query": "orchid", "complete": false}),
             ),
             (
-                "ask_session",
-                json!({"operation_key": fresh_key(), "session_id": session, "query": "orchid", "complete": true}),
+                "ask",
+                json!({"operation_key": fresh_key(), "runbook": "handbook", "session_id": session, "query": "orchid", "complete": true}),
             ),
             (
                 "close_session",
@@ -2019,7 +2198,7 @@ async fn a6_durable_admission_under_faults() {
             ),
             ("get_session", json!({"session_id": session})),
             (
-                "search_collection",
+                "search",
                 json!({"operation_key": fresh_key(), "query": "orchid", "collection": "alpha"}),
             ),
         ] {
@@ -2063,13 +2242,7 @@ async fn a6_durable_admission_under_faults() {
             let (b, rb) = replica(&f, enabled(), "mcp-a6-b").await;
             let mut status = String::new();
             for _ in 0..50 {
-                let rcpt = tool(
-                    &rb,
-                    &tok,
-                    "open_session",
-                    json!({"operation_key": k.clone()}),
-                )
-                .await;
+                let rcpt = tool(&rb, &tok, "ask", json!({"operation_key": k.clone()})).await;
                 status = rcpt["structuredContent"]["status"]
                     .as_str()
                     .unwrap_or_default()
@@ -2105,22 +2278,8 @@ async fn a2_generation_opt_in_counts_physical_arrivals() {
     let f = fixture(url, enabled()).await;
     let uid = "a2-user";
     let tok = f.reader(uid);
-    let opened = tool(
-        &f.ra,
-        &tok,
-        "open_session",
-        json!({"operation_key": fresh_key(), "runbook": "handbook"}),
-    )
-    .await;
-    let session = session_of(&opened);
-    let exp = tool(
-        &f.ra,
-        &tok,
-        "open_session",
-        json!({"operation_key": fresh_key(), "runbook": "expander"}),
-    )
-    .await;
-    let exp_session = session_of(&exp);
+    let session = native_session(&f, &tok, uid, "handbook").await;
+    let exp_session = native_session(&f, &tok, uid, "expander").await;
     let cases: Vec<(&str, McpSettings)> = vec![
         ("paid tools disabled", enabled()),
         ("no policy", paid()),
@@ -2163,7 +2322,7 @@ async fn a2_generation_opt_in_counts_physical_arrivals() {
     for (case, settings) in cases {
         let (_, r) = replica(&f, settings, "mcp-a2").await;
         let before = f.rec.arrivals.load(Ordering::SeqCst);
-        let res = tool(&r, &tok, "ask_session", json!({"operation_key": fresh_key(), "session_id": session, "query": "orchid", "complete": true})).await;
+        let res = tool(&r, &tok, "ask", json!({"operation_key": fresh_key(), "runbook": "handbook", "session_id": session, "query": "orchid", "complete": true})).await;
         assert_eq!(res["isError"], true, "{case}: {res}");
         let slug = problem_slug(&res);
         assert!(
@@ -2176,11 +2335,11 @@ async fn a2_generation_opt_in_counts_physical_arrivals() {
             "{case}: {slug}"
         );
         // Expansion on a complete:false turn: never reaches the provider.
-        let _ = tool(&r, &tok, "ask_session", json!({"operation_key": fresh_key(), "session_id": exp_session, "query": "orchid", "complete": false})).await;
+        let _ = tool(&r, &tok, "ask", json!({"operation_key": fresh_key(), "runbook": "expander", "session_id": exp_session, "query": "orchid", "complete": false})).await;
         let _ = tool(
             &r,
             &tok,
-            "ask_collections",
+            "ask",
             json!({"operation_key": fresh_key(), "question": "q?", "collections": ["alpha"]}),
         )
         .await;
@@ -2201,7 +2360,7 @@ async fn a2_generation_opt_in_counts_physical_arrivals() {
     )
     .await;
     let before = f.rec.arrivals.load(Ordering::SeqCst);
-    let res = tool(&r, &tok, "ask_session", json!({"operation_key": fresh_key(), "session_id": session, "query": "orchid", "complete": true})).await;
+    let res = tool(&r, &tok, "ask", json!({"operation_key": fresh_key(), "runbook": "handbook", "session_id": session, "query": "orchid", "complete": true})).await;
     assert_eq!(res["isError"], false, "{res}");
     let arrivals = f.rec.arrivals.load(Ordering::SeqCst) - before;
     assert_eq!(
@@ -2591,15 +2750,8 @@ async fn a8_request_and_daily_limits_through_the_endpoint() {
     let f = fixture(url, enabled()).await;
     let uid = "a8-user";
     let tok = f.reader(uid);
-    let opened = tool(
-        &f.ra,
-        &tok,
-        "open_session",
-        json!({"operation_key": fresh_key(), "runbook": "expander"}),
-    )
-    .await;
-    let session = session_of(&opened);
-    let turn = || json!({"operation_key": fresh_key(), "session_id": session, "query": "orchid", "complete": true});
+    let session = native_session(&f, &tok, uid, "expander").await;
+    let turn = || json!({"operation_key": fresh_key(), "runbook": "expander", "session_id": session, "query": "orchid", "complete": true});
     let arrivals = || f.rec.arrivals.load(Ordering::SeqCst);
     // The recorder reports 30 + 10 tokens per call, so each settled attempt
     // uses 40; a reservation is checked at its full bound before dispatch.
@@ -2613,7 +2765,7 @@ async fn a8_request_and_daily_limits_through_the_endpoint() {
         "mcp-a8-m",
     )
     .await;
-    let res = tool(&r, &tok, "ask_session", turn()).await;
+    let res = tool(&r, &tok, "ask", turn()).await;
     assert_eq!(res["isError"], false, "{res}");
     let rows: Vec<(i64, Option<i64>)> = sqlx::query_as(
         "SELECT bound_units, settled_units FROM mcp_token_attempts WHERE tenant_id = $1 ORDER BY created_at",
@@ -2645,7 +2797,7 @@ async fn a8_request_and_daily_limits_through_the_endpoint() {
     )
     .await;
     let (a0, t0) = (arrivals(), f.attempts().await);
-    let res = tool(&r, &tok, "ask_session", turn()).await;
+    let res = tool(&r, &tok, "ask", turn()).await;
     assert_eq!(problem_slug(&res), "mcp-allowance-exhausted", "{res}");
     assert_eq!((arrivals() - a0, f.attempts().await - t0), (1, 1));
 
@@ -2668,10 +2820,10 @@ async fn a8_request_and_daily_limits_through_the_endpoint() {
         "mcp-a8-d",
     )
     .await;
-    let first = tool(&r, &tok, "ask_session", turn()).await;
+    let first = tool(&r, &tok, "ask", turn()).await;
     assert_eq!(first["isError"], false, "{first}");
     let (a1, t1) = (arrivals(), f.attempts().await);
-    let second = tool(&r, &tok, "ask_session", turn()).await;
+    let second = tool(&r, &tok, "ask", turn()).await;
     assert_eq!(problem_slug(&second), "mcp-allowance-exhausted", "{second}");
     assert!(
         arrivals() - a1 <= 1,
@@ -2697,24 +2849,18 @@ async fn a5_t5_recovery_across_replicas() {
     let uid = "t5-user";
     let tok = f.reader(uid);
 
-    // open_session on A; the reply is "lost"; recover on B with the key.
+    // Open and ask on A; recover the first turn across replicas after a lost reply.
     let k = fresh_key();
     let opened = tool(
         &f.ra,
         &tok,
-        "open_session",
-        json!({"operation_key": k.clone(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": k.clone(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     let session = session_of(&opened);
     let renewed = f.reader(uid); // a new jti, same authority
-    let rcpt = tool(
-        &rb,
-        &renewed,
-        "open_session",
-        json!({"operation_key": k.clone()}),
-    )
-    .await;
+    let rcpt = tool(&rb, &renewed, "ask", json!({"operation_key": k.clone()})).await;
     assert_eq!(
         rcpt["_meta"][crate::mcp_tools::RESULT_KIND],
         "receipt",
@@ -2726,6 +2872,11 @@ async fn a5_t5_recovery_across_replicas() {
         (Some("operation_receipt"), Some("completed"))
     );
     assert_eq!(s["outcome"]["session_id"], json!(session));
+    assert_eq!(
+        s["outcome"]["turn_ordinal"],
+        opened["structuredContent"]["ordinal"]
+    );
+    assert!(s["outcome"]["turn_ordinal"].is_number());
     assert!(
         !rcpt.to_string().contains("permitted_collections"),
         "no body in a receipt"
@@ -2735,14 +2886,24 @@ async fn a5_t5_recovery_across_replicas() {
     let dup = tool(
         &rb,
         &tok,
-        "open_session",
-        json!({"operation_key": k.clone(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": k.clone(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     assert_eq!(dup["structuredContent"]["status"], "completed");
+    assert_eq!(dup["structuredContent"]["outcome"], s["outcome"]);
+    assert_eq!(sessions, 1);
     assert_eq!(f.sessions_of(uid).await, sessions);
+    let transcript = tool(&rb, &tok, "get_session", json!({"session_id": session})).await;
     assert_eq!(
-        counter(&b, "munarium_mcp_dispatches_total", ""),
+        transcript["structuredContent"]["turns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        counter(&b, "munarium_mcp_dispatches_total", "ask"),
         0,
         "zero further dispatches"
     );
@@ -2750,8 +2911,8 @@ async fn a5_t5_recovery_across_replicas() {
     let conflict = tool(
         &rb,
         &tok,
-        "open_session",
-        json!({"operation_key": k.clone(), "runbook": "expander"}),
+        "ask",
+        json!({"operation_key": k.clone(), "runbook": "expander", "query": "orchid", "complete": false}),
     )
     .await;
     assert_eq!(problem_slug(&conflict), "mcp-operation-conflict");
@@ -2759,31 +2920,19 @@ async fn a5_t5_recovery_across_replicas() {
     let stranger = tool(
         &rb,
         &f.reader("t5-other"),
-        "open_session",
+        "ask",
         json!({"operation_key": k.clone()}),
     )
     .await;
     assert_eq!(stranger["structuredContent"]["status"], "not_found");
-    let absent = tool(
-        &rb,
-        &tok,
-        "open_session",
-        json!({"operation_key": fresh_key()}),
-    )
-    .await;
+    let absent = tool(&rb, &tok, "ask", json!({"operation_key": fresh_key()})).await;
     assert_eq!(
         absent["structuredContent"],
-        json!({"kind": "operation_receipt", "tool": "open_session", "operation_key": absent["structuredContent"]["operation_key"], "status": "not_found"})
+        json!({"kind": "operation_receipt", "tool": "ask", "operation_key": absent["structuredContent"]["operation_key"], "status": "not_found"})
     );
     // Narrowed authority: the runbook leaves the allowlist; same response.
     let narrowed = token(&f.tenant, uid, 0, &["mcp", "query"], Some(&["expander"]));
-    let hidden = tool(
-        &rb,
-        &narrowed,
-        "open_session",
-        json!({"operation_key": k.clone()}),
-    )
-    .await;
+    let hidden = tool(&rb, &narrowed, "ask", json!({"operation_key": k.clone()})).await;
     assert_eq!(hidden["structuredContent"]["status"], "not_found");
     // Each lookup was admitted separately and linked to the original.
     let linked: i64 = sqlx::query_scalar(
@@ -2806,14 +2955,14 @@ async fn a5_t5_recovery_across_replicas() {
         tool(
             &f.ra,
             &tok,
-            "open_session",
-            json!({"operation_key": same.clone(), "runbook": "handbook"})
+            "ask",
+            json!({"operation_key": same.clone(), "runbook": "handbook", "query": "orchid", "complete": false})
         ),
         tool(
             &rb,
             &tok,
-            "open_session",
-            json!({"operation_key": same.clone(), "runbook": "handbook"})
+            "ask",
+            json!({"operation_key": same.clone(), "runbook": "handbook", "query": "orchid", "complete": false})
         ),
     );
     assert_eq!(f.sessions_of(uid).await, before + 1, "{x} {y}");
@@ -2821,29 +2970,23 @@ async fn a5_t5_recovery_across_replicas() {
         tool(
             &f.ra,
             &tok,
-            "open_session",
-            json!({"operation_key": fresh_key(), "runbook": "handbook"})
+            "ask",
+            json!({"operation_key": fresh_key(), "runbook": "handbook", "query": "orchid", "complete": false})
         ),
         tool(
             &rb,
             &tok,
-            "open_session",
-            json!({"operation_key": fresh_key(), "runbook": "handbook"})
+            "ask",
+            json!({"operation_key": fresh_key(), "runbook": "handbook", "query": "orchid", "complete": false})
         ),
     );
     assert_eq!(f.sessions_of(uid).await, before + 3, "{x} {y}");
 
-    // ask_session: recover the turn's ordinal, then read it by ordinal.
+    // Recover the session ask's ordinal, then read the turn.
     let ka = fresh_key();
-    let turn = tool(&f.ra, &tok, "ask_session", json!({"operation_key": ka.clone(), "session_id": session, "query": "orchid", "complete": false})).await;
+    let turn = tool(&f.ra, &tok, "ask", json!({"operation_key": ka.clone(), "runbook": "handbook", "session_id": session, "query": "orchid", "complete": false})).await;
     assert_eq!(turn["isError"], false, "{turn}");
-    let rc = tool(
-        &rb,
-        &tok,
-        "ask_session",
-        json!({"operation_key": ka.clone()}),
-    )
-    .await;
+    let rc = tool(&rb, &tok, "ask", json!({"operation_key": ka.clone()})).await;
     let ordinal = rc["structuredContent"]["outcome"]["turn_ordinal"]
         .as_u64()
         .unwrap();
@@ -2864,22 +3007,16 @@ async fn a5_t5_recovery_across_replicas() {
         Some(ordinal)
     );
 
-    // search_collection: a local-only search records zero inference work.
+    // A local-only search records zero inference work.
     let ks = fresh_key();
     tool(
         &f.ra,
         &tok,
-        "search_collection",
+        "search",
         json!({"operation_key": ks.clone(), "query": "orchid", "collection": "alpha"}),
     )
     .await;
-    let rs = tool(
-        &rb,
-        &tok,
-        "search_collection",
-        json!({"operation_key": ks.clone()}),
-    )
-    .await;
+    let rs = tool(&rb, &tok, "search", json!({"operation_key": ks.clone()})).await;
     assert_eq!(rs["structuredContent"]["status"], "completed");
     assert_eq!(
         rs["structuredContent"]["inference"]["generation"]["attempts"],
@@ -2907,7 +3044,7 @@ async fn a5_t5_recovery_across_replicas() {
         json!(session)
     );
 
-    // ask_collections with spend: recovery creates zero new reservations and
+    // Recover a stateless ask that incurred spend. Recovery creates zero new reservations and
     // reports settled usage separately from outstanding reservations.
     let (_, rpaid) = replica(
         &f,
@@ -2919,7 +3056,7 @@ async fn a5_t5_recovery_across_replicas() {
     )
     .await;
     let kq = fresh_key();
-    let asked = tool(&rpaid, &tok, "ask_collections", json!({"operation_key": kq.clone(), "question": "What is described?", "collections": ["alpha"]})).await;
+    let asked = tool(&rpaid, &tok, "ask", json!({"operation_key": kq.clone(), "question": "What is described?", "collections": ["alpha"]})).await;
     assert_eq!(asked["isError"], false, "{asked}");
     let attempts = f.attempts().await;
     // Disable new work and exhaust the budget: recovery still answers.
@@ -2932,20 +3069,14 @@ async fn a5_t5_recovery_across_replicas() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["name"] == "ask_collections")
+        .find(|t| t["name"] == "ask")
         .unwrap()
         .clone();
     assert_eq!(
         ask_tool["inputSchema"]["required"],
         json!(["operation_key"])
     );
-    let rq = tool(
-        &rro,
-        &tok,
-        "ask_collections",
-        json!({"operation_key": kq.clone()}),
-    )
-    .await;
+    let rq = tool(&rro, &tok, "ask", json!({"operation_key": kq.clone()})).await;
     assert_eq!(rq["structuredContent"]["status"], "completed", "{rq}");
     let spend = &rq["structuredContent"]["spend"];
     assert!(spend["attempts"].as_i64().unwrap() >= 1);
@@ -2955,7 +3086,7 @@ async fn a5_t5_recovery_across_replicas() {
     let blocked = tool(
         &rro,
         &tok,
-        "ask_collections",
+        "ask",
         json!({"operation_key": fresh_key(), "question": "q?", "collections": ["alpha"]}),
     )
     .await;
@@ -2981,8 +3112,8 @@ async fn a5_t5_recovery_across_replicas() {
         let res = tool(
             &rb,
             &tok,
-            "open_session",
-            json!({"operation_key": k, "runbook": "handbook"}),
+            "ask",
+            json!({"operation_key": k, "runbook": "handbook", "query": "orchid", "complete": false}),
         )
         .await;
         assert_eq!(
@@ -2998,8 +3129,8 @@ async fn a5_t5_recovery_across_replicas() {
     tool(
         &f.ra,
         &tok,
-        "open_session",
-        json!({"operation_key": kp.clone(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": kp.clone(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     sqlx::query("UPDATE mcp_operations SET expires_at = now() - interval '2 days' WHERE tenant_id = $1 AND key_id = $2")
@@ -3021,12 +3152,12 @@ async fn a5_t5_recovery_across_replicas() {
     let res = tool(
         &rb,
         &tok,
-        "open_session",
-        json!({"operation_key": late.clone(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": late.clone(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     assert_eq!(problem_slug(&res), "mcp-operation-key-invalid");
-    let gone = tool(&rb, &tok, "open_session", json!({"operation_key": late})).await;
+    let gone = tool(&rb, &tok, "ask", json!({"operation_key": late})).await;
     assert_eq!(gone["structuredContent"]["status"], "not_found");
     assert_eq!(f.sessions_of(uid).await, sessions);
     // The same pruned key id with a NEW, valid expiry: the tombstone keeps
@@ -3035,8 +3166,8 @@ async fn a5_t5_recovery_across_replicas() {
     let res = tool(
         &rb,
         &tok,
-        "open_session",
-        json!({"operation_key": reopened, "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": reopened, "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     assert_eq!(problem_slug(&res), "mcp-operation-key-invalid", "{res}");
@@ -3060,8 +3191,8 @@ async fn a5_t5_recovery_across_replicas() {
     tool(
         &f.ra,
         &tok,
-        "open_session",
-        json!({"operation_key": kx.clone(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": kx.clone(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     let sessions = f.sessions_of(uid).await;
@@ -3069,13 +3200,249 @@ async fn a5_t5_recovery_across_replicas() {
     let res = tool(
         &rb,
         &tok,
-        "open_session",
-        json!({"operation_key": shifted, "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": shifted, "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     assert_eq!(problem_slug(&res), "mcp-operation-key-invalid", "{res}");
     assert_eq!(f.sessions_of(uid).await, sessions);
     let _ = f.beta.clone();
+}
+
+#[tokio::test]
+async fn a_refused_first_turn_preserves_the_opened_session_in_the_receipt() {
+    let Some(url) = database() else { return };
+    let f = fixture(url, paid()).await;
+    let uid = "first-turn-refusal";
+    let tok = f.reader(uid);
+    let args = json!({"operation_key": fresh_key(), "runbook": "handbook",
+                      "query": "orchid", "complete": true});
+    let first = tool(&f.ra, &tok, "ask", args.clone()).await;
+    assert_eq!(problem_slug(&first), "mcp-generation-not-authorized");
+    let replay = tool(&f.ra, &tok, "ask", args).await;
+    assert_eq!(replay["structuredContent"]["status"], "refused");
+    let id = replay["structuredContent"]["outcome"]["session_id"]
+        .as_str()
+        .unwrap();
+    let session = tool(&f.ra, &tok, "get_session", json!({"session_id": id})).await;
+    assert_eq!(session["structuredContent"]["session_id"], id);
+    assert_eq!(f.sessions_of(uid).await, 1);
+    assert_eq!(f.rec.arrivals.load(Ordering::SeqCst), 0);
+}
+
+fn checkpoint_credential(f: &Fixture, uid: &str, clearance: i32, compartments: &[&str]) -> String {
+    munarium_access::issue(
+        SECRET,
+        uid,
+        &f.tenant,
+        clearance,
+        compartments.iter().map(|name| name.to_string()).collect(),
+        vec!["mcp".into(), "query".into()],
+        Some(vec!["handbook".into()]),
+        3600,
+        format!("tok-{}", uuid::Uuid::new_v4().simple()),
+    )
+    .unwrap()
+    .0
+}
+
+fn checkpoint_ask() -> Value {
+    json!({"operation_key": fresh_key(), "runbook": "handbook",
+           "query": "orchid", "complete": false})
+}
+
+fn start_checkpoint_ask(f: &Fixture, bearer: &str, args: &Value) -> tokio::task::JoinHandle<Value> {
+    let router = f.ra.clone();
+    let bearer = bearer.to_string();
+    let args = args.clone();
+    tokio::spawn(async move { tool(&router, &bearer, "ask", args).await })
+}
+
+async fn await_session_pause(pause: &crate::mcp_store::SessionPause) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), pause.reached.notified())
+        .await
+        .expect("the combined ask reached the pause");
+}
+
+async fn opened_checkpoint_session(f: &Fixture, uid: &str) -> String {
+    sqlx::query_scalar("SELECT id FROM sessions WHERE tenant_id = $1 AND uid = $2")
+        .bind(&f.tenant)
+        .bind(uid)
+        .fetch_one(f.a.pg_pool().unwrap())
+        .await
+        .unwrap()
+}
+
+async fn assert_checkpoint_hidden(f: &Fixture, router: &axum::Router, uid: &str, args: &Value) {
+    let recovery = json!({"operation_key": args["operation_key"]});
+    let hidden = json!({"kind": "operation_receipt", "tool": "ask",
+                        "operation_key": args["operation_key"]["id"], "status": "not_found"});
+    // Each credential still permits the runbook and has the same tenant and uid.
+    for narrowed in [
+        checkpoint_credential(f, uid, 2, &["review"]),
+        checkpoint_credential(f, uid, 3, &[]),
+    ] {
+        for call in [recovery.clone(), args.clone()] {
+            let result = tool(router, &narrowed, "ask", call).await;
+            assert_eq!(result["structuredContent"], hidden);
+        }
+    }
+}
+
+async fn assert_unknown_checkpoint(f: &Fixture, uid: &str, bearer: &str, args: Value) {
+    let session = opened_checkpoint_session(f, uid).await;
+    let replay = tool(&f.ra, bearer, "ask", args).await;
+    assert_eq!(replay["structuredContent"]["status"], "unknown", "{replay}");
+    assert_eq!(
+        replay["structuredContent"]["outcome"]["session_id"],
+        session
+    );
+    assert!(replay["structuredContent"]["outcome"]["turn_ordinal"].is_null());
+    let invocation = replay["structuredContent"]["invocation_id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(f.sessions_of(uid).await, 1);
+    let transcript = tool(&f.ra, bearer, "get_session", json!({"session_id": session})).await;
+    assert_eq!(transcript["structuredContent"]["turns"], json!([]));
+
+    // The audit writer is asynchronous. Check the original execution's attribution.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let recorded: Option<Option<String>> = sqlx::query_scalar(
+                "SELECT session_id FROM interactions WHERE tenant_id = $1 AND uid = $2
+                 AND plane = 'mcp' AND method = 'tools/call ask'
+                 AND request->>'action' = 'open_and_ask' AND request->>'invocation_id' = $3",
+            )
+            .bind(&f.tenant)
+            .bind(uid)
+            .bind(invocation)
+            .fetch_optional(f.a.pg_pool().unwrap())
+            .await
+            .unwrap();
+            if let Some(recorded) = recorded {
+                assert_eq!(recorded.as_deref(), Some(session.as_str()));
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the open-and-ask interaction was recorded");
+}
+
+#[tokio::test]
+async fn interrupted_runbook_ask_recovers_its_checkpoint_across_deadline() {
+    let Some(url) = database() else { return };
+    let f = fixture(url, paid()).await;
+    let (_, recovery_router) = replica(&f, paid(), "mcp-recovery").await;
+    let uid = "after-checkpoint";
+    let bearer = checkpoint_credential(&f, uid, 3, &["review"]);
+    let args = checkpoint_ask();
+    let pause = &f.a.mcp.faults.before_first_turn;
+    pause.enabled.store(true, Ordering::SeqCst);
+    let call = start_checkpoint_ask(&f, &bearer, &args);
+    await_session_pause(pause).await;
+    call.abort();
+    assert!(call.await.unwrap_err().is_cancelled());
+
+    let session = opened_checkpoint_session(&f, uid).await;
+    let replay = tool(&recovery_router, &bearer, "ask", args.clone()).await;
+    assert_eq!(replay["structuredContent"]["status"], "pending", "{replay}");
+    assert_eq!(
+        replay["structuredContent"]["outcome"]["session_id"],
+        session
+    );
+    assert_eq!(f.sessions_of(uid).await, 1);
+    assert_checkpoint_hidden(&f, &recovery_router, uid, &args).await;
+
+    // Advance this claim past its deadline on the database clock. The
+    // interrupted task never records a terminal outcome.
+    let expired = sqlx::query(
+        "UPDATE mcp_operations SET deadline_at = clock_timestamp() - interval '1 second'
+         WHERE tenant_id = $1 AND uid = $2 AND tool = 'ask' AND key_id = $3 AND state = 'pending'",
+    )
+    .bind(&f.tenant)
+    .bind(uid)
+    .bind(args["operation_key"]["id"].as_str().unwrap())
+    .execute(f.a.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(expired.rows_affected(), 1);
+
+    let replay = tool(&recovery_router, &bearer, "ask", args.clone()).await;
+    assert_eq!(replay["structuredContent"]["status"], "unknown", "{replay}");
+    assert_eq!(
+        replay["structuredContent"]["outcome"]["session_id"],
+        session
+    );
+    assert_checkpoint_hidden(&f, &recovery_router, uid, &args).await;
+    assert_eq!(f.sessions_of(uid).await, 1);
+    let transcript = tool(
+        &recovery_router,
+        &bearer,
+        "get_session",
+        json!({"session_id": session}),
+    )
+    .await;
+    assert_eq!(transcript["structuredContent"]["turns"], json!([]));
+}
+
+#[tokio::test]
+async fn checkpoint_timeout_retains_session_and_checks_authority_before_linkage() {
+    let Some(url) = database() else { return };
+    let f = fixture(
+        url,
+        McpSettings {
+            call_deadline_secs: 12,
+            ..paid()
+        },
+    )
+    .await;
+    let uid = "checkpoint-timeout";
+    let bearer = checkpoint_credential(&f, uid, 3, &["review"]);
+    let args = checkpoint_ask();
+    let pause = &f.a.mcp.faults.before_session_checkpoint;
+    pause.enabled.store(true, Ordering::SeqCst);
+    let call = start_checkpoint_ask(&f, &bearer, &args);
+    await_session_pause(pause).await;
+
+    let pending = tool(
+        &f.ra,
+        &bearer,
+        "ask",
+        json!({"operation_key": args["operation_key"]}),
+    )
+    .await;
+    assert_eq!(
+        pending["structuredContent"]["status"], "pending",
+        "{pending}"
+    );
+    assert!(pending["structuredContent"]["outcome"]["session_id"].is_null());
+    assert_checkpoint_hidden(&f, &f.ra, uid, &args).await;
+    assert!(
+        !call.is_finished(),
+        "attenuation was checked before the checkpoint deadline"
+    );
+
+    let timed_out = call.await.unwrap();
+    assert_eq!(problem_slug(&timed_out), "storage-error", "{timed_out}");
+    assert_unknown_checkpoint(&f, uid, &bearer, args).await;
+}
+
+#[tokio::test]
+async fn checkpoint_write_failure_retains_the_opened_session() {
+    let Some(url) = database() else { return };
+    let f = fixture(url, paid()).await;
+    let uid = "checkpoint-write-failure";
+    let bearer = f.reader(uid);
+    let args = checkpoint_ask();
+    f.a.mcp
+        .faults
+        .fail_session_checkpoint
+        .store(true, Ordering::SeqCst);
+    let failed = tool(&f.ra, &bearer, "ask", args.clone()).await;
+    assert_eq!(problem_slug(&failed), "storage-error", "{failed}");
+    assert_unknown_checkpoint(&f, uid, &bearer, args).await;
 }
 
 /// A5-T3 / A6-T3: with MCP rows in place, a replica with the switch off
@@ -3084,24 +3451,21 @@ async fn a5_t5_recovery_across_replicas() {
 #[tokio::test]
 async fn a5_t3_default_off_rollback_over_mcp_rows() {
     let Some(url) = database() else { return };
-    let f = fixture(url, enabled()).await;
+    let f = fixture(url, paid()).await;
     let uid = "rollback-user";
     let tok = f.reader(uid);
     let rest_before = counter(&f.a, "munarium_admission_total", "plane=\"rest\"");
     let opened = tool(
         &f.ra,
         &tok,
-        "open_session",
-        json!({"operation_key": fresh_key(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": fresh_key(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     let session = session_of(&opened);
     // Counted once: one MCP admission, and one REST-plane R7 slot for the
     // MCP request; the inner dispatch is not admitted again.
-    assert_eq!(
-        counter(&f.a, "munarium_mcp_admissions_total", "open_session"),
-        1
-    );
+    assert_eq!(counter(&f.a, "munarium_mcp_admissions_total", "ask"), 1);
     assert_eq!(
         counter(&f.a, "munarium_admission_total", "plane=\"rest\"") - rest_before,
         1,
@@ -3460,7 +3824,7 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
     let f = fixture(url.clone(), enabled()).await;
     let a = AppState::new_with_mcp(
         broker_config(Some(url.clone()), &f.tenant, "a7-a", 600),
-        enabled(),
+        paid(),
     )
     .await
     .unwrap();
@@ -3475,8 +3839,8 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
     let opened = tool(
         &ra,
         &old,
-        "open_session",
-        json!({"operation_key": fresh_key(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": fresh_key(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     let session = session_of(&opened);
@@ -3486,8 +3850,8 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
     let lost_reply = tool(
         &ra,
         &old,
-        "open_session",
-        json!({"operation_key": completed.clone(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": completed.clone(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     let lost_session = session_of(&lost_reply);
@@ -3498,8 +3862,8 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
     let res = tool(
         &ra,
         &old,
-        "open_session",
-        json!({"operation_key": interrupted.clone(), "runbook": "handbook"}),
+        "ask",
+        json!({"operation_key": interrupted.clone(), "runbook": "handbook", "query": "orchid", "complete": false}),
     )
     .await;
     a.mcp.faults.lose_ack.store(false, Ordering::SeqCst);
@@ -3509,7 +3873,7 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
     assert_eq!(sessions, 2);
 
     // The configured default changes: instance B starts with 120 seconds.
-    let b = AppState::new_with_mcp(broker_config(Some(url), &f.tenant, "a7-b", 120), enabled())
+    let b = AppState::new_with_mcp(broker_config(Some(url), &f.tenant, "a7-b", 120), paid())
         .await
         .unwrap();
     apply_provider(&b, &f.tenant, &f.rec.endpoint).await;
@@ -3547,7 +3911,7 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
             ("tools/list", json!({})),
             (
                 "tools/call",
-                json!({"name": "open_session", "arguments": {"operation_key": fresh_key(), "runbook": "handbook"}}),
+                json!({"name": "ask", "arguments": {"operation_key": fresh_key(), "runbook": "handbook", "query": "orchid", "complete": false}}),
             ),
             (
                 "tools/call",
@@ -3609,10 +3973,10 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
         "the issuance is audited in the shared database"
     );
 
-    let dispatches_b = counter(&b, "munarium_mcp_dispatches_total", "open_session");
+    let dispatches_b = counter(&b, "munarium_mcp_dispatches_total", "ask");
     let listed = rpc(&rb, &renewed, "tools/list", json!({})).await;
     assert_eq!(listed.status, 200);
-    assert!(tool_names(&listed).contains(&"open_session".to_string()));
+    assert!(tool_names(&listed).contains(&"ask".to_string()));
     let read = tool(&rb, &renewed, "get_session", json!({"session_id": session})).await;
     assert_eq!(
         read["isError"], false,
@@ -3625,7 +3989,7 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
         let rcpt = tool(
             &rb,
             &renewed,
-            "open_session",
+            "ask",
             json!({"operation_key": interrupted.clone()}),
         )
         .await;
@@ -3642,7 +4006,7 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
     let rcpt = tool(
         &rb,
         &renewed,
-        "open_session",
+        "ask",
         json!({"operation_key": completed.clone()}),
     )
     .await;
@@ -3669,15 +4033,15 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
     let hidden = tool(
         &rb,
         &other_tenant,
-        "open_session",
+        "ask",
         json!({"operation_key": completed}),
     )
     .await;
     assert_eq!(hidden["structuredContent"]["status"], "not_found");
     assert_eq!(f.sessions_of(uid).await, sessions, "nothing replayed");
     assert_eq!(
-        counter(&b, "munarium_mcp_dispatches_total", "open_session"),
+        counter(&b, "munarium_mcp_dispatches_total", "ask"),
         dispatches_b,
-        "zero open_session dispatches on reconnection"
+        "zero ask dispatches on reconnection"
     );
 }

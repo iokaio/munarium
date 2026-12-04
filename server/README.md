@@ -207,9 +207,9 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_MCP` | `disabled` | the opt-in MCP endpoint (ClearView): `enabled` registers `POST /mcp` on the REST listener for agents holding a capability token with the `mcp` scope. Unset, there is no route, task or MCP table access. Requires authentication and `MUNARIUM_TOKEN_SECRET`, and is refused under `platform-v1`. See [operating the MCP endpoint](docs/ops/mcp.md) |
 | `MUNARIUM_MCP_ALLOWED_ORIGINS` | empty | exact origins accepted on MCP requests that carry an `Origin` header (others get 403); requests without one are unaffected |
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | `0` (= half the REST ordinary pool) | MCP requests in flight per replica, inside the REST ceiling (each also takes one ordinary R7 slot). **Provisional** |
-| `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers the execution forms of `ask_collections` and `ask_session`; generation still needs the policy file (A2) |
+| `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions. Generation still needs the policy file (A2) |
 | `MUNARIUM_MCP_GENERATION_POLICY` | unset | path to the trusted per-collection/index generation policy (budget owner, request and UTC-day token allowances); unset means no MCP generation |
-| `MUNARIUM_MCP_EXECUTION` | `enabled` | `recovery-only` lists only the recovery form of the five keyed tools (drain before disabling) |
+| `MUNARIUM_MCP_EXECUTION` | `enabled` | `recovery-only` limits `search`, `ask` and `close_session` to receipt recovery (drain before disabling) |
 | `MUNARIUM_MCP_RESULT_MAX_BYTES` / `_INPUT_MAX_BYTES` | `262144` / `1048576` | bounds on a whole MCP response and request body |
 | `MUNARIUM_MCP_AUDIT_DEADLINE_MS` / `_CALL_DEADLINE_SECS` / `_KEY_MAX_VALIDITY_SECS` | `2000` / `300` / `86400` | durable-admission acknowledgment deadline, admitted tool deadline, and the longest operation-key lifetime |
 | `MUNARIUM_LOG` / `MUNARIUM_LOG_FORMAT` | `info` / `pretty` | tracing filter / `json` for structured JSON lines |

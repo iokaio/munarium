@@ -17,14 +17,34 @@ fn storage(e: sqlx::Error) -> KernelError {
     KernelError::Storage(e.to_string())
 }
 
-/// Test-only fault injection (A6-T1): fail before COMMIT, delay past the
-/// deadline, or commit and then lose the acknowledgment.
+/// Test-only faults for durable admission and the combined ask checkpoint.
 #[cfg(test)]
 #[derive(Default)]
 pub struct Faults {
     pub fail_before_commit: std::sync::atomic::AtomicBool,
     pub lose_ack: std::sync::atomic::AtomicBool,
     pub delay_ms: std::sync::atomic::AtomicU64,
+    pub fail_session_checkpoint: std::sync::atomic::AtomicBool,
+    pub before_session_checkpoint: SessionPause,
+    pub before_first_turn: SessionPause,
+}
+
+/// Signal that the call reached this point and wait for cancellation.
+#[cfg(test)]
+#[derive(Default)]
+pub struct SessionPause {
+    pub enabled: std::sync::atomic::AtomicBool,
+    pub reached: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl SessionPause {
+    pub async fn pause_if_enabled(&self) {
+        if self.enabled.load(std::sync::atomic::Ordering::SeqCst) {
+            self.reached.notify_one();
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 /// Why an admission was not confirmed. The detail is never shown to the
@@ -482,6 +502,43 @@ pub async fn begin_dispatch(
     Ok(true)
 }
 
+/// Checkpoint the session opened by a combined ask while the claim is pending.
+pub async fn record_opened_session(
+    state: &crate::state::AppState,
+    invocation_id: &str,
+    session_id: &str,
+) -> Result<()> {
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering;
+        let faults = &state.mcp.faults;
+        faults.before_session_checkpoint.pause_if_enabled().await;
+        if faults.fail_session_checkpoint.load(Ordering::SeqCst) {
+            return Err(KernelError::Storage(
+                "injected session checkpoint failure".into(),
+            ));
+        }
+    }
+    let pool = state
+        .pg_pool()
+        .ok_or_else(|| KernelError::Storage("MCP store unavailable".into()))?;
+    let updated = sqlx::query(
+        "UPDATE mcp_operations SET session_id = $2
+          WHERE invocation_id = $1 AND state = 'pending' AND session_id IS NULL",
+    )
+    .bind(invocation_id)
+    .bind(session_id)
+    .execute(pool)
+    .await
+    .map_err(storage)?;
+    if updated.rows_affected() != 1 {
+        return Err(KernelError::Storage(
+            "MCP ask claim is no longer pending".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The known outcome of one invocation.
 #[derive(Debug, Default, Clone)]
 pub struct Outcome {
@@ -526,7 +583,7 @@ pub async fn record_outcome(
         };
         if let Err(e) = sqlx::query(
             "UPDATE mcp_operations
-                SET state = $2, http_status = $3, problem_type = $4, session_id = $5,
+                SET state = $2, http_status = $3, problem_type = $4, session_id = COALESCE($5, session_id),
                     turn_ordinal = $6, result_bytes = $7, result_too_large = $8,
                     outcome_at = now()
               WHERE invocation_id = $1 AND state = 'pending'",

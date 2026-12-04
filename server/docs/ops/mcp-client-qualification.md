@@ -11,13 +11,13 @@ candidate. [Interoperability cases](../design/mcp-analysis.md#105-interoperabili
 1. Build or pull the candidate and record its Server revision and artifact
    digest.
 2. Start it against an isolated, disposable PostgreSQL with
-   `MUNARIUM_MCP=enabled`, `MUNARIUM_TOKEN_SECRET` set,
-   `MUNARIUM_TOKEN_REVOCATION_CHECK=true` and a short `MUNARIUM_TOKEN_TTL_SECS`
+   `MUNARIUM_MCP=enabled`, `MUNARIUM_MCP_PAID_TOOLS=enabled`,
+   `MUNARIUM_TOKEN_SECRET` set, `MUNARIUM_TOKEN_REVOCATION_CHECK=true`,
+   and a short `MUNARIUM_TOKEN_TTL_SECS`
    (for example 300). Use loopback bindings and test credentials only.
 3. Load a fictional collection (for example the getting-started corpus) and a
-   runbook over it. For the generating tools, configure a synthetic or local
-   provider and a generation policy with small allowances; never a paid
-   production credential.
+   runbook over it. To exercise generation through `ask`, configure a synthetic
+   or local provider and a generation policy with small allowances.
 4. Issue tokens through `POST /v1/access-tokens` as a broker would: one with
    `["mcp", "query"]`, one with `["mcp"]` only (for the denied call), and one
    short-lived token for the expiry step.
@@ -30,10 +30,10 @@ candidate. [Interoperability cases](../design/mcp-analysis.md#105-interoperabili
 | Step | Modern client (`2026-07-28`) | Legacy client (`2025-11-25`) |
 |---|---|---|
 | Connect | Authenticated `server/discover`; check `supportedVersions` and the `tools` capability | `initialize`; check the returned `protocolVersion`, then `notifications/initialized` |
-| List | `tools/list`; the nine query tools are listed | same, under the negotiated revision |
-| Call | `list_collections`, then `search_collection` with a client-kept `operation_key`; check the expected synthetic hit | same |
-| Denied call | With the `["mcp"]` token, a direct `search_collection`: a tool error `scope-missing`, nothing dispatched | same |
-| Lost reply | Repeat `open_session` with the same key after discarding the first reply; then the key alone: the receipt names the same session, no second session exists | same |
+| List | `tools/list`; the five query tools are listed | same, under the negotiated revision |
+| Call | `list` with `kind: "collections"`, then `search` with a client-kept `operation_key`; check the expected synthetic hit | same |
+| Denied call | With the `["mcp"]` token, a direct `search`: a tool error `scope-missing`, nothing dispatched | same |
+| Lost reply | Discard the reply to a runbook `ask` that opens a session and asks the first turn. Repeat with the same key, then the key alone. Both receipts name the same session and first turn. | same |
 | Expiry and renewal | Let the short token expire: 401 with `WWW-Authenticate: Bearer`; renew through the broker and reconnect; no interrupted call is replayed | same |
 | Size bound | Call `get_session` with a page that exceeds the bound (lower `MUNARIUM_MCP_RESULT_MAX_BYTES` for the run): a `result-too-large` tool error naming a smaller limit | same |
 
@@ -43,7 +43,8 @@ A client that supports both revisions may supply both runs.
 
 From `server/`, use the [compatibility harness](../design/compat-local-receipts.md#harness)
 with `up`, `seed`, `fork` and `mcp` and a local candidate image. The `mcp`
-step enables MCP, checks revocation and sets a 16 KiB response bound. Install
+step enables MCP, offers `ask` execution, checks revocation and sets a 16 KiB
+response bound. The driver asks for retrieval only with `complete: false`. Install
 the versioned SDKs in separate temporary directories and run the driver against
 the loopback candidate. Keep both output transcripts under ignored scratch.
 

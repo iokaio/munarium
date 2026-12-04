@@ -288,7 +288,7 @@ def step_mcp(run: Run) -> None:
     """Restart the seeded candidate with opt-in MCP on the loopback ports."""
     run.start_server("cand", run.candidate_image, "compat_cand", extra_env=(
         "MUNARIUM_MCP=enabled", "MUNARIUM_TOKEN_REVOCATION_CHECK=true",
-        "MUNARIUM_MCP_RESULT_MAX_BYTES=16384",
+        "MUNARIUM_MCP_PAID_TOOLS=enabled", "MUNARIUM_MCP_RESULT_MAX_BYTES=16384",
     ))
 
 

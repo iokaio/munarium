@@ -63,8 +63,8 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 pub enum Execution {
     /// Every enabled form is listed and callable.
     Enabled,
-    /// The five keyed tools list only their recovery form; the six bounded
-    /// reads stay available. Receipts remain readable (§5.3).
+    /// Search, ask and close_session offer receipt recovery (§5.3).
+    /// List, get_session and get_evidence stay available.
     RecoveryOnly,
 }
 
@@ -82,7 +82,7 @@ pub struct McpSettings {
     /// the ordinary pool, at least 1, at startup.
     pub max_concurrency: usize,
     /// `MUNARIUM_MCP_PAID_TOOLS`: `disabled` (default) omits the execution
-    /// forms of the generating tools (`ask_collections`, `ask_session`).
+    /// form of the generating tool (`ask`).
     pub paid_tools: bool,
     /// `MUNARIUM_MCP_EXECUTION`: `enabled` (default) or `recovery-only`.
     pub execution: Execution,
