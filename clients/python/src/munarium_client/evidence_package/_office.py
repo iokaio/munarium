@@ -11,9 +11,9 @@ from importlib import import_module
 from io import BytesIO
 from typing import Any
 from unicodedata import east_asian_width
-from zipfile import ZipFile, ZipInfo
+from zipfile import ZipFile
 
-from ._format import OfficeExtraRequired
+from ._format import OfficeExtraRequired, write_member
 from ._reads import Evidence, Table
 
 _XML_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
@@ -46,7 +46,7 @@ def _normalize_zip(buffer: BytesIO, timestamp: datetime) -> bytes:
                     rb"\g<1>" + modified + rb"\g<2>",
                     data,
                 )
-            dest.writestr(ZipInfo(name), data)
+            write_member(dest, name, data)
     return out.getvalue()
 
 
@@ -60,7 +60,7 @@ def _word(docx: Any, evidence: Evidence, timestamp: datetime) -> bytes:
     doc = docx.Document()
     doc.core_properties.created = doc.core_properties.modified = timestamp
     doc.add_heading("Evidence report", 0)
-    doc.add_paragraph(f"Status: {evidence.status}")
+    doc.add_paragraph(f"Status: {_office_text(evidence.status)}")
     if evidence.answer is not None:
         doc.add_heading("Answer", level=1)
         doc.add_paragraph(_office_text(evidence.answer))
@@ -89,9 +89,11 @@ def _spreadsheet(
                 value = value[: _CELL_MAX - len(suffix)] + suffix
             cell = sheet.cell(row=number, column=col)
             cell.value = value
-            # Force every data cell to text, including formula-looking strings
-            # and error literals. Decimals and long numeric IDs also stay exact.
+            # Keep headers and values literal when opened or edited in Excel.
+            # quotePrefix does not add an apostrophe to the stored value.
             cell.data_type = "s"
+            cell.number_format = "@"
+            cell.quotePrefix = True
             if number == 1:
                 cell.font = header
             cell.alignment = wrap
@@ -167,6 +169,13 @@ def _slide_chunks(text: str) -> Iterator[str]:
         yield "\n".join(lines[start : start + 11])
 
 
+def _preview_text(text: str, width: int) -> str:
+    suffix = " [see report.docx]"
+    if len(text) <= width:
+        return text
+    return text[: width - len(suffix)] + suffix
+
+
 def _slides(pptx: Any, evidence: Evidence, tables: list[Table], timestamp: datetime) -> bytes:
     units = import_module("pptx.util")
     deck = pptx.Presentation()
@@ -193,14 +202,14 @@ def _slides(pptx: Any, evidence: Evidence, tables: list[Table], timestamp: datet
     preview = evidence.citations[:4]
     add_slide(
         "Evidence summary",
-        f"Status: {evidence.status}\nCitations shown: {len(preview)} of {len(evidence.citations)}\n"
+        f"Status: {_office_text(evidence.status)}\n"
+        f"Citations shown: {len(preview)} of {len(evidence.citations)}\n"
         f"Matrix artifacts: {len(tables)}",
     )
     if evidence.answer:
-        answer = textwrap.shorten(evidence.answer, width=1200, placeholder=" [see report.docx]")
-        add_slide("Answer", answer)
+        add_slide("Answer", _preview_text(evidence.answer, 1200))
     for i, ref in enumerate(preview, 1):
-        excerpt = textwrap.shorten(ref.text, width=350, placeholder=" [see report.docx]")
+        excerpt = _preview_text(ref.text, 350)
         add_slide(f"Citation {i}", f"[{ref.id}] {ref.path}\n{ref.location_text}\n\n{excerpt}")
     return _save(deck, timestamp)
 

@@ -8,7 +8,10 @@ import json
 from datetime import datetime
 from importlib.resources import files
 from io import BytesIO
-from zipfile import ZipFile
+from stat import S_IFLNK
+from struct import pack_into
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from zlib import crc32
 
 import httpx
 import pytest
@@ -16,11 +19,13 @@ import pytest
 from munarium_client import ClientOptions, UnexpectedError, evidence_package
 from munarium_client.evidence_package import (
     EvidencePackageError,
+    _format,
     _office,
     create_package,
     verify_package,
 )
 from munarium_client.evidence_package._format import Manifest
+from munarium_client.evidence_package._reads import Citation, Evidence, Table
 from munarium_client.evidence_package.cli import main
 from munarium_client.server_api import ServerApiClient
 
@@ -84,6 +89,7 @@ class FictionalServer:
             "versions": {"query_contract": "contract@2"},
             "identity": {"rows": 2, "row_id_rule": "position", "order_by": ["a"]},
             "completeness": {"truncated": True, "declared_max_rows": 2},
+            "redaction": {"denied_columns": ["internal_notes"], "masked": True},
             "authorization_class": {"access_level": 2, "compartments": ["launch"]},
             "execution": {"started_at": "2026-12-03T15:00:00Z", "effective_principal": TOKEN},
             "snapshot_vector": [{"source_id": "source-1", "replay_level": "sealed_result"}],
@@ -199,6 +205,10 @@ def test_package_matches_schema_and_rebuilds_byte_for_byte(server, tmp_path):
         ["0.0000", 'Zürich, "yes"', ""],
     ]
     assert payload["matrix"][0]["provenance"]["completeness"]["truncated"] is True
+    assert payload["matrix"][0]["provenance"]["redaction"] == {
+        "denied_columns": ["internal_notes"],
+        "masked": True,
+    }
     assert "Chunk location unknown" in contents["excerpts.txt"].decode()
     assert QUOTE in contents["excerpts.txt"].decode()
     assert all(TOKEN.encode() not in data for data in contents.values())
@@ -318,6 +328,153 @@ def test_refuses_to_replace_a_package(server, tmp_path):
     assert not server.requests
 
 
+def rewrite_package(path, entries):
+    with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+
+
+@pytest.mark.parametrize("name", ["../evil", "/etc/passwd", "matrix/../x", "evidence.json\n"])
+def test_verify_rejects_manifest_paths(server, tmp_path, name):
+    entries = members(export(tmp_path / "original.zip"))
+    manifest = json.loads(entries["manifest.json"])
+    manifest["files"][name] = "a" * 64
+    entries["manifest.json"] = json.dumps(manifest).encode()
+    out = tmp_path / "bad.zip"
+    rewrite_package(out, entries)
+    assert verify_package(out) == ["invalid v0 manifest"]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"collections": [""]},
+        {"collections": []},
+        {"collections": ["manuals"] * 33},
+        {"evidence_ids": [""]},
+        {"evidence_ids": ["ev-1"] * 9},
+        {"top_k": 0},
+        {"top_k": 101},
+        {"effective_on": "04-12-2026"},
+    ],
+)
+def test_verify_checks_manifest_parameter_bounds(server, tmp_path, params):
+    entries = members(export(tmp_path / "original.zip"))
+    manifest = json.loads(entries["manifest.json"])
+    manifest["parameters"].update(params)
+    entries["manifest.json"] = json.dumps(manifest).encode()
+    out = tmp_path / "bad.zip"
+    rewrite_package(out, entries)
+    assert verify_package(out) == ["invalid v0 manifest"]
+
+
+@pytest.mark.parametrize(
+    ("fault", "problem"),
+    [
+        ("missing", "missing file: manifest.json"),
+        ("truncated JSON", "invalid v0 manifest"),
+        ("missing declaration", "invalid v0 manifest"),
+        ("Office declared without members", "invalid v0 manifest Office file list"),
+        ("Office member without flag", "invalid v0 manifest Office file list"),
+    ],
+)
+def test_verify_rejects_invalid_manifest(server, tmp_path, fault, problem):
+    entries = members(export(tmp_path / "original.zip"))
+    manifest = json.loads(entries["manifest.json"])
+    if fault == "missing":
+        del entries["manifest.json"]
+    elif fault == "truncated JSON":
+        entries["manifest.json"] = b"{"
+    else:
+        if fault == "missing declaration":
+            del manifest["files"]["evidence.json"]
+        elif fault == "Office declared without members":
+            manifest["parameters"]["office"] = True
+        else:
+            entries["report.docx"] = b"dummy content"
+            manifest["files"]["report.docx"] = hashlib.sha256(entries["report.docx"]).hexdigest()
+        entries["manifest.json"] = json.dumps(manifest).encode()
+    out = tmp_path / "bad.zip"
+    rewrite_package(out, entries)
+    assert verify_package(out) == [problem]
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "../evil", "/etc/passwd", "matrix/../x"])
+def test_verify_rejects_unexpected_zip_names(server, tmp_path, name):
+    entries = members(export(tmp_path / "original.zip"))
+    entries[name] = b"unexpected"
+    out = tmp_path / "bad.zip"
+    rewrite_package(out, entries)
+    assert verify_package(out) == ["extra file: unexpected ZIP member name"]
+
+
+def test_verify_rejects_duplicate_zip_members(server, tmp_path):
+    out = export(tmp_path / "duplicate.zip")
+    with ZipFile(out, "a") as archive, pytest.warns(UserWarning, match="Duplicate name"):
+        archive.writestr("excerpts.txt", b"second file with the same name")
+    assert verify_package(out) == ["duplicate ZIP member"]
+
+
+def test_verify_rejects_symlinks(server, tmp_path):
+    out = export(tmp_path / "symlink.zip")
+    entry = ZipInfo("matrix/01.csv")
+    entry.create_system = 3
+    entry.external_attr = (S_IFLNK | 0o777) << 16
+    with ZipFile(out, "a") as archive:
+        archive.writestr(entry, "../evidence.json")
+    assert verify_package(out) == ["non-regular ZIP member"]
+
+
+@pytest.mark.parametrize("name", ["manifest.json", "excerpts.txt"])
+def test_verify_limits_decompressed_bytes_even_when_header_understates_size(
+    server, tmp_path, monkeypatch, name
+):
+    entries = members(export(tmp_path / "original.zip"))
+    prefix = entries.pop(name)
+    out = tmp_path / "understated.zip"
+    rewrite_package(out, entries | {name: prefix + b" " * 32_768})
+    with ZipFile(out) as archive:
+        local_header = archive.getinfo(name).header_offset
+    raw = bytearray(out.read_bytes())
+    central_header = raw.rindex(b"PK\x01\x02")
+    # Both headers describe just the prefix, including the prefix's CRC.
+    pack_into("<I", raw, local_header + 14, crc32(prefix))
+    pack_into("<I", raw, local_header + 22, len(prefix))
+    pack_into("<I", raw, central_header + 16, crc32(prefix))
+    pack_into("<I", raw, central_header + 24, len(prefix))
+    out.write_bytes(raw)
+    with ZipFile(out) as archive:
+        assert archive.getinfo(name).file_size == len(prefix)
+        assert sum(entry.file_size for entry in archive.infolist()) < 4_096
+    monkeypatch.setattr(_format, "MAX_BYTES", 4_096)
+    assert verify_package(out) == ["package exceeds the v0 size limit"]
+
+
+def test_verify_reports_corrupt_deflate(server, tmp_path):
+    entries = members(export(tmp_path / "original.zip"))
+    out = tmp_path / "corrupt-deflate.zip"
+    rewrite_package(out, entries)
+    with ZipFile(out) as archive:
+        offset = archive.getinfo("excerpts.txt").header_offset + 30 + len("excerpts.txt")
+    raw = bytearray(out.read_bytes())
+    raw[offset] |= 0b110  # Reserved DEFLATE block type
+    out.write_bytes(raw)
+    assert verify_package(out) == ["modified file: excerpts.txt"]
+
+
+def test_verify_reports_eof_during_member_read(server, tmp_path, monkeypatch):
+    out = export(tmp_path / "unexpected-eof.zip")
+    open_member = ZipFile.open
+
+    def interrupted(archive, member, *args, **kwargs):
+        if isinstance(member, ZipInfo) and member.filename == "excerpts.txt":
+            raise EOFError
+        return open_member(archive, member, *args, **kwargs)
+
+    monkeypatch.setattr(ZipFile, "open", interrupted)
+    assert verify_package(out) == ["modified file: excerpts.txt"]
+
+
 def test_office_round_trip_passive_and_byte_identical(server, tmp_path):
     docx = pytest.importorskip("docx")
     openpyxl = pytest.importorskip("openpyxl")
@@ -326,6 +483,8 @@ def test_office_round_trip_passive_and_byte_identical(server, tmp_path):
     second = export(tmp_path / "rebuild.zip", office=True, evidence_ids=["ev-1"])
     assert path.read_bytes() == second.read_bytes()
     assert verify_package(path) == []
+    with ZipFile(path) as archive:
+        assert all(entry.create_system == 3 for entry in archive.infolist())
     entries = members(path)
     word = docx.Document(BytesIO(entries["report.docx"]))
     assert QUOTE in [p.text for p in word.paragraphs]
@@ -337,14 +496,74 @@ def test_office_round_trip_passive_and_byte_identical(server, tmp_path):
     assert book["Table 1"]["B2"].data_type == "s"
     assert book["Table 1"]["C2"].value == "[null]"
     assert book["Table 1"]["C3"].value == "[empty string]"
+    for sheet in book:
+        for row in sheet.iter_rows():
+            assert all(cell.number_format == "@" and cell.quotePrefix for cell in row)
     deck = pptx.Presentation(BytesIO(entries["summary.pptx"]))
     texts = [shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame]
     assert any(QUOTE in text and "[p1] Launch guide.docx" in text for text in texts)
     for name in ["report.docx", "tables.xlsx", "summary.pptx"]:
         with ZipFile(BytesIO(entries[name])) as archive:
+            assert all(
+                entry.create_system == 3 and entry.compress_type == ZIP_DEFLATED
+                for entry in archive.infolist()
+            )
             assert b"2026-12-04T17:30:05Z" in archive.read("docProps/core.xml")
             for inner in archive.namelist():
                 data = archive.read(inner)
                 assert TOKEN.encode() not in data
                 assert b'TargetMode="External"' not in data
                 assert "vbaProject" not in inner
+
+
+def test_spreadsheet_preserves_formula_prefixes_as_quoted_text():
+    openpyxl = pytest.importorskip("openpyxl")
+    values = [
+        f"{leading}{character}1+1"
+        for leading in ("", " \u2003")
+        for character in ("=", "+", "-", "@", "\t", "\r")
+    ]
+    citations = [Citation("p1", text, {"source_path": "manual.txt"}, None) for text in values]
+    evidence = Evidence("supported", "Answer", citations, {})
+    columns = [{"name": text, "nullable": False} for text in values]
+    table = Table(
+        "ev-1",
+        {"schema": {"columns": columns}, "completeness": {"truncated": False}},
+        values,
+        rows=[values],
+    )
+    data = _office._spreadsheet(openpyxl, evidence, [table], STAMP)
+    book = openpyxl.load_workbook(BytesIO(data))
+    for number, text in enumerate(values, 1):
+        for cell in (
+            book["Table 1"].cell(1, number),
+            book["Table 1"].cell(2, number),
+            book["Citations"].cell(number + 1, 4),
+        ):
+            assert (cell.value, cell.data_type, cell.number_format, cell.quotePrefix) == (
+                text,
+                "s",
+                "@",
+                True,
+            )
+
+
+def test_office_sanitizes_status_and_keeps_spaceless_preview(server, tmp_path):
+    docx = pytest.importorskip("docx")
+    pytest.importorskip("openpyxl")
+    pptx = pytest.importorskip("pptx")
+    server.checked["content"].update(
+        status="review\x00",
+        answer="識" * 1600,
+        citations=[{"id": "p1", "quote": "証" * 500}],
+    )
+    payload = members(export(tmp_path / "long-preview.zip", office=True))
+    word = docx.Document(BytesIO(payload["report.docx"]))
+    assert any("Status: review\ufffd" == paragraph.text for paragraph in word.paragraphs)
+    deck = pptx.Presentation(BytesIO(payload["summary.pptx"]))
+    text = "\n".join(
+        shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame
+    )
+    assert "Status: review\ufffd" in text
+    assert "識" * 32 in text and "証" * 32 in text
+    assert "[see report.docx]" in text

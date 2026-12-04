@@ -252,6 +252,8 @@ def read_table(api: ServerApiClient, evidence_id: str) -> tuple[Table, bytes | N
         "execution": ("started_at", "ended_at"),
     }.items():
         provenance[key] = _pick(manifest[key], *fields)
+    if "redaction" in manifest:
+        provenance["redaction"] = _pick(manifest["redaction"], "denied_columns", "masked")
     provenance["schema"] = {"columns": columns}
     provenance["snapshot_vector"] = [
         _pick(

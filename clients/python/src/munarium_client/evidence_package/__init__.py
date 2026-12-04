@@ -11,7 +11,7 @@ from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from zipfile import ZipFile
 
 from pydantic import ValidationError
 
@@ -26,6 +26,7 @@ from ._format import (
     json_bytes,
     sha256,
     verify_package,
+    write_member,
 )
 from ._office import office_modules, render_office
 from ._reads import Table, evidence_json, read_evidence, read_table
@@ -51,7 +52,7 @@ def _publish(destination: Path, files: dict[str, bytes]) -> None:
         descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "wb") as stream, ZipFile(stream, "w") as archive:
             for name, data in sorted(files.items()):
-                archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED, compresslevel=6)
+                write_member(archive, name, data)
         # Publish only the complete ZIP and fail atomically if the name is taken.
         os.link(pending, destination)
 
@@ -84,6 +85,8 @@ def create_package(
     instant = instant.astimezone(UTC)
     if not query.strip() or len(query.encode("utf-8")) > 8000:
         raise EvidencePackageError("Query must contain 1 to 8000 UTF-8 bytes")
+    if mode == "search" and isinstance(top_k, int) and not 1 <= top_k <= 100:
+        raise EvidencePackageError("Search top_k must be between 1 and 100")
     try:
         params = Parameters.model_validate(
             {
@@ -103,8 +106,6 @@ def create_package(
     if params.mode == "search":
         if len(params.collections) != 1 or effective_on is not None:
             raise EvidencePackageError("Search mode takes one collection and no effective date")
-        if top_k is not None and not 1 <= top_k <= 100:
-            raise EvidencePackageError("Search top_k must be between 1 and 100")
     elif index_version is not None or top_k is not None:
         raise EvidencePackageError("An index pin or top_k requires search mode")
     generator_version = version("munarium-client")

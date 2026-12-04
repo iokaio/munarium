@@ -223,12 +223,14 @@ uncompressed package limit. The output must be a new filename in an existing
 directory on a filesystem that supports hard links.
 
 The Office files present status and citations as text. The PowerPoint shows up
-to four citations. The Word report lists them all. Excel stores cell values as
-text to retain decimal precision and keep formula-like content inactive.
-Canonical CSV retains the sealed bytes, including any formula-like text. Use the
-XLSX for spreadsheet viewing. Server cannot revoke a downloaded copy. Treat the
-ZIP and its contents as sensitive as the underlying sources, and confirm you
-have permission to share them.
+to four citations. The Word report lists them all. Every written Excel cell
+uses text format and the workbook's quote-prefix flag. This keeps formula-like
+content literal in Excel and preserves the stored text without inserting an
+apostrophe. A CSV re-export can lose that protection and carry the original cell
+text. Canonical CSV also preserves formula-like text as part of the sealed
+bytes. Use the XLSX for spreadsheet viewing. Server cannot revoke a downloaded
+copy. Treat the ZIP and its contents as sensitive as the underlying sources, and
+confirm you have permission to share them.
 
 ## Regenerating the gRPC stubs
 
