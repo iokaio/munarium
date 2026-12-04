@@ -26,7 +26,9 @@ and API references when applying them to a new deployment.
 | [architecture.md](architecture.md) | The architecture of what ships: layers, crate boundaries, the data and retrieval tiers, shapes and runbooks, the deployment shapes, and the design targets the code does not yet reach. Read this before making structural decisions |
 | [security-posture.md](security-posture.md) | Why the API-management layer is the security boundary; the uid contract, capability JWTs, and credential posture |
 | [authority-audit.md](authority-audit.md) | Authority construction, transport checks, retained contexts and effect-denial coverage |
+| [Compliance readiness](compliance-readiness.md) | Candidate control topics, repository evidence and operating receipts to collect |
 | [model-evidence.md](model-evidence.md) | Model-only evidence envelopes, citation validation and adversarial boundary fixtures |
+| [Citation locators](citation-locators.md) | Precision and gaps for document hits, answer references, session citations and sealed evidence |
 | [wire-compatibility.md](wire-compatibility.md) | Integer carriers and store limits, unknown-field/presence policy, SDK boundaries and P11 compatibility evidence |
 | [panic-boundaries.md](panic-boundaries.md) | The production panic policy: the enforced lints and their two exemptions, lock-poisoning decisions, and the P15 inventory of fixed sites and silent defaults |
 | [embedded-support.md](embedded-support.md) | Which crates are supported Rust libraries (D5): the embedded datastore's declared surface, feature sets, minimum compiler and how its isolated consumer qualifies them; every other crate is internal |
@@ -74,7 +76,7 @@ and API references when applying them to a new deployment.
 | [tokenbudgets.md](tokenbudgets.md) | **Token budgets (2026-09-02)**: the eight per-call `max_tokens` ceilings, their built-ins, the `MUNARIUM_MAX_TOKENS_*` environment, runbook precedence, and `GET`/`POST /v1/max-tokens` (whole-object replace, no partial update) with the client calls |
 | [guides/document-intelligence.md](guides/document-intelligence.md) | The paid OCR escalation: why it is off by default, and how to turn it on deliberately; also the opt-in isolated PDF extraction profile |
 | [design/artifact-damage.md](design/artifact-damage.md) | Proposed verifier identities, storage pins and durable damage findings; local isolation, fleet blocks, the release fence and verified repair clearance (R10, ART1, ART2) |
-| [design/pdf-isolation-measurements.md](design/pdf-isolation-measurements.md) | Measured cost of isolated PDF extraction under the provisional limits (B4); production limits are not frozen |
+| [design/pdf-isolation-measurements.md](design/pdf-isolation-measurements.md) | Isolated PDF extraction measurements and the [frozen B4 production defaults](design/pdf-isolation-measurements.md#production-limits-frozen-on-21-november-2026) |
 | [guides/evidence-hierarchy.md](guides/evidence-hierarchy.md) | Research profiles, evidence layers and typed assertions (S-3.x, 2026-08-28): how a turn reads documents, a governed Matrix table and pinned ledger facts in declared trust order; what each kind of evidence may be used for; and why a turn naming no profile is byte-identical to the one that ran before |
 | [guides/platform-features.md](guides/platform-features.md) | The platform walkthrough: uid, capability tokens, collections, runbook v2, sessions, reports |
 | [guides/monetary-accounting.md](guides/monetary-accounting.md) | Optional P14 monetary reports: immutable tariffs, durable attempts, coverage and reconciliation |

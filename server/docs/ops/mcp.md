@@ -10,6 +10,31 @@ console view and rollback. The design and its decisions A1–A9 are in
 [MCP analysis](../design/mcp-analysis.md); the shared semantics are in
 hub decision records 0025, 0026 and 0027, accepted on 20 November 2026.
 
+## Choose an endpoint
+
+Use the deployment's Server `/mcp` URL for collection search, checked
+answers, runbook sessions and reads of already-sealed evidence. Server exposes
+a fixed eleven-tool catalog and filters the listing by token scope and enabled
+execution forms. Configure the Server revisions below and obtain a Server
+capability token with `mcp` and the scope for the operation. The current
+catalog leaves governed memory on the native API. The proposed memory tools
+have a separate authority and qualification plan.
+[Server catalog](#tools) · [Authority and tokens](#authority-and-tokens) ·
+[Native ledger API](../api/rest.md) ·
+[Governed memory proposal](../design/mcp-analysis.md#111-governed-memory-tools)
+
+Use the deployment's Matrix `/mcp` URL on its query-serving REST listener to
+execute reviewed query contracts, metric views or data views and get sealed
+results. The Matrix profile at publisher revision `0cc2812c` initializes with
+protocol `2025-03-26`, lists tools from the tenant's applied assets and uses
+Matrix's ordinary REST bearer and query authorization. Configure each URL with
+the credential issued for that service and qualify the client against each
+protocol and authority profile it uses. ClearView's A5 gate requires Server's
+own exact-candidate receipts.
+[Matrix MCP implementation](https://github.com/iokaio/munarium-matrix/blob/main/src/munarium-matrix-server/src/mcp.rs) ·
+[Matrix serving roles](https://github.com/iokaio/munarium-matrix/blob/main/docs/architecture.md#runtime-roles) ·
+[A5 release gate](../design/mcp-analysis.md#a5)
+
 ## What the endpoint serves
 
 `POST /mcp` on the existing REST listener (no new port), JSON-RPC 2.0 over
@@ -375,9 +400,12 @@ shed with 503 `overloaded` like REST.
 
 ## Qualification status
 
-The automated suite (`mcp_tests.rs`) covers the default-off upgrade, A1, A3
-fixtures, A4, A5-T1/T4/T5, A6, A2, A8 and A9 against an isolated PostgreSQL.
-The real-client runs required by A3-T2 and A3-T3 are **pending**; their
-procedure is in [MCP client qualification](mcp-client-qualification.md). The
-endpoint is not qualified for release until those runs, the hub contract
-exports and the A5 release record are complete.
+The automated suite covers the default-off upgrade, A1, A3 fixtures, A4,
+A5-T1/T4/T5, A6, A2, A8 and A9 against isolated PostgreSQL. The 21 November
+local rehearsals exercised both Server protocol revisions with real clients.
+The exact release candidate still needs both A3-T2/T3 transcripts, the hub
+contract exports and the complete A5 release record.
+[Automated suite](../../src/munarium-server/src/mcp_tests.rs) ·
+[Local rehearsals](../design/implementation-ledger.md#21-november-local-qualification-rehearsals) ·
+[Client qualification procedure](mcp-client-qualification.md) ·
+[Release evidence](../design/README.md#release-evidence)
