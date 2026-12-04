@@ -171,8 +171,10 @@ XLSX, XLS and ODS extraction requires 64-bit Linux and
 memory and CPU limits, wall-clock deadline and admission pool. The output
 cap includes text and cell coordinates. The default `inline` setting and
 platforms without OS limits report `spreadsheet_isolation_unavailable` for
-workbooks. Worker limits and failures report `spreadsheet_over_budget` or
-`spreadsheet_isolation_failed` in location coverage.
+workbooks. Location coverage uses `spreadsheet_over_budget` when a limit
+is exceeded, `spreadsheet_isolation_failed` when the child fails,
+`spreadsheet_deferred` when the admission wait expires, and
+`spreadsheet_cancelled` when extraction is cancelled.
 
 The child checks grids, record counts and expansion costs before passing
 input to the parser. The combined grid and cell count limit is one million.
@@ -204,8 +206,10 @@ page boundaries are unknown.
 
 Local PDF extraction (`pdf-text@1`) runs in the server process with no time,
 memory or output bound. `MUNARIUM_PDF_EXTRACTION=isolated` opts into running the
-same parser in a child process instead (design
-[R3/B4](../design/airk-analysis.md#r3)). The default, `inline`, is exactly v1.4.
+PDF parser in a child process. On 64-bit Linux, the same setting enables
+`exact@1` workbook extraction through that worker. The default `inline`
+setting keeps in-process PDF extraction and skips workbooks with a coverage
+gap. [Isolated worker design](../design/airk-analysis.md#r3)
 
 - The server re-executes its own binary with a private role argument and an
   empty environment. No shell and no extra file is involved, so the distroless
@@ -218,10 +222,11 @@ same parser in a child process instead (design
   `core_pattern` pipes dumps to a handler (systemd-coredump, apport, a crash
   collector) receives the whole address space despite `RLIMIT_CORE=0`, and a
   child that reaches its memory limit aborts. Windows and
-  other builds are for development and testing only. They apply no OS memory
-  or CPU limit, and the identity records `os=none`; the wall-clock deadline,
-  output cap, input-size check and admission cap below still apply. The
-  extraction crate contains no `unsafe` code on any platform.
+  other builds are for development and testing only. Their isolated worker
+  serves PDFs with a wall-clock deadline, output cap, input-size check and
+  admission cap. The identity records `os=none` because the OS memory and CPU
+  limits are unavailable on those platforms. The extraction crate contains
+  no `unsafe` code on any platform.
 - The parent enforces the wall-clock deadline and the output cap, and kills and
   reaps the child on timeout, on overflow and when the build is cancelled. A
   queued direct build also kills it when its job is cancelled or loses its
@@ -233,12 +238,12 @@ same parser in a child process instead (design
 
 | Var | Default | Notes |
 |---|---|---|
-| `MUNARIUM_PDF_EXTRACTION` | `inline` | `inline` \| `isolated`; anything else is a startup error |
+| `MUNARIUM_PDF_EXTRACTION` | `inline` | `inline` runs PDF extraction in process. `isolated` uses the child worker for PDFs and enables `exact@1` workbook extraction on 64-bit Linux. Other values are startup errors. |
 | `MUNARIUM_PDF_EXTRACTION_MEMORY_MIB` | `512` | child memory limit: address space on Linux, including the mapped binary; not enforced by development builds on other platforms beyond refusing a larger input |
 | `MUNARIUM_PDF_EXTRACTION_CPU_SECS` | `30` | child CPU time (user and system) on Linux; not enforced on other platforms |
 | `MUNARIUM_PDF_EXTRACTION_TIMEOUT_SECS` | `60` | wall clock from spawn to exit |
-| `MUNARIUM_PDF_EXTRACTION_MAX_OUTPUT_MIB` | `64` | largest extracted text accepted |
-| `MUNARIUM_PDF_EXTRACTION_CONCURRENCY` | `2` | children per process (1–64) |
+| `MUNARIUM_PDF_EXTRACTION_MAX_OUTPUT_MIB` | `64` | PDF text limit with a framing allowance, or the complete workbook response limit |
+| `MUNARIUM_PDF_EXTRACTION_CONCURRENCY` | `2` | children per process (1–64), shared by PDF and workbook extraction |
 | `MUNARIUM_PDF_EXTRACTION_QUEUE_SECS` | `120` | admission wait before a document is deferred |
 | `MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET` | `false` | `true` \| `false`; whether an over-budget document may escalate to document intelligence (see below) |
 | `MUNARIUM_PDF_EXTRACTION_DEFERRED` | `skip` | `skip` \| `fail`; what a build does with a deferred document (see below) |
@@ -246,21 +251,22 @@ same parser in a child process instead (design
 The bounds and both policies are read only under `isolated`; an invalid value
 is a startup error. The [B4 measurements](../design/pdf-isolation-measurements.md)
 record the basis for the frozen production defaults.
-The child response may use up to 4 KiB of additional framing space while the
-extracted text remains capped at the configured output limit.
+The PDF worker's response limit adds 4 KiB to the configured output cap for
+framing. The workbook response must fit within the configured cap, including
+text, cell coordinates and framing.
 
 **Identity.** The profile's extractor identity is
 `pdf-text-isolated@1{os=…;mem_bytes=…;cpu_s=…;wall_ms=…;out_bytes=…}`, so the
 extractor-set identity becomes
-`extract@1[docx@1,pdf-text-isolated@1{…}]`. Successful text is byte-identical
-to `pdf-text@1`; which documents succeed is what differs. Enabling the profile
-does not switch any index: a rebuild produces a new index that goes through the
-normal verify and activate path, and the v1.4 identity stays available to
-rebuilds with `inline`. Concurrency and the queue wait are scheduling settings
+`extract@1[docx@1,pdf-text-isolated@1{…}]`. Successful PDF text is
+byte-identical to `pdf-text@1`. The worker limits affect which documents
+succeed. Existing indexes keep serving until a rebuild is verified and
+activated. Rebuilds with `inline` keep the v1.4 identity. Concurrency and
+the queue wait are scheduling settings
 and are not part of the identity.
 
-**Extraction status.** Under the profile, `sources.extraction_status` and the
-build log distinguish the outcomes `inline` reports as `failed`:
+**Extraction status.** The worker reports the following outcomes in
+`sources.extraction_status` and the build log.
 
 | Status | Class in the log | Meaning | Escalates to document intelligence? |
 |---|---|---|---|
@@ -282,8 +288,8 @@ logs the refusal at warn level with the bound (`budget=` and the limit), never
 the document's text. Work that was never attempted locally does not escalate
 under either setting: paying for a document because the local queue was busy,
 or because the deployment cannot start its child, would turn congestion or
-misconfiguration into cost. Under `inline` none of these classes occur, so the
-setting changes nothing there.
+misconfiguration into cost. The over-budget escalation setting applies to
+isolated worker results.
 
 **Deferred documents.** With `MUNARIUM_PDF_EXTRACTION_DEFERRED=skip` (the
 default) a build continues without a deferred document, records it `deferred`

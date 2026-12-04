@@ -156,9 +156,9 @@ pub struct AppState {
     /// Optional document-intelligence escalation. None by default; one
     /// instance shared by every tenant.
     doc_intel: Option<Arc<dyn DocumentIntelligence>>,
-    /// Text extractors, shared by every tenant so the isolated PDF profile's
-    /// concurrency cap holds per process. The v1.4 registry unless
-    /// `MUNARIUM_PDF_EXTRACTION=isolated`.
+    /// Text extractors shared by every tenant. With
+    /// `MUNARIUM_PDF_EXTRACTION=isolated`, the admission cap covers PDF and
+    /// eligible `exact@1` workbook extraction across the process.
     extractors: Arc<munarium_extract::ExtractorRegistry>,
     /// Which engine serves retrieval. Resolved once at startup and carried on
     /// every coordinator handle, so a request cannot observe a mode change
@@ -323,9 +323,9 @@ fn build_source_store(config: &Config, stores: &StoreRegistry) -> Result<Arc<dyn
 
 /// Build the extractor registry. `Inline` is the v1.4 registry, identity
 /// `extract@1[docx@1,pdf-text@1]`. `Isolated` swaps in the child-process PDF
-/// extractor under its own identity; nothing switches an existing index, which
-/// keeps serving until a rebuild under the new identity is verified and
-/// activated.
+/// extractor under its own identity and enables `exact@1` workbook extraction
+/// on 64-bit Linux. Existing indexes keep serving until a rebuild under the new
+/// identity is verified and activated.
 fn build_extractors(
     pdf_extraction: crate::config::PdfExtractionConfig,
 ) -> Result<Arc<munarium_extract::ExtractorRegistry>> {
@@ -683,8 +683,9 @@ impl AppState {
                 queue_wait_secs = limits.queue_wait.as_secs(),
                 escalate_over_budget = policy.escalate_over_budget,
                 deferred = policy.deferred.as_str(),
-                "isolated PDF extraction enabled (MUNARIUM_PDF_EXTRACTION=isolated); \
-                 indexes keep their identity until rebuilt, verified and activated"
+                "isolated PDF extraction enabled (MUNARIUM_PDF_EXTRACTION=isolated). \
+                 On 64-bit Linux this also enables exact@1 workbook extraction. \
+                 Indexes keep their identity until rebuilt, verified and activated."
             ),
         }
         let admission = crate::admission::Admission::new(admission);

@@ -328,43 +328,16 @@ impl IsolatedPdfExtractor {
             );
         }
         let mut report = RunReport::default();
-        let failure = match self.run_admitted(
+        match self.run_admitted(
             bytes,
             cancel,
             Instant::now(),
             &mut report,
             Document::Workbook(format),
         ) {
-            Ok(output)
-                if !output.overflow
-                    && matches!(output.observed, Observed::Exited { success: true, .. })
-                    && output.stdout.starts_with(workbook_frame::HEADER) =>
-            {
-                return workbook_frame::decode(&output.stdout).unwrap_or_else(|_| {
-                    workbook_failure(
-                        FailureClass::IsolationFailed,
-                        "spreadsheet_isolation_failed",
-                    )
-                });
-            }
-            Ok(output) => output.classify(&self.limits),
-            Err(extracted) => extracted,
-        };
-        // A caught workbook parser failure arrives in a valid workbook frame.
-        // An abnormal exit without a frame means supervision lost the worker.
-        let class = match failure.failure {
-            None | Some(FailureClass::ParserFailed) => FailureClass::IsolationFailed,
-            Some(class) => class,
-        };
-        let gap = match class {
-            FailureClass::OverBudget(_) => "spreadsheet_over_budget",
-            FailureClass::Deferred => "spreadsheet_deferred",
-            FailureClass::Cancelled => "spreadsheet_cancelled",
-            FailureClass::ParserFailed | FailureClass::IsolationFailed => {
-                "spreadsheet_isolation_failed"
-            }
-        };
-        workbook_failure(class, gap)
+            Ok(output) => output.classify_workbook(&self.limits),
+            Err(extracted) => workbook_worker_failure(extracted.failure),
+        }
     }
 
     fn run_admitted(
@@ -500,6 +473,34 @@ impl ChildOutput {
             limits,
         )
     }
+
+    fn classify_workbook(&self, limits: &IsolatedPdfLimits) -> Located {
+        if self.overflow || !matches!(self.observed, Observed::Exited { success: true, .. }) {
+            return workbook_worker_failure(self.classify(limits).failure);
+        }
+        match workbook_frame::decode(&self.stdout) {
+            Ok(workbook_frame::Frame::Workbook(located)) => located,
+            Ok(workbook_frame::Frame::OverMemory) => {
+                workbook_worker_failure(Some(FailureClass::OverBudget(Budget::Memory)))
+            }
+            Err(_) => workbook_worker_failure(Some(FailureClass::IsolationFailed)),
+        }
+    }
+}
+
+fn workbook_worker_failure(class: Option<FailureClass>) -> Located {
+    // A caught parser failure arrives in a valid workbook frame. An abnormal
+    // exit without a frame means supervision lost the worker.
+    let (class, gap) = match class {
+        Some(class @ FailureClass::OverBudget(_)) => (class, "spreadsheet_over_budget"),
+        Some(FailureClass::Deferred) => (FailureClass::Deferred, "spreadsheet_deferred"),
+        Some(FailureClass::Cancelled) => (FailureClass::Cancelled, "spreadsheet_cancelled"),
+        _ => (
+            FailureClass::IsolationFailed,
+            "spreadsheet_isolation_failed",
+        ),
+    };
+    workbook_failure(class, gap)
 }
 
 impl TextExtractor for IsolatedPdfExtractor {
@@ -1174,23 +1175,30 @@ pub fn run_child(args: &[OsString]) -> i32 {
         return EXIT_LIMITS;
     }
 
-    let frame = match read_input(args.input_bytes) {
-        Ok(Some(input)) if args.workbook.is_some() => {
-            let Some(format) = args.workbook else {
-                return EXIT_USAGE;
-            };
-            let located = parse_workbook(format, &input);
-            let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-            return if workbook_frame::write(&mut out, &located)
-                .and_then(|()| out.flush())
-                .is_ok()
-            {
-                0
-            } else {
-                EXIT_IO
-            };
+    let input = match read_input(args.input_bytes) {
+        Ok(input) => input,
+        Err(e) => {
+            eprintln!("extraction child: reading input: {e}");
+            return EXIT_IO;
         }
-        Ok(Some(input)) => match if args.located {
+    };
+    if let Some(format) = args.workbook {
+        let result = match input {
+            Some(input) => {
+                let located = parse_workbook(format, &input);
+                let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+                workbook_frame::write(&mut out, &located).and_then(|()| out.flush())
+            }
+            None => {
+                let mut out = std::io::stdout().lock();
+                workbook_frame::write_over_memory(&mut out).and_then(|()| out.flush())
+            }
+        };
+        return if result.is_ok() { 0 } else { EXIT_IO };
+    }
+
+    let frame = match input {
+        Some(input) => match if args.located {
             PdfTextExtractor.extract_located(&input, &Cancellation::new())
         } else {
             PdfTextExtractor.extract(&input)
@@ -1206,11 +1214,7 @@ pub fn run_child(args: &[OsString]) -> i32 {
             },
             Err(e) => Frame::Parser(e.to_string()),
         },
-        Ok(None) => Frame::OverMemory,
-        Err(e) => {
-            eprintln!("extraction child: reading input: {e}");
-            return EXIT_IO;
-        }
+        None => Frame::OverMemory,
     };
     let mut out = std::io::stdout().lock();
     if out

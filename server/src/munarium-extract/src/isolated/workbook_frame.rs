@@ -8,8 +8,14 @@ use crate::{Extracted, ExtractionMethod, FailureClass};
 
 use super::Cursor;
 
-pub(super) const HEADER: &[u8] = b"MXW1";
+const HEADER: &[u8] = b"MXW1";
 const GAPS: &[&str] = &["", WORKBOOK, GRID_LIMIT, COORDINATE, FORMULA, CACHE];
+const OVER_MEMORY: u8 = 2;
+
+pub(super) enum Frame {
+    Workbook(Located),
+    OverMemory,
+}
 
 fn write_num(out: &mut impl Write, value: usize) -> io::Result<()> {
     let value = u32::try_from(value).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -51,7 +57,12 @@ pub(super) fn write(out: &mut impl Write, located: &Located) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<Located, String> {
+pub(super) fn write_over_memory(out: &mut impl Write) -> io::Result<()> {
+    out.write_all(HEADER)?;
+    out.write_all(&[0, OVER_MEMORY])
+}
+
+pub(super) fn decode(bytes: &[u8]) -> Result<Frame, String> {
     let mut reader = Cursor { bytes, at: 0 };
     if reader.take(HEADER.len())? != HEADER {
         return Err("missing workbook frame header".into());
@@ -62,12 +73,13 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Located, String> {
     };
     match reader.byte()? {
         0 if reader.at == bytes.len() => {
-            return Ok(workbook_failure(
+            return Ok(Frame::Workbook(workbook_failure(
                 FailureClass::ParserFailed,
                 gap.ok_or("workbook failure has no gap")?,
-            ))
+            )))
         }
         1 => {}
+        OVER_MEMORY if gap.is_none() && reader.at == bytes.len() => return Ok(Frame::OverMemory),
         _ => return Err("invalid workbook frame status".into()),
     }
 
@@ -123,12 +135,12 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Located, String> {
     if previous_end != text.len() {
         return Err("workbook frame omits cell spans".into());
     }
-    Ok(Located {
+    Ok(Frame::Workbook(Located {
         extracted: Extracted::ok(text, ExtractionMethod::Table, Vec::new()),
         coordinates: Coordinates::Cells(cells),
         partial: gap.is_some(),
         gap,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -154,7 +166,9 @@ mod tests {
         };
         let mut frame = Vec::new();
         write(&mut frame, &workbook).unwrap();
-        let parsed = decode(&frame).unwrap();
+        let Frame::Workbook(parsed) = decode(&frame).unwrap() else {
+            panic!("expected a workbook frame");
+        };
         assert_eq!(parsed.extracted.text, "é\n8");
         assert_eq!(parsed.gap, Some(CACHE));
         let Coordinates::Cells(cells) = parsed.coordinates else {
