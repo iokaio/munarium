@@ -443,6 +443,13 @@ async fn a1_entry_scope_and_credential_refusals() {
             "list" | "search" | "get_session" | "get_evidence"
         );
         assert_eq!(tool["annotations"]["readOnlyHint"], read_only, "{tool}");
+        assert_eq!(
+            tool["annotations"]["destructiveHint"],
+            tool["name"] == "close_session",
+            "{tool}"
+        );
+        assert_eq!(tool["annotations"]["idempotentHint"], true, "{tool}");
+        assert_eq!(tool["annotations"]["openWorldHint"], false, "{tool}");
     }
     let res = tool(
         &router,
@@ -1258,7 +1265,7 @@ async fn fixture(url: String, settings: McpSettings) -> Fixture {
             .unwrap();
     }
     let ra = crate::rest::router(a.clone());
-    // `ask_collections` (POST /v1.2/query) without a governance policy uses
+    // A stateless `ask` (POST /v1.2/query) without a governance policy uses
     // the tenant's vocabulary model routing: point it at the recorder, with
     // background vocabulary generation off.
     let get = ra
@@ -1479,7 +1486,7 @@ async fn a2_live_policy_mismatch_refuses_generation_until_fleet_converges() {
     );
 }
 
-/// A5-T1 / A5-T4: all eleven tools through `/mcp`, each compared with its
+/// A5-T1 / A5-T4: all six tools through `/mcp`, each compared with its
 /// actual native result where one exists; the filtered listings and their
 /// page boundaries; the session projection's native field values.
 #[tokio::test]
@@ -1577,7 +1584,7 @@ async fn a5_the_six_tools_with_native_parity() {
     .await;
     assert_eq!(cleared["structuredContent"]["total"], 3);
 
-    // list_runbooks: `secret` (only hidden collections) is not listed, and
+    // List runbooks. `secret` (only hidden collections) is not listed, and
     // the projection carries no YAML.
     let rb = tool(r, &tok, "list", json!({"kind": "runbooks"})).await;
     let names: Vec<&str> = rb["structuredContent"]["runbooks"]
@@ -1589,7 +1596,7 @@ async fn a5_the_six_tools_with_native_parity() {
     assert_eq!(names, vec!["expander", "handbook"]);
     assert!(!rb.to_string().contains("apiVersion"));
 
-    // search_collection: native parity, byte-for-byte text.
+    // Compare search with the native response.
     let args = json!({"query": "orchid archive", "collection": "alpha", "top_k": 3});
     let mut call = args.clone();
     call["operation_key"] = fresh_key();
@@ -1631,7 +1638,7 @@ async fn a5_the_six_tools_with_native_parity() {
         serde_json::from_slice::<Value>(&native).unwrap()
     );
 
-    // ask_collections: a budgeted synthetic provider; same shape as native.
+    // Compare a stateless ask using a budgeted synthetic provider with the native shape.
     let before = f.rec.arrivals.load(Ordering::SeqCst);
     let ask = tool(
         r,
@@ -1754,7 +1761,7 @@ async fn a5_the_six_tools_with_native_parity() {
         .await;
     assert_eq!(status, 404);
 
-    // get_evidence / read_evidence_rows: a synthetic sealed CSV.
+    // Read the manifest and rows of a synthetic sealed CSV.
     let evidence_id = seal(&f).await;
     let manifest = tool(r, &tok, "get_evidence", json!({"evidence_id": evidence_id})).await;
     let (status, native) = f
@@ -1805,7 +1812,7 @@ async fn a5_the_six_tools_with_native_parity() {
     assert_eq!(rows["structuredContent"]["rows"][0]["region"], "AMER");
     assert!(rows["structuredContent"]["next_cursor"].is_null());
 
-    // Both named MCP actions appear in the interaction log and the durable
+    // The tool and action appear in the interaction log and the durable
     // invocation has the new tool name, the execution form and the caller.
     let durable: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM mcp_invocations WHERE tenant_id = $1 AND uid = $2
@@ -1821,7 +1828,7 @@ async fn a5_the_six_tools_with_native_parity() {
         loop {
             let records: Vec<(String, Value)> = sqlx::query_as(
                 "SELECT method, request FROM interactions WHERE tenant_id = $1 AND uid = $2
-                 AND plane = 'mcp' AND method IN ('tools/call ask', 'tools/call get_evidence')",
+                 AND plane = 'mcp' AND method IN ('tools/call list', 'tools/call ask', 'tools/call get_evidence')",
             )
             .bind(&f.tenant)
             .bind(uid)
@@ -1834,15 +1841,17 @@ async fn a5_the_six_tools_with_native_parity() {
                     let name = request["tool"].as_str()?;
                     assert_eq!(method, &format!("tools/call {name}"));
                     assert!(!request.to_string().contains("orchid"));
-                    request["action"].as_str()
+                    Some((name, request["action"].as_str()?))
                 })
                 .collect();
             if [
-                "collections",
-                "open_and_ask",
-                "ask_turn",
-                "manifest",
-                "rows",
+                ("list", "collections"),
+                ("list", "runbooks"),
+                ("ask", "collections"),
+                ("ask", "open_and_ask"),
+                ("ask", "ask_turn"),
+                ("get_evidence", "manifest"),
+                ("get_evidence", "rows"),
             ]
             .into_iter()
             .all(|action| actions.contains(&action))
@@ -2973,7 +2982,7 @@ async fn a5_t5_recovery_across_replicas() {
     );
     assert_eq!(f.sessions_of(uid).await, before + 3, "{x} {y}");
 
-    // ask_session: recover the turn's ordinal, then read it by ordinal.
+    // Recover the session ask's ordinal, then read the turn.
     let ka = fresh_key();
     let turn = tool(&f.ra, &tok, "ask", json!({"operation_key": ka.clone(), "runbook": "handbook", "session_id": session, "query": "orchid", "complete": false})).await;
     assert_eq!(turn["isError"], false, "{turn}");
@@ -2998,7 +3007,7 @@ async fn a5_t5_recovery_across_replicas() {
         Some(ordinal)
     );
 
-    // search_collection: a local-only search records zero inference work.
+    // A local-only search records zero inference work.
     let ks = fresh_key();
     tool(
         &f.ra,
@@ -3035,7 +3044,7 @@ async fn a5_t5_recovery_across_replicas() {
         json!(session)
     );
 
-    // ask_collections with spend: recovery creates zero new reservations and
+    // Recover a stateless ask that incurred spend. Recovery creates zero new reservations and
     // reports settled usage separately from outstanding reservations.
     let (_, rpaid) = replica(
         &f,
@@ -3219,6 +3228,221 @@ async fn a_refused_first_turn_preserves_the_opened_session_in_the_receipt() {
     assert_eq!(session["structuredContent"]["session_id"], id);
     assert_eq!(f.sessions_of(uid).await, 1);
     assert_eq!(f.rec.arrivals.load(Ordering::SeqCst), 0);
+}
+
+fn checkpoint_credential(f: &Fixture, uid: &str, clearance: i32, compartments: &[&str]) -> String {
+    munarium_access::issue(
+        SECRET,
+        uid,
+        &f.tenant,
+        clearance,
+        compartments.iter().map(|name| name.to_string()).collect(),
+        vec!["mcp".into(), "query".into()],
+        Some(vec!["handbook".into()]),
+        3600,
+        format!("tok-{}", uuid::Uuid::new_v4().simple()),
+    )
+    .unwrap()
+    .0
+}
+
+fn checkpoint_ask() -> Value {
+    json!({"operation_key": fresh_key(), "runbook": "handbook",
+           "query": "orchid", "complete": false})
+}
+
+fn start_checkpoint_ask(f: &Fixture, bearer: &str, args: &Value) -> tokio::task::JoinHandle<Value> {
+    let router = f.ra.clone();
+    let bearer = bearer.to_string();
+    let args = args.clone();
+    tokio::spawn(async move { tool(&router, &bearer, "ask", args).await })
+}
+
+async fn await_session_pause(pause: &crate::mcp_store::SessionPause) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), pause.reached.notified())
+        .await
+        .expect("the combined ask reached the pause");
+}
+
+async fn opened_checkpoint_session(f: &Fixture, uid: &str) -> String {
+    sqlx::query_scalar("SELECT id FROM sessions WHERE tenant_id = $1 AND uid = $2")
+        .bind(&f.tenant)
+        .bind(uid)
+        .fetch_one(f.a.pg_pool().unwrap())
+        .await
+        .unwrap()
+}
+
+async fn assert_checkpoint_hidden(f: &Fixture, router: &axum::Router, uid: &str, args: &Value) {
+    let recovery = json!({"operation_key": args["operation_key"]});
+    let hidden = json!({"kind": "operation_receipt", "tool": "ask",
+                        "operation_key": args["operation_key"]["id"], "status": "not_found"});
+    // Each credential still permits the runbook and has the same tenant and uid.
+    for narrowed in [
+        checkpoint_credential(f, uid, 2, &["review"]),
+        checkpoint_credential(f, uid, 3, &[]),
+    ] {
+        for call in [recovery.clone(), args.clone()] {
+            let result = tool(router, &narrowed, "ask", call).await;
+            assert_eq!(result["structuredContent"], hidden);
+        }
+    }
+}
+
+async fn assert_unknown_checkpoint(f: &Fixture, uid: &str, bearer: &str, args: Value) {
+    let session = opened_checkpoint_session(f, uid).await;
+    let replay = tool(&f.ra, bearer, "ask", args).await;
+    assert_eq!(replay["structuredContent"]["status"], "unknown", "{replay}");
+    assert_eq!(
+        replay["structuredContent"]["outcome"]["session_id"],
+        session
+    );
+    assert!(replay["structuredContent"]["outcome"]["turn_ordinal"].is_null());
+    let invocation = replay["structuredContent"]["invocation_id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(f.sessions_of(uid).await, 1);
+    let transcript = tool(&f.ra, bearer, "get_session", json!({"session_id": session})).await;
+    assert_eq!(transcript["structuredContent"]["turns"], json!([]));
+
+    // The audit writer is asynchronous. Check the original execution's attribution.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let recorded: Option<Option<String>> = sqlx::query_scalar(
+                "SELECT session_id FROM interactions WHERE tenant_id = $1 AND uid = $2
+                 AND plane = 'mcp' AND method = 'tools/call ask'
+                 AND request->>'action' = 'open_and_ask' AND request->>'invocation_id' = $3",
+            )
+            .bind(&f.tenant)
+            .bind(uid)
+            .bind(invocation)
+            .fetch_optional(f.a.pg_pool().unwrap())
+            .await
+            .unwrap();
+            if let Some(recorded) = recorded {
+                assert_eq!(recorded.as_deref(), Some(session.as_str()));
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the open-and-ask interaction was recorded");
+}
+
+#[tokio::test]
+async fn interrupted_runbook_ask_recovers_its_checkpoint_across_deadline() {
+    let Some(url) = database() else { return };
+    let f = fixture(url, paid()).await;
+    let (_, recovery_router) = replica(&f, paid(), "mcp-recovery").await;
+    let uid = "after-checkpoint";
+    let bearer = checkpoint_credential(&f, uid, 3, &["review"]);
+    let args = checkpoint_ask();
+    let pause = &f.a.mcp.faults.before_first_turn;
+    pause.enabled.store(true, Ordering::SeqCst);
+    let call = start_checkpoint_ask(&f, &bearer, &args);
+    await_session_pause(pause).await;
+    call.abort();
+    assert!(call.await.unwrap_err().is_cancelled());
+
+    let session = opened_checkpoint_session(&f, uid).await;
+    let replay = tool(&recovery_router, &bearer, "ask", args.clone()).await;
+    assert_eq!(replay["structuredContent"]["status"], "pending", "{replay}");
+    assert_eq!(
+        replay["structuredContent"]["outcome"]["session_id"],
+        session
+    );
+    assert_eq!(f.sessions_of(uid).await, 1);
+    assert_checkpoint_hidden(&f, &recovery_router, uid, &args).await;
+
+    // Advance this claim past its deadline on the database clock. The
+    // interrupted task never records a terminal outcome.
+    let expired = sqlx::query(
+        "UPDATE mcp_operations SET deadline_at = clock_timestamp() - interval '1 second'
+         WHERE tenant_id = $1 AND uid = $2 AND tool = 'ask' AND key_id = $3 AND state = 'pending'",
+    )
+    .bind(&f.tenant)
+    .bind(uid)
+    .bind(args["operation_key"]["id"].as_str().unwrap())
+    .execute(f.a.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(expired.rows_affected(), 1);
+
+    let replay = tool(&recovery_router, &bearer, "ask", args.clone()).await;
+    assert_eq!(replay["structuredContent"]["status"], "unknown", "{replay}");
+    assert_eq!(
+        replay["structuredContent"]["outcome"]["session_id"],
+        session
+    );
+    assert_checkpoint_hidden(&f, &recovery_router, uid, &args).await;
+    assert_eq!(f.sessions_of(uid).await, 1);
+    let transcript = tool(
+        &recovery_router,
+        &bearer,
+        "get_session",
+        json!({"session_id": session}),
+    )
+    .await;
+    assert_eq!(transcript["structuredContent"]["turns"], json!([]));
+}
+
+#[tokio::test]
+async fn checkpoint_timeout_retains_session_and_checks_authority_before_linkage() {
+    let Some(url) = database() else { return };
+    let f = fixture(
+        url,
+        McpSettings {
+            call_deadline_secs: 12,
+            ..paid()
+        },
+    )
+    .await;
+    let uid = "checkpoint-timeout";
+    let bearer = checkpoint_credential(&f, uid, 3, &["review"]);
+    let args = checkpoint_ask();
+    let pause = &f.a.mcp.faults.before_session_checkpoint;
+    pause.enabled.store(true, Ordering::SeqCst);
+    let call = start_checkpoint_ask(&f, &bearer, &args);
+    await_session_pause(pause).await;
+
+    let pending = tool(
+        &f.ra,
+        &bearer,
+        "ask",
+        json!({"operation_key": args["operation_key"]}),
+    )
+    .await;
+    assert_eq!(
+        pending["structuredContent"]["status"], "pending",
+        "{pending}"
+    );
+    assert!(pending["structuredContent"]["outcome"]["session_id"].is_null());
+    assert_checkpoint_hidden(&f, &f.ra, uid, &args).await;
+    assert!(
+        !call.is_finished(),
+        "attenuation was checked before the checkpoint deadline"
+    );
+
+    let timed_out = call.await.unwrap();
+    assert_eq!(problem_slug(&timed_out), "storage-error", "{timed_out}");
+    assert_unknown_checkpoint(&f, uid, &bearer, args).await;
+}
+
+#[tokio::test]
+async fn checkpoint_write_failure_retains_the_opened_session() {
+    let Some(url) = database() else { return };
+    let f = fixture(url, paid()).await;
+    let uid = "checkpoint-write-failure";
+    let bearer = f.reader(uid);
+    let args = checkpoint_ask();
+    f.a.mcp
+        .faults
+        .fail_session_checkpoint
+        .store(true, Ordering::SeqCst);
+    let failed = tool(&f.ra, &bearer, "ask", args.clone()).await;
+    assert_eq!(problem_slug(&failed), "storage-error", "{failed}");
+    assert_unknown_checkpoint(&f, uid, &bearer, args).await;
 }
 
 /// A5-T3 / A6-T3: with MCP rows in place, a replica with the switch off
@@ -3818,6 +4042,6 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
     assert_eq!(
         counter(&b, "munarium_mcp_dispatches_total", "ask"),
         dispatches_b,
-        "zero open_session dispatches on reconnection"
+        "zero ask dispatches on reconnection"
     );
 }

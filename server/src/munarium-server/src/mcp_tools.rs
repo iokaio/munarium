@@ -1303,13 +1303,15 @@ async fn dispatch_action(
         else {
             return Dispatched::Unknown;
         };
-        // Save the session before calling the provider. A timeout or refusal
+        *session = Some(id.clone());
+        // Checkpoint the session before starting the turn. An interruption
         // in the turn leaves the original key claimed and the session recoverable.
         if let Err(e) = mcp_store::record_opened_session(state, invocation_id, &id).await {
             tracing::warn!(error = %e, "MCP opened session could not be recorded; first turn withheld");
             return Dispatched::Unknown;
         }
-        *session = Some(id.clone());
+        #[cfg(test)]
+        state.mcp.faults.before_first_turn.pause_if_enabled().await;
         turn_path = [("id", id)];
         path = &turn_path;
     }

@@ -204,7 +204,7 @@ under its replacement.
 | `list_runbooks` | `list` with `kind: "runbooks"`. |
 | `search_collection` | `search` with the same arguments. |
 | `ask_collections` | `ask` with `collections`, `question` and the operation key. |
-| `open_session` | Send `ask` with `runbook`, the first `query` and one operation key for both steps. For session creation alone, use `POST /v1/runbooks/{name}/sessions` on the native API. |
+| `open_session` | The former tool could run with paid tools disabled. Opening a session through `ask` requires `MUNARIUM_MCP_PAID_TOOLS=enabled`, even with `complete: false`. Send `runbook`, the first `query` and one operation key for both steps. For session creation alone, use `POST /v1/runbooks/{name}/sessions` on the native API. |
 | `ask_session` | Send `ask` with `runbook`, `session_id`, `query` and the operation key. |
 | `get_session`, `close_session` | Keep the same calls. |
 | `get_evidence` | Keep the manifest call. |
@@ -360,8 +360,7 @@ An absent key and one the caller may not see return the same
 A receipt holds identifiers, status and spend only: `status` is `pending`,
 `completed`, `refused`, `not_executed` or `unknown` (pending past the work
 deadline); `outcome` carries the HTTP status, problem type, session id, turn
-ordinal and result size, with `content: "not_retained"`; the generating tools
-add `spend` (`attempts`, `settled_tokens`, `outstanding_reserved_tokens`).
+ordinal and result size, with `content: "not_retained"`. `ask` adds `spend` (`attempts`, `settled_tokens`, `outstanding_reserved_tokens`).
 Read a recovered turn with `get_session` and its ordinal. A client must never
 extend a key or mint a new one automatically after an interruption.
 

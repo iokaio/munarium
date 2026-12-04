@@ -17,14 +17,34 @@ fn storage(e: sqlx::Error) -> KernelError {
     KernelError::Storage(e.to_string())
 }
 
-/// Test-only fault injection (A6-T1): fail before COMMIT, delay past the
-/// deadline, or commit and then lose the acknowledgment.
+/// Test-only faults for durable admission and the combined ask checkpoint.
 #[cfg(test)]
 #[derive(Default)]
 pub struct Faults {
     pub fail_before_commit: std::sync::atomic::AtomicBool,
     pub lose_ack: std::sync::atomic::AtomicBool,
     pub delay_ms: std::sync::atomic::AtomicU64,
+    pub fail_session_checkpoint: std::sync::atomic::AtomicBool,
+    pub before_session_checkpoint: SessionPause,
+    pub before_first_turn: SessionPause,
+}
+
+/// Signal that the call reached this point and wait for cancellation.
+#[cfg(test)]
+#[derive(Default)]
+pub struct SessionPause {
+    pub enabled: std::sync::atomic::AtomicBool,
+    pub reached: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl SessionPause {
+    pub async fn pause_if_enabled(&self) {
+        if self.enabled.load(std::sync::atomic::Ordering::SeqCst) {
+            self.reached.notify_one();
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 /// Why an admission was not confirmed. The detail is never shown to the
@@ -488,6 +508,17 @@ pub async fn record_opened_session(
     invocation_id: &str,
     session_id: &str,
 ) -> Result<()> {
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering;
+        let faults = &state.mcp.faults;
+        faults.before_session_checkpoint.pause_if_enabled().await;
+        if faults.fail_session_checkpoint.load(Ordering::SeqCst) {
+            return Err(KernelError::Storage(
+                "injected session checkpoint failure".into(),
+            ));
+        }
+    }
     let pool = state
         .pg_pool()
         .ok_or_else(|| KernelError::Storage("MCP store unavailable".into()))?;

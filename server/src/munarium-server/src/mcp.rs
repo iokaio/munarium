@@ -63,8 +63,8 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 pub enum Execution {
     /// Every enabled form is listed and callable.
     Enabled,
-    /// The five keyed tools list only their recovery form; the six bounded
-    /// reads stay available. Receipts remain readable (§5.3).
+    /// Search, ask and close_session offer receipt recovery (§5.3).
+    /// List, get_session and get_evidence stay available.
     RecoveryOnly,
 }
 

@@ -11,13 +11,13 @@ candidate. [Interoperability cases](../design/mcp-analysis.md#105-interoperabili
 1. Build or pull the candidate and record its Server revision and artifact
    digest.
 2. Start it against an isolated, disposable PostgreSQL with
-   `MUNARIUM_MCP=enabled`, `MUNARIUM_TOKEN_SECRET` set,
-   `MUNARIUM_TOKEN_REVOCATION_CHECK=true` and a short `MUNARIUM_TOKEN_TTL_SECS`
+   `MUNARIUM_MCP=enabled`, `MUNARIUM_MCP_PAID_TOOLS=enabled`,
+   `MUNARIUM_TOKEN_SECRET` set, `MUNARIUM_TOKEN_REVOCATION_CHECK=true`,
+   and a short `MUNARIUM_TOKEN_TTL_SECS`
    (for example 300). Use loopback bindings and test credentials only.
 3. Load a fictional collection (for example the getting-started corpus) and a
-   runbook over it. For the generating tools, configure a synthetic or local
-   provider and a generation policy with small allowances; never a paid
-   production credential.
+   runbook over it. To exercise generation through `ask`, configure a synthetic
+   or local provider and a generation policy with small allowances.
 4. Issue tokens through `POST /v1/access-tokens` as a broker would: one with
    `["mcp", "query"]`, one with `["mcp"]` only (for the denied call), and one
    short-lived token for the expiry step.
