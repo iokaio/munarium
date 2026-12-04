@@ -480,7 +480,7 @@ async fn harness(url: String, enabled: bool) -> Harness {
 }
 
 async fn harness_with_sources(url: String, enabled: bool, sources: &[(&str, &str)]) -> Harness {
-    harness_with_metrics(url, enabled, sources, None).await
+    harness_with_metrics(url, enabled, sources, None, false).await
 }
 
 async fn harness_with_metrics(
@@ -488,6 +488,7 @@ async fn harness_with_metrics(
     enabled: bool,
     sources: &[(&str, &str)],
     metrics: Option<Arc<crate::metrics::Metrics>>,
+    extraction_reuse: bool,
 ) -> Harness {
     let tenant = format!("ir-{}", uuid::Uuid::new_v4().simple());
     use crate::providers_api::usage_tests::{test_config, test_state_with_auth};
@@ -497,7 +498,11 @@ async fn harness_with_metrics(
         (READER.into(), tenant.clone(), "rw".into()),
     ]);
     let state = if let Some(metrics) = metrics {
-        AppState::new_with_metrics(test_config(Some(url), auth, false), metrics)
+        let mut config = test_config(Some(url), auth, false);
+        if extraction_reuse {
+            config.source_store = crate::config::SourceStoreConfig::Pg;
+        }
+        AppState::new_with_metrics(config, metrics, extraction_reuse)
             .await
             .unwrap()
     } else {
@@ -727,8 +732,14 @@ async fn semantic_metrics_attribute_endpoint_wait_and_reconcile_failures_and_can
     for outcome in ["completed", "failed", "cancelled"] {
         let metrics =
             Arc::new(crate::metrics::Metrics::from_lookup(|_| Some("true".into())).unwrap());
-        let h =
-            harness_with_metrics(url.clone(), true, HARNESS_SOURCES, Some(metrics.clone())).await;
+        let h = harness_with_metrics(
+            url.clone(),
+            true,
+            HARNESS_SOURCES,
+            Some(metrics.clone()),
+            false,
+        )
+        .await;
         let stub = start_stub().await;
         configure_semantic(&h, &stub, 32, 64 * 1024).await;
         bind_embedding(&h, 0, EMBED_MODEL, "").await;
@@ -818,6 +829,109 @@ async fn semantic_metrics_attribute_endpoint_wait_and_reconcile_failures_and_can
 }
 
 #[tokio::test]
+async fn semantic_metrics_count_cache_hits_and_exclude_resumed_chunks_from_goodput() {
+    let Some(url) = db_url("semantic_metrics_cache_and_resume") else {
+        return;
+    };
+    let metrics = Arc::new(crate::metrics::Metrics::from_lookup(|_| Some("true".into())).unwrap());
+    // The fixture's ordinary hash build primes the extraction cache.
+    let h = harness_with_metrics(url, true, HARNESS_SOURCES, Some(metrics.clone()), true).await;
+    let stub = start_stub().await;
+    configure_semantic(&h, &stub, 32, 64 * 1024).await;
+    bind_embedding(&h, 0, EMBED_MODEL, "").await;
+    let fresh = build_semantic(&h).await;
+    assert_eq!(fresh["complete"], true);
+    let source_count = HARNESS_SOURCES.len() as u64;
+    let completed = "kind=\"semantic\",outcome=\"completed\"";
+    let goodput = || {
+        metrics.counter_sum(
+            "munarium_pg_index_build_goodput_chunks_total",
+            "kind=\"semantic\"",
+        )
+    };
+    assert_eq!(
+        metrics.counter_sum("munarium_pg_index_build_total", completed),
+        1
+    );
+    for source_outcome in ["intended", "cache_hit"] {
+        assert_eq!(
+            metrics.counter_sum(
+                "munarium_pg_index_build_sources_total",
+                &format!("{completed},source_outcome=\"{source_outcome}\""),
+            ),
+            source_count
+        );
+    }
+    assert_eq!(
+        metrics.counter_sum("munarium_pg_index_build_sources_total", completed),
+        2 * source_count
+    );
+    assert_eq!(
+        metrics.counter_sum("munarium_pg_index_build_source_bytes_total", completed),
+        0
+    );
+    assert_eq!(goodput(), fresh["chunks"].as_u64().unwrap());
+
+    // Build a second semantic space. Its logical commit survives the endpoint
+    // failure and the retry fills the existing version's missing vectors.
+    bind_embedding(&h, 2, OTHER_EMBED_MODEL, "").await;
+    let job = enqueue_semantic(&h).await;
+    stub.set(Mode::Down);
+    assert!(
+        crate::inference::run_semantic_job(&h.state, &job, None, None)
+            .await
+            .is_err()
+    );
+    let pool = h.state.pg_pool().unwrap();
+    let pending_index: String = sqlx::query_scalar(
+        "SELECT id FROM index_versions
+         WHERE tenant_id = $1 AND collection_id = $2 AND manifest ? 'semantic' AND id <> $3",
+    )
+    .bind(&h.tenant)
+    .bind(&h.collection)
+    .bind(fresh["index_version_id"].as_str().unwrap())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let retrieval = h.state.retrieval_for(&h.tenant).unwrap();
+    let pending = retrieval
+        .semantic_coverage(&h.collection, &pending_index)
+        .await
+        .unwrap();
+    assert!(pending.chunks > 0);
+    assert_eq!(pending.vectors, 0);
+    let before = goodput();
+
+    stub.set(Mode::Healthy);
+    let resumed = crate::inference::run_semantic_job(&h.state, &job, None, None)
+        .await
+        .unwrap();
+    assert_eq!(resumed["index_version_id"], pending_index);
+    assert_eq!(resumed["complete"], true);
+    assert_eq!(resumed["vectors"], pending.chunks);
+    let reused = "kind=\"semantic\",outcome=\"already_built\"";
+    assert_eq!(
+        metrics.counter_sum("munarium_pg_index_build_total", reused),
+        1
+    );
+    for source_outcome in ["intended", "reused"] {
+        assert_eq!(
+            metrics.counter_sum(
+                "munarium_pg_index_build_sources_total",
+                &format!("{reused},source_outcome=\"{source_outcome}\""),
+            ),
+            source_count
+        );
+    }
+    assert_eq!(
+        metrics.counter_sum("munarium_pg_index_build_sources_total", reused),
+        2 * source_count
+    );
+    assert_eq!(goodput(), before);
+    stub.shut_down();
+}
+
+#[tokio::test]
 #[ignore = "manual overhead measurement against disposable PostgreSQL and a loopback stub"]
 async fn pg_semantic_index_build_metrics_overhead() {
     use crate::metrics::{report_index_build_overhead, Metrics, INDEX_BUILD_OVERHEAD_PAIRS};
@@ -840,9 +954,10 @@ async fn pg_semantic_index_build_metrics_overhead() {
             true,
             &sources,
             Some(Arc::new(Metrics::default())),
+            false,
         )
         .await,
-        harness_with_metrics(url, true, &sources, Some(registry.clone())).await,
+        harness_with_metrics(url, true, &sources, Some(registry.clone()), false).await,
     ];
     for h in &arms {
         configure_semantic(h, &stub, 32, 64 * 1024).await;

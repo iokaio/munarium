@@ -40,7 +40,7 @@ use munarium_store_pg::jobs::{lock_generation, BuildJobs, JobFence};
 
 use crate::collections::{partition_name, ChunkBatch, CHUNK_INSERT_BATCH};
 use crate::index_build_metrics::{
-    IndexBuildPhase, IndexBuildTimer, SourceReadMetrics, SpoolWorker,
+    IndexBuildPhase, IndexBuildTimer, NoopSourceReadMetrics, SourceReadMetrics, SpoolWorker,
 };
 use crate::provenance::{visit_index_chunks, SourceOutcome, SpanAudit};
 use crate::{local_embed, storage_err, PgRetrieval};
@@ -889,7 +889,7 @@ impl PgRetrieval {
         let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
         let mut pending = snapshot.into_iter();
         while pending.len() > 0 {
-            let mut window = timer.spool_window(pending.len().min(limits.parallel_sources));
+            let mut window = timer.spool_window(pending.len().min(limits.parallel_sources), stop);
             let mut tasks = tokio::task::JoinSet::new();
             let mut ordered = std::collections::VecDeque::new();
             for source in pending.by_ref().take(limits.parallel_sources) {
@@ -901,7 +901,7 @@ impl PgRetrieval {
                 let collection_id = collection_id.to_owned();
                 let mut worker = window.as_ref().map(|window| window.worker(position));
                 tasks.spawn(async move {
-                    let mut disabled = IndexBuildTimer::default();
+                    let mut disabled = NoopSourceReadMetrics;
                     let metrics: &mut dyn SourceReadMetrics = if let Some(worker) = &mut worker {
                         worker.begin();
                         worker
@@ -926,17 +926,31 @@ impl PgRetrieval {
             }
             let mut next = 0;
             while let Some(joined) = tasks.join_next().await {
-                if let Some(window) = &window {
-                    window.foreground(Some(IndexBuildPhase::Plan));
+                let joined =
+                    check_preparation_stop(stop, fence).and_then(|()| joined.map_err(spool_task));
+                if let (Some(window), Err(error)) = (&window, &joined) {
+                    window.interrupted(None, error);
                 }
-                check_preparation_stop(stop, fence)?;
-                let (position, source, extracted) = joined.map_err(spool_task)?;
+                let (position, source, extracted) = joined?;
+                if let (Some(window), Err(error)) = (&window, &extracted) {
+                    window.interrupted(Some(position), error);
+                }
                 ordered[position - next] = Some((source, extracted?));
                 while let Some((source, extracted)) = ordered.front_mut().and_then(Option::take) {
+                    if let Some(window) = &window {
+                        window.foreground(Some(IndexBuildPhase::Plan));
+                    }
                     ordered.pop_front();
-                    before_source(sources.len(), source_count).await?;
-                    check_preparation_stop(stop, fence)?;
-                    deferred.observe(&source.source_id, &extracted.extracted)?;
+                    let boundary = async {
+                        before_source(sources.len(), source_count).await?;
+                        check_preparation_stop(stop, fence)?;
+                        deferred.observe(&source.source_id, &extracted.extracted)
+                    }
+                    .await;
+                    if let (Some(window), Err(error)) = (&window, &boundary) {
+                        window.interrupted(Some(next), error);
+                    }
+                    boundary?;
                     let stop = stop.clone();
                     let owner = fence.clone();
                     let metrics = window.as_ref().map(|window| {
@@ -960,7 +974,7 @@ impl PgRetrieval {
                     .map_err(spool_task)
                     .and_then(|result| result);
                     if let (Some(window), Err(error)) = (&window, &written) {
-                        window.interrupted(next, error);
+                        window.interrupted(Some(next), error);
                     }
                     let written = written?;
                     spool = written.0;

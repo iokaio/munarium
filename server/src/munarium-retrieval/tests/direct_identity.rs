@@ -250,6 +250,58 @@ async fn direct_metrics_reconcile_cold_cache_hit_and_converged_builds() {
 }
 
 #[tokio::test]
+async fn direct_metrics_report_an_already_running_artifact_as_deferred() {
+    use munarium_retrieval::mirror::BuildPhase;
+    let bytes = b"Fictional harbor notes.";
+    let Some(mut fixture) = Fixture::new(bytes).await else {
+        return;
+    };
+    let owner = fixture.context.node_id.clone();
+    fixture.context.faults = Some(Arc::new(|phase| {
+        if matches!(phase, BuildPhase::AfterCatalogInsert) {
+            Err(KernelError::Storage(
+                "injected before artifact upload".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }));
+    let first = build_collection_direct(
+        &fixture.context,
+        &fixture.pg,
+        &fixture.collection,
+        DIRECT_MAX_CHARS,
+        WATERMARK,
+    )
+    .await
+    .unwrap_err();
+    assert!(first
+        .to_string()
+        .contains("injected before artifact upload"));
+
+    let reports = Arc::new(BuildReports::default());
+    fixture.pg = fixture.pg.with_index_build_observer(reports.clone());
+    fixture.context.node_id = "other-direct-node".into();
+    fixture.context.faults = None;
+    let result = fixture.build(DIRECT_MAX_CHARS).await;
+    assert!(
+        matches!(result.artifact, MirrorOutcome::AlreadyRunning { owner_node_id } if owner_node_id == owner)
+    );
+    assert!(!result.committed);
+    let report = reports.take(IndexBuildKind::Direct, IndexBuildOutcome::Deferred);
+    assert_eq!(
+        report.sources,
+        SourceOutcomes {
+            intended: 1,
+            reused: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(report.source_bytes, bytes.len() as u64);
+    assert_eq!(report.committed_chunks, 0);
+}
+
+#[tokio::test]
 async fn direct_metrics_record_failure_after_commit_without_completed_outcome() {
     use munarium_retrieval::mirror::BuildPhase;
     let Some(mut fixture) = Fixture::new(b"Fictional harbor notes.").await else {

@@ -15,6 +15,7 @@ use IndexBuildPhase::{Cache, Extract, Fetch, Verify};
 pub(crate) struct SpoolWindow<'a, 'observer> {
     observation: &'a mut Observation<'observer>,
     work: Work,
+    stop: &'a crate::Cancellation,
 }
 
 type Work = Arc<Mutex<Option<Window>>>;
@@ -30,6 +31,7 @@ struct Window {
     since: Instant,
     elapsed: [Duration; IndexBuildPhase::ALL.len()],
     bytes: u64,
+    cancelled: bool,
 }
 
 #[derive(Clone, Default)]
@@ -62,12 +64,17 @@ impl From<&KernelError> for Interruption {
 }
 
 impl<'a> IndexBuildTimer<'a> {
-    pub(crate) fn spool_window(&mut self, slots: usize) -> Option<SpoolWindow<'_, 'a>> {
+    pub(crate) fn spool_window<'window>(
+        &'window mut self,
+        slots: usize,
+        stop: &'window crate::Cancellation,
+    ) -> Option<SpoolWindow<'window, 'a>> {
         let m = self.0.as_mut()?;
         let now = Instant::now();
         m.phases[m.phase as usize] += now.duration_since(m.phase_started);
         Some(SpoolWindow {
             observation: m,
+            stop,
             work: Arc::new(Mutex::new(Some(Window {
                 slots: vec![Slot::default(); slots],
                 phase: Fetch,
@@ -75,6 +82,7 @@ impl<'a> IndexBuildTimer<'a> {
                 since: now,
                 elapsed: Default::default(),
                 bytes: 0,
+                cancelled: false,
             }))),
         })
     }
@@ -118,9 +126,13 @@ impl SpoolWindow<'_, '_> {
         }
     }
 
-    pub(crate) fn interrupted(&self, position: usize, error: &KernelError) {
+    pub(crate) fn interrupted(&self, position: Option<usize>, error: &KernelError) {
         if let Some(work) = lock(&self.work).as_mut() {
-            work.slots[position].interruption = Some(error.into());
+            let interruption = Interruption::from(error);
+            work.cancelled |= matches!(interruption, Interruption::Cancelled);
+            if let Some(position) = position {
+                work.slots[position].interruption = Some(interruption);
+            }
         }
     }
 
@@ -143,8 +155,13 @@ impl Drop for SpoolWindow<'_, '_> {
         m.phase_started = now;
         m.phase = work.phase;
         m.source_bytes += work.bytes;
+        let fallback = if work.cancelled || self.stop.is_cancelled() {
+            Interruption::Cancelled
+        } else {
+            Interruption::Failed
+        };
         for slot in work.slots.into_iter().filter(|slot| slot.open) {
-            match slot.interruption.unwrap_or(Interruption::Cancelled) {
+            match slot.interruption.unwrap_or(fallback) {
                 Interruption::Failed => m.sources.failed += 1,
                 Interruption::Deferred => m.sources.deferred += 1,
                 Interruption::Cancelled => m.sources.cancelled += 1,

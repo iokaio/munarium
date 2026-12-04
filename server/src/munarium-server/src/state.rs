@@ -483,6 +483,7 @@ impl AppState {
     pub(crate) async fn new_with_metrics(
         config: Config,
         metrics: Arc<crate::metrics::Metrics>,
+        extraction_reuse: bool,
     ) -> Result<Arc<Self>> {
         let admission = crate::admission::AdmissionConfig::legacy(config.max_concurrency);
         Self::build(
@@ -490,7 +491,7 @@ impl AppState {
             admission,
             crate::console_sessions::ConsoleSessionSettings::default(),
             crate::mcp::McpSettings::default(),
-            false,
+            extraction_reuse,
             Some(metrics),
         )
         .await

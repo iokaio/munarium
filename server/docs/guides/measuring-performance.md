@@ -450,9 +450,9 @@ drop. All five kinds use these eight phases.
 | `fetch` | Source key preparation and byte reads |
 | `extract` | Local extraction including queue or worker wait, plus document-intelligence escalation when used |
 | `prepare` | Chunking, local embeddings and insert parameter preparation. Semantic builds also read pending chunks, pack batches and normalize vectors here. |
-| `write` | Transaction setup, extraction records, provenance offset computation and records, and chunk inserts. Semantic vector batch writes include their individual commits. |
+| `write` | Transaction setup, extraction records, provenance offset computation and records, and chunk inserts. Fenced direct builds also compute lexeme statistics in this transaction. Semantic vector batch writes include their individual commits. |
 | `commit` | Chunk transaction commit |
-| `maintenance` | Collection lexeme statistics and `VACUUM (ANALYZE)` |
+| `maintenance` | Lexeme statistics computed outside the chunk transaction and `VACUUM (ANALYZE)` |
 | `finish` | Watermark update, requested cutover and version readback. Semantic builds also read final vector coverage and update the binding. |
 
 The additional phases distinguish source reuse, spool I/O, artifact publication
@@ -462,10 +462,10 @@ and model calls.
 |---|---|---|
 | `cache` | `direct`, `direct_spool`, `semantic` | Governed extraction-cache lookup, including hit validation. Cache population after a miss is part of `extract`. |
 | `verify` | `direct`, `direct_spool`, `semantic` | Source-byte checks against the pinned snapshot under the build recipe. |
-| `stage` | `direct`, `direct_spool` | Prepare and feed the Datastore writer. Spool builds also create the spool and encode and write its frames. |
+| `stage` | `direct`, `direct_spool` | Acquire the artifact attempt, including waits for earlier generations and fenced staged binding when reusing a verified artifact. Prepare and feed the Datastore writer. Spool builds also create the spool and encode and write its frames. |
 | `spool_sync` | `direct_spool` | Flush the completed preparation spool to disk with `sync_data`. |
 | `seal` | `direct`, `direct_spool` | Seal the Datastore artifact and write its local manifest. |
-| `publish` | `direct`, `direct_spool` | Write publication intent when queued, upload, verify, bind and settle the artifact attempt. |
+| `publish` | `direct`, `direct_spool` | Write publication intent when queued, upload and verify the new artifact, bind it, and settle the attempt. |
 | `embed` | `semantic` | Await the embedding endpoint, including client-side metering and response handling inside the call. Local batch preparation and PostgreSQL writes have their own phases. |
 
 Direct preparation runs outside the chunk transaction. During a spool join,

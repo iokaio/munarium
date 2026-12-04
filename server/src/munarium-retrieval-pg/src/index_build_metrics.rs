@@ -332,6 +332,16 @@ pub(crate) trait SourceReadMetrics: Send {
     fn cache_hit(&mut self);
 }
 
+pub(crate) struct NoopSourceReadMetrics;
+
+impl SourceReadMetrics for NoopSourceReadMetrics {
+    fn cache_lookup(&mut self) {}
+    fn fetch(&mut self) {}
+    fn fetched(&mut self, _bytes: usize) {}
+    fn extract(&mut self) {}
+    fn cache_hit(&mut self) {}
+}
+
 impl SourceReadMetrics for IndexBuildTimer<'_> {
     fn cache_lookup(&mut self) {
         if self
