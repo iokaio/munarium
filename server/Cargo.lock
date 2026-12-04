@@ -2226,6 +2226,7 @@ dependencies = [
  "hex",
  "munarium-core",
  "munarium-datastore",
+ "munarium-extract",
  "munarium-retrieval-pg",
  "munarium-store-pg",
  "serde_json",
