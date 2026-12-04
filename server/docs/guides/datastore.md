@@ -228,14 +228,24 @@ checks Tantivy's output after each bounded indexing batch. It admits up to
 4 MiB per serialized record and caps the in-memory chunk-ID and source-ID
 tables. The source inventory and extraction outcomes remain in memory for the
 canonical build specification. A quota or disk failure reports `storage_error`.
-If the vector policy selects DiskANN, use the ordinary seal for that build.
+Staging mounts without hard links need room to copy one component while its
+scratch file is still present.
+
+If the builder's vector policy selects DiskANN for a job, bounded sealing
+returns `invalid_input` before claiming an artifact attempt. Set
+`MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off` to use bounded sealing for all
+direct jobs on a builder. Unset `MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES` on builders
+that should use the ordinary seal with DiskANN.
 
 The builder streams and verifies components before publishing the manifest.
 Cancellation before publication intent removes that attempt's scratch and
 publishes no artifact. The earlier PostgreSQL commit can still leave an
-inactive logical version. On restart, reconciliation reclaims a bounded
-staging directory only after its owner attempt is terminal and its lock is
-free.
+inactive logical version. At startup and on each reconciliation interval the
+builder scans its deployment's staging root, including when no attempts reached
+seal. A builder can expire its own pre-seal attempt after the lease expires and
+the staging lock is free. On a shared staging volume, any builder can reclaim an
+unlocked stage whose owning attempt is terminal in PostgreSQL. Keep each
+deployment's staging root separate.
 
 The reconciler handles interrupted build publication; it is not a general
 database-to-cache synchronization or backup service. For a queued build it

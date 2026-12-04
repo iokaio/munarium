@@ -892,6 +892,42 @@ pub async fn tenants_with_sealed_attempts(
     Ok(rows.into_iter().map(|(t,)| t).collect())
 }
 
+/// Authorize removing a bounded stage after the sweeper has acquired its
+/// filesystem lock. Attempt ids are generated UUIDs. Refuse an ambiguous id
+/// because staging uses that id without a tenant path.
+pub async fn retire_orphaned_direct_stage(
+    pool: &PgPool,
+    attempt_id: &str,
+    node_id: &str,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "WITH matches AS (
+             SELECT tenant_id, mode, state FROM index_build_attempts
+              WHERE attempt_id = $1 LIMIT 2
+         ), stage AS (
+             SELECT tenant_id, state FROM matches
+              WHERE mode = 'direct' AND (SELECT count(*) FROM matches) = 1
+         ), expired AS (
+             UPDATE index_build_attempts AS a
+                SET state = 'expired', finished_at = now(),
+                    failure_code = COALESCE(a.failure_code, 'lease_expired')
+               FROM stage
+              WHERE a.tenant_id = stage.tenant_id AND a.attempt_id = $1
+                AND a.owner_node_id = $2 AND a.state = 'running'
+                AND a.lease_expires_at <= now()
+             RETURNING a.attempt_id
+         )
+         SELECT EXISTS (SELECT 1 FROM expired)
+             OR EXISTS (SELECT 1 FROM stage
+                         WHERE state IN ('succeeded','converged','failed','cancelled','expired'))",
+    )
+    .bind(attempt_id)
+    .bind(node_id)
+    .fetch_one(pool)
+    .await
+    .map_err(storage_err)
+}
+
 /// What the reconciler decided about a `sealed`-but-unpublished attempt.
 ///
 /// The rule (§7.4): resume only if the OWNING node still has the staging

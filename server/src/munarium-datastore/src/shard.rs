@@ -338,6 +338,7 @@ mod bounded {
     use std::collections::HashSet;
     use std::fs::{self, File};
     use std::io::{self, BufWriter, Read, Seek, Write};
+    use std::path::Path;
     #[cfg(test)]
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -357,10 +358,26 @@ mod bounded {
         remaining: u64,
     }
 
+    #[derive(Debug, thiserror::Error)]
+    #[error("bounded shard byte budget exhausted")]
+    struct ByteBudgetExceeded;
+
+    fn classify_byte_limit(error: Error, budget: &str) -> Error {
+        match &error {
+            Error::Io(e)
+                if e.get_ref()
+                    .is_some_and(|cause| cause.is::<ByteBudgetExceeded>()) =>
+            {
+                Error::Limit(format!("bounded {budget} byte budget exhausted"))
+            }
+            _ => error,
+        }
+    }
+
     impl<W: Write> Write for ByteLimit<W> {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             if buf.len() as u64 > self.remaining {
-                return Err(io::Error::other("bounded shard byte budget exhausted"));
+                return Err(io::Error::other(ByteBudgetExceeded));
             }
             let bytes = self.writer.write(buf)?;
             self.remaining -= bytes as u64;
@@ -370,6 +387,25 @@ mod bounded {
         fn flush(&mut self) -> io::Result<()> {
             self.writer.flush()
         }
+    }
+
+    fn write_bounded_archive(dir: &Path, archive: &mut ByteLimit<impl Write>) -> Result<(), Error> {
+        write_archive(dir, &mut *archive)
+            .and_then(|()| archive.flush().map_err(Error::Io))
+            .map_err(|e| classify_byte_limit(e, "lexical archive"))
+    }
+
+    fn bounded_record_frame(record: &ChunkRecord) -> Result<Vec<u8>, Error> {
+        let mut frame = ByteLimit {
+            writer: Vec::new(),
+            remaining: RECORD_BYTES as u64,
+        };
+        serde_json::to_writer(&mut frame, record)
+            .map_err(|e| Error::Limit(format!("cannot stage bounded shard record: {e}")))?;
+        frame
+            .write_all(b"\n")
+            .map_err(|e| classify_byte_limit(e.into(), "shard record"))?;
+        Ok(frame.writer)
     }
 
     struct FlatFiles {
@@ -508,19 +544,11 @@ mod bounded {
                 text_sha256: hex::encode(chunk.text_sha256),
                 metadata: chunk.metadata,
             };
-            let mut frame = ByteLimit {
-                writer: Vec::new(),
-                remaining: RECORD_BYTES as u64,
-            };
-            serde_json::to_writer(&mut frame, &record)
-                .map_err(|e| Error::Limit(format!("cannot stage bounded shard record: {e}")))?;
-            frame.write_all(b"\n")?;
-            let frame = frame.writer;
+            let frame = bounded_record_frame(&record)?;
             #[cfg(test)]
-            self.peak_buffers.fetch_max(
-                self.file_buffer_bytes() + frame.capacity() + record.text.capacity(),
-                Ordering::Relaxed,
-            );
+            let record_bytes = frame.capacity() + record.text.capacity();
+            #[cfg(test)]
+            self.note_buffers(record_bytes);
             // Charge a slot as well as its string contents, including room for
             // hash table growth. A million tiny ids cannot escape the budget.
             let new_source = !self.sources.contains(record.source_id.as_str());
@@ -544,6 +572,8 @@ mod bounded {
                 self.lexical_bytes = directory_bytes(&self.scratch.path().join("tantivy"))?;
                 self.room(bytes)?;
             }
+            #[cfg(test)]
+            self.note_buffers(record_bytes + id_bytes);
             self.index.write_all(&self.body_bytes.to_le_bytes())?;
             self.body.write_all(&frame)?;
             if let (Some(flat), Some(values)) = (&mut self.flat, values) {
@@ -582,6 +612,14 @@ mod bounded {
                     .map_or(0, |flat| flat.ids.capacity() + flat.values.capacity())
         }
 
+        #[cfg(test)]
+        fn note_buffers(&self, extra: usize) {
+            self.peak_buffers.fetch_max(
+                self.file_buffer_bytes() + self.id_bytes + self.lexical.queued_bytes() + extra,
+                Ordering::Relaxed,
+            );
+        }
+
         /// Seal the component files into the staging store. The output uses
         /// the same v1 records, flat vectors and lexical archive formats.
         pub fn seal(
@@ -617,9 +655,12 @@ mod bounded {
             let plan_bytes = canonical_bytes(plan)?;
             #[cfg(test)]
             let resident = self.file_buffer_bytes() + spec_bytes.capacity() + plan_bytes.capacity();
+            #[cfg(test)]
+            self.peak_buffers
+                .fetch_max(resident + self.lexical.queued_bytes(), Ordering::Relaxed);
             let sidecar_bytes = (spec_bytes.len() + plan_bytes.len()) as u64;
+            self.room(sidecar_bytes)?;
             self.staged_bytes += sidecar_bytes;
-            self.room(0)?;
             let scratch = self.scratch.path();
             let lexical = scratch.join("tantivy");
             let segments = self.lexical.finish()?;
@@ -652,8 +693,7 @@ mod bounded {
             #[cfg(test)]
             self.peak_buffers
                 .fetch_max(resident + archive.writer.capacity(), Ordering::Relaxed);
-            write_archive(&lexical, &mut archive)?;
-            archive.flush()?;
+            write_bounded_archive(&lexical, &mut archive)?;
             drop(archive);
             fs::remove_dir_all(lexical)?;
             self.body.flush()?;
@@ -744,7 +784,8 @@ mod bounded {
             // The lexical archive no longer overlaps the Tantivy scratch here.
             let manifest_bytes = sealed.manifest_bytes()?.len() as u64;
             let components: u64 = sealed.manifest.components.iter().map(|c| c.bytes_len).sum();
-            if manifest_bytes > self.byte_limit.saturating_sub(components) {
+            let spare_bytes = self.byte_limit.saturating_sub(components);
+            if manifest_bytes > spare_bytes {
                 return Err(Error::Limit(
                     "bounded shard manifest exceeds staging byte budget".into(),
                 ));
@@ -752,21 +793,70 @@ mod bounded {
             let mut moved = Vec::new();
             for component in &sealed.manifest.components {
                 let target = self.staging.root().join(&component.path);
-                let result = target
-                    .parent()
-                    .ok_or_else(|| io::Error::other("staged component has no parent"))
-                    .and_then(fs::create_dir_all)
-                    .and_then(|()| fs::hard_link(scratch.join(&component.path), &target));
+                let result = stage_component(
+                    &scratch.join(&component.path),
+                    &target,
+                    component.bytes_len,
+                    spare_bytes,
+                    |source, target| fs::hard_link(source, target),
+                );
                 if let Err(error) = result {
                     for path in moved {
                         let _ = fs::remove_file(path);
                     }
-                    return Err(error.into());
+                    return Err(error);
                 }
                 moved.push(target);
             }
             Ok(sealed)
         }
+    }
+
+    fn stage_component(
+        source: &Path,
+        target: &Path,
+        bytes: u64,
+        spare_bytes: u64,
+        link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| Error::Path("staged component has no parent".into()))?;
+        fs::create_dir_all(parent)?;
+        match link(source, target) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::Unsupported
+                        | io::ErrorKind::CrossesDevices
+                        | io::ErrorKind::PermissionDenied
+                ) => {}
+            Err(e) => return Err(e.into()),
+        }
+        if bytes > spare_bytes {
+            return Err(Error::Limit(
+                "bounded shard component copy exceeds staging byte budget".into(),
+            ));
+        }
+        let mut source_file = File::open(source)?;
+        let mut target_file = File::create_new(target)?;
+        let copied = io::copy(&mut (&mut source_file).take(bytes), &mut target_file);
+        drop((source_file, target_file));
+        let result = copied.and_then(|n| {
+            if n != bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "staged component is truncated",
+                ));
+            }
+            fs::remove_file(source)
+        });
+        if let Err(e) = result {
+            let _ = fs::remove_file(target);
+            return Err(e.into());
+        }
+        Ok(())
     }
 
     fn directory_bytes(path: &std::path::Path) -> Result<u64, Error> {
@@ -782,14 +872,85 @@ mod bounded {
         use super::*;
 
         #[test]
+        fn record_budget_counts_the_newline_at_four_mib() {
+            let mut record = ChunkRecord {
+                chunk_id: "c".into(),
+                source_id: "s".into(),
+                source_path: "notes.txt".into(),
+                node_id: None,
+                ordinal: 0,
+                text: String::new(),
+                text_sha256: "0".repeat(64),
+                metadata: Default::default(),
+            };
+            let body_overhead = serde_json::to_vec(&record).unwrap().len();
+            record.text = "x".repeat(RECORD_BYTES - body_overhead - 1);
+            assert_eq!(bounded_record_frame(&record).unwrap().len(), RECORD_BYTES);
+            record.text.push('x');
+            assert_eq!(serde_json::to_vec(&record).unwrap().len(), RECORD_BYTES);
+            assert!(
+                matches!(bounded_record_frame(&record), Err(Error::Limit(message))
+                if message.contains("shard record byte budget"))
+            );
+        }
+
+        #[test]
+        fn lexical_archive_reports_budget_exhaustion_as_limit() {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("meta.json"), b"fictional archive content").unwrap();
+            let mut expected = Vec::new();
+            write_archive(dir.path(), &mut expected).unwrap();
+            let mut bounded = ByteLimit {
+                writer: Vec::new(),
+                remaining: expected.len() as u64 - 1,
+            };
+            assert!(matches!(write_bounded_archive(dir.path(), &mut bounded),
+                Err(Error::Limit(message)) if message.contains("lexical archive byte budget")));
+            let mut exact = ByteLimit {
+                writer: Vec::new(),
+                remaining: expected.len() as u64,
+            };
+            write_bounded_archive(dir.path(), &mut exact).unwrap();
+            assert_eq!(exact.writer, expected);
+        }
+
+        #[test]
+        fn an_unsupported_hard_link_uses_a_quota_checked_copy() {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("source");
+            let target = dir.path().join("target");
+            let bytes = b"fictional component";
+            fs::write(&source, bytes).unwrap();
+            let unsupported = |_: &Path, _: &Path| Err(io::ErrorKind::Unsupported.into());
+            assert!(matches!(
+                stage_component(&source, &target, bytes.len() as u64, 0, unsupported),
+                Err(Error::Limit(_))
+            ));
+            assert!(!target.exists());
+            stage_component(
+                &source,
+                &target,
+                bytes.len() as u64,
+                bytes.len() as u64,
+                unsupported,
+            )
+            .unwrap();
+            assert_eq!(fs::read(&target).unwrap(), bytes);
+            assert!(
+                !source.exists(),
+                "the temporary copy is charged only until the move finishes"
+            );
+        }
+
+        #[test]
         fn large_seal_keeps_record_and_component_buffers_bounded() {
             let dir = tempfile::tempdir().unwrap();
             let store = LocalFileStore::new(dir.path()).unwrap();
             let mut writer =
                 ShardWriter::bounded(Some(3), store.clone(), 128 * 1024 * 1024).unwrap();
             // More than 20 MiB of text in batches that exercise real lexical
-            // commits. Keep the generated postings small and inexpensive.
-            let text = "the ".repeat(32_768);
+            // commits, including real postings for a repeated indexed term.
+            let text = "harbor  ".repeat(16_384);
             let total = 160;
             for n in 0..total {
                 writer
@@ -805,6 +966,20 @@ mod bounded {
                         metadata: Default::default(),
                     })
                     .unwrap();
+                if n == 0 {
+                    // Test the accounting itself as well as the peak ceiling.
+                    let during_add = writer.peak_buffers.swap(0, Ordering::Relaxed);
+                    writer.note_buffers(0);
+                    assert!(writer.id_bytes > 0);
+                    assert!(writer.lexical.queued_bytes() > 0);
+                    assert_eq!(
+                        writer.peak_buffers.load(Ordering::Relaxed),
+                        writer.file_buffer_bytes()
+                            + writer.id_bytes
+                            + writer.lexical.queued_bytes()
+                    );
+                    writer.peak_buffers.fetch_max(during_add, Ordering::Relaxed);
+                }
             }
             let peak_buffers = Arc::clone(&writer.peak_buffers);
             assert!(writer.body_bytes > 20 * 1024 * 1024);
@@ -820,7 +995,10 @@ mod bounded {
             plan.lexical.segments = None;
             let sealed = writer.seal(&spec, &plan).unwrap();
             let peak = peak_buffers.load(Ordering::Relaxed);
-            assert!(peak <= 768 * 1024, "{peak}");
+            assert!(
+                (4 * 1024 * 1024..=5 * 1024 * 1024).contains(&peak),
+                "{peak}"
+            );
             assert_eq!(sealed.manifest.counts.chunks, u64::from(total));
             assert_eq!(sealed.manifest.counts.documents, 1);
             assert!(store.head_component(RECORDS_BODY).unwrap() > 20 * 1024 * 1024);

@@ -810,6 +810,19 @@ pub(crate) async fn direct_index_with_feed(
              spec are one identity and may not drift"
         )));
     }
+    if matches!(&feed, ChunkFeed::Spooled { .. })
+        && plan
+            .vector
+            .as_ref()
+            .is_some_and(|v| v.kind != VectorKind::Exact)
+    {
+        return Err(KernelError::InvalidInput(
+            "bounded direct seal requires exact vectors. Set \
+             MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off or unset \
+             MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES on this builder"
+                .into(),
+        ));
+    }
     let plan_hash = plan
         .plan_sha256()
         .map_err(|e| KernelError::InvalidInput(format!("canonical plan: {e}")))?;
@@ -976,15 +989,6 @@ async fn mirror_body(
             count,
             byte_limit,
         } => {
-            if plan
-                .vector
-                .as_ref()
-                .is_some_and(|v| v.kind != VectorKind::Exact)
-            {
-                return Err(KernelError::Storage(
-                    "bounded direct seal requires the exact vector policy".into(),
-                ));
-            }
             let (writer, owner) =
                 stage_spooled(ctx, dims, &seal_dir, reader, count, byte_limit).await?;
             (SealWriter::Bounded(Box::new(writer)), count, Some(owner))
@@ -1711,64 +1715,111 @@ pub async fn reconcile_attempts(ctx: &MirrorContext) -> Result<ReconcileReport> 
             }
         }
     }
-    reclaim_bounded_stages(ctx).await?;
     Ok(report)
 }
 
-// A process can die before sealing, when the sealed-attempt reconciler has
-// nothing to resume. Require both a terminal tenant-owned attempt and an
-// unlocked marker before removing any such workspace.
-async fn reclaim_bounded_stages(ctx: &MirrorContext) -> Result<()> {
-    use std::fs::{self, OpenOptions, TryLockError};
-    let storage = |e| KernelError::Storage(format!("bounded stage cleanup: {e}"));
-    let entries = match fs::read_dir(&ctx.staging_root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(storage(e)),
-    };
-    for entry in entries {
-        let entry = entry.map_err(storage)?;
-        if !entry.file_type().map_err(storage)?.is_dir() {
-            continue;
-        }
-        let name = entry.file_name();
-        let Some(id) = name.to_str().filter(|name| {
-            name.strip_prefix("att-")
-                .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-        }) else {
-            continue;
+/// Reclaim marked stages under this deployment's root after their locks are
+/// acquired and the database confirms that their attempts are terminal.
+/// The caller supplies the attempt lookup because this sweep spans tenants.
+pub async fn reclaim_bounded_stages<F, Check>(
+    root: PathBuf,
+    mut retire_if_orphaned: F,
+) -> Result<usize>
+where
+    F: FnMut(String) -> Check,
+    Check: std::future::Future<Output = Result<bool>>,
+{
+    let stages = stage_fs(move || {
+        let root = match root.canonicalize() {
+            Ok(root) => root,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
         };
-        let path = entry.path();
-        let marker = path.join(BOUNDED_STAGE_MARKER);
-        match fs::symlink_metadata(&marker) {
-            Ok(meta) if meta.is_file() => {}
-            Ok(_) => continue,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(storage(e)),
-        }
-        if !ctx
-            .attempts
-            .get(id)
-            .await?
-            .is_some_and(|row| row.owner_node_id == ctx.node_id && row.state.is_terminal())
-        {
-            continue;
-        }
-        let file = match OpenOptions::new().read(true).write(true).open(marker) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(storage(e)),
-        };
-        match file.try_lock() {
-            Ok(()) => {
-                drop(file);
-                cleanup_staging(&path);
+        let mut stages = Vec::new();
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if entry.file_type()?.is_dir()
+                && name
+                    .strip_prefix("att-")
+                    .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                stages.push((name, entry.path()));
             }
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(e)) => return Err(storage(e)),
+        }
+        Ok(stages)
+    })
+    .await?;
+    let mut reclaimed = 0;
+    for (id, path) in stages {
+        let candidate = path.clone();
+        let Some(file) = stage_fs(move || lock_bounded_stage(&candidate)).await? else {
+            continue;
+        };
+        if retire_if_orphaned(id).await? {
+            reclaimed += usize::from(
+                stage_fs(move || {
+                    if !is_local_stage(&path)? {
+                        return Ok(false);
+                    }
+                    // Windows cannot reliably unlink a locked file. The
+                    // terminal attempt cannot acquire a new builder here.
+                    drop(file);
+                    match std::fs::remove_dir_all(path) {
+                        Ok(()) => Ok(true),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+                        Err(e) => Err(e),
+                    }
+                })
+                .await?,
+            );
         }
     }
-    Ok(())
+    Ok(reclaimed)
+}
+
+async fn stage_fs<T: Send + 'static>(
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| KernelError::Storage(format!("bounded stage cleanup task: {e}")))?
+        .map_err(|e| KernelError::Storage(format!("bounded stage cleanup: {e}")))
+}
+
+fn lock_bounded_stage(path: &Path) -> io::Result<Option<std::fs::File>> {
+    use std::fs::{self, OpenOptions, TryLockError};
+    // Skip a symlink or reparse point even if the target has a marker.
+    if !is_local_stage(path)? {
+        return Ok(None);
+    }
+    let marker = path.join(BOUNDED_STAGE_MARKER);
+    match fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let file = match OpenOptions::new().read(true).write(true).open(marker) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+fn is_local_stage(path: &Path) -> io::Result<bool> {
+    match path.canonicalize() {
+        Ok(resolved) => Ok(resolved == path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Republish a sealed attempt from its own staging directory.

@@ -278,6 +278,11 @@ impl BoundedLexicalWriter {
     const BATCH_DOCS: usize = 1024;
     const MAX_BATCHES: usize = 4096;
 
+    #[cfg(test)]
+    pub(crate) fn queued_bytes(&self) -> usize {
+        self.queued_bytes
+    }
+
     pub(crate) fn new(dir: &Path) -> Result<Self, Error> {
         let (schema, chunk, text) = schema();
         let index = Index::create_in_dir(dir, schema)

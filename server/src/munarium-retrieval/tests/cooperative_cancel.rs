@@ -29,9 +29,7 @@ use munarium_retrieval::{Retrieval, RetrievalMode};
 use munarium_retrieval_pg::required::RequiredVersionsPolicy;
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot};
-use munarium_store_pg::attempts::{
-    AttemptMode, AttemptState, BuildAttempts, ClaimOutcome, IntentState,
-};
+use munarium_store_pg::attempts::{AttemptState, BuildAttempts, IntentState};
 use munarium_store_pg::jobs::{
     BuildJobs, EnqueueOutcome, HistoryStatus, JobFence, JobId, JobKind, JobSignal, JobTarget,
     ProgressPhase, StopReason, STALE_GENERATION_MESSAGE,
@@ -1014,45 +1012,29 @@ async fn bounded_direct_substituted_component_is_rejected_during_upload_and_reco
     assert_eq!(f.cancel(&claim).await, (true, "cancelled".into()));
 }
 
+#[cfg(feature = "vector-diskann")]
 #[tokio::test]
-async fn bounded_stage_cleanup_requires_owner_tenant_and_released_lock() {
+async fn bounded_direct_rejects_diskann_before_claiming_an_artifact_attempt() {
     guard!();
-    let f = fixture("bounded-orphan", 1).await;
-    let ctx = f.ctx(NODE_A, None, None, None);
-    let ClaimOutcome::Claimed(attempt_id) = ctx
-        .attempts
-        .claim(
-            f.version(),
-            &"ab".repeat(32),
-            AttemptMode::Direct,
-            NODE_A,
-            None,
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("expected a fresh attempt");
-    };
-    let stage = f.staging.path().join(&attempt_id);
-    std::fs::create_dir(&stage).unwrap();
-    let marker = stage.join(".bounded-seal");
-    let held = std::fs::File::create_new(&marker).unwrap();
-    held.lock().unwrap();
-    std::fs::write(stage.join("fictional-work"), b"test").unwrap();
-
-    sqlx::query("UPDATE index_build_attempts SET lease_expires_at = now() WHERE tenant_id = $1 AND attempt_id = $2")
-        .bind(&f.tenant).bind(&attempt_id).execute(&f.pool).await.unwrap();
-    assert_eq!(reconcile_attempts(&ctx).await.unwrap().expired, 1);
-    assert!(stage.exists(), "an expired but still locked stage is live");
-    drop(held);
-
-    let other = fixture("bounded-other-tenant", 0).await;
-    let mut foreign = other.ctx(NODE_A, None, None, None);
-    foreign.staging_root = ctx.staging_root.clone();
-    reconcile_attempts(&foreign).await.unwrap();
-    assert!(stage.exists(), "another tenant cannot reclaim this stage");
-    reconcile_attempts(&ctx).await.unwrap();
-    assert!(!stage.exists());
+    let f = fixture("bounded-diskann", 0).await;
+    let claim = f.seed_claimed_job("direct", true, NODE_A).await;
+    let mut ctx = f.ctx(NODE_A, Some(&claim), None, None);
+    ctx.vector_policy.approx_threshold = Some(1);
+    let err = build_bounded(&f, &ctx, 1024 * 1024).await.unwrap_err();
+    assert!(
+        matches!(err, munarium_core::KernelError::InvalidInput(ref message)
+        if message.contains("MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off")),
+        "{err}"
+    );
+    let attempts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM index_build_attempts WHERE tenant_id = $1")
+            .bind(&f.tenant)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(attempts, 0);
+    assert_bounded_staging_clean(&f);
+    assert_eq!(f.cancel(&claim).await, (true, "cancelled".into()));
 }
 
 /// A direct build stops between sources: a cancel that commits while the
