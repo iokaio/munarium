@@ -73,11 +73,14 @@ function makeClient(token) {
         sessionHeader: response.headers.has('mcp-session-id'),
       };
       wire.push(event);
-      if (dropOpenReply && event.tool === 'open_session' && response.ok) {
-        dropOpenReply = false;
-        dropped = true;
-        await response.body.cancel();
-        throw new Error('simulated lost response');
+      if (dropOpenReply && event.tool === 'ask' && rpc.params.arguments.runbook && response.ok) {
+        const { result } = await response.clone().json();
+        if (result?.structuredContent?.session_id && !result.isError) {
+          dropOpenReply = false;
+          dropped = true;
+          await response.body.cancel();
+          throw new Error('simulated lost response');
+        }
       }
       return response;
     },
@@ -119,28 +122,30 @@ try {
   const token = await issue(['mcp', 'query'], 180);
   const client = await connect(token);
   const listed = (await client.listTools()).tools.map((tool) => tool.name);
-  assert.equal(listed.length, 9);
-  assert.equal(new Set(listed).size, 9);
-  const collections = success(await call(client, 'list_collections'));
+  assert.deepEqual(listed, ['list', 'search', 'ask', 'get_session', 'close_session']);
+  const collections = success(await call(client, 'list', { kind: 'collections' }));
   assert.match(JSON.stringify(collections), /starter-documents/);
   const search = { collection: 'starter-documents', query: 'invoice questions', top_k: 1, operation_key: key() };
-  const hit = success(await call(client, 'search_collection', search));
+  const hit = success(await call(client, 'search', search));
   assert.match(JSON.stringify(hit), /billing team/);
 
   const scoped = await connect(await issue(['mcp'], 180));
-  problem(await call(scoped, 'search_collection', { ...search, operation_key: key() }), 'scope-missing');
+  problem(await call(scoped, 'search', { ...search, operation_key: key() }), 'scope-missing');
 
-  const opening = { runbook: 'starter@1', operation_key: key() };
+  const opening = { runbook: 'starter@1', query: 'invoice questions', complete: false, operation_key: key() };
   dropOpenReply = true;
-  await assert.rejects(call(client, 'open_session', opening));
+  await assert.rejects(call(client, 'ask', opening));
   assert.ok(dropped);
   const recovered = await connect(token);
-  const replay = success(await call(recovered, 'open_session', opening));
-  const receipt = success(await call(recovered, 'open_session', { operation_key: opening.operation_key }));
+  const replay = success(await call(recovered, 'ask', opening));
+  assert.equal(replay.kind, 'operation_receipt');
+  const receipt = success(await call(recovered, 'ask', { operation_key: opening.operation_key }));
   assert.equal(receipt.status, 'completed');
   const session = receipt.outcome.session_id;
   assert.match(session, /^ses-/);
   assert.equal(replay.outcome.session_id, session);
+  assert.equal(replay.outcome.turn_ordinal, receipt.outcome.turn_ordinal);
+  assert.ok(Number.isInteger(receipt.outcome.turn_ordinal));
   assert.equal(replay.invocation_id, receipt.invocation_id);
 
   const getSession = (await recovered.listTools()).tools.find((tool) => tool.name === 'get_session');
@@ -164,8 +169,8 @@ try {
   await assert.rejects(expiring.listTools());
   assert.match(wire.findLast((event) => event.status === 401).challenge, /^Bearer/i);
   const renewed = await connect(await issue(['mcp', 'query'], 180));
-  assert.equal((await renewed.listTools()).tools.length, 9);
-  const recoveredAfterRenewal = success(await call(renewed, 'open_session', { operation_key: opening.operation_key }));
+  assert.equal((await renewed.listTools()).tools.length, 5);
+  const recoveredAfterRenewal = success(await call(renewed, 'ask', { operation_key: opening.operation_key }));
   assert.equal(recoveredAfterRenewal.invocation_id, receipt.invocation_id);
   assert.equal(recoveredAfterRenewal.outcome.session_id, session);
   const admin = await fetch(new URL('/admin/mcp', url), {

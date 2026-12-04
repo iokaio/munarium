@@ -482,6 +482,32 @@ pub async fn begin_dispatch(
     Ok(true)
 }
 
+/// Checkpoint the session opened by a combined ask while the claim is pending.
+pub async fn record_opened_session(
+    state: &crate::state::AppState,
+    invocation_id: &str,
+    session_id: &str,
+) -> Result<()> {
+    let pool = state
+        .pg_pool()
+        .ok_or_else(|| KernelError::Storage("MCP store unavailable".into()))?;
+    let updated = sqlx::query(
+        "UPDATE mcp_operations SET session_id = $2
+          WHERE invocation_id = $1 AND state = 'pending' AND session_id IS NULL",
+    )
+    .bind(invocation_id)
+    .bind(session_id)
+    .execute(pool)
+    .await
+    .map_err(storage)?;
+    if updated.rows_affected() != 1 {
+        return Err(KernelError::Storage(
+            "MCP ask claim is no longer pending".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The known outcome of one invocation.
 #[derive(Debug, Default, Clone)]
 pub struct Outcome {
@@ -526,7 +552,7 @@ pub async fn record_outcome(
         };
         if let Err(e) = sqlx::query(
             "UPDATE mcp_operations
-                SET state = $2, http_status = $3, problem_type = $4, session_id = $5,
+                SET state = $2, http_status = $3, problem_type = $4, session_id = COALESCE($5, session_id),
                     turn_ordinal = $6, result_bytes = $7, result_too_large = $8,
                     outcome_at = now()
               WHERE invocation_id = $1 AND state = 'pending'",

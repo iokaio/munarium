@@ -7,6 +7,17 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.5.0 — unreleased
 
+### Breaking changes
+
+- Server MCP now offers six tools. `list` selects collections or runbooks,
+  `search` replaces `search_collection`, `ask` combines stateless questions,
+  session creation and turns, and `get_evidence` also pages evidence rows.
+  Publication authorization uses native REST. Recover outstanding operations
+  using the old catalog before upgrading, then refresh client tool definitions.
+  [MCP migration guide](docs/ops/mcp.md#migrate-mcp-callers-to-15)
+
+### Other changes
+
 - Add an opt-in P13 ledger diagnostic for disputed claims, corrections, pinned
   source replay and revoked access. It records native checks and five mandatory
   negative controls alongside the scripted answer and citation results.

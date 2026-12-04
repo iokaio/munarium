@@ -14,11 +14,11 @@ hub decision records 0025, 0026 and 0027, accepted on 20 November 2026.
 
 Use the deployment's Server `/mcp` URL for collection search, checked
 answers, runbook sessions and reads of already-sealed evidence. Server exposes
-a fixed eleven-tool catalog and filters the listing by token scope and enabled
-execution forms. Configure the Server revisions below and obtain a Server
-capability token with `mcp` and the scope for the operation. The current
-catalog leaves governed memory on the native API. The proposed memory tools
-have a separate authority and qualification plan.
+six tools. The token scopes determine which tools are listed. Deployment
+settings determine which forms of a keyed tool can run. Configure your client
+for one of the Server protocol revisions below. Obtain a Server capability token
+with `mcp` and the scope for the operation. Use the native Server API for
+governed memory and publication authorization.
 [Server catalog](#tools) · [Authority and tokens](#authority-and-tokens) ·
 [Native ledger API](../api/rest.md) ·
 [Governed memory proposal](../design/mcp-analysis.md#111-governed-memory-tools)
@@ -85,8 +85,8 @@ audit store (A6).
 | `MUNARIUM_MCP` | `disabled` | `enabled` registers `POST /mcp`. |
 | `MUNARIUM_MCP_ALLOWED_ORIGINS` | empty | Comma-separated exact origins (`https://agent.example.com`). A request carrying any other `Origin` gets 403. Every `Origin` header is checked, and one whose value is not visible ASCII counts as present and refused, never as absent. Server-side agents send no `Origin` and are unaffected. With the list empty, every request that carries an `Origin` is refused. |
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | `0` = half the REST ordinary pool, at least 1 | MCP requests in flight per replica. Each MCP request also takes one ordinary REST slot (R7) before its body is read, so MCP can never exceed the REST ceiling or touch the control reserve. **Provisional**: measure against your workload before relying on it. |
-| `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` lists the execution forms of the generating tools (`ask_collections`, `ask_session`). Generation still needs the policy below (A2). |
-| `MUNARIUM_MCP_EXECUTION` | `enabled` | `recovery-only` lists only the recovery form of the five keyed tools, so no new keyed work starts; the six bounded reads stay. Use it to drain. |
+| `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions. Generation still needs the policy below (A2). |
+| `MUNARIUM_MCP_EXECUTION` | `enabled` | `recovery-only` limits `search`, `ask` and `close_session` to receipt recovery. `list`, `get_session` and `get_evidence` remain callable. Use it to drain. |
 | `MUNARIUM_MCP_GENERATION_POLICY` | unset | Path to the trusted generation policy file (A2/A8/A9). Unset: no collection may generate over MCP. |
 | `MUNARIUM_MCP_RESULT_MAX_BYTES` | `262144` | Bound on the whole serialized tool response. |
 | `MUNARIUM_MCP_INPUT_MAX_BYTES` | `1048576` | Bound on the request body. |
@@ -111,8 +111,8 @@ needs its operation scope, on the listing and on a direct call:
 | Scopes | Listed and callable |
 |---|---|
 | `mcp` only | nothing (discovery works, the list is empty) |
-| `mcp`, `query` | the nine query and session tools |
-| `mcp`, `evidence_read` | `get_evidence`, `read_evidence_rows` |
+| `mcp`, `query` | `list`, `search`, `ask`, `get_session`, `close_session` |
+| `mcp`, `evidence_read` | `get_evidence` |
 | `query` only | no MCP entry; native routes as before |
 
 The native handler then applies its own tenant, clearance, compartment,
@@ -122,9 +122,9 @@ on any native route, and enabling the endpoint widens no existing token.
 **A4, the read-only evidence capability.** The scope value is
 `evidence_read` (a new, distinct value; open choice in hub record 0025,
 chosen here). It opens `GET /v1/evidence/{id}` and `GET /v1/evidence/{id}/rows`
-natively and the two MCP readers with `mcp`. It cannot seal, upload or commit.
-A v1.4 `evidence` token keeps its native read and sealing permissions but does
-**not** open the MCP readers: only the read-only grant does. Issue it through
+natively and both forms of MCP `get_evidence` with `mcp`. The scope grants read
+access only. Holders of a v1.4 `evidence` token need the separate `evidence_read`
+grant to use `get_evidence`. Issue it through
 the existing `POST /v1/access-tokens` (or the typed gRPC issuer) like any other
 scope. Every resolution is audited in the evidence access log as before.
 
@@ -156,19 +156,14 @@ it expires. The MCP console page states which applies.
 
 ## Tools
 
-| Tool | Scope | Native operation | Notes |
-|---|---|---|---|
-| `list_collections` | `query` | dedicated read | Active collections the caller's clearance and compartments permit, filtered before ordering, counting and paging. `limit` ≤ 100, `cursor` bound to the caller's authority. |
-| `list_runbooks` | `query` | dedicated read | Latest active version of each runbook in the token's allowlist with at least one visible collection; only visible collection names; no YAML. |
-| `search_collection` | `query` | `POST /v1.2/search` | Keyed. |
-| `ask_collections` | `query` | `POST /v1.2/query` | Keyed, generating. |
-| `open_session` | `query` | `POST /v1/runbooks/{name}/sessions` | Keyed. |
-| `ask_session` | `query` | `POST /v1/sessions/{id}/turns` | Keyed, generating. Sends `collection_availability: "require"` (strict availability). |
-| `get_session` | `query` | dedicated bounded read of `GET /v1/sessions/{id}` | One turn by `ordinal`, or up to 10 turns after `after_ordinal`; native field values. |
-| `close_session` | `query` | `POST /v1/sessions/{id}/close` | Keyed. Closing a closed session reports its state. |
-| `authorize_publication` | `query` | `GET /v1.2/collections/{id}/publications/{publication_id}` | No download grant. |
-| `get_evidence` | `evidence_read` | `GET /v1/evidence/{id}` | |
-| `read_evidence_rows` | `evidence_read` | `GET /v1/evidence/{id}/rows` | `limit` ≤ 200. |
+| Tool | Scope | Arguments and result |
+|---|---|---|
+| `list` | `query` | Set `kind` to `collections` or `runbooks`. Collections must be active and visible. Runbooks must be allowed by the token and have a visible collection. Runbook results show the latest available version and only visible collection names. Both kinds filter before ordering, counting and paging. Use `limit` up to 100 and reuse `next_cursor` with the same kind and authority. |
+| `search` | `query` | Keyed. Searches one collection through `POST /v1.2/search`. |
+| `ask` | `query` | Keyed, generating. Supply exactly one of `collections` or `runbook`. Collection calls take `question` and optional `effective_on`. Runbook calls take `query` and optional `top_k`, `complete` and `research_profile`. Without `session_id`, Server opens a session on the runbook and returns the first turn with its `session_id`. To continue, pass the session ID and its runbook name or pinned reference. Both runbook forms use `collection_availability: "require"`. |
+| `get_session` | `query` | Read one turn by `ordinal`, or up to 10 turns after `after_ordinal`, with native field values. |
+| `close_session` | `query` | Keyed. Closing a closed session reports its state. |
+| `get_evidence` | `evidence_read` | Pass `evidence_id` for the manifest. Include `rows: {}` for the first page of canonical CSV rows, or set `rows.limit` (1–200, default 100). Pass the numeric `next_cursor` as `rows.cursor` for the next page. A null cursor marks the end. |
 
 Before an MCP turn, transcript read or close, the endpoint checks that the
 session belongs to the caller's uid, that the token's runbook allowlist still
@@ -183,23 +178,45 @@ governed memory, reports, recovery and platform operations stay native-only
 (design §6). The table is compiled; a unit test checks it against a separate
 route allowlist.
 
-**Results.** A fresh native result is returned unchanged in
+**Results.** A fresh native result is returned in
 `structuredContent`, and the native response body's own bytes are the text
 block, so both representations agree exactly. `_meta["io.munarium/result"]`
-says `native`, `projection` (the dedicated reads), `receipt` or `problem`. A
-refusal is a tool result with `isError: true` whose structured content is the
+says `native`, `projection` (bounded reads and rows with a next cursor),
+`receipt` or `problem`. A refusal is a tool result with `isError: true` whose
+structured content is the
 native problem (type URI, status, R11 `retryable`/`retry_action` when present)
 and whose `_meta["io.munarium/problem"]` is the slug. A result larger than
 `MUNARIUM_MCP_RESULT_MAX_BYTES` becomes a `result-too-large` tool error that
 names a smaller limit or cursor for a read, or, for a keyed operation that ran,
 the recovery read.
 
+### Migrate MCP callers to 1.5
+
+Refresh cached tool definitions after rolling all MCP replicas to the new
+catalog. Calls to a retired tool name receive JSON-RPC error `-32602`.
+Drain interrupted calls on the old catalog before switching. Receipts are
+indexed by tool name, so keys issued under a retired name cannot be recovered
+under its replacement.
+
+| Previous tool | Server 1.5 call |
+|---|---|
+| `list_collections` | `list` with `kind: "collections"`. |
+| `list_runbooks` | `list` with `kind: "runbooks"`. |
+| `search_collection` | `search` with the same arguments. |
+| `ask_collections` | `ask` with `collections`, `question` and the operation key. |
+| `open_session` | Send `ask` with `runbook`, the first `query` and one operation key for both steps. For session creation alone, use `POST /v1/runbooks/{name}/sessions` on the native API. |
+| `ask_session` | Send `ask` with `runbook`, `session_id`, `query` and the operation key. |
+| `get_session`, `close_session` | Keep the same calls. |
+| `get_evidence` | Keep the manifest call. |
+| `read_evidence_rows` | Send `get_evidence` with `evidence_id` and `rows`. Move `limit` into `rows.limit` and `from` into `rows.cursor`. |
+| `authorize_publication` | Use native REST `GET /v1.2/collections/{id}/publications/{publication_id}`. |
+
 ## Durable admission (A6)
 
-Before any tool handler runs (all eleven, including both listings), one
-PostgreSQL transaction commits a row in `mcp_invocations`: a server-assigned
-invocation id, the tool, tenant, uid, token id, request id, protocol revision,
-form and time — never credentials, arguments, retrieved text or evidence. For a
+Before any of the six tools runs, a PostgreSQL transaction commits a row in
+`mcp_invocations` with a server-assigned
+invocation ID, the tool, tenant, uid, token ID, request ID, protocol revision,
+form and time. For a
 keyed execution the same transaction claims the operation key. The call waits
 for the commit acknowledgment for at most `MUNARIUM_MCP_AUDIT_DEADLINE_MS`. If
 the store is unavailable, the deadline passes or the acknowledgment is lost,
@@ -210,8 +227,9 @@ After a possibly committed but unacknowledged claim, the server marks the key
 
 Discovery, `initialize` and `tools/list` are protocol operations and execute no
 tool. Each admitted call also writes one content-free interaction row on the
-`mcp` plane (`method = "tools/call <tool>"`), best effort like native capture;
-the durable record is `mcp_invocations`. The native `rest` and `grpc` capture
+`mcp` plane (`method = "tools/call <tool>"` and a bounded action in the request
+metadata), best effort like native capture.
+The durable record is `mcp_invocations`. The native `rest` and `grpc` capture
 is unchanged, and the in-process dispatch behind a tool is neither admitted nor
 recorded a second time.
 
@@ -261,10 +279,10 @@ allowances, or startup fails (the A8 inheritance recommendation, implemented
 here). Without an override the pinned index inherits the collection's pair.
 
 **Contributors.** Server identifies a call's contributors before dispatch (an
-open choice in hub record 0026, chosen here): for `ask_collections`, the
-authorized collections named by the call; for `ask_session`, the authorized
-collections of the session's pinned runbook at the session's clearance; each
-with its active index at that moment. A merely available collection never
+open choice in hub record 0026, chosen here). A stateless `ask` uses the
+authorized collections named by the call. A runbook `ask` uses the authorized
+collections of the pinned runbook at the session's clearance. Each contributor
+uses its active index at that moment. A merely available collection never
 contributes.
 
 **Accounting.** Every physical submission — expansion, verification, the
@@ -301,10 +319,14 @@ the same calls, unchanged.
 
 ## Interrupted calls and operation keys (§5.3)
 
-The five keyed tools (`search_collection`, `ask_collections`, `open_session`,
-`ask_session`, `close_session`) take an `operation_key` the client chooses and
-keeps **before** sending (the shape is an open choice in hub record 0027,
-chosen here):
+A runbook `ask` that opens a session claims one key for both steps. Replaying
+the request returns the existing receipt. A successful receipt identifies
+the session and the first turn's ordinal. If the turn fails after the session
+ID was recorded, the receipt identifies the open session so the caller can
+inspect it with `get_session`.
+
+The three keyed tools (`search`, `ask`, `close_session`) take an
+`operation_key`. Choose and keep the key **before** sending the request.
 
 ```json
 {"operation_key": {"id": "k7Q2v9…", "expires_at": "2026-11-21T09:00:00Z"}}
@@ -353,11 +375,10 @@ operator deletes them, and a key id whose tombstone is deleted could be
 claimed again, so delete only tombstones whose keys no client can still hold.
 Audit rows and reservations are never deleted by the janitor either.
 
-Known limits: the session or turn link is recorded immediately after the
-native effect commits, not in the same transaction, so a crash in that window
-leaves the receipt `unknown` (never replayed). An enrolled search's embedding
-and reranking receipts are not yet correlated (`enrolled_inference:
-"not_correlated"`).
+Server records the session or turn link after the native effect commits.
+If the process stops between those writes, the receipt reads `unknown` after
+the deadline and the key stays claimed. Enrolled search reports embedding and
+reranking spend as `enrolled_inference: "not_correlated"`.
 
 ## Console
 

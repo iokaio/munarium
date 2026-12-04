@@ -82,7 +82,7 @@ pub struct McpSettings {
     /// the ordinary pool, at least 1, at startup.
     pub max_concurrency: usize,
     /// `MUNARIUM_MCP_PAID_TOOLS`: `disabled` (default) omits the execution
-    /// forms of the generating tools (`ask_collections`, `ask_session`).
+    /// form of the generating tool (`ask`).
     pub paid_tools: bool,
     /// `MUNARIUM_MCP_EXECUTION`: `enabled` (default) or `recovery-only`.
     pub execution: Execution,
