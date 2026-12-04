@@ -8,6 +8,8 @@ The proposed [competitive alignment evaluation](competitive-alignment.md) assess
 
 The proposed [indexing alignment evaluation](indexing-alignment.md) compares current AIRK and Server indexing and prioritizes bounded preparation, safe reuse and exact citation spans while preserving ClearView guarantees.
 
+The proposed [Matrix packaging analysis](matrix-packaging-analysis.md) compares keeping Matrix separate, bundling it with Server in one platform install or image, and merging the repositories, with deployment options, effort and open questions.
+
 - **Matrix handoff.** Matrix [PR #4](https://github.com/iokaio/munarium-matrix/pull/4) adds the compatibility profile, transfer inventory and interoperability checks. Local parity passed for all ten legacy CLI verbs, and 11 live worker tests passed against the published v1.4.0 Server image. Server cutover and source removal still require the [M1 receipts](implementation-ledger.md#phase-m-matrix-isolation).
 - **Lens.** The CPU scaffold and opt-in Candle serving implementation are in the Lens repository. The Server's local I3 pilot used both Qwen3 stages. Held-out qualification of the embedding-only candidate, model capacity bounds and the 16-root workspace exercise remain open. [Lens milestones](implementation-ledger.md#phase-l-lens-delivery)
 - **Server implementation.** The 21 November follow-ups freeze the isolated PDF profile, classify its deferred failure, expose R11 in Rust, use exact PostgreSQL hash retrieval for pinned and restored reads, and enforce fleet-wide MCP policy agreement with measured token settlement. See the [dated ledger entry](implementation-ledger.md#21-november-2026-implementation) for evidence and remaining release work.
