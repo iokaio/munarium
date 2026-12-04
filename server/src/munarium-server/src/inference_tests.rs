@@ -27,6 +27,7 @@ use tower::ServiceExt;
 const MGMT: &str = "ir-mgmt";
 const READER: &str = "ir-reader";
 const EMBED_MODEL: &str = "lens-reference/embedding-v1-1024d";
+const OTHER_EMBED_MODEL: &str = "lens-reference/embedding-v2-1024d";
 const RERANK_MODEL: &str = "lens-reference/rerank-v1";
 const DIMS: usize = 1024;
 
@@ -41,6 +42,11 @@ enum Mode {
     Down,
     /// A rerank reply with a duplicated index (contract violation).
     Malformed,
+    DuplicateEmbeddingIndex,
+    MissingEmbedding,
+    WrongEmbeddingDimension,
+    NonFiniteEmbedding,
+    WrongEmbeddingModel,
 }
 
 #[derive(Default)]
@@ -62,10 +68,21 @@ impl Calls {
 struct Stub {
     calls: Calls,
     mode: StdMutex<Mode>,
-    /// The exact `input` of the latest embedding request and `query` of the
-    /// latest rerank request, as received on the wire.
-    last_input: StdMutex<Vec<String>>,
+    embeddings: StdMutex<Vec<EmbeddingRequest>>,
+    pause_embedding: StdMutex<Option<(usize, Arc<EmbeddingPause>)>>,
     last_query: StdMutex<Option<String>>,
+}
+
+struct EmbeddingRequest {
+    model: String,
+    inputs: Vec<String>,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct EmbeddingPause {
+    received: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
 }
 
 #[derive(Clone)]
@@ -83,7 +100,20 @@ impl StubHandle {
         &self.stub.calls
     }
     fn last_input(&self) -> Vec<String> {
-        self.stub.last_input.lock().unwrap().clone()
+        self.stub
+            .embeddings
+            .lock()
+            .unwrap()
+            .last()
+            .map_or_else(Vec::new, |request| request.inputs.clone())
+    }
+    fn take_embeddings(&self) -> Vec<EmbeddingRequest> {
+        std::mem::take(&mut *self.stub.embeddings.lock().unwrap())
+    }
+    fn pause_embedding_after(&self, completed: usize) -> Arc<EmbeddingPause> {
+        let pause = Arc::new(EmbeddingPause::default());
+        *self.stub.pause_embedding.lock().unwrap() = Some((completed, pause.clone()));
+        pause
     }
     fn last_query(&self) -> Option<String> {
         self.stub.last_query.lock().unwrap().clone()
@@ -178,6 +208,8 @@ async fn stub_models(AxState(stub): AxState<Arc<Stub>>) -> axum::response::Respo
     axum::Json(json!({"object": "list", "data": [
         {"id": EMBED_MODEL, "object": "model", "owned_by": "munarium-lens", "stage": "embedding",
          "backend": "reference", "retrieval_model": false, "dimensions": DIMS},
+        {"id": OTHER_EMBED_MODEL, "object": "model", "owned_by": "munarium-lens", "stage": "embedding",
+         "backend": "reference", "retrieval_model": false, "dimensions": DIMS},
         {"id": RERANK_MODEL, "object": "model", "owned_by": "munarium-lens", "stage": "reranking",
          "backend": "reference", "retrieval_model": false}
     ]}))
@@ -200,28 +232,65 @@ async fn stub_embeddings(
     ) else {
         return refusal(StatusCode::BAD_REQUEST, "invalid_request", "embedding");
     };
-    *stub.last_input.lock().unwrap() = input.clone();
-    if *stub.mode.lock().unwrap() == Mode::Down {
+    stub.embeddings.lock().unwrap().push(EmbeddingRequest {
+        model: model.to_owned(),
+        inputs: input.clone(),
+        bytes: body.len(),
+    });
+    let mode = *stub.mode.lock().unwrap();
+    if mode == Mode::Down {
         return refusal(
             StatusCode::SERVICE_UNAVAILABLE,
             "inference_unavailable",
             "embedding",
         );
     }
-    if model != EMBED_MODEL {
+    if ![EMBED_MODEL, OTHER_EMBED_MODEL].contains(&model) {
         return refusal(StatusCode::NOT_FOUND, "model_not_found", "embedding");
     }
     let tokens_used: usize = input.iter().map(|i| tokens(i).count()).sum();
     // Rows deliberately reversed: Server must restore order from `index`.
-    let data: Vec<Value> = input
+    let mut data: Vec<Value> = input
         .iter()
         .enumerate()
         .rev()
         .map(|(i, text)| json!({"object": "embedding", "index": i, "embedding": reference_embedding(text)}))
         .collect();
-    axum::Json(json!({"object": "list", "model": model, "data": data,
+    match mode {
+        Mode::DuplicateEmbeddingIndex => data[1]["index"] = data[0]["index"].clone(),
+        Mode::MissingEmbedding => {
+            data.pop();
+        }
+        Mode::WrongEmbeddingDimension => data[0]["embedding"] = json!([1.0]),
+        // Valid JSON and finite as f64, but overflows the storage f32.
+        Mode::NonFiniteEmbedding => data[0]["embedding"][0] = json!(1e39),
+        _ => {}
+    }
+    let model = if mode == Mode::WrongEmbeddingModel {
+        "unrequested-model"
+    } else {
+        model
+    };
+    let response = axum::Json(json!({"object": "list", "model": model, "data": data,
         "usage": {"prompt_tokens": tokens_used, "total_tokens": tokens_used}}))
-    .into_response()
+    .into_response();
+    let pause = {
+        let mut pending = stub.pause_embedding.lock().unwrap();
+        match pending.as_mut() {
+            Some((remaining, _)) if *remaining > 0 => {
+                *remaining -= 1;
+                None
+            }
+            _ => pending.take().map(|(_, pause)| pause),
+        }
+    };
+    if let Some(pause) = pause {
+        // The provider has done the work. Hold its response so the test can
+        // retire the claim before Server receives the reply.
+        pause.received.notify_one();
+        pause.resume.notified().await;
+    }
+    response
 }
 
 async fn stub_rerank(
@@ -286,7 +355,8 @@ async fn start_stub() -> StubHandle {
     let stub = Arc::new(Stub {
         calls: Calls::default(),
         mode: StdMutex::new(Mode::Healthy),
-        last_input: StdMutex::new(Vec::new()),
+        embeddings: StdMutex::new(Vec::new()),
+        pause_embedding: StdMutex::new(None),
         last_query: StdMutex::new(None),
     });
     let app = axum::Router::new()
@@ -317,6 +387,8 @@ struct Harness {
     tenant: String,
     collection: String,
     hash_index: String,
+    mgmt: &'static str,
+    reader: &'static str,
 }
 
 async fn call(
@@ -400,6 +472,15 @@ async fn harness(url: String, enabled: bool) -> Harness {
     )
     .await;
     state.inference.set_enabled(enabled);
+    seed_harness(state, tenant, MGMT, READER).await
+}
+
+async fn seed_harness(
+    state: Arc<AppState>,
+    tenant: String,
+    mgmt: &'static str,
+    reader: &'static str,
+) -> Harness {
     let retrieval = state.retrieval_for(&tenant).unwrap();
     let collection = retrieval
         .ensure_collection("alpha", "article@1", 0, &[], None)
@@ -439,6 +520,8 @@ async fn harness(url: String, enabled: bool) -> Harness {
         tenant,
         collection: collection.id,
         hash_index,
+        mgmt,
+        reader,
     }
 }
 
@@ -470,25 +553,94 @@ async fn bind(h: &Harness, expected: u64, policy: Option<&str>, shadow: Value) -
     .await
 }
 
-async fn build_semantic(h: &Harness) -> Value {
+async fn enqueue_semantic(h: &Harness) -> munarium_store_pg::jobs::BuildJob {
     let (status, job) = call(
         &h.router,
         "POST",
         "/v1/index-build-jobs",
-        READER,
+        h.reader,
         Some(json!({"kind": "semantic", "collection_id": h.collection})),
     )
     .await;
     assert_eq!(status, 200, "{job}");
     let jobs = munarium_store_pg::jobs::BuildJobs::new(h.state.pg_pool().unwrap().clone());
-    let job = jobs
-        .get(&h.tenant, job["job_id"].as_str().unwrap())
+    jobs.get(&h.tenant, job["job_id"].as_str().unwrap())
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+}
+
+async fn build_semantic(h: &Harness) -> Value {
+    let job = enqueue_semantic(h).await;
     crate::datastore_jobs::run_one_job(&h.state, &job, None, None)
         .await
         .unwrap()
+}
+
+async fn add_semantic_source(h: &Harness, filename: &str, text: &str) {
+    let retrieval = h.state.retrieval_for(&h.tenant).unwrap();
+    let (source, _, _) = retrieval
+        .put_source(
+            "",
+            "text/plain",
+            filename,
+            Some("article@1"),
+            text.as_bytes(),
+        )
+        .await
+        .unwrap();
+    retrieval
+        .bind_source(&h.collection, &source, None)
+        .await
+        .unwrap();
+}
+
+async fn configure_semantic(h: &Harness, stub: &StubHandle, max_batch: usize, max_bytes: usize) {
+    let yaml = config_yaml(&stub.base, 1_000_000, None)
+        .replace(
+            &format!("[{EMBED_MODEL}]"),
+            &format!("[{EMBED_MODEL}, {OTHER_EMBED_MODEL}]"),
+        )
+        .replace(
+            "allowTestBackend: true",
+            &format!("allowTestBackend: true, maxBatch: {max_batch}, maxRequestBytes: {max_bytes}"),
+        );
+    apply_config(h, &yaml).await;
+    let (status, probed) = probe(h).await;
+    assert_eq!(status, 200, "{probed}");
+    assert_eq!(probed["passed"], true, "{probed}");
+}
+
+async fn bind_embedding(h: &Harness, revision: u64, model: &str, prefix: &str) {
+    let (status, bound) = bind_stages(
+        h,
+        revision,
+        json!({"model": model, "passage_instruction": prefix}),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{bound}");
+}
+
+async fn stored_semantic_vectors(
+    h: &Harness,
+    built: &Value,
+) -> Vec<(String, i32, String, Vec<f32>)> {
+    let index = built["index_version_id"].as_str().unwrap();
+    sqlx::query_as(
+        "SELECT s.filename, c.ordinal, c.text, v.embedding::real[]
+           FROM collection_chunks c
+           JOIN sources s USING (tenant_id, source_id)
+           JOIN semantic_chunk_vectors v USING (tenant_id, collection_id, index_version_id, chunk_id)
+          WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
+          ORDER BY s.filename, c.ordinal",
+    )
+    .bind(&h.tenant)
+    .bind(&h.collection)
+    .bind(index)
+    .fetch_all(h.state.pg_pool().unwrap())
+    .await
+    .unwrap()
 }
 
 async fn scalar_i64(h: &Harness, sql: &str) -> i64 {
@@ -540,6 +692,390 @@ fn db_url(test: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn semantic_inference_byte_splits_preserve_vectors_and_charge_only_sent_inputs() {
+    let Some(url) = db_url("ix4_byte_splits") else {
+        return;
+    };
+    let (packed, singleton) = tokio::join!(harness(url.clone(), true), harness(url, true));
+    let stub = start_stub().await;
+    for h in [&packed, &singleton] {
+        // Both distinct strings fit alone and exceed the limit together only
+        // after escaping. Duplicates all fit alongside their first occurrence.
+        let escapes = "\\".repeat(260);
+        let orchid = format!("orchid café {escapes}");
+        for n in 0..8 {
+            add_semantic_source(h, &format!("orchid-{n}.txt"), &orchid).await;
+        }
+        add_semantic_source(h, "cedar.txt", &format!("cedar atlas {escapes}")).await;
+    }
+    const LIMIT: usize = 1024;
+    const PREFIX: &str = "Passage:\n";
+    configure_semantic(&packed, &stub, 32, LIMIT).await;
+    configure_semantic(&singleton, &stub, 1, LIMIT).await;
+    bind_embedding(&packed, 0, EMBED_MODEL, PREFIX).await;
+    bind_embedding(&singleton, 0, EMBED_MODEL, PREFIX).await;
+    stub.take_embeddings();
+
+    let packed_result = build_semantic(&packed).await;
+    let packed_requests = stub.take_embeddings();
+    let single_result = build_semantic(&singleton).await;
+    let single_requests = stub.take_embeddings();
+    assert_eq!(packed_result["complete"], true, "{packed_result}");
+    assert_eq!(single_result["complete"], true, "{single_result}");
+    assert_eq!(single_requests.len(), 12);
+    assert!(single_requests
+        .iter()
+        .all(|request| request.inputs.len() == 1));
+    assert!((2..single_requests.len()).contains(&packed_requests.len()));
+    assert!(packed_requests.iter().all(|request| {
+        request.bytes <= LIMIT
+            && request.inputs.iter().collect::<BTreeSet<_>>().len() == request.inputs.len()
+    }));
+    let packed_rows = stored_semantic_vectors(&packed, &packed_result).await;
+    assert_eq!(packed_rows.len(), 12);
+    assert_eq!(
+        packed_rows,
+        stored_semantic_vectors(&singleton, &single_result).await
+    );
+    // The endpoint returns every multi-input reply in reverse order. Compare
+    // each stored chunk with its own singleton to catch bad slot fan-out.
+    for (_, _, text, vector) in packed_rows {
+        let mut expected = reference_embedding(&format!("{PREFIX}{text}"));
+        munarium_core::inference::normalize(&mut expected);
+        assert_eq!(vector, expected);
+    }
+    let mut charges = Vec::new();
+    for (h, requests) in [(&packed, packed_requests), (&singleton, single_requests)] {
+        let rows: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*), COALESCE(sum(accounted_units), 0)::bigint,
+                    COALESCE(sum(estimate_units), 0)::bigint,
+                    count(*) FILTER (WHERE outcome = 'succeeded' AND usage_source = 'provider_reported')
+               FROM inference_attempts WHERE tenant_id = $1 AND purpose = 'build'",
+        )
+        .bind(&h.tenant)
+        .fetch_one(h.state.pg_pool().unwrap())
+        .await
+        .unwrap();
+        let sent_tokens = requests
+            .iter()
+            .flat_map(|r| &r.inputs)
+            .flat_map(|i| tokens(i))
+            .count() as i64;
+        let estimates = requests
+            .iter()
+            .map(|r| r.bytes.div_ceil(4) as i64 + 32)
+            .sum::<i64>();
+        assert_eq!(
+            rows,
+            (
+                requests.len() as i64,
+                sent_tokens,
+                estimates,
+                requests.len() as i64
+            )
+        );
+        charges.push(sent_tokens);
+    }
+    assert!(charges[0] < charges[1]);
+    stub.shut_down();
+}
+
+#[tokio::test]
+async fn semantic_inference_never_combines_equal_text_across_tenants() {
+    let Some(url) = db_url("ix4_tenant_isolation") else {
+        return;
+    };
+    const OTHER_MGMT: &str = "ir-other-mgmt";
+    const OTHER_READER: &str = "ir-other-reader";
+    let a_tenant = format!("ir-{}", uuid::Uuid::new_v4().simple());
+    let b_tenant = format!("ir-{}", uuid::Uuid::new_v4().simple());
+    let state = crate::providers_api::usage_tests::test_state_with_auth(
+        Some(url),
+        AuthMode::Static(vec![
+            (MGMT.into(), a_tenant.clone(), "mgmt".into()),
+            (READER.into(), a_tenant.clone(), "rw".into()),
+            (OTHER_MGMT.into(), b_tenant.clone(), "mgmt".into()),
+            (OTHER_READER.into(), b_tenant.clone(), "rw".into()),
+        ]),
+    )
+    .await;
+    state.inference.set_enabled(true);
+    let (a, b) = tokio::join!(
+        seed_harness(state.clone(), a_tenant, MGMT, READER),
+        seed_harness(state, b_tenant, OTHER_MGMT, OTHER_READER),
+    );
+    let stub = start_stub().await;
+    const SHARED: &str = "A common fictional atlas entry.";
+    const A: &str = "Juniper tenant marker.";
+    const B: &str = "Maple tenant marker.";
+    for (h, marker) in [(&a, A), (&b, B)] {
+        add_semantic_source(h, "common-1.txt", SHARED).await;
+        add_semantic_source(h, "common-2.txt", SHARED).await;
+        add_semantic_source(h, "tenant.txt", marker).await;
+        configure_semantic(h, &stub, 32, 65536).await;
+        bind_embedding(h, 0, EMBED_MODEL, "").await;
+    }
+    stub.take_embeddings();
+
+    let mut foreign = enqueue_semantic(&b).await;
+    foreign.scope_id = Some(a.collection.clone());
+    assert!(
+        crate::datastore_jobs::run_one_job(&b.state, &foreign, None, None)
+            .await
+            .is_err()
+    );
+    assert!(stub.take_embeddings().is_empty());
+
+    let (a_result, b_result) = tokio::join!(build_semantic(&a), build_semantic(&b));
+    assert_eq!(a_result["vectors"], 6);
+    assert_eq!(b_result["vectors"], 6);
+    let requests = stub.take_embeddings();
+    assert_eq!(requests.len(), 2);
+    let mut markers = BTreeSet::new();
+    for request in &requests {
+        assert_eq!(request.inputs.len(), 5);
+        assert_eq!(
+            request
+                .inputs
+                .iter()
+                .filter(|s| s.as_str() == SHARED)
+                .count(),
+            1
+        );
+        match (
+            request.inputs.iter().any(|s| s == A),
+            request.inputs.iter().any(|s| s == B),
+        ) {
+            (true, false) => assert!(markers.insert(A)),
+            (false, true) => assert!(markers.insert(B)),
+            _ => panic!("request must contain exactly one tenant marker"),
+        }
+    }
+    stub.shut_down();
+}
+
+#[tokio::test]
+async fn semantic_inference_refuses_invalid_batches_and_rebuilds_for_new_spaces() {
+    let Some(url) = db_url("ix4_reply_validation_and_identity") else {
+        return;
+    };
+    let h = harness(url, true).await;
+    let stub = start_stub().await;
+    for filename in ["fiction-1.txt", "fiction-2.txt"] {
+        add_semantic_source(&h, filename, "Fictional cedar grove.").await;
+    }
+    configure_semantic(&h, &stub, 32, 65536).await;
+    bind_embedding(&h, 0, EMBED_MODEL, "First: ").await;
+    stub.take_embeddings();
+    let job = enqueue_semantic(&h).await;
+    for (mode, reason) in [
+        (Mode::DuplicateEmbeddingIndex, "duplicate_index"),
+        (Mode::MissingEmbedding, "count_mismatch"),
+        (Mode::WrongEmbeddingDimension, "dimension_mismatch"),
+        (Mode::NonFiniteEmbedding, "nonfinite"),
+        (Mode::WrongEmbeddingModel, "model_mismatch"),
+    ] {
+        stub.set(mode);
+        let error = crate::datastore_jobs::run_one_job(&h.state, &job, None, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(reason), "{mode:?}: {error}");
+        assert_eq!(
+            scalar_i64(
+                &h,
+                "SELECT count(*) FROM semantic_chunk_vectors WHERE tenant_id = $1"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            stub.take_embeddings().len(),
+            1,
+            "invalid reply must not be retried"
+        );
+    }
+    let (status, refused) = call(
+        &h.router,
+        "POST",
+        "/v1/collections/alpha/inference/enroll",
+        MGMT,
+        Some(json!({"expected_revision": 1})),
+    )
+    .await;
+    assert_eq!(status, 409, "{refused}");
+
+    stub.set(Mode::Healthy);
+    let first = build_semantic(&h).await;
+    let mut spaces = BTreeSet::from([first["semantic_identity"].as_str().unwrap().to_owned()]);
+    assert_eq!(first["vectors"], 5);
+    assert_eq!(stub.take_embeddings().len(), 1);
+    for (revision, model, prefix) in [
+        (2, EMBED_MODEL, "Second: "),
+        (4, OTHER_EMBED_MODEL, "Second: "),
+    ] {
+        bind_embedding(&h, revision, model, prefix).await;
+        let built = build_semantic(&h).await;
+        assert_eq!(built["complete"], true, "{built}");
+        assert_ne!(built["index_version_id"], first["index_version_id"]);
+        assert!(spaces.insert(built["semantic_identity"].as_str().unwrap().to_owned()));
+        let requests = stub.take_embeddings();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].model, model);
+        assert!(requests[0].inputs.iter().all(|i| i.starts_with(prefix)));
+    }
+    stub.shut_down();
+}
+
+#[tokio::test]
+async fn semantic_inference_timeout_leaves_the_batch_pending() {
+    use munarium_core::inference::StagePolicy;
+    use munarium_providers::{parse_provider_config, OpenAiCompatibleEndpoint};
+    use munarium_retrieval::inference::EmbeddingStage;
+    use munarium_retrieval_pg::semantic::SemanticSpace;
+    use std::time::Duration;
+
+    let Some(url) = db_url("ix4_batch_timeout") else {
+        return;
+    };
+    let h = harness(url, true).await;
+    let stub = start_stub().await;
+    let cfg = parse_provider_config(&config_yaml(&stub.base, 1_000_000, None)).unwrap();
+    let retrieval = h.state.retrieval_for(&h.tenant).unwrap();
+    let space = SemanticSpace::from_descriptor(json!({"model": EMBED_MODEL}), DIMS).unwrap();
+    let index = retrieval
+        .build_semantic_index(&h.collection, 400, 1, &space)
+        .await
+        .unwrap();
+    let stage = EmbeddingStage {
+        policy: StagePolicy::Require,
+        endpoint: Ok(Arc::new(OpenAiCompatibleEndpoint::new(&cfg.spec).unwrap())),
+        binding: "test".into(),
+        model: EMBED_MODEL.into(),
+        space,
+        query_instruction: String::new(),
+        passage_instruction: String::new(),
+    };
+    let pause = stub.pause_embedding_after(0);
+    let error = retrieval
+        .fill_semantic_index(
+            &h.collection,
+            &index.id,
+            &stage,
+            32,
+            65536,
+            Duration::from_secs(2),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    pause.resume.notify_one();
+    assert!(error.to_string().contains("(timeout)"), "{error}");
+    assert_eq!(stub.take_embeddings().len(), 1);
+    let coverage = retrieval
+        .semantic_coverage(&h.collection, &index.id)
+        .await
+        .unwrap();
+    assert_eq!((coverage.chunks, coverage.vectors), (3, 0));
+    stub.shut_down();
+}
+
+#[tokio::test]
+async fn semantic_inference_success_after_cancel_or_reclaim_cannot_write() {
+    use sqlx::Connection as _;
+
+    let Some(url) = db_url("ix4_fenced_storage") else {
+        return;
+    };
+    // Claims are global. Use a fresh database so other suites cannot take
+    // these jobs or have their jobs taken here.
+    let name = format!("munarium_ix4_{}", uuid::Uuid::new_v4().simple());
+    let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    let mut isolated_url = reqwest::Url::parse(&url).unwrap();
+    isolated_url.set_path(&format!("/{name}"));
+    let result = tokio::spawn(check_semantic_job_fences(isolated_url.to_string())).await;
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    result.unwrap();
+}
+
+async fn check_semantic_job_fences(url: String) {
+    use munarium_store_pg::jobs::{BuildJobs, JobFence, JobSignal};
+    use std::time::Duration;
+
+    let h = harness(url, true).await;
+    let stub = start_stub().await;
+    configure_semantic(&h, &stub, 1, 65536).await;
+    bind_embedding(&h, 0, EMBED_MODEL, "").await;
+    stub.take_embeddings();
+    let pool = h.state.pg_pool().unwrap();
+    let jobs = BuildJobs::new(pool.clone());
+    let vector_count = "SELECT count(*) FROM semantic_chunk_vectors WHERE tenant_id = $1";
+
+    for (cancel, committed) in [(true, 0), (false, 1)] {
+        let queued = enqueue_semantic(&h).await;
+        let old = jobs.claim_any("ix4-old", 60, 3).await.unwrap().unwrap();
+        assert_eq!(old.job_id, queued.job_id);
+        let fence = JobFence::of_claim(&old, "ix4-old");
+        let stale = fence.stale().to_string();
+        let pause = stub.pause_embedding_after(committed as usize);
+        let state = h.state.clone();
+        let old_id = old.job_id.clone();
+        let running = tokio::spawn(async move {
+            // Leave the signal unset to exercise the database fence even if
+            // a worker has yet to observe the loss of its claim.
+            let signal = JobSignal::new();
+            crate::datastore_jobs::run_one_job(&state, &old, Some(&fence), Some(&signal)).await
+        });
+        tokio::time::timeout(Duration::from_secs(10), pause.received.notified())
+            .await
+            .unwrap();
+        assert_eq!(scalar_i64(&h, vector_count).await, committed);
+        let reclaimed = if cancel {
+            assert!(jobs.cancel(&h.tenant, &old_id).await.unwrap());
+            None
+        } else {
+            sqlx::query("UPDATE index_build_jobs SET claimed_at = now() - interval '2 minutes' WHERE tenant_id = $1 AND job_id = $2")
+                .bind(&h.tenant)
+                .bind(&old_id)
+                .execute(pool)
+                .await
+                .unwrap();
+            let new = jobs.claim_any("ix4-new", 60, 3).await.unwrap().unwrap();
+            assert_eq!(new.job_id, old_id);
+            assert_eq!(new.attempts, 2);
+            Some(new)
+        };
+        pause.resume.notify_one();
+        assert_eq!(running.await.unwrap().unwrap_err().to_string(), stale);
+        assert_eq!(scalar_i64(&h, vector_count).await, committed);
+        assert_eq!(stub.take_embeddings().len(), committed as usize + 1);
+
+        if let Some(new) = reclaimed {
+            let fence = JobFence::of_claim(&new, "ix4-new");
+            let built = crate::datastore_jobs::run_one_job(&h.state, &new, Some(&fence), None)
+                .await
+                .unwrap();
+            assert_eq!(built["complete"], true, "{built}");
+            assert_eq!(built["vectors"], 3);
+            assert_eq!(
+                stub.take_embeddings().len(),
+                2,
+                "resume must only embed the missing chunks"
+            );
+        }
+    }
+    assert_eq!(scalar_i64(&h, "SELECT count(*) FROM inference_attempts WHERE tenant_id = $1 AND purpose = 'build' AND outcome = 'succeeded' AND accounted_units > 0").await, 5);
+    stub.shut_down();
+}
 
 /// COMPAT-T4: installation alone sends nothing. Default-off and even
 /// enabled-but-unbound searches make zero outbound calls and return the
@@ -953,7 +1489,7 @@ async fn probe(h: &Harness) -> (u16, Value) {
         &h.router,
         "POST",
         "/v1/providers/lens/inference-probe",
-        MGMT,
+        h.mgmt,
         None,
     )
     .await
@@ -1335,7 +1871,7 @@ async fn bind_stages(h: &Harness, expected: u64, embedding: Value, rerank: Value
         &h.router,
         "PUT",
         "/v1/collections/alpha/inference",
-        MGMT,
+        h.mgmt,
         Some(
             json!({"expected_revision": expected, "provider_config": "lens",
             "embedding": embedding, "rerank": rerank}),

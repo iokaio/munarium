@@ -7,6 +7,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.5.0 — unreleased
 
+- Deduplicate exact passage inputs within each semantic build request, fill
+  every matching chunk, and split serial requests at the configured JSON byte
+  limit. Budget accounting follows the inputs sent to the endpoint.
 - Freeze the opt-in isolated PDF profile at 30 CPU seconds and 60 seconds
   elapsed. Deferred extraction under the `fail` policy has a typed problem
   and job code.

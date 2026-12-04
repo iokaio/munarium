@@ -28,6 +28,7 @@
 //! implementation the governor hands out; this module never sees a
 //! credential, an address or a tenant budget.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -226,6 +227,58 @@ fn check_deadline(deadline: Instant) -> std::result::Result<(), InferenceFailure
         Err(failed(FailureKind::DeadlineExceeded, "deadline"))
     } else {
         Ok(())
+    }
+}
+
+/// One serial build request and the slot for each chunk in its pending prefix.
+struct PassageBatch {
+    inputs: Vec<String>,
+    input_for_chunk: Vec<usize>,
+}
+
+impl PassageBatch {
+    fn pack(
+        pending: &[(String, String)],
+        model: &str,
+        prefix: &str,
+        max_request_bytes: usize,
+    ) -> std::result::Result<Self, InferenceFailure> {
+        let mut inputs = Vec::new();
+        let mut input_for_chunk = Vec::with_capacity(pending.len());
+        // A fixed prefix within this batch makes equality of the source text
+        // equivalent to equality of the exact prefixed input.
+        let mut slots = HashMap::new();
+        let mut bytes = serde_json::json!({"model": model, "input": []})
+            .to_string()
+            .len();
+        for (_, text) in pending {
+            if let Some(&slot) = slots.get(text.as_str()) {
+                input_for_chunk.push(slot);
+                continue;
+            }
+            let input = format!("{prefix}{text}");
+            // Count the actual JSON escaping, plus the comma after prior inputs.
+            let next_bytes = bytes
+                + serde_json::to_string(&input)
+                    .expect("a string is always serializable")
+                    .len()
+                + usize::from(!inputs.is_empty());
+            if next_bytes > max_request_bytes {
+                if inputs.is_empty() {
+                    return Err(failed(FailureKind::InputTooLarge, "request_bytes"));
+                }
+                break;
+            }
+            bytes = next_bytes;
+            let slot = inputs.len();
+            slots.insert(text.as_str(), slot);
+            input_for_chunk.push(slot);
+            inputs.push(input);
+        }
+        Ok(Self {
+            inputs,
+            input_for_chunk,
+        })
     }
 }
 
@@ -804,6 +857,7 @@ impl crate::Retrieval {
         index_id: &str,
         stage: &EmbeddingStage,
         batch: usize,
+        max_request_bytes: usize,
         batch_timeout: Duration,
         fence: Option<&munarium_store_pg::jobs::JobFence>,
         signal: Option<&munarium_store_pg::jobs::JobSignal>,
@@ -822,26 +876,39 @@ impl crate::Retrieval {
             if pending.is_empty() {
                 break;
             }
-            let inputs: Vec<String> = pending
-                .iter()
-                .map(|(_, text)| format!("{}{text}", stage.passage_instruction))
-                .collect();
-            let reply = endpoint
+            let batch = PassageBatch::pack(
+                &pending,
+                &stage.model,
+                &stage.passage_instruction,
+                max_request_bytes,
+            )
+            .map_err(build_failure)?;
+            let mut reply = endpoint
                 .embed(EmbedCall {
                     model: &stage.model,
-                    inputs: &inputs,
+                    inputs: &batch.inputs,
                     dimensions: stage.space.dimensions,
                     deadline: Instant::now() + batch_timeout,
                 })
                 .await
                 .map_err(build_failure)?;
+            if let (Some(fence), Some(signal)) = (fence, signal) {
+                if signal.stopped().is_some() {
+                    return Err(fence.stale());
+                }
+            }
+            // The endpoint validates reply indices and returns vectors in input
+            // order. Check cardinality before using the chunk-to-input mapping.
+            if reply.vectors.len() != batch.inputs.len() {
+                return Err(build_failure(InferenceFailure::invalid("count_mismatch")));
+            }
+            for vector in &mut reply.vectors {
+                normalize(vector);
+            }
             let rows: Vec<(String, Vec<f32>)> = pending
                 .into_iter()
-                .zip(reply.vectors)
-                .map(|((id, _), mut v)| {
-                    normalize(&mut v);
-                    (id, v)
-                })
+                .zip(batch.input_for_chunk)
+                .map(|((id, _), slot)| (id, reply.vectors[slot].clone()))
                 .collect();
             self.pg
                 .write_semantic_vectors(collection_id, index_id, &rows, fence)
@@ -1496,6 +1563,43 @@ fn build_failure(f: InferenceFailure) -> munarium_core::KernelError {
 mod tests {
     use super::*;
     use munarium_core::retrieval::{LexicalQueryPlan, QUERY_POLICY_VERSION};
+
+    #[test]
+    fn passage_batch_preserves_exact_inputs_and_chunk_slots() {
+        let pending = ["é\n", "rose", "é\n", "e\u{301}\n", "rose "]
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| (index.to_string(), text.to_owned()))
+            .collect::<Vec<_>>();
+        let batch = PassageBatch::pack(&pending, "model", "P: ", 1024).unwrap();
+        assert_eq!(
+            batch.inputs,
+            ["P: é\n", "P: rose", "P: e\u{301}\n", "P: rose "]
+        );
+        assert_eq!(batch.input_for_chunk, [0, 1, 0, 2, 3]);
+    }
+
+    #[test]
+    fn passage_batch_bounds_the_full_escaped_body_without_truncating() {
+        let model = "model\"β";
+        let prefix = "P:\n";
+        let pending = [("a".into(), "é\t\\".into()), ("b".into(), "rose".into())];
+        let one = serde_json::json!({"model": model, "input": ["P:\né\t\\"]})
+            .to_string()
+            .len();
+        let two = serde_json::json!({"model": model, "input": ["P:\né\t\\", "P:\nrose"]})
+            .to_string()
+            .len();
+        let exact = PassageBatch::pack(&pending, model, prefix, two).unwrap();
+        assert_eq!(exact.inputs, ["P:\né\t\\", "P:\nrose"]);
+        let split = PassageBatch::pack(&pending, model, prefix, two - 1).unwrap();
+        assert_eq!(split.inputs, ["P:\né\t\\"]);
+        assert_eq!(split.input_for_chunk, [0]);
+        assert!(matches!(
+            PassageBatch::pack(&pending, model, prefix, one - 1),
+            Err(failure) if failure.kind == FailureKind::InputTooLarge && failure.reason == "request_bytes"
+        ));
+    }
 
     fn prepared(original: &str, expanded: &str, weight: f64) -> PreparedSearchQuery {
         PreparedSearchQuery {

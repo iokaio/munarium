@@ -1959,19 +1959,14 @@ pub async fn run_semantic_job(
         query_instruction: settings.query_instruction.clone().unwrap_or_default(),
         passage_instruction: settings.passage_instruction.clone().unwrap_or_default(),
     };
-    let batch = config
-        .doc
-        .spec
-        .inference
-        .clone()
-        .unwrap_or_default()
-        .max_batch();
+    let profile = config.doc.spec.inference.clone().unwrap_or_default();
     let coverage = retrieval
         .fill_semantic_index(
             collection,
             &index.id,
             &stage,
-            batch,
+            profile.max_batch(),
+            profile.max_request_bytes(),
             BUILD_BATCH_TIMEOUT,
             fence,
             signal,
