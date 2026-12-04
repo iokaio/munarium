@@ -248,8 +248,9 @@ impl PassageBatch {
         // A fixed prefix within this batch makes equality of the source text
         // equivalent to equality of the exact prefixed input.
         let mut slots = HashMap::new();
-        let mut bytes = serde_json::json!({"model": model, "input": []})
-            .to_string()
+        let envelope = serde_json::json!({"model": model, "input": []});
+        let mut bytes = serde_json::to_vec(&envelope)
+            .map_err(|_| InferenceFailure::invalid("unencodable_request"))?
             .len();
         for (_, text) in pending {
             if let Some(&slot) = slots.get(text.as_str()) {
@@ -258,11 +259,10 @@ impl PassageBatch {
             }
             let input = format!("{prefix}{text}");
             // Count the actual JSON escaping, plus the comma after prior inputs.
-            let next_bytes = bytes
-                + serde_json::to_string(&input)
-                    .expect("a string is always serializable")
-                    .len()
-                + usize::from(!inputs.is_empty());
+            let encoded_bytes = serde_json::to_vec(&input)
+                .map_err(|_| InferenceFailure::invalid("unencodable_request"))?
+                .len();
+            let next_bytes = bytes + encoded_bytes + usize::from(!inputs.is_empty());
             if next_bytes > max_request_bytes {
                 if inputs.is_empty() {
                     return Err(failed(FailureKind::InputTooLarge, "request_bytes"));
