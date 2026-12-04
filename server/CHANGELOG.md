@@ -7,6 +7,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.5.0 — unreleased
 
+- Add an opt-in P13 ledger diagnostic for disputed claims, corrections, pinned
+  source replay and revoked access. It records native checks and five mandatory
+  negative controls alongside the scripted answer and citation results.
 - Freeze the opt-in isolated PDF profile at 30 CPU seconds and 60 seconds
   elapsed. Deferred extraction under the `fail` policy has a typed problem
   and job code.
