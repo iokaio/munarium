@@ -3,8 +3,8 @@
 //! real local-file artifact store.
 //!
 //! Each case runs a QUEUED build under a job claim, pauses or crashes it at a
-//! named `BuildPhase`, reclaims the job under the SAME node name (a new
-//! generation), and then lets the old execution and the sealed-attempt
+//! named `BuildPhase` or source read, reclaims the job under the SAME node name
+//! (a new generation), and then lets the old execution and the sealed-attempt
 //! reconciler continue. The claims under test are about which writes a
 //! retired generation can still make, so nothing is mocked.
 //!
@@ -15,11 +15,15 @@
 //! panics before it completes its job. Each test completes its job before it
 //! returns. Skips loudly when `MUNARIUM_TEST_DATABASE_URL` is unset.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use munarium_core::sources::{SourceKey, SourceStore};
 use munarium_retrieval::backfill::backfill_one;
-use munarium_retrieval::direct::build_collection_direct;
+use munarium_retrieval::direct::{build_collection_direct, DirectBuildOutcome};
 use munarium_retrieval::mirror::{
     reconcile_attempts, BuildPhase, FaultHook, LocalStoreFactory, MirrorContext, MirrorOutcome,
     MirrorTarget, VectorPolicy,
@@ -27,9 +31,11 @@ use munarium_retrieval::mirror::{
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::artifacts::{ArtifactCatalog, ArtifactState, BindingSlot};
 use munarium_store_pg::attempts::{AttemptState, BuildAttempts, IntentState};
-use munarium_store_pg::jobs::{BuildJobs, JobFence, STALE_GENERATION_MESSAGE};
+use munarium_store_pg::jobs::{BuildJob, BuildJobs, JobFence, JobId, STALE_GENERATION_MESSAGE};
+use munarium_store_pg::sources::PgSourceStore;
 use munarium_store_pg::PgStore;
 use sqlx::Row as _;
+use tokio::sync::oneshot;
 
 fn url() -> Option<String> {
     std::env::var("MUNARIUM_TEST_DATABASE_URL").ok()
@@ -191,9 +197,9 @@ impl Fixture {
         }
     }
 
-    /// Neither stale path can renew the lease or complete the job, and the
-    /// row still belongs to the current generation.
-    async fn assert_stale_writes_refused(&self, stale: &JobFence, current: &JobFence) {
+    /// Read the job after verifying that the retired generation cannot renew
+    /// its lease or complete it.
+    async fn job_after_refusing_stale_writes(&self, stale: &JobFence) -> BuildJob {
         let jobs = self.jobs();
         assert!(
             !jobs
@@ -216,11 +222,14 @@ impl Fixture {
                 .unwrap(),
             "a retired generation cannot complete the job"
         );
-        let job = jobs
-            .get(&self.tenant, &stale.job_id)
+        jobs.get(&self.tenant, &stale.job_id)
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn assert_stale_writes_refused(&self, stale: &JobFence, current: &JobFence) {
+        let job = self.job_after_refusing_stale_writes(stale).await;
         assert_eq!(
             (job.state.as_str(), job.attempts, job.result),
             ("running", current.generation, None)
@@ -798,4 +807,280 @@ async fn an_unfenced_build_writes_no_fencing_rows() {
         .unwrap();
         assert_eq!(n, 0, "{table}");
     }
+}
+
+/// Pause the nth read after its source checkpoint, before returning the bytes.
+struct PausingSources {
+    inner: PgSourceStore,
+    nth: usize,
+    reads: AtomicUsize,
+    pause: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+}
+
+struct SourcePause {
+    reached: oneshot::Receiver<()>,
+    resume: oneshot::Sender<()>,
+}
+
+#[async_trait::async_trait]
+impl SourceStore for PausingSources {
+    async fn put(
+        &self,
+        key: &SourceKey,
+        media_type: &str,
+        bytes: &[u8],
+    ) -> munarium_core::Result<String> {
+        self.inner.put(key, media_type, bytes).await
+    }
+
+    async fn get(&self, key: &SourceKey) -> munarium_core::Result<Vec<u8>> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) + 1 == self.nth {
+            let (reached, resume) = self.pause.lock().unwrap().take().unwrap();
+            reached
+                .send(())
+                .expect("test is waiting for the source read");
+            resume.await.expect("test must resume the source read");
+        }
+        self.inner.get(key).await
+    }
+
+    async fn exists(&self, key: &SourceKey) -> munarium_core::Result<bool> {
+        self.inner.exists(key).await
+    }
+
+    async fn delete(&self, key: &SourceKey) -> munarium_core::Result<()> {
+        self.inner.delete(key).await
+    }
+
+    fn backend_id(&self) -> &'static str {
+        self.inner.backend_id()
+    }
+}
+
+const DIRECT_BUILD_TABLES: [&str; 7] = [
+    "index_versions",
+    "index_version_job_commits",
+    "index_build_attempts",
+    "index_build_attempt_jobs",
+    "index_build_publication_intents",
+    "index_artifacts",
+    "index_artifact_binding_events",
+];
+
+type DirectHandle = tokio::task::JoinHandle<munarium_core::Result<DirectBuildOutcome>>;
+
+impl Fixture {
+    fn spawn_paused_direct(
+        &self,
+        fence: &JobFence,
+        nth_read: usize,
+    ) -> (DirectHandle, SourcePause) {
+        let (reached_tx, reached) = oneshot::channel();
+        let (resume, resume_rx) = oneshot::channel();
+        let sources = Arc::new(PausingSources {
+            inner: PgSourceStore::new(self.pool.clone()),
+            nth: nth_read,
+            reads: AtomicUsize::new(0),
+            pause: Mutex::new(Some((reached_tx, resume_rx))),
+        });
+        let pg = PgRetrieval::with_source_store(self.pool.clone(), &self.tenant, sources);
+        // A later checkpoint can also return a stale error. Fail explicitly if
+        // the retired build crosses the logical commit, even on convergence.
+        let after_commit: FaultHook = Arc::new(|phase| {
+            assert_ne!(
+                phase,
+                BuildPhase::AfterLogicalCommit,
+                "retired build passed the commit fence"
+            );
+            Ok(())
+        });
+        let ctx = self.ctx(Some(fence), Some(after_commit));
+        let collection_id = self.collection_id.clone();
+        let handle = tokio::spawn(async move {
+            build_collection_direct(&ctx, &pg, &collection_id, 400, 3).await
+        });
+        (handle, SourcePause { reached, resume })
+    }
+
+    async fn direct_rows(&self) -> BTreeMap<&'static str, i64> {
+        let mut counts = BTreeMap::new();
+        for table in DIRECT_BUILD_TABLES {
+            let count = sqlx::query_scalar(&format!(
+                "SELECT count(*) FROM {table} WHERE tenant_id = $1"
+            ))
+            .bind(&self.tenant)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            counts.insert(table, count);
+        }
+        counts
+    }
+
+    fn stored_objects(&self) -> BTreeMap<PathBuf, String> {
+        fn walk(dir: &Path, root: &Path, objects: &mut BTreeMap<PathBuf, String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, root, objects);
+                } else {
+                    let digest = sha256_hex(&std::fs::read(&path).unwrap());
+                    objects.insert(path.strip_prefix(root).unwrap().to_path_buf(), digest);
+                }
+            }
+        }
+        let root = self.artifacts.path();
+        let mut objects = BTreeMap::new();
+        walk(root, root, &mut objects);
+        objects
+    }
+
+    async fn assert_attributed_to(&self, version: &str, fence: &JobFence) {
+        let (job_id, generation): (String, i32) = sqlx::query_as(
+            "SELECT job_id, job_generation FROM index_version_job_commits
+              WHERE tenant_id = $1 AND index_version_id = $2",
+        )
+        .bind(&self.tenant)
+        .bind(version)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (job_id.as_str(), generation),
+            (fence.job_id.as_str(), fence.generation)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_direct_build_retired_mid_build_commits_nothing() {
+    guard!();
+    let f = fixture("direct-mid", 2, false).await;
+    let gen1 = f.seed_claimed_job("direct", true).await;
+    let (old, pause) = f.spawn_paused_direct(&gen1, 2);
+    tokio::time::timeout(Duration::from_secs(10), pause.reached)
+        .await
+        .expect("the build reached the last read")
+        .unwrap();
+    let progress = f
+        .jobs()
+        .progress(&f.tenant, &JobId::parse(&gen1.job_id).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            progress.job.attempts,
+            progress.phase.as_deref(),
+            progress.units_done,
+            progress.units_total
+        ),
+        (gen1.generation, Some("extracting"), Some(1), Some(2)),
+        "paused after the last source checkpoint"
+    );
+
+    let gen2 = f.reclaim(&gen1).await;
+    pause.resume.send(()).unwrap();
+    let result = old.await;
+    assert_eq!(
+        f.direct_rows().await,
+        BTreeMap::from(DIRECT_BUILD_TABLES.map(|table| (table, 0))),
+        "retired build changed durable rows"
+    );
+    assert!(f.stored_objects().is_empty());
+    let err = result.unwrap().unwrap_err();
+    assert!(err.to_string().contains(STALE_GENERATION_MESSAGE), "{err}");
+    f.assert_stale_writes_refused(&gen1, &gen2).await;
+
+    let built = build_collection_direct(&f.ctx(Some(&gen2), None), &f.pg, &f.collection_id, 400, 3)
+        .await
+        .unwrap();
+    assert!(built.committed);
+    let MirrorOutcome::Published {
+        artifact_id,
+        bound_staged: true,
+        ..
+    } = built.artifact
+    else {
+        panic!("replacement publication: {:?}", built.artifact);
+    };
+    f.assert_attributed_to(&built.index_version_id, &gen2).await;
+    let attempts = f.linked_attempts(&gen2).await;
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(
+        f.catalog_rows(&built.index_version_id).await,
+        vec![(artifact_id, Some(attempts[0].clone()), "verified".into())]
+    );
+    assert_eq!(
+        f.direct_rows().await,
+        BTreeMap::from(DIRECT_BUILD_TABLES.map(|table| (table, 1)))
+    );
+    assert!(!f.stored_objects().is_empty());
+    f.finish(&gen2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_direct_build_resumed_after_its_replacement_finished_changes_nothing() {
+    guard!();
+    let f = fixture("direct-mid-late", 2, false).await;
+    let gen1 = f.seed_claimed_job("direct", true).await;
+    let (old, pause) = f.spawn_paused_direct(&gen1, 2);
+    tokio::time::timeout(Duration::from_secs(10), pause.reached)
+        .await
+        .expect("the build reached the last read")
+        .unwrap();
+
+    let gen2 = f.reclaim(&gen1).await;
+    let built = build_collection_direct(&f.ctx(Some(&gen2), None), &f.pg, &f.collection_id, 400, 3)
+        .await
+        .unwrap();
+    assert!(built.committed);
+    assert!(matches!(
+        built.artifact,
+        MirrorOutcome::Published {
+            bound_staged: true,
+            ..
+        }
+    ));
+    f.finish(&gen2).await;
+    let rows_before = f.direct_rows().await;
+    assert_eq!(
+        rows_before,
+        BTreeMap::from(DIRECT_BUILD_TABLES.map(|table| (table, 1)))
+    );
+    let objects_before = f.stored_objects();
+    assert!(!objects_before.is_empty());
+    let catalog_before = f.catalog_rows(&built.index_version_id).await;
+    let catalog = ArtifactCatalog::new(f.pool.clone(), &f.tenant);
+    let binding_before = catalog
+        .binding(&built.index_version_id, BindingSlot::Staged)
+        .await
+        .unwrap()
+        .unwrap();
+
+    pause.resume.send(()).unwrap();
+    let err = old.await.unwrap().unwrap_err();
+    assert!(err.to_string().contains(STALE_GENERATION_MESSAGE), "{err}");
+    let job = f.job_after_refusing_stale_writes(&gen1).await;
+    assert_eq!(
+        (job.state.as_str(), job.attempts, job.result),
+        ("succeeded", gen2.generation, Some(serde_json::json!({})))
+    );
+    assert_eq!(f.direct_rows().await, rows_before);
+    assert_eq!(f.stored_objects(), objects_before);
+    assert_eq!(
+        f.catalog_rows(&built.index_version_id).await,
+        catalog_before
+    );
+    let binding_after = catalog
+        .binding(&built.index_version_id, BindingSlot::Staged)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (binding_after.artifact_id, binding_after.generation),
+        (binding_before.artifact_id, binding_before.generation)
+    );
+    f.assert_attributed_to(&built.index_version_id, &gen2).await;
+    assert!(f.linked_attempts(&gen1).await.is_empty());
 }
