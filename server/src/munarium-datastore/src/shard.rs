@@ -823,15 +823,15 @@ mod bounded {
             .parent()
             .ok_or_else(|| Error::Path("staged component has no parent".into()))?;
         fs::create_dir_all(parent)?;
+        // Rust leaves the Win32 ERROR_NOT_SUPPORTED code uncategorized.
+        const ERROR_NOT_SUPPORTED: i32 = 50;
         match link(source, target) {
             Ok(()) => return Ok(()),
             Err(e)
                 if matches!(
                     e.kind(),
-                    io::ErrorKind::Unsupported
-                        | io::ErrorKind::CrossesDevices
-                        | io::ErrorKind::PermissionDenied
-                ) => {}
+                    io::ErrorKind::Unsupported | io::ErrorKind::CrossesDevices
+                ) || (cfg!(windows) && e.raw_os_error() == Some(ERROR_NOT_SUPPORTED)) => {}
             Err(e) => return Err(e.into()),
         }
         if bytes > spare_bytes {
@@ -940,6 +940,68 @@ mod bounded {
                 !source.exists(),
                 "the temporary copy is charged only until the move finishes"
             );
+        }
+
+        #[test]
+        fn a_denied_hard_link_does_not_copy_the_component() {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("source");
+            let target = dir.path().join("target");
+            let bytes = b"fictional component";
+            fs::write(&source, bytes).unwrap();
+            let result = stage_component(&source, &target, bytes.len() as u64, u64::MAX, |_, _| {
+                Err(io::ErrorKind::PermissionDenied.into())
+            });
+            assert!(
+                matches!(result, Err(Error::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied)
+            );
+            assert_eq!(fs::read(&source).unwrap(), bytes);
+            assert!(!target.exists());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn a_windows_not_supported_error_uses_the_copy_fallback() {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("source");
+            let target = dir.path().join("target");
+            let bytes = b"fictional component";
+            fs::write(&source, bytes).unwrap();
+            stage_component(
+                &source,
+                &target,
+                bytes.len() as u64,
+                bytes.len() as u64,
+                |_, _| Err(io::Error::from_raw_os_error(50)),
+            )
+            .unwrap();
+            assert_eq!(fs::read(&target).unwrap(), bytes);
+            assert!(!source.exists());
+        }
+
+        #[test]
+        fn adding_a_chunk_that_exceeds_the_id_budget_is_refused() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = LocalFileStore::new(dir.path()).unwrap();
+            let mut writer = ShardWriter::bounded(None, store, 1024 * 1024).unwrap();
+            // Seed the existing charge to exercise admission at the production
+            // limit without having to retain 32 MiB of fixture ids.
+            let chunk_charge = 96 + "chunk".len() + 96 + "source".len();
+            writer.id_bytes = ID_BYTES - chunk_charge + 1;
+            let result = writer.add(PreparedChunk {
+                chunk_id: "chunk".into(),
+                source_id: "source".into(),
+                source_path: "notes.txt".into(),
+                node_id: None,
+                ordinal: 0,
+                text: "harbor".into(),
+                text_sha256: Sha256::digest(b"harbor").into(),
+                embedding: None,
+                metadata: Default::default(),
+            });
+            assert!(matches!(result, Err(Error::Limit(message)) if message.contains("id budget")));
+            assert!(writer.chunks.is_empty());
+            assert_eq!(writer.lexical.queued_bytes(), 0);
         }
 
         #[test]

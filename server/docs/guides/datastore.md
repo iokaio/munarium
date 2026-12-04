@@ -232,7 +232,8 @@ Staging mounts without hard links need room to copy one component while its
 scratch file is still present.
 
 If the builder's vector policy selects DiskANN for a job, bounded sealing
-returns `invalid_input` before claiming an artifact attempt. Set
+returns `invalid_input` before claiming an artifact attempt. Retrying the job
+will keep returning this error until the builder configuration changes. Set
 `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off` to use bounded sealing for all
 direct jobs on a builder. Unset `MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES` on builders
 that should use the ordinary seal with DiskANN.

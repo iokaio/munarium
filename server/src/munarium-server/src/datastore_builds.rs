@@ -890,6 +890,15 @@ mod tests {
                 .state,
             AttemptState::Expired
         );
+        let expiry_code: Option<String> = sqlx::query_scalar(
+            "SELECT failure_code FROM index_build_attempts WHERE tenant_id = $1 AND attempt_id = $2",
+        )
+        .bind(&tenant)
+        .bind(&stages["crashed"].0)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(expiry_code.as_deref(), Some("lease_expired"));
         for case in ["live", "locked", "foreign"] {
             assert_eq!(
                 attempts.get(&stages[case].0).await.unwrap().unwrap().state,

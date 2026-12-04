@@ -695,6 +695,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sealing_refuses_a_batch_beyond_the_lexical_batch_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = BoundedLexicalWriter::new(dir.path()).unwrap();
+        // Simulate earlier commits and exercise the final pending batch.
+        writer.batches = BoundedLexicalWriter::MAX_BATCHES - 1;
+        assert!(!writer.add(&rec("first", "harbor")).unwrap());
+        writer.commit().unwrap();
+        assert_eq!(writer.batches, BoundedLexicalWriter::MAX_BATCHES);
+        assert!(!writer.add(&rec("second", "lighthouse")).unwrap());
+        assert!(
+            matches!(writer.finish(), Err(Error::Limit(message)) if message.contains("batch limit"))
+        );
+    }
+
     fn corpus() -> Vec<ChunkRecord> {
         vec![
             rec("a", "the continental congress met in philadelphia"),

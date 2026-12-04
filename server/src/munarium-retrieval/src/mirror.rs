@@ -1721,9 +1721,18 @@ pub async fn reconcile_attempts(ctx: &MirrorContext) -> Result<ReconcileReport> 
 /// Reclaim marked stages under this deployment's root after their locks are
 /// acquired and the database confirms that their attempts are terminal.
 /// The caller supplies the attempt lookup because this sweep spans tenants.
-pub async fn reclaim_bounded_stages<F, Check>(
+pub async fn reclaim_bounded_stages<F, Check>(root: PathBuf, retire_if_orphaned: F) -> Result<usize>
+where
+    F: FnMut(String) -> Check,
+    Check: std::future::Future<Output = Result<bool>>,
+{
+    reclaim_bounded_stages_with(root, retire_if_orphaned, std::fs::remove_dir_all::<PathBuf>).await
+}
+
+async fn reclaim_bounded_stages_with<F, Check>(
     root: PathBuf,
     mut retire_if_orphaned: F,
+    remove_stage: impl Fn(PathBuf) -> io::Result<()> + Clone + Send + 'static,
 ) -> Result<usize>
 where
     F: FnMut(String) -> Check,
@@ -1741,12 +1750,18 @@ where
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if entry.file_type()?.is_dir()
-                && name
-                    .strip_prefix("att-")
-                    .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            if !name
+                .strip_prefix("att-")
+                .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
             {
-                stages.push((name, entry.path()));
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => stages.push((name, entry.path())),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(stage = %name, error = %e, "could not inspect bounded stage")
+                }
             }
         }
         Ok(stages)
@@ -1755,29 +1770,71 @@ where
     let mut reclaimed = 0;
     for (id, path) in stages {
         let candidate = path.clone();
-        let Some(file) = stage_fs(move || lock_bounded_stage(&candidate)).await? else {
-            continue;
+        let file = match stage_fs(move || lock_bounded_stage(&candidate)).await {
+            Ok(Some(file)) => file,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(stage = %id, error = %e, "could not lock bounded stage");
+                continue;
+            }
         };
-        if retire_if_orphaned(id).await? {
-            reclaimed += usize::from(
-                stage_fs(move || {
-                    if !is_local_stage(&path)? {
-                        return Ok(false);
-                    }
-                    // Windows cannot reliably unlink a locked file. The
-                    // terminal attempt cannot acquire a new builder here.
-                    drop(file);
-                    match std::fs::remove_dir_all(path) {
-                        Ok(()) => Ok(true),
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-                        Err(e) => Err(e),
-                    }
-                })
-                .await?,
-            );
+        if retire_if_orphaned(id.clone()).await? {
+            let remove_stage = remove_stage.clone();
+            match stage_fs(move || {
+                if !is_local_stage(&path)? {
+                    return Ok(false);
+                }
+                // Windows cannot reliably unlink a locked file. The
+                // terminal attempt cannot acquire a new builder here.
+                drop(file);
+                match remove_stage(path) {
+                    Ok(()) => Ok(true),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+                    Err(e) => Err(e),
+                }
+            })
+            .await
+            {
+                Ok(removed) => reclaimed += usize::from(removed),
+                Err(e) => tracing::warn!(stage = %id, error = %e, "could not remove bounded stage"),
+            }
         }
     }
     Ok(reclaimed)
+}
+
+#[cfg(test)]
+mod bounded_stage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stage_removal_error_does_not_stop_reclamation() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..2 {
+            let path = dir.path().join(format!("att-{n:032x}"));
+            std::fs::create_dir(&path).unwrap();
+            std::fs::File::create_new(path.join(BOUNDED_STAGE_MARKER)).unwrap();
+        }
+        let removals = Arc::new(AtomicUsize::new(0));
+        let called = Arc::clone(&removals);
+        let reclaimed = reclaim_bounded_stages_with(
+            dir.path().to_owned(),
+            |_| async { Ok(true) },
+            move |path| {
+                if called.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
+                std::fs::remove_dir_all(path)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(removals.load(Ordering::Relaxed), 2);
+        assert_eq!(reclaimed, 1);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }
 
 async fn stage_fs<T: Send + 'static>(
