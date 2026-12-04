@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! PostgreSQL and filesystem acceptance cases for IX-1 direct preparation.
 
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use munarium_core::sources::{SourceKey, SourceStore};
 use munarium_core::{KernelError, Result};
-use munarium_extract::{Extracted, ExtractorRegistry, TextExtractor};
+use munarium_extract::{Extracted, ExtractionMethod, ExtractorRegistry, TextExtractor};
 use munarium_retrieval_pg::direct::{reclaim_direct_spools, DirectSpoolLimits, SpooledBuild};
 use munarium_retrieval_pg::{Cancellation, PgRetrieval, PgSourceStore};
 use munarium_store_pg::job_failure::{classify, JobFailureCode};
@@ -25,8 +26,11 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new() -> Self {
-        let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("disposable PostgreSQL URL");
+    async fn new() -> Option<Self> {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+            return None;
+        };
         let id = uuid::Uuid::new_v4().simple();
         let tenant = format!("direct-spool-{id}");
         let store = PgStore::connect(&url, &tenant).await.unwrap();
@@ -66,7 +70,7 @@ impl Fixture {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target")
             .join(format!("direct-spool-{id}"));
-        Self {
+        Some(Self {
             pg,
             collection,
             fence: JobFence {
@@ -77,7 +81,20 @@ impl Fixture {
             },
             first_path: sources[0].1.into(),
             root,
-        }
+        })
+    }
+
+    fn with_before_read<F, Fut>(&self, before_read: F) -> PgRetrieval
+    where
+        F: Fn(SourceKey) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send,
+    {
+        let pool = self.pg.pool().clone();
+        let store = ControlledReads {
+            pg: PgSourceStore::new(pool.clone()),
+            before_read,
+        };
+        PgRetrieval::with_source_store(pool, &self.fence.tenant_id, Arc::new(store))
     }
 
     async fn prepare(&self, limits: DirectSpoolLimits) -> Result<SpooledBuild> {
@@ -175,14 +192,17 @@ fn limits() -> DirectSpoolLimits {
     DirectSpoolLimits::new(2, 2 * 1024 * 1024, 4 * 1024 * 1024).unwrap()
 }
 
-struct ReorderedReads {
+struct ControlledReads<F> {
     pg: PgSourceStore,
-    first_path: String,
-    second_extracted: Arc<Notify>,
+    before_read: F,
 }
 
 #[async_trait]
-impl SourceStore for ReorderedReads {
+impl<F, Fut> SourceStore for ControlledReads<F>
+where
+    F: Fn(SourceKey) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<()>> + Send,
+{
     async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String> {
         self.pg.put(key, media_type, bytes).await
     }
@@ -190,11 +210,8 @@ impl SourceStore for ReorderedReads {
         self.pg.get(key).await
     }
     async fn get_bounded(&self, key: &SourceKey, max_bytes: usize) -> Result<Vec<u8>> {
-        let bytes = self.pg.get_bounded(key, max_bytes).await?;
-        if key.path == self.first_path {
-            self.second_extracted.notified().await;
-        }
-        Ok(bytes)
+        (self.before_read)(key.clone()).await?;
+        self.pg.get_bounded(key, max_bytes).await
     }
     async fn exists(&self, key: &SourceKey) -> Result<bool> {
         self.pg.exists(key).await
@@ -230,9 +247,10 @@ impl TextExtractor for OrderedExtractor {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL with pgvector"]
 async fn reordered_extraction_preserves_every_prepared_and_committed_byte() {
-    let mut f = Fixture::new().await;
+    let Some(mut f) = Fixture::new().await else {
+        return;
+    };
     let serial =
         f.pg.extract_collection_prepared(&f.collection, 11)
             .await
@@ -240,10 +258,17 @@ async fn reordered_extraction_preserves_every_prepared_and_committed_byte() {
     let key = SourceKey::new(&f.fence.tenant_id, &f.first_path, "").unwrap();
     let first_bytes = f.pg.source_store().get(&key).await.unwrap();
     let second_extracted = Arc::new(Notify::new());
-    let adapted = Arc::new(ReorderedReads {
-        pg: PgSourceStore::new(f.pg.pool().clone()),
-        first_path: f.first_path.clone(),
-        second_extracted: second_extracted.clone(),
+    let first_path = f.first_path.clone();
+    let wait_for_second = second_extracted.clone();
+    let pg = f.with_before_read(move |key| {
+        let wait = wait_for_second.clone();
+        let is_first = key.path == first_path;
+        async move {
+            if is_first {
+                wait.notified().await;
+            }
+            Ok(())
+        }
     });
     sqlx::query("UPDATE sources SET media_type = 'application/x-spool-order' WHERE tenant_id = $1")
         .bind(&f.fence.tenant_id)
@@ -255,14 +280,29 @@ async fn reordered_extraction_preserves_every_prepared_and_committed_byte() {
         first_bytes,
         second_extracted,
     };
-    f.pg = PgRetrieval::with_source_store(f.pg.pool().clone(), &f.fence.tenant_id, adapted)
-        .with_extractors(Arc::new(ExtractorRegistry::with_extractors(vec![
-            Box::new(extractor),
-        ])));
-    let spooled = tokio::time::timeout(std::time::Duration::from_secs(10), f.prepare(limits()))
-        .await
-        .unwrap()
-        .unwrap();
+    f.pg = pg.with_extractors(Arc::new(ExtractorRegistry::with_extractors(vec![
+        Box::new(extractor),
+    ])));
+    let mut checkpoints = Vec::new();
+    let spooled = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        f.pg.extract_collection_spooled(
+            &f.collection,
+            11,
+            f.root.clone(),
+            limits(),
+            &f.fence,
+            &Cancellation::new(),
+            |done, total| {
+                checkpoints.push((done, total));
+                std::future::ready(Ok(()))
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(checkpoints, [(0, 2), (1, 2)]);
     let summary = spooled.summary();
     assert_eq!(serial.sources.len(), summary.sources.len());
     assert_eq!(serial.outcomes.len(), summary.outcomes.len());
@@ -322,42 +362,51 @@ async fn reordered_extraction_preserves_every_prepared_and_committed_byte() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL with pgvector"]
 async fn source_replaced_after_snapshot_fails_and_retry_reads_only_new_hash() {
-    let f = Fixture::new().await;
-    let stop = Cancellation::new();
-    let mut replaced = false;
-    let result =
-        f.pg.extract_collection_spooled(
-            &f.collection,
-            11,
-            f.root.clone(),
-            limits(),
-            &f.fence,
-            &stop,
-            |_, _| {
-                let replace = !std::mem::replace(&mut replaced, true);
-                let f = &f;
-                async move {
-                    if replace {
-                        // Change one byte without changing length to exercise SHA-256,
-                        // rather than being refused by the source store's size gate.
-                        let key = SourceKey::new(&f.fence.tenant_id, &f.first_path, "").unwrap();
-                        let mut bytes = f.pg.source_store().get(&key).await?;
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    // An equal-length replacement exercises SHA-256. A grown replacement
+    // must reach the same snapshot check while there is room to read it.
+    for grew in [false, true] {
+        let original = f.pg.clone();
+        let first_path = f.first_path.clone();
+        let adapted = f.with_before_read(move |key| {
+            let original = original.clone();
+            let is_first = key.path == first_path;
+            async move {
+                if is_first {
+                    let mut bytes = original.source_store().get(&key).await?;
+                    if grew {
+                        bytes.push(b'!');
+                    } else {
                         bytes[0] = b'x';
-                        f.pg.put_source("", "text/plain", &f.first_path, None, &bytes)
-                            .await?;
                     }
-                    Ok(())
+                    original
+                        .put_source("", "text/plain", &key.path, None, &bytes)
+                        .await?;
                 }
-            },
-        )
-        .await;
-    assert!(
-        matches!(result, Err(KernelError::Storage(message)) if message.contains("differs from direct-build snapshot"))
-    );
-    f.assert_no_publication().await;
-    assert!(f.attempts().is_empty());
+                Ok(())
+            }
+        });
+        let result = adapted
+            .extract_collection_spooled(
+                &f.collection,
+                11,
+                f.root.clone(),
+                limits(),
+                &f.fence,
+                &Cancellation::new(),
+                |_, _| async { Ok(()) },
+            )
+            .await;
+        assert!(
+            matches!(result, Err(KernelError::Storage(message)) if message.contains("differs from direct-build snapshot")),
+            "snapshot refusal for grown={grew}",
+        );
+        f.assert_no_publication().await;
+        assert!(f.attempts().is_empty());
+    }
     let retry = f.prepare(limits()).await.unwrap();
     let serial =
         f.pg.extract_collection_prepared(&f.collection, 11)
@@ -376,9 +425,114 @@ async fn source_replaced_after_snapshot_fails_and_retry_reads_only_new_hash() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL with pgvector"]
+async fn source_replaced_after_preparation_refuses_commit() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let spooled = f.prepare(limits()).await.unwrap();
+    f.pg.put_source(
+        "",
+        "text/plain",
+        &f.first_path,
+        None,
+        b"fictional replacement",
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(f.pg.commit_spooled_index(&f.collection, "stale-source", &json!({}), 1, &spooled, &f.fence).await,
+        Err(KernelError::Storage(message)) if message.contains("source changed before direct-build commit"))
+    );
+    f.assert_no_publication().await;
+    drop(spooled);
+    f.finish().await;
+}
+
+struct CancelOnEmptyExtraction(Cancellation);
+
+impl TextExtractor for CancelOnEmptyExtraction {
+    fn media_types(&self) -> &[&str] {
+        &["application/x-spool-empty"]
+    }
+    fn extract(&self, _bytes: &[u8]) -> Result<Extracted> {
+        self.0.cancel();
+        Ok(Extracted::empty(
+            ExtractionMethod::Text,
+            "fictional empty extraction",
+        ))
+    }
+    fn id(&self) -> &'static str {
+        "spool-empty-test@1"
+    }
+}
+
+#[tokio::test]
+async fn cancelled_out_of_order_empty_extraction_stops_while_first_read_is_pending() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let stop = Cancellation::new();
+    let first_waiting = Arc::new(Notify::new());
+    let first_path = f.first_path.clone();
+    let pg = f
+        .with_before_read(move |key| {
+            let waiting = first_waiting.clone();
+            let is_first = key.path == first_path;
+            async move {
+                if is_first {
+                    waiting.notify_one();
+                    std::future::pending::<()>().await;
+                } else {
+                    waiting.notified().await;
+                }
+                Ok(())
+            }
+        })
+        .with_extractors(Arc::new(ExtractorRegistry::with_extractors(vec![
+            Box::new(CancelOnEmptyExtraction(stop.clone())),
+        ])));
+    sqlx::query("UPDATE sources SET media_type = 'application/x-spool-empty' WHERE tenant_id = $1")
+        .bind(&f.fence.tenant_id)
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+    let mut checkpoints = Vec::new();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        pg.extract_collection_spooled(
+            &f.collection,
+            11,
+            f.root.clone(),
+            limits(),
+            &f.fence,
+            &stop,
+            |done, _| {
+                checkpoints.push(done);
+                std::future::ready(Ok(()))
+            },
+        ),
+    )
+    .await;
+    let stopped = matches!(result, Ok(Err(ref e)) if e.to_string() == f.fence.stale().to_string());
+    drop(result);
+    f.assert_no_publication().await;
+    f.finish().await;
+    assert!(
+        stop.is_cancelled(),
+        "the empty extraction must have signalled cancellation"
+    );
+    assert!(
+        stopped,
+        "cancellation must stop before waiting for the first source to finish"
+    );
+    assert!(checkpoints.is_empty());
+}
+
+#[tokio::test]
 async fn mid_spool_cancel_and_disk_quota_publish_nothing() {
-    let f = Fixture::new().await;
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
     let full = f
         .prepare(DirectSpoolLimits::new(1, 1024 * 1024, 1).unwrap())
         .await;
@@ -424,9 +578,10 @@ async fn mid_spool_cancel_and_disk_quota_publish_nothing() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL with pgvector"]
 async fn reclaimed_claim_and_foreign_tenant_cannot_use_an_attempt_spool() {
-    let f = Fixture::new().await;
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
     let spooled = f.prepare(limits()).await.unwrap();
     let foreign = PgRetrieval::new(f.pg.pool().clone(), "foreign-tenant");
     let foreign_fence = JobFence {
@@ -485,9 +640,10 @@ async fn reclaimed_claim_and_foreign_tenant_cannot_use_an_attempt_spool() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL with pgvector"]
 async fn startup_reclaims_an_orphan_and_retains_the_live_attempt() {
-    let f = Fixture::new().await;
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
     let live = f.prepare(limits()).await.unwrap();
     let live_path = f.attempts().pop().unwrap();
     // Files a crashed builder left after its operating-system lock closed.
@@ -509,11 +665,12 @@ async fn startup_reclaims_an_orphan_and_retains_the_live_attempt() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL with pgvector"]
 async fn oversized_replacement_and_corrupted_spool_roll_back_shared_writes() {
     use std::io::{Read, Seek, SeekFrom, Write};
 
-    let f = Fixture::new().await;
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
     let key = SourceKey::new(&f.fence.tenant_id, &f.first_path, "").unwrap();
     let pg_store = f.pg.source_store();
     let original = pg_store.get(&key).await.unwrap();

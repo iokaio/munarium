@@ -42,9 +42,11 @@ async fn seed(pool: &sqlx::PgPool, tenant: &str, node: &str) -> JobFence {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable PostgreSQL with pgvector"]
 async fn cancelled_direct_claim_cannot_publish_without_an_existing_intent() {
-    let url = url().expect("disposable PostgreSQL URL");
+    let Some(url) = url() else {
+        eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+        return;
+    };
     let tenant = format!("tenant-direct-fence-{}", uuid::Uuid::new_v4().simple());
     let store = PgStore::connect(&url, &tenant).await.unwrap();
     let pool = store.pool().clone();

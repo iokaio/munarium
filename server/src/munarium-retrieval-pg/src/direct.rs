@@ -106,7 +106,7 @@ impl PreparedBuild {
 
 /// Execution limits for a queued PostgreSQL direct build. These values never
 /// enter the canonical build specification.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectSpoolLimits {
     parallel_sources: usize,
     preparation_bytes: usize,
@@ -324,6 +324,7 @@ impl DirectSpool {
         stop: &crate::Cancellation,
         fence: &JobFence,
     ) -> Result<()> {
+        check_preparation_stop(stop, fence)?;
         let file = OpenOptions::new()
             .append(true)
             .open(self.dir.join(CHUNKS_FILE))
@@ -385,6 +386,13 @@ impl DirectSpool {
             .map_err(spool_io)?;
         Ok(self)
     }
+}
+
+fn check_preparation_stop(stop: &crate::Cancellation, fence: &JobFence) -> Result<()> {
+    if stop.is_cancelled() {
+        return Err(fence.stale());
+    }
+    Ok(())
 }
 
 struct RecordBuffer {
@@ -704,7 +712,9 @@ impl PgRetrieval {
 
     /// Prepare a claimed build outside the publication transaction. Each
     /// extraction window reserves both source slots and bytes. Completions
-    /// stay in those slots until written in the snapshot's order.
+    /// stay in those slots until written in the snapshot's order. Call
+    /// `before_source` once per ordered result before writing it, with the
+    /// number of sources already written and the total snapshot size.
     #[allow(clippy::too_many_arguments)]
     pub async fn extract_collection_spooled<F, Fut>(
         &self,
@@ -727,6 +737,7 @@ impl PgRetrieval {
         }
         let (info, snapshot) = self.direct_snapshot(collection_id).await?;
         let source_count = snapshot.len();
+        check_preparation_stop(stop, fence)?;
         let mut spool =
             tokio::task::spawn_blocking(move || DirectSpool::create(&staging_root, limits))
                 .await
@@ -745,26 +756,26 @@ impl PgRetrieval {
             let mut ordered = std::collections::VecDeque::new();
             for source in pending.by_ref().take(limits.parallel_sources) {
                 let position = ordered.len();
-                before_source(sources.len(), source_count).await?;
-                if stop.is_cancelled() {
-                    return Err(fence.stale());
-                }
                 ordered.push_back(None);
                 let pg = self.clone();
                 let stop = stop.clone();
+                let fence = fence.clone();
                 tasks.spawn(async move {
                     let extracted = pg
-                        .extract_snapshot_source(&source, limits.slot_bytes(), &stop)
+                        .extract_snapshot_source(&source, limits.slot_bytes(), &stop, &fence)
                         .await;
                     (position, source.prepared, extracted)
                 });
             }
             let mut next = 0;
             while let Some(joined) = tasks.join_next().await {
+                check_preparation_stop(stop, fence)?;
                 let (position, source, extracted) = joined.map_err(spool_task)?;
                 ordered[position - next] = Some((source, extracted?));
                 while let Some((source, extracted)) = ordered.front_mut().and_then(Option::take) {
                     ordered.pop_front();
+                    before_source(sources.len(), source_count).await?;
+                    check_preparation_stop(stop, fence)?;
                     deferred.observe(&source.source_id, &extracted)?;
                     let stop = stop.clone();
                     let owner = fence.clone();
@@ -773,7 +784,6 @@ impl PgRetrieval {
                         let mut outcome = outcome(&source, extracted);
                         outcome.raw.text = String::new();
                         outcome.raw.pages = Vec::new();
-                        outcome.raw.note = None;
                         Ok::<_, KernelError>((spool, source, outcome))
                     })
                     .await
@@ -785,13 +795,11 @@ impl PgRetrieval {
                 }
             }
         }
+        check_preparation_stop(stop, fence)?;
         let spool = tokio::task::spawn_blocking(move || spool.finish_writes())
             .await
             .map_err(spool_task)??;
-        before_source(source_count, source_count).await?;
-        if stop.is_cancelled() {
-            return Err(fence.stale());
-        }
+        check_preparation_stop(stop, fence)?;
         deferred.finish(&self.tenant_id, &format!("collection:{collection_id}"));
         drop(stop_on_drop);
         Ok(SpooledBuild {
@@ -814,6 +822,7 @@ impl PgRetrieval {
         source: &SnapshotSource,
         slot_bytes: usize,
         stop: &crate::Cancellation,
+        fence: &JobFence,
     ) -> Result<munarium_extract::Extracted> {
         let s = &source.prepared;
         let bytes_len = usize::try_from(source.bytes_len)
@@ -826,15 +835,27 @@ impl PgRetrieval {
             })?;
         let key =
             munarium_core::sources::SourceKey::new(&self.tenant_id, &s.filename, &s.content_hash)?;
-        let bytes = self.source_store().get_bounded(&key, bytes_len).await?;
+        check_preparation_stop(stop, fence)?;
+        // A grown replacement may use the bytes reserved for the extraction
+        // copy during fetch. Only verified bytes reach extraction.
+        let bytes = self
+            .source_store()
+            .get_bounded(&key, slot_bytes / 2)
+            .await?;
+        check_preparation_stop(stop, fence)?;
         if bytes.len() != bytes_len || hex::encode(Sha256::digest(&bytes)) != s.content_hash {
             return Err(KernelError::Storage(
                 "fetched source differs from direct-build snapshot".into(),
             ));
         }
-        let extracted = self
+        let mut extracted = self
             .extract_source_stoppable(&s.media_type, &bytes, Some(stop))
             .await;
+        const MAX_NOTE_BYTES: usize = 256;
+        extracted.note = match (extracted.status, extracted.note.take()) {
+            (munarium_extract::ExtractionStatus::Ok, _) | (_, None) => None,
+            (_, Some(note)) => Some(note[..note.floor_char_boundary(MAX_NOTE_BYTES)].to_owned()),
+        };
         let charge = extracted
             .text
             .capacity()
@@ -1352,6 +1373,62 @@ impl PgRetrieval {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_spool_limits_accept_only_the_documented_boundaries() {
+        const MAX_PREPARATION_BYTES: usize = 1024 * 1024 * 1024;
+        assert_eq!(
+            DirectSpoolLimits::new(1, 4096, 1).unwrap().slot_bytes(),
+            4096
+        );
+        assert_eq!(
+            DirectSpoolLimits::new(32, 32 * 4096, 1)
+                .unwrap()
+                .slot_bytes(),
+            4096
+        );
+        assert!(DirectSpoolLimits::new(32, MAX_PREPARATION_BYTES, u64::MAX).is_ok());
+        for (sources, preparation, spool) in [
+            (0, 4096, 1),
+            (33, MAX_PREPARATION_BYTES, 1),
+            (32, 32 * 4096 - 1, 1),
+            (1, MAX_PREPARATION_BYTES + 1, 1),
+            (1, 4096, 0),
+        ] {
+            assert!(matches!(
+                DirectSpoolLimits::new(sources, preparation, spool),
+                Err(KernelError::InvalidInput(_))
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spool_root_refuses_mode_0755_without_creating_a_lock() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let staging = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!(
+                "direct-spool-mode-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+        let root = staging.join(SPOOL_DIR);
+        fs::create_dir_all(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        let result = spool_root_lock(&staging);
+        let refused = matches!(&result, Err(KernelError::Storage(message)) if message.contains("permits group or other access"));
+        drop(result);
+        let lock = root.join("reclaim.lock");
+        let created_lock = lock.exists();
+        if created_lock {
+            fs::remove_file(lock).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+        fs::remove_dir(staging).unwrap();
+        assert!(refused);
+        assert!(!created_lock);
+    }
 
     #[test]
     fn chunk_sink_matches_the_legacy_chunker_at_unicode_and_packing_boundaries() {
