@@ -121,6 +121,9 @@ The fixed registry in [metrics.rs](../../src/munarium-server/src/metrics.rs) emi
 | `munarium_index_build_total` | Derived-artifact build outcomes by mode/outcome | Not all ordinary PostgreSQL index builds or upload activity |
 | `munarium_index_build_chunks_total`, `munarium_index_build_bytes_total` | Work sealed into derived artifacts | Counts artifact work, not original source bytes |
 | `munarium_index_build_duration_seconds` | Derived-artifact phase duration: export, seal, publish, total | Phase timing does not include every upstream preparation step or queue wait |
+| `munarium_pg_index_build_total`, `munarium_pg_index_build_duration_seconds` | Opt-in PostgreSQL collection and shape attempts, by kind and outcome, with exclusive phase durations and a total | Covers the builder call through readback |
+| `munarium_pg_index_build_sources_total`, `munarium_pg_index_build_source_bytes_total` | Intended and reconciled sources, and source bytes read, by kind and build outcome | Bytes include reads on failed attempts and retries |
+| `munarium_pg_index_build_goodput_chunks_total` | Newly committed chunks from complete PostgreSQL builds, by kind | Goodput here measures construction. Measure verification, approval and searchability separately |
 | `munarium_artifact_publication_blocked_total` | Builds whose result was a fleet-blocked artifact, by damage `mode` (`observe`/`enforce`) and `action` (`published`/`refused`) ([artifact damage](../ops/artifact-damage.md#builds-of-a-blocked-artifact)) | Counted only when damage handling is on; the artifact and incident ids are in the log, never in a label |
 
 Counters and histograms live in process memory and reset on restart. Gauges are
@@ -427,8 +430,65 @@ automatically rewrite the ordinary runbook execution path.
 Record at least: source bytes accepted, unique documents, extraction failures,
 chunks committed, queue wait, extraction/build/maintenance wall times, sealed
 artifact bytes, publication/verification time and first successful query against
-the approved version. The built-in artifact phase histograms complement this
-record; they do not replace missing ordinary-index or extraction phase timings.
+the approved version.
+
+### Measure PostgreSQL build phases and source coverage
+
+Set `MUNARIUM_PG_INDEX_BUILD_METRICS=true` before starting Server to observe
+ordinary collection and legacy shape builds. The default is off. Labels on the
+new series are fixed enums for kind, build outcome, phase and source outcome.
+
+Each attempt partitions wall time from builder entry through return or future
+drop into eight exclusive phases.
+
+| Phase | Work |
+|---|---|
+| `plan` | Scope and retention checks, source enumeration and recipe lookup |
+| `fetch` | Source key preparation and byte reads |
+| `extract` | Local extraction including queue or worker wait, plus document-intelligence escalation when used |
+| `prepare` | Chunking, local embeddings and insert parameter preparation |
+| `write` | Transaction setup, extraction and provenance records, and chunk inserts |
+| `commit` | Chunk transaction commit |
+| `maintenance` | Collection lexeme statistics and `VACUUM (ANALYZE)` |
+| `finish` | Watermark update, requested cutover and version readback |
+
+For a fresh build, `fetch`, `extract`, `prepare`, `write` and `commit`
+together cover the transaction window, including checkout from the pool.
+Compare the sum of those eight phases with `phase="total"` for the same kind
+and outcome. In the registry, each observation rounds down to microseconds.
+Allow up to eight microseconds per attempt for that rounding and compare after
+sampling stops, since a scrape can overlap a record. For attempts above the
+30-second bucket boundary, use raw durations from the opt-in Server debug log
+event `PostgreSQL index build measured`. Measure request arrival, external
+verification, approval and the first successful pinned query in the same
+experiment for end-to-end acceptance.
+
+In `munarium_pg_index_build_sources_total`, the `intended` count equals the
+sum of all other source outcomes for the same kind and build outcome. A refusal
+before enumeration has no observed source count. `indexed` means the source
+contributed chunks in a committed transaction. `reused` records use of an
+existing recipe with unmeasured source coverage for this attempt. `empty`, `failed`
+and `deferred` record extraction or source processing outcomes. `cancelled`
+counts a source interrupted by cancellation, `uncommitted` counts sources whose
+prepared chunks did not reach a confirmed commit, and `not_attempted` counts
+remaining enumerated sources after an interruption. An attempt can return an
+index with a `partial`, `deferred` or `cancelled` outcome. Chunk goodput counts
+only `completed` attempts, which commit chunks for every intended source and
+return successfully.
+
+For an overhead check, set `MUNARIUM_TEST_DATABASE_URL` to a disposable
+PostgreSQL database and run this test from `server/`.
+
+```console
+cargo test -p munarium-server --bin munarium-server pg_index_build_metrics_overhead -- --ignored --nocapture
+```
+
+Each kind uses one warm-up pair and 20 measured pairs of fresh builds on 12
+identical fictional inputs per arm. The test stages both inputs before timing,
+alternates arm order and measures through observer recording. The predeclared
+limit on median paired overhead is the greater of 1 ms and 5% of median baseline
+time. Repeat on the target hardware with a representative corpus before using
+the result for release qualification.
 
 ## 7. High-volume retrieval
 
@@ -581,7 +641,7 @@ implement one change, and require correctness and quality to remain intact.
 | Candidate | Current constraint/evidence | Measurement that would justify the work |
 |---|---|---|
 | Longer or workload-specific duration histograms | Shared buckets end at 30 seconds | Material overflow for provider/build workloads; improved tail visibility after change |
-| Phase/queue-wait instrumentation | No complete stage trace for upload, extraction, pool waits, ordinary builds or each provider wire retry | Unexplained end-to-end time or backlog that current metrics cannot attribute |
+| Phase/queue-wait instrumentation | PostgreSQL build phases aggregate waits into their active phase. Uploads, direct preparation and provider wire retries need their own measurements | Unexplained end-to-end time or backlog that current metrics cannot attribute |
 | More efficient interaction persistence | Fixed 1024-entry queue and one-row inserts per process | Sustained queue growth, drops or database write cost; compare batching/durable buffering with foreground latency |
 | Bounded streaming buffers and cancellation propagation | SSE uses unbounded channels and work may continue after disconnect | Slow/disconnected clients increase memory or abandoned provider work; preserve terminal audit semantics |
 | Bounded parallel extraction or staged preparation | Ordinary collection builds serialize source processing in a long transaction; direct builds retain prepared chunks in memory | Source/OCR waits, long transactions or high RSS dominate large builds; preserve deterministic identity and atomic activation |

@@ -16,6 +16,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+pub use munarium_retrieval_pg::index_build_metrics::{
+    IndexBuildKind, IndexBuildMetrics, IndexBuildObserver, IndexBuildOutcome, IndexBuildPhase,
+    SourceOutcomes,
+};
+
 /// What one build did, in resources.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuildMetrics {
@@ -38,6 +43,11 @@ pub struct BuildMetrics {
 /// Receives one record per finished build.
 pub trait BuildObserver: Send + Sync + std::fmt::Debug {
     fn build_finished(&self, metrics: &BuildMetrics);
+
+    /// Receive exclusive wall times and source outcomes for index preparation.
+    /// Kept separate from artifact phases so preparation can be reported by
+    /// direct and semantic builds without changing existing artifact series.
+    fn index_build_finished(&self, _metrics: &IndexBuildMetrics) {}
 
     /// A build's result was a fleet-blocked pin (ClearView ART1/ART2).
     /// `mode` is the damage mode (`observe` or `enforce`), `refused` whether

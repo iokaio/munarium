@@ -7,6 +7,8 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.5.0 — unreleased
 
+- Add opt-in PostgreSQL collection and shape build metrics for exclusive
+  phase timings, source outcomes and complete-build chunk goodput.
 - Freeze the opt-in isolated PDF profile at 30 CPU seconds and 60 seconds
   elapsed. Deferred extraction under the `fail` policy has a typed problem
   and job code.

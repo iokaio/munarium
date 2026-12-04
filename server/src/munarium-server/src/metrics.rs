@@ -24,6 +24,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use munarium_retrieval::build_metrics::{
+    IndexBuildKind, IndexBuildMetrics, IndexBuildObserver, IndexBuildOutcome, IndexBuildPhase,
+    SourceOutcomes,
+};
+
 /// Histogram buckets in seconds. Fixed for every duration metric: request
 /// latencies and provider calls share a range from sub-10ms to the 30s
 /// provider timeout.
@@ -203,6 +208,31 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "histogram",
         "Derived-index build time by mode and phase (export|seal|publish|total).",
     ),
+    (
+        "munarium_pg_index_build_total",
+        "counter",
+        "Observed PostgreSQL index build attempts by kind and outcome.",
+    ),
+    (
+        "munarium_pg_index_build_duration_seconds",
+        "histogram",
+        "PostgreSQL index build wall time by kind, outcome and exclusive phase, plus total.",
+    ),
+    (
+        "munarium_pg_index_build_sources_total",
+        "counter",
+        "Intended and reconciled source counts by index build kind, build outcome and source outcome.",
+    ),
+    (
+        "munarium_pg_index_build_source_bytes_total",
+        "counter",
+        "Source bytes read by index build kind and outcome, including unsuccessful attempts.",
+    ),
+    (
+        "munarium_pg_index_build_goodput_chunks_total",
+        "counter",
+        "Chunks committed by complete, newly built PostgreSQL indexes, by kind.",
+    ),
     // ClearView ART1/ART2: a build whose result was a fleet-blocked pin.
     // Labelled by damage mode and action only; the ids go to the log.
     (
@@ -247,6 +277,7 @@ type Key = (&'static str, String);
 pub struct Metrics {
     counters: RwLock<HashMap<Key, Arc<AtomicU64>>>,
     histograms: RwLock<HashMap<Key, Arc<Histogram>>>,
+    index_build_enabled: bool,
 }
 
 /// Escape a label value per the exposition format: backslash, double quote,
@@ -294,6 +325,18 @@ fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 }
 
 impl Metrics {
+    pub(crate) fn from_env() -> Self {
+        Self {
+            index_build_enabled: std::env::var("MUNARIUM_PG_INDEX_BUILD_METRICS").as_deref()
+                == Ok("true"),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn index_build_enabled(&self) -> bool {
+        self.index_build_enabled
+    }
+
     /// The sum of a counter's series whose label text contains `needle`
     /// (empty matches every series). Read by the console's replica-scoped
     /// health page; the sum covers every tenant this replica serves.
@@ -387,6 +430,92 @@ impl Metrics {
                 out.push_str(&format!("{metric}_count{{{labels}}} {count}\n"));
             }
         }
+    }
+}
+
+impl IndexBuildObserver for Metrics {
+    fn index_build_finished(&self, report: &IndexBuildMetrics) {
+        let kind = match report.kind {
+            IndexBuildKind::Collection => "collection",
+            IndexBuildKind::Shape => "shape",
+        };
+        let outcome = match report.outcome {
+            IndexBuildOutcome::Completed => "completed",
+            IndexBuildOutcome::AlreadyBuilt => "already_built",
+            IndexBuildOutcome::Partial => "partial",
+            IndexBuildOutcome::Deferred => "deferred",
+            IndexBuildOutcome::Failed => "failed",
+            IndexBuildOutcome::Cancelled => "cancelled",
+        };
+        let base = [("kind", kind), ("outcome", outcome)];
+        self.inc("munarium_pg_index_build_total", labels(&base));
+        if report.source_bytes > 0 {
+            self.inc_by(
+                "munarium_pg_index_build_source_bytes_total",
+                labels(&base),
+                report.source_bytes,
+            );
+        }
+        if report.outcome == IndexBuildOutcome::Completed && report.committed_chunks > 0 {
+            self.inc_by(
+                "munarium_pg_index_build_goodput_chunks_total",
+                labels(&[("kind", kind)]),
+                report.committed_chunks,
+            );
+        }
+
+        let SourceOutcomes {
+            intended,
+            indexed,
+            reused,
+            empty,
+            failed,
+            deferred,
+            cancelled,
+            uncommitted,
+            not_attempted,
+        } = report.sources;
+        for (source_outcome, count) in [
+            ("intended", intended),
+            ("indexed", indexed),
+            ("reused", reused),
+            ("empty", empty),
+            ("failed", failed),
+            ("deferred", deferred),
+            ("cancelled", cancelled),
+            ("uncommitted", uncommitted),
+            ("not_attempted", not_attempted),
+        ] {
+            if count > 0 {
+                self.inc_by(
+                    "munarium_pg_index_build_sources_total",
+                    labels(&[base[0], base[1], ("source_outcome", source_outcome)]),
+                    count,
+                );
+            }
+        }
+
+        let phases = report.phase_durations().map(|(phase, elapsed)| {
+            let phase = match phase {
+                IndexBuildPhase::Plan => "plan",
+                IndexBuildPhase::Fetch => "fetch",
+                IndexBuildPhase::Extract => "extract",
+                IndexBuildPhase::Prepare => "prepare",
+                IndexBuildPhase::Write => "write",
+                IndexBuildPhase::Commit => "commit",
+                IndexBuildPhase::Maintenance => "maintenance",
+                IndexBuildPhase::Finish => "finish",
+            };
+            (phase, elapsed)
+        });
+        for (phase, elapsed) in phases.chain([("total", report.total)]) {
+            self.observe(
+                "munarium_pg_index_build_duration_seconds",
+                labels(&[base[0], base[1], ("phase", phase)]),
+                elapsed.as_secs_f64(),
+            );
+        }
+        tracing::debug!(?report, "PostgreSQL index build measured");
     }
 }
 
@@ -496,6 +625,263 @@ pub fn render_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    fn sampled_index_build_metrics() -> Metrics {
+        let metrics = Metrics::default();
+        assert!(!metrics.index_build_enabled());
+        let phases = [Duration::from_millis(10); IndexBuildPhase::ALL.len()];
+        for outcome in [
+            IndexBuildOutcome::Completed,
+            IndexBuildOutcome::AlreadyBuilt,
+            IndexBuildOutcome::Partial,
+            IndexBuildOutcome::Deferred,
+            IndexBuildOutcome::Failed,
+            IndexBuildOutcome::Cancelled,
+        ] {
+            let sources = match outcome {
+                IndexBuildOutcome::Completed => SourceOutcomes {
+                    intended: 2,
+                    indexed: 2,
+                    ..Default::default()
+                },
+                IndexBuildOutcome::AlreadyBuilt => SourceOutcomes {
+                    intended: 2,
+                    reused: 2,
+                    ..Default::default()
+                },
+                IndexBuildOutcome::Partial => SourceOutcomes {
+                    intended: 2,
+                    indexed: 1,
+                    empty: 1,
+                    ..Default::default()
+                },
+                IndexBuildOutcome::Deferred => SourceOutcomes {
+                    intended: 2,
+                    indexed: 1,
+                    deferred: 1,
+                    ..Default::default()
+                },
+                IndexBuildOutcome::Failed => SourceOutcomes {
+                    intended: 2,
+                    failed: 1,
+                    not_attempted: 1,
+                    ..Default::default()
+                },
+                IndexBuildOutcome::Cancelled => SourceOutcomes {
+                    intended: 2,
+                    indexed: 2,
+                    ..Default::default()
+                },
+            };
+            // A build can commit its chunks before it fails or is cancelled in
+            // the terminal stages. Those chunks still cannot qualify as goodput.
+            metrics.index_build_finished(&IndexBuildMetrics {
+                kind: IndexBuildKind::Collection,
+                outcome,
+                sources,
+                source_bytes: 20,
+                committed_chunks: 3,
+                phases,
+                total: phases.into_iter().sum(),
+            });
+        }
+        metrics
+    }
+
+    #[test]
+    fn pg_index_build_metrics_have_only_the_declared_labels() {
+        let metrics = sampled_index_build_metrics();
+        let mut out = String::new();
+        metrics.render_recorded(&mut out, &mut Vec::new());
+        for line in out.lines().filter(|line| !line.starts_with('#')) {
+            let (name, rest) = line.split_once('{').unwrap();
+            let (label_text, _) = rest.split_once('}').unwrap();
+            let keys: Vec<_> = label_text
+                .split(',')
+                .map(|pair| pair.split_once('=').unwrap().0)
+                .collect();
+            let expected: &[&str] = match name {
+                "munarium_pg_index_build_total" | "munarium_pg_index_build_source_bytes_total" => {
+                    &["kind", "outcome"]
+                }
+                "munarium_pg_index_build_sources_total" => &["kind", "outcome", "source_outcome"],
+                "munarium_pg_index_build_goodput_chunks_total" => &["kind"],
+                "munarium_pg_index_build_duration_seconds_bucket" => {
+                    &["kind", "outcome", "phase", "le"]
+                }
+                "munarium_pg_index_build_duration_seconds_sum"
+                | "munarium_pg_index_build_duration_seconds_count" => &["kind", "outcome", "phase"],
+                _ => panic!("unexpected series: {name}"),
+            };
+            assert_eq!(keys, expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn pg_index_build_metrics_reconcile_and_only_count_complete_goodput() {
+        let metrics = sampled_index_build_metrics();
+        let mut out = String::new();
+        metrics.render_recorded(&mut out, &mut Vec::new());
+        let samples: Vec<_> = out.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(metrics.counter_sum("munarium_pg_index_build_total", ""), 6);
+        let goodput: Vec<_> = samples
+            .iter()
+            .filter(|line| line.starts_with("munarium_pg_index_build_goodput_chunks_total"))
+            .copied()
+            .collect();
+        assert_eq!(
+            goodput,
+            ["munarium_pg_index_build_goodput_chunks_total{kind=\"collection\"} 3"]
+        );
+        for outcome in [
+            "completed",
+            "already_built",
+            "partial",
+            "deferred",
+            "failed",
+            "cancelled",
+        ] {
+            let source_samples = samples.iter().filter(|line| {
+                line.starts_with("munarium_pg_index_build_sources_total{")
+                    && line.contains(&format!("outcome=\"{outcome}\","))
+            });
+            let (mut intended, mut accounted_for) = (0, 0);
+            for sample in source_samples {
+                let count: u64 = sample.rsplit_once(' ').unwrap().1.parse().unwrap();
+                if sample.contains("source_outcome=\"intended\"") {
+                    intended += count;
+                } else {
+                    accounted_for += count;
+                }
+            }
+            assert_eq!((intended, accounted_for), (2, 2), "{outcome}");
+        }
+        let duration_samples = samples.iter().filter(|line| {
+            line.starts_with("munarium_pg_index_build_duration_seconds_sum{")
+                && line.contains("outcome=\"completed\"")
+        });
+        let (mut total, mut phases) = (0.0, 0.0);
+        for sample in duration_samples {
+            let seconds: f64 = sample.rsplit_once(' ').unwrap().1.parse().unwrap();
+            if sample.contains("phase=\"total\"") {
+                total += seconds;
+            } else {
+                phases += seconds;
+            }
+        }
+        assert_eq!(total, 0.08);
+        assert!((phases - total).abs() < 0.000_01);
+    }
+
+    /// Fresh builds over identical fixture bytes, alternating observer order.
+    /// The paired median overhead budget is max(5% of baseline median, 1 ms).
+    #[tokio::test]
+    #[ignore = "manual overhead measurement against disposable PostgreSQL"]
+    async fn pg_index_build_metrics_overhead() {
+        use munarium_retrieval_pg::PgRetrieval;
+        use munarium_store_pg::PgStore;
+        use std::time::Instant;
+
+        let url =
+            std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("disposable database required");
+        let tenant = format!("ix0-overhead-{}", uuid::Uuid::new_v4());
+        let store = PgStore::connect_with_pool_size(&url, &tenant, 2)
+            .await
+            .unwrap();
+        let baseline = PgRetrieval::new(store.pool().clone(), &tenant);
+        let registry = Arc::new(Metrics::default());
+        let instrumented = baseline.clone().with_index_build_observer(registry.clone());
+        let text = "Fictional corpus fixture for indexing and timing.\n\n".repeat(24);
+        const PAIRS: usize = 20;
+        const SOURCES: usize = 12;
+        let mut over_budget = Vec::new();
+
+        for kind in [IndexBuildKind::Collection, IndexBuildKind::Shape] {
+            let mut baseline_ms = Vec::with_capacity(PAIRS);
+            let mut enabled_ms = Vec::with_capacity(PAIRS);
+            for pair in 0..=PAIRS {
+                let mut scopes = Vec::with_capacity(2);
+                for arm in 0..2 {
+                    let scope = format!("ix0-{kind:?}-{pair}-{arm}").to_lowercase();
+                    let shape = format!("{scope}@1");
+                    let collection = if kind == IndexBuildKind::Collection {
+                        Some(
+                            baseline
+                                .ensure_collection(&scope, &shape, 0, &[], None)
+                                .await
+                                .unwrap(),
+                        )
+                    } else {
+                        None
+                    };
+                    for source in 0..SOURCES {
+                        let path = format!("{scope}/{source}.txt");
+                        let (sid, _, _) = baseline
+                            .put_source("", "text/plain", &path, Some(&shape), text.as_bytes())
+                            .await
+                            .unwrap();
+                        if let Some(col) = &collection {
+                            baseline.bind_source(&col.id, &sid, None).await.unwrap();
+                        }
+                    }
+                    scopes.push((shape, collection));
+                }
+                // Stage both fixtures up front so no uploads or DDL separate
+                // the measurements within a pair.
+                let mut results = [0.0; 2];
+                let arms = [&baseline, &instrumented];
+                for arm in [pair % 2, 1 - pair % 2] {
+                    let retrieval = arms[arm];
+                    let (shape, collection) = &scopes[arm];
+                    let start = Instant::now();
+                    if let Some(col) = collection {
+                        retrieval
+                            .build_collection_index(&col.id, 400, 1, true)
+                            .await
+                            .unwrap();
+                    } else {
+                        retrieval.build_index(shape, 400, 1, true).await.unwrap();
+                    }
+                    results[arm] = start.elapsed().as_secs_f64() * 1000.0;
+                }
+                if pair > 0 {
+                    baseline_ms.push(results[0]);
+                    enabled_ms.push(results[1]);
+                }
+            }
+            let median = |mut samples: Vec<f64>| {
+                samples.sort_by(f64::total_cmp);
+                (samples[PAIRS / 2 - 1] + samples[PAIRS / 2]) / 2.0
+            };
+            let overhead = median(
+                baseline_ms
+                    .iter()
+                    .zip(&enabled_ms)
+                    .map(|(off, on)| on - off)
+                    .collect(),
+            );
+            let off = median(baseline_ms);
+            let on = median(enabled_ms);
+            let budget = (off * 0.05).max(1.0);
+            println!("{kind:?}: {PAIRS} pairs of {SOURCES} sources, baseline {off:.3} ms, enabled {on:.3} ms, paired delta {overhead:+.3} ms, budget {budget:.3} ms");
+            if overhead > budget {
+                over_budget.push(kind);
+            }
+        }
+        assert!(
+            over_budget.is_empty(),
+            "overhead budget exceeded for {over_budget:?}"
+        );
+        assert_eq!(
+            registry.counter_sum("munarium_pg_index_build_total", "outcome=\"completed\""),
+            2 * (PAIRS as u64 + 1)
+        );
+        assert_eq!(
+            registry.counter_sum("munarium_pg_index_build_total", ""),
+            2 * (PAIRS as u64 + 1)
+        );
+    }
 
     #[test]
     fn a_poisoned_metrics_lock_keeps_recording_and_rendering() {

@@ -840,6 +840,38 @@ impl PgRetrieval {
         activate: bool,
         semantic: Option<&crate::semantic::SemanticSpace>,
     ) -> Result<munarium_core::retrieval::IndexVersion> {
+        use crate::index_build_metrics::{IndexBuildKind, IndexBuildTimer};
+
+        let observer = self
+            .index_build_observer
+            .as_deref()
+            .filter(|_| semantic.is_none());
+        let mut timer = IndexBuildTimer::start(observer, IndexBuildKind::Collection);
+        let result = self
+            .build_collection_index_inner(
+                collection_id,
+                max_chars,
+                watermark_seq,
+                activate,
+                semantic,
+                &mut timer,
+            )
+            .await;
+        timer.finish(&result);
+        result
+    }
+
+    async fn build_collection_index_inner(
+        &self,
+        collection_id: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+        activate: bool,
+        semantic: Option<&crate::semantic::SemanticSpace>,
+        timer: &mut crate::index_build_metrics::IndexBuildTimer<'_>,
+    ) -> Result<munarium_core::retrieval::IndexVersion> {
+        use crate::index_build_metrics::IndexBuildPhase;
+
         self.assert_scope_readable("collection", collection_id)
             .await?;
         let watermark_seq = crate::pg_watermark(watermark_seq)?;
@@ -857,6 +889,7 @@ impl PgRetrieval {
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
+        timer.intended_sources(sources.len());
         if sources.is_empty() {
             return Err(KernelError::InvalidInput(format!(
                 "no sources bound to collection '{}' — ingest or bind sources first",
@@ -910,7 +943,10 @@ impl PgRetrieval {
         }
 
         let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
-        if !exists {
+        if exists {
+            timer.reuse_sources();
+        } else {
+            timer.phase(IndexBuildPhase::Write);
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
             sqlx::query(
                 "INSERT INTO index_versions
@@ -929,24 +965,28 @@ impl PgRetrieval {
 
             let mut batch = ChunkBatch::default();
             for row in &sources {
+                timer.begin_source();
                 let sid: String = row.get("source_id");
                 let path: String = row.get("filename");
                 let hash: String = row.get("content_hash");
                 let media_type: String = row.get("media_type");
                 let key = munarium_core::sources::SourceKey::new(&self.tenant_id, &path, &hash)?;
                 let bytes = self.sources.get(&key).await?;
+                timer.source_fetched(bytes.len());
                 // DOCX/PDF become text here; anything already text passes
                 // through. A failure is recorded per source and the build
                 // continues — one bad document never fails the build.
                 let extracted = self.extract_source(&media_type, &bytes).await;
                 deferred.observe(&sid, &extracted)?;
+                timer.phase(IndexBuildPhase::Write);
                 self.record_extraction(&mut *tx, &sid, &extracted).await?;
                 self.record_chunk_provenance(
                     &mut tx, &index_id, &sid, &path, &extracted, max_chars,
                 )
                 .await?;
-                let text = extracted.text;
-                for (ordinal, chunk) in chunk_text(&text, max_chars).iter().enumerate() {
+                timer.phase(IndexBuildPhase::Prepare);
+                let chunks = chunk_text(&extracted.text, max_chars);
+                for (ordinal, chunk) in chunks.iter().enumerate() {
                     // chunk_id keys on source_id, not the hash: two sources
                     // with identical bytes would otherwise collide here.
                     batch.push(
@@ -960,23 +1000,31 @@ impl PgRetrieval {
                         Vector::from(local_embed(chunk)),
                     );
                     if batch.len() >= CHUNK_INSERT_BATCH {
+                        timer.phase(IndexBuildPhase::Write);
                         batch
                             .flush(&mut tx, &self.tenant_id, collection_id, &index_id)
                             .await?;
+                        timer.phase(IndexBuildPhase::Prepare);
                     }
                 }
+                timer.finish_source(&extracted, chunks.len());
             }
+            timer.phase(IndexBuildPhase::Write);
             batch
                 .flush(&mut tx, &self.tenant_id, collection_id, &index_id)
                 .await?;
             self.record_deferred(&mut *tx, &index_id, &deferred).await?;
+            timer.phase(IndexBuildPhase::Commit);
             tx.commit().await.map_err(storage_err)?;
+            timer.committed();
+            timer.phase(IndexBuildPhase::Maintenance);
             deferred.finish(&self.tenant_id, &format!("collection:{collection_id}"));
             // Corpus-adaptive stop terms read this at query time (entry 21).
             self.record_lexeme_frequency(collection_id, &index_id)
                 .await?;
         }
 
+        timer.phase(IndexBuildPhase::Finish);
         sqlx::query(
             "UPDATE index_versions SET watermark_seq = $3 WHERE tenant_id = $1 AND id = $2",
         )
@@ -999,12 +1047,14 @@ impl PgRetrieval {
         // and the partition name is the sanitized identifier `partition_name`
         // derives — maintenance commands take no bind parameters, hence the
         // format.
+        timer.phase(IndexBuildPhase::Maintenance);
         let partition = partition_name(collection_id)?;
         sqlx::query(&format!("VACUUM (ANALYZE) {partition}"))
             .execute(&self.pool)
             .await
             .map_err(storage_err)?;
 
+        timer.phase(IndexBuildPhase::Finish);
         if activate {
             self.activate_collection_index(collection_id, &index_id)
                 .await?;
