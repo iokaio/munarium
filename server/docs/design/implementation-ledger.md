@@ -123,6 +123,28 @@ Maintainer decisions recorded on 3 and 4 December 2026:
     - Reviews: five Antigravity review rounds were resolved. The spreadsheet denial-of-service findings were closed by moving parsing into the isolated worker. The final verdict was merge, and its two Minor findings and two Nits were fixed before merging.
     - Not run: the Linux worker execution tests did not run on the Windows review host. The implementer's report records them as passing.
 
+- **W3 IX-2 governed extraction reuse** (`clearview/ix2-reuse`) implements maintainer decision Q9. Reuse is opt-in under a new recipe version, `MUNARIUM_INDEX_RECIPE=reuse@1`.
+  - **Recipe identity:** `reuse@1` binds the effective `max_chars` and the chunker (`para@2` or `exact@1`) across ordinary, direct, semantic and runbook builds.
+    - **Inputs bound:** the identity also covers the extractor set, located version, extractor and worker limits, the workbook worker, isolation policy, Document Intelligence identity (endpoint hashed, no key), media type and file suffix.
+    - **Rolling upgrades:** direct and semantic jobs pin the recipe at enqueue, so replicas with different settings interoperate.
+    - **Legacy:** legacy recipe IDs, `legacy_golden` and the Datastore contract vectors are unchanged.
+  - **Defect fixed under `reuse@1`:** a direct build whose `max_chars` changes (400, then 2000) no longer publishes a second Verified artifact under the same `idx2-` ID.
+    - The legacy `para@2` path still has the defect. Operators keep `max_chars` fixed or enroll in `reuse@1` before changing it.
+    - Direct `exact@1` builds now record `BuildSpec.chunker`.
+  - **Extraction cache:** migration 0090 adds `extraction_cache` and `extraction_cache_sources`, scoped to one tenant and collection and limited to the `pg` source store.
+    - **Population:** a miss verifies the source bytes against the snapshotted hash before extraction and before population. Only complete results are cached. Partial, OCR and unlocated PDF text-layer output are excluded.
+    - **Hits:** a hit rechecks source and collection denial under the source lock and rebinds the current source ID and path.
+    - **Erasure:** deny-and-erase removes every linked entry in the same transaction as the blob delete, including entries reused by other sources.
+    - **Limits:** rows are capped at 16 MiB of text and 1 MiB of coordinates. Larger results skip the write.
+    - **Not included:** vector reuse is deferred, and eviction is manual. The Datastore guide documents a tested, transactional prune of entries no longer linked to a current source revision.
+  - **Metrics:** `munarium_pg_extraction_cache_total` counts hits and misses with a bounded `reason` label.
+  - **Validation:**
+    - Tests: 455 retrieval, store, retrieval-pg and extract tests with PostgreSQL, including 25 recipe-identity and 9 spool tests; 488 Server unit tests; 12 `docs_coverage` tests.
+    - Static checks: both Clippy runs, the gate catalog and the retention inventory check passed.
+    - Mutation checks: all six caught their defect. They cover the tenant and collection keys, both retention checks, hit linking, and unlocated PDF eligibility.
+    - Reviews: an Antigravity review (two Majors: spreadsheet cell budgets on cached coordinates, and test gaps) and a Copilot re-review were resolved. The re-review verdict was merge, and its one Minor (cache growth) is documented.
+    - Not run: the Linux-only workbook worker paths, on a Windows host.
+
 ### 3 December 2026 implementation
 
 Units run on separate branches from `1fe76ea`, each reviewed independently before merging.
