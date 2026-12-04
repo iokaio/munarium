@@ -325,11 +325,8 @@ struct Replica {
 }
 
 fn prepared() -> Arc<PreparedSearchQuery> {
-    let mut q = munarium_retrieval_pg::PgRetrieval::prepare_query(
-        "harbour tea archive",
-        &SearchParams::default(),
-        &munarium_retrieval_pg::LocalHashEmbedder,
-    );
+    let mut q =
+        munarium_retrieval::prepare_local_query("harbour tea archive", &SearchParams::default());
     // The fixture artifact is lexical-only.
     q.embedding = None;
     Arc::new(q)

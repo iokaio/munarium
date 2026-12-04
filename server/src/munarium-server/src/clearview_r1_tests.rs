@@ -121,7 +121,7 @@ async fn search_execution_is_disclosed_only_on_request() {
             expected_pg(if base.get("filter").is_some() {
                 default_pool
             } else {
-                munarium_retrieval_pg::LEGACY_CANDIDATE_N as u64
+                munarium_retrieval::LEGACY_CANDIDATE_N as u64
             }),
             "PostgreSQL does not measure fetch counts or exhaustion: unknown, not zero"
         );

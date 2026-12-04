@@ -93,8 +93,23 @@ pub use munarium_retrieval_pg::{
 /// PostgreSQL backend.
 pub use munarium_retrieval_pg::required::{RequiredReason, RequiredVersionsPolicy};
 
+/// Prepare a query with the built-in embedder. Pure: no SQL and no provider
+/// call. Exposed so Server, which names only this retrieval crate, can build a
+/// prepared query (for example in tests) without reaching into the PostgreSQL
+/// backend.
+pub fn prepare_local_query(query: &str, params: &SearchParams) -> PreparedSearchQuery {
+    munarium_retrieval_pg::PgRetrieval::prepare_query(
+        query,
+        params,
+        &munarium_retrieval_pg::LocalHashEmbedder,
+    )
+}
+
 /// The embedding width the built-in embedder produces.
 pub use munarium_retrieval_pg::EMBED_DIMS;
+
+/// The candidate pool the PostgreSQL path uses when a request names none.
+pub use munarium_retrieval_pg::LEGACY_CANDIDATE_N;
 
 /// The semantic index vocabulary (ClearView IR-2), re-exported so Server
 /// names one retrieval crate.
@@ -395,11 +410,7 @@ impl Retrieval {
     /// injected, so provider credentials stay in Server and the datastore crate
     /// never depends on them.
     pub fn prepare_query(&self, query: &str, params: &SearchParams) -> PreparedSearchQuery {
-        munarium_retrieval_pg::PgRetrieval::prepare_query(
-            query,
-            params,
-            &munarium_retrieval_pg::LocalHashEmbedder,
-        )
+        prepare_local_query(query, params)
     }
 
     /// Search one collection with an already prepared query.

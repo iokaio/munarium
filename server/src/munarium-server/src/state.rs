@@ -1539,3 +1539,14 @@ pub fn request_hash(body: &[u8]) -> String {
     use sha2::Digest;
     hex::encode(sha2::Sha256::digest(body))
 }
+
+/// A bare PostgreSQL retrieval handle for tests that measure the backend
+/// directly. Constructed here because this module is the one place Server may
+/// name `munarium_retrieval_pg` (the retrieval boundary gate).
+#[cfg(test)]
+pub(crate) fn pg_retrieval_for_tests(
+    pool: sqlx::PgPool,
+    tenant: &str,
+) -> munarium_retrieval_pg::PgRetrieval {
+    munarium_retrieval_pg::PgRetrieval::new(pool, tenant)
+}

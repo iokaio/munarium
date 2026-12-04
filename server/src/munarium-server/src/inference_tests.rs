@@ -965,7 +965,7 @@ async fn semantic_inference_timeout_leaves_the_batch_pending() {
     use munarium_core::inference::StagePolicy;
     use munarium_providers::{parse_provider_config, OpenAiCompatibleEndpoint};
     use munarium_retrieval::inference::{EmbeddingStage, SemanticBuildLimits};
-    use munarium_retrieval_pg::semantic::SemanticSpace;
+    use munarium_retrieval::SemanticSpace;
     use std::time::Duration;
 
     let Some(url) = db_url("ix4_batch_timeout") else {

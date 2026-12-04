@@ -900,7 +900,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "manual overhead measurement against disposable PostgreSQL"]
     async fn pg_index_build_metrics_overhead() {
-        use munarium_retrieval_pg::PgRetrieval;
         use munarium_store_pg::PgStore;
         use std::time::Instant;
 
@@ -910,7 +909,7 @@ mod tests {
         let store = PgStore::connect_with_pool_size(&url, &tenant, 2)
             .await
             .unwrap();
-        let baseline = PgRetrieval::new(store.pool().clone(), &tenant);
+        let baseline = crate::state::pg_retrieval_for_tests(store.pool().clone(), &tenant);
         let registry = Arc::new(Metrics::default());
         let instrumented = baseline.clone().with_index_build_observer(registry.clone());
         let text = "Fictional corpus fixture for indexing and timing.\n\n".repeat(24);
