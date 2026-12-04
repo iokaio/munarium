@@ -154,6 +154,89 @@ The async gRPC variant drives the thread-safe sync stubs via
 `asyncio.to_thread` (documented implementation choice); async REST is native
 httpx.
 
+## Evidence packages
+
+The experimental `v0` exporter writes a ZIP from fresh Server reads under one
+caller's credentials. Set `MUNARIUM_TOKEN` and `MUNARIUM_UID` in the environment
+before you run the CLI.
+
+```console
+munarium-evidence create launch.zip --endpoint http://127.0.0.1:8080 --collection manuals --query "What is the launch window?"
+munarium-evidence verify launch.zip
+```
+
+The default `answer` mode runs a governed collection query and can spend
+provider tokens. Repeat `--collection` to query more than one collection and
+use `--effective-on YYYY-MM-DD` to set the governing business date. Use
+`--mode search` for retrieved passages without a generated answer. Search
+takes one collection and supports `--index-version` and `--top-k` (1–100).
+`--grpc` selects the named gRPC Server API. Pass `--evidence-id` for each
+sealed Matrix artifact you want to include. Server checks access separately
+for each artifact. A refused read stops export before a file is published.
+
+Install the optional extra to add Word, Excel and PowerPoint output. From a
+source checkout, run `python -m pip install "./clients/python[office]"`.
+Once 1.5 is published, use `python -m pip install "munarium-client[office]"`.
+Add `--office` to the create command to include all three formats.
+
+```python
+from datetime import datetime
+
+from munarium_client.evidence_package import create_package, verify_package
+
+# options is the ClientOptions for the caller who is allowed to read the sources.
+path = create_package(
+    options,
+    "launch.zip",
+    query="What is the launch window?",
+    collections=["manuals"],
+    timestamp=datetime.fromisoformat("2026-12-04T17:30:00Z"),
+)
+assert verify_package(path) == []
+```
+
+The ZIP contains `manifest.json`, `evidence.json`, and `excerpts.txt`.
+The [v0 manifest schema](src/munarium_client/evidence_package/manifest-v0.schema.json)
+ships with the package. The manifest records the query, parameters, generator
+and Server versions, export time and SHA-256 of every other member. Verification
+detects changes against that manifest. It cannot establish who produced the
+ZIP or detect coordinated changes to both a file and its manifest.
+Supply `--timestamp` with a UTC offset to rebuild identical bytes from the same
+SDK responses and library versions on the same platform zlib build. Office
+digests include deflated bytes. Different zlib builds, including zlib-ng,
+can produce different bytes from the same document. The generator version is
+recorded as `unknown` when installed package metadata is unavailable.
+
+`evidence.json` records the answer status, authorized citation references and
+available source, index and ledger pins. The separate text file pairs each
+excerpt with its chunk location. A missing location stays unknown. A chunk
+location describes extracted text and may not pinpoint an individual quote.
+Source references identify indexed content. Access to originals requires
+separate authorization from the system that serves them.
+
+Matrix entries record the sealed identity and completeness. A CSV is included
+only if the public row projection can reproduce the original sealed length and
+digest. When the projection loses information, the package records the decoded
+rows or the reason they are unavailable. Without a verified CSV, an empty
+nullable cell may represent a null or an empty string. The public rows API
+exposes column values and row order. Stable row IDs are available only if
+returned as a column. Parquet is recorded as metadata. The exporter accepts up
+to eight evidence IDs and 1,000 rows per artifact, with a 32 MiB total
+uncompressed package limit and a 1 MiB manifest limit. Choose a new filename in
+an existing directory that supports hard links or an atomic rename that fails
+if the destination already exists.
+
+The Office files present status and citations as text. The PowerPoint shows up
+to four citations. The Word report lists them all. Every written Excel cell
+uses text format and the workbook's quote-prefix flag. This keeps formula-like
+content literal in Excel and preserves the stored text without inserting an
+apostrophe. **Open `matrix/NN.csv` files and any CSV re-export from XLSX in a
+text editor.** They contain raw values, including any formula-like text, and
+Excel's quoting protection does not travel with CSV. Use the XLSX for
+spreadsheet viewing. Server cannot revoke a downloaded copy. Treat the ZIP and
+its contents as sensitive as the underlying sources, and confirm you have
+permission to share them. [Office dependency notices](THIRD_PARTY_NOTICES.md)
+
 ## Regenerating the gRPC stubs
 
 The generated stubs under `src/munarium_client/_proto/` are committed and

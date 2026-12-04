@@ -2,6 +2,10 @@
 
 ## 1.5.0 — unreleased, Server 1.5 alignment
 
+- Python adds an experimental v0 evidence ZIP API and `munarium-evidence` CLI.
+  Exports preserve checked-answer status, cited excerpts, available locators and
+  provenance. Sealed Matrix CSV is included when the public row read reproduces
+  the sealed digest. The optional `office` extra adds DOCX, XLSX and PPTX output.
 - Align source package versions, version-handshake targets and Rust wire crates
   with Server 1.5.0; the declared N/N-1 range is 1.5/1.4, pending qualification.
   Published 1.4.0 packages keep their 1.4/1.3 range.

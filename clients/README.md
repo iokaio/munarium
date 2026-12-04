@@ -317,6 +317,8 @@ Per-plane usage guides with snippets in all four languages live under
   collection auto-binding, and bulk upload sessions
 - [retrieval.md](docs/guides/retrieval.md) — hybrid search and rendering the
   ProvenanceEnvelope
+- [Python evidence packages](python/README.md#evidence-packages) — export and
+  verify checked answers, citations and sealed Matrix results, with optional Office files
 - [runbooks.md](docs/guides/runbooks.md) — shapes, runbook runs, the approve
   flow
 - [sessions.md](docs/guides/sessions.md) — multiturn sessions, streaming
