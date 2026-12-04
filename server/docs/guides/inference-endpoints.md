@@ -69,7 +69,7 @@ spec:
   inference:
     embedDimensions: 1024      # required with models.embed
     maxBatch: 32               # inputs per embedding request
-    maxRequestBytes: 65536     # larger requests are refused, never split mid-input
+    maxRequestBytes: 65536     # serving refuses over limit, builds split between inputs, no truncation
     maxAttempts: 2             # physical attempts per call within one deadline (1-3)
     allowTestBackend: false    # true accepts "retrieval_model": false (test doubles only)
   budgets:
@@ -207,12 +207,28 @@ curl -X POST -H "Authorization: Bearer $RW" -H "x-munarium-uid: alice" \
 ```
 
 The builder chunks the collection's complete source inventory into a **new
-index version beside the active one**, then embeds every chunk through the
-binding (passage instruction applied) in batches of `maxBatch`. Each batch is
-reserved against the budget, attributed to the initiating caller (`alice`)
-and the job id, and written under the job's fence. A cancelled, superseded
-or budget-stopped job resumes where it stopped when re-enqueued. The job
-never activates anything. Its result names the index and its coverage:
+index version beside the active one**. It examines up to `maxBatch` pending
+chunks at a time. Within each request it sends identical passage inputs,
+including the binding's prefix, once and writes the validated vector to every
+matching chunk. That mapping lives only for one request in one collection build.
+
+Requests run serially. `maxRequestBytes` caps the full JSON body, including
+the model name, prefix, and escaping. The same `ProviderConfig` limit applies
+to serving query embedding and reranking, which refuse oversized requests.
+Semantic builds split between whole inputs. Server never truncates an input to
+fit the limit. An input that exceeds the limit on its own stops the build before
+dispatch. Lowering the limit makes build requests smaller and can cause serving
+refusals for long queries or large rerank candidate sets. The byte limit bounds
+the reservation estimate at `ceil(maxRequestBytes / 4) + 32` tokens per attempt.
+Actual token use depends on the endpoint.
+
+Each physical attempt reserves budget for the inputs sent on that request and
+is attributed to the initiating caller (`alice`) and the job id. Each batch of
+vectors is written under the job's fence. A successful call after cancellation
+can consume budget, but its vectors cannot be written under the cancelled claim.
+A re-enqueued job resumes from the missing chunks. The job leaves activation to
+enrollment, which requires complete coverage. Its result names the index and
+coverage.
 
 ```json
 {"index_version_id": "idx-…", "semantic_identity": "sem-…", "chunks": 812, "vectors": 812, "complete": true}
@@ -438,7 +454,7 @@ changed) to return to the semantic index.
 - **Payer.** The bound configuration's `dailyTotalTokens`, in the
   collection's own tenant, pays for every embedding and rerank call.
 - **Reservation before dispatch.** Each physical attempt reserves its
-  estimate (serialized request bytes / 4 + 32) first. A denied reservation
+  estimate (`ceil(serialized request bytes / 4) + 32`) first. A denied reservation
   sends nothing. Usage the endpoint reports settles the attempt; missing usage
   is charged at the estimate and counted as `missing_usage`. A request that
   never left Server (credential unavailable, request over `maxRequestBytes`,
