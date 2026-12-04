@@ -57,6 +57,7 @@ Published 1.4.0 packages keep their 1.4/1.3 range. See
 | 0087 | Replica heartbeats, the console fleet mode (no row: `legacy`) and the session fleet epoch columns |
 | 0088 | MCP generation policy SHA-256 on replica heartbeats (null until a policy is loaded and the replica renews) |
 | 0089 | Pinned per-source extraction and locator coverage outcomes for opt-in exact-span indexes |
+| 0090 | Tenant- and collection-scoped extraction cache and source links for `reuse@1` |
 
 Every migration is additive. Their effect on existing rows and the rollback
 boundary of each is in the
@@ -91,7 +92,7 @@ boundary of each is in the
 
 Rollback across the 1.5 migrations is **by backup restore** (maintainer
 decision of 20 November 2026). A 1.4.0 binary refuses to start against a
-database that carries any of migrations 0043–0089, because it does not know
+database that carries any of migrations 0043–0090, because it does not know
 them (`migration 43 was previously applied but is missing in the resolved
 migrations`). There is no image-only downgrade, and no 1.4.x release tolerates
 the newer migrations.

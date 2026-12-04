@@ -254,6 +254,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reuse_identity_binds_each_model_digest_and_the_page_limit() {
+        let extractor = |detector: &str, recognizer: &str| {
+            OcrExtractor::new(Arc::new(OcrModels {
+                engine: ocrs::OcrEngine::new(ocrs::OcrEngineParams::default()).unwrap(),
+                detector_sha256: detector.repeat(64),
+                recognizer_sha256: recognizer.repeat(64),
+            }))
+        };
+        let base = extractor("a", "b");
+        let identity = base.reuse_identity();
+        assert!(identity.contains("ocr@1"));
+        assert_ne!(extractor("c", "b").reuse_identity(), identity);
+        assert_ne!(extractor("a", "c").reuse_identity(), identity);
+        let changed_limit = base.with_max_pages(DEFAULT_MAX_PAGES + 1);
+        assert_ne!(changed_limit.reuse_identity(), identity);
+        assert_eq!(changed_limit.identity(), "ocr@1");
+    }
+
+    #[test]
     fn a_tiff_decodes_to_pages() {
         let mut buf = Vec::new();
         {

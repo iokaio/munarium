@@ -379,6 +379,110 @@ async fn refused_partial_and_ocr_results_are_uncacheable() {
     assert_eq!(corpus.count_entries().await, 0);
 }
 
+struct TextLayerFixture;
+
+impl TextExtractor for TextLayerFixture {
+    fn id(&self) -> &'static str {
+        "fixture-text-layer@1"
+    }
+
+    fn media_types(&self) -> &[&str] {
+        &["application/pdf"]
+    }
+
+    fn extract(&self, bytes: &[u8]) -> Result<Extracted> {
+        let text = "Fictional PDF with a usable text layer.".to_owned();
+        let mut pages = vec![munarium_extract::PageSpan {
+            number: 1,
+            start: 0,
+            end: text.len(),
+        }];
+        if bytes == b"fixture-with-blank-page" {
+            pages.push(munarium_extract::PageSpan {
+                number: 2,
+                start: text.len(),
+                end: text.len(),
+            });
+        }
+        Ok(Extracted {
+            text,
+            method: ExtractionMethod::PdfTextLayer,
+            status: munarium_extract::ExtractionStatus::Ok,
+            pages,
+            note: None,
+            failure: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn only_complete_located_pdf_text_layers_are_cached() {
+    let Some(corpus) = Corpus::new("application/pdf", b"fixture-complete".as_slice()).await else {
+        return;
+    };
+    let (pg, events) = corpus.reuse();
+    let pg = pg.with_extractors(Arc::new(ExtractorRegistry::with_extractors(vec![
+        Box::new(TextLayerFixture),
+    ])));
+    let unlocated = corpus.prepare(&pg).await;
+    assert_eq!(unlocated.outcomes[0].method.as_deref(), Some("pdf-text"));
+    assert!(!unlocated.chunks.is_empty());
+    assert_eq!(events.take(), [MissAbsent]);
+    assert_eq!(corpus.count_entries().await, 0);
+
+    let pg = pg.with_exact_spans(64);
+    let complete = corpus.prepare(&pg).await;
+    assert_eq!(complete.chunks[0].metadata["location"]["unit"], "page");
+    assert_eq!(events.take(), [MissAbsent]);
+    assert_eq!(corpus.count_entries().await, 1);
+    corpus.prepare(&pg).await;
+    assert_eq!(events.take(), [Hit]);
+
+    corpus
+        .pg
+        .put_source(
+            "",
+            "application/pdf",
+            PATH,
+            Some("para"),
+            b"fixture-with-blank-page",
+        )
+        .await
+        .unwrap();
+    let partial = corpus.prepare(&pg).await;
+    assert_eq!(partial.outcomes[0].method.as_deref(), Some("pdf-text"));
+    assert_eq!(partial.chunks[0].text, complete.chunks[0].text);
+    assert_eq!(events.take(), [MissAbsent]);
+    assert_eq!(corpus.count_entries().await, 1);
+}
+
+#[tokio::test]
+async fn oversized_extractions_build_successfully_without_cache_rows() {
+    let text_limit = 16 * 1024 * 1024;
+    let Some(corpus) = Corpus::new("text/plain", vec![b'x'; text_limit + 1]).await else {
+        return;
+    };
+    let (pg, events) = corpus.reuse();
+    let built = pg
+        .extract_collection_prepared(&corpus.collection, text_limit + 1)
+        .await
+        .unwrap();
+    assert_eq!(built.chunks[0].text.len(), text_limit + 1);
+    assert_eq!(events.take(), [MissAbsent]);
+    assert_eq!(corpus.count_entries().await, 0);
+
+    let csv = "x\n".repeat(16_000);
+    corpus
+        .pg
+        .put_source("", "text/csv", PATH, Some("para"), csv.as_bytes())
+        .await
+        .unwrap();
+    let built = corpus.prepare(&pg.with_exact_spans(64)).await;
+    assert_eq!(built.chunks.len(), 16_000);
+    assert_eq!(events.take(), [MissAbsent]);
+    assert_eq!(corpus.count_entries().await, 0);
+}
+
 #[tokio::test]
 async fn eviction_preserves_original_and_index_version() {
     let Some(corpus) = Corpus::new("text/plain", "Fictional harbor roster.").await else {
@@ -508,6 +612,46 @@ async fn withdrawal_rechecks_retention_after_snapshot_and_erases_all_cached_revi
     );
     assert_eq!(corpus.count_entries().await, 0);
     assert!(pg.index_version_by_id(&first.id).await.is_ok());
+}
+
+#[tokio::test]
+async fn erasure_of_a_cache_hitting_source_purges_the_shared_entry() {
+    let Some(corpus) = Corpus::new("text/plain", "Fictional harbor roster.").await else {
+        return;
+    };
+    let (pg, events) = corpus.reuse();
+    corpus.prepare(&pg).await;
+    assert_eq!(events.take(), [MissAbsent]);
+    let duplicate = corpus
+        .bind_new("duplicate", "text/plain", &corpus.bytes)
+        .await;
+    corpus.prepare(&pg).await;
+    assert_eq!(events.take(), [Hit, Hit]);
+    assert_eq!(corpus.count_entries().await, 1);
+    source_retention::change(
+        pg.pool(),
+        &corpus.tenant,
+        "duplicate",
+        "deny-and-erase-pg-original",
+    )
+    .await
+    .unwrap();
+    assert!(
+        source_retention::cleanup_one(pg.pool(), &corpus.tenant, &duplicate)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        corpus.count_entries().await,
+        0,
+        "erasing the hitting source must purge the shared entry"
+    );
+    let original =
+        munarium_core::sources::SourceKey::new(&corpus.tenant, PATH, &corpus.content_hash).unwrap();
+    assert_eq!(
+        pg.source_store().get(&original).await.unwrap(),
+        corpus.bytes
+    );
 }
 
 #[tokio::test]

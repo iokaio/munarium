@@ -124,6 +124,7 @@ The fixed registry in [metrics.rs](../../src/munarium-server/src/metrics.rs) emi
 | `munarium_pg_index_build_total`, `munarium_pg_index_build_duration_seconds` | Opt-in PostgreSQL collection and shape attempts, by kind and outcome, with exclusive phase durations and a total | Covers the builder call through readback |
 | `munarium_pg_index_build_sources_total`, `munarium_pg_index_build_source_bytes_total` | Intended and reconciled sources, and source bytes read, by kind and build outcome | Bytes include reads on failed attempts and retries |
 | `munarium_pg_index_build_goodput_chunks_total` | Newly committed chunks from complete PostgreSQL builds, by kind | Goodput here measures construction. Measure verification, approval and searchability separately |
+| `munarium_pg_extraction_cache_total` | Extraction-cache events by bounded reason | Scope denials and hash mismatches are counted separately from hits and misses |
 | `munarium_artifact_publication_blocked_total` | Builds whose result was a fleet-blocked artifact, by damage `mode` (`observe`/`enforce`) and `action` (`published`/`refused`) ([artifact damage](../ops/artifact-damage.md#builds-of-a-blocked-artifact)) | Counted only when damage handling is on; the artifact and incident ids are in the log, never in a label |
 
 Counters and histograms live in process memory and reset on restart. Gauges are

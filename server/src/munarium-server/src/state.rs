@@ -404,7 +404,25 @@ impl AppState {
             .map_err(KernelError::InvalidInput)?;
         // The MCP endpoint (ClearView A1-A9), validated by main the same way.
         let mcp = crate::mcp::McpSettings::from_env().map_err(KernelError::InvalidInput)?;
-        Self::build(config, admission, console, mcp).await
+        let extraction_reuse =
+            crate::config::extraction_reuse_from_env().map_err(KernelError::InvalidInput)?;
+        Self::build(config, admission, console, mcp, extraction_reuse).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn new_with_index_recipe(
+        config: Config,
+        extraction_reuse: bool,
+    ) -> Result<Arc<Self>> {
+        let admission = crate::admission::AdmissionConfig::legacy(config.max_concurrency);
+        Self::build(
+            config,
+            admission,
+            crate::console_sessions::ConsoleSessionSettings::default(),
+            crate::mcp::McpSettings::default(),
+            extraction_reuse,
+        )
+        .await
     }
 
     /// Builds the state with explicit MCP settings (tests: replicas with the
@@ -417,6 +435,7 @@ impl AppState {
             admission,
             crate::console_sessions::ConsoleSessionSettings::default(),
             mcp,
+            false,
         )
         .await
     }
@@ -433,6 +452,7 @@ impl AppState {
             admission,
             crate::console_sessions::ConsoleSessionSettings::default(),
             mcp,
+            false,
         )
         .await
     }
@@ -450,6 +470,7 @@ impl AppState {
             admission,
             console,
             crate::mcp::McpSettings::default(),
+            false,
         )
         .await
     }
@@ -459,6 +480,7 @@ impl AppState {
         admission: crate::admission::AdmissionConfig,
         console: crate::console_sessions::ConsoleSessionSettings,
         mcp: crate::mcp::McpSettings,
+        extraction_reuse: bool,
     ) -> Result<Arc<Self>> {
         if admission.ceiling != config.max_concurrency {
             return Err(KernelError::InvalidInput(
@@ -675,8 +697,6 @@ impl AppState {
         let pdf_extraction =
             crate::config::pdf_extraction_from_env().map_err(KernelError::InvalidInput)?;
         let extractors = build_extractors(pdf_extraction)?;
-        let extraction_reuse =
-            crate::config::extraction_reuse_from_env().map_err(KernelError::InvalidInput)?;
         match pdf_extraction {
             crate::config::PdfExtractionConfig::Inline => {}
             crate::config::PdfExtractionConfig::Isolated(limits, policy) => tracing::info!(

@@ -13,6 +13,7 @@ async fn enqueue(
     state: &Arc<AppState>,
     tenant: &str,
     collection: &str,
+    kind: &str,
     params: Value,
 ) -> ApiResult<BuildJob> {
     let mut headers = HeaderMap::new();
@@ -20,7 +21,7 @@ async fn enqueue(
         header::AUTHORIZATION,
         HeaderValue::from_static("Bearer fixture-token"),
     );
-    let mut body = json!({"kind": "direct", "collection_id": collection});
+    let mut body = json!({"kind": kind, "collection_id": collection});
     if let Some(limit) = params.get("max_chars") {
         body["max_chars"] = limit.clone();
     }
@@ -37,6 +38,51 @@ async fn enqueue(
         .await
         .unwrap()
         .unwrap())
+}
+
+#[tokio::test]
+async fn enqueue_persists_selected_recipe_for_direct_and_semantic_jobs() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+        return;
+    };
+    for reuse in [false, true] {
+        let tenant = format!("ix2-job-{}", uuid::Uuid::new_v4().simple());
+        let config = crate::providers_api::usage_tests::test_config(
+            Some(url.clone()),
+            crate::config::AuthMode::Static(vec![(
+                "fixture-token".into(),
+                tenant.clone(),
+                "rw".into(),
+            )]),
+            false,
+        );
+        let state = AppState::new_with_index_recipe(config, reuse)
+            .await
+            .unwrap();
+        let retrieval = state.retrieval_for(&tenant).unwrap();
+        let collection = retrieval
+            .ensure_collection("recipe-fixture", "test@1", 0, &[], None)
+            .await
+            .unwrap();
+        for kind in ["direct", "semantic"] {
+            let job = enqueue(&state, &tenant, &collection.id, kind, json!({}))
+                .await
+                .unwrap();
+            assert_eq!(
+                job.params.get("recipe"),
+                reuse.then(|| json!("reuse@1")).as_ref(),
+                "{kind}"
+            );
+            let (builder, _, _) =
+                job_build_recipe(retrieval.clone().with_extraction_reuse(!reuse), &job).unwrap();
+            assert_eq!(
+                builder.reference().extraction_reuse_enabled(),
+                reuse,
+                "{kind}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -108,11 +154,15 @@ async fn shape_and_queued_recipes_select_exact_only_on_opt_in() {
             .unwrap();
         retrieval.bind_source(&col.id, &id, None).await.unwrap();
         if exact {
-            assert!(enqueue(&state, &tenant, &col.id, json!({"max_chars":15}))
-                .await
-                .is_err());
+            assert!(
+                enqueue(&state, &tenant, &col.id, "direct", json!({"max_chars":15}))
+                    .await
+                    .is_err()
+            );
         }
-        let job = enqueue(&state, &tenant, &col.id, json!({})).await.unwrap();
+        let job = enqueue(&state, &tenant, &col.id, "direct", json!({}))
+            .await
+            .unwrap();
         assert_eq!(
             job.params.get("chunker").and_then(Value::as_str),
             exact.then_some("exact@1")

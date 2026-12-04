@@ -498,6 +498,7 @@ impl PgRetrieval {
             munarium_extract::EXTRACTOR_SET_VERSION,
             self.exact_max_chars.is_some().then_some("located@4"),
             self.extractors.reuse_extractors(),
+            self.extractors.reuse_workbook_worker(),
             policy.deferred.as_str(),
             policy.escalate_over_budget,
             self.doc_intel

@@ -455,6 +455,13 @@ impl ExtractorRegistry {
             .collect()
     }
 
+    /// The workbook worker is a separate dispatch path from the PDF registry entry.
+    pub fn reuse_workbook_worker(&self) -> Option<String> {
+        self.workbook_worker
+            .as_ref()
+            .map(TextExtractor::reuse_identity)
+    }
+
     /// Extract, never panicking and never failing the caller: a bad document
     /// is recorded as `failed` and the build moves on, mirroring the
     /// batch-ingest rule that one bad file never fails the batch.
@@ -732,6 +739,28 @@ mod tests {
         );
         assert!(!v.contains("pdf-text@1"), "{v}");
         assert_eq!(r.extractors.len(), 2);
+    }
+
+    #[test]
+    fn reuse_workbook_identity_tracks_dispatch_independently_of_the_pdf_entry() {
+        let isolated =
+            IsolatedPdfExtractor::new("munarium-server".into(), IsolatedPdfLimits::DEFAULT_PROFILE)
+                .expect("valid limits");
+        let identity = isolated.reuse_identity();
+        let mut registry = ExtractorRegistry::with_extractors(vec![Box::new(isolated.clone())]);
+        let legacy = registry.version();
+        let pdf = [(&["application/pdf"][..], identity.clone())];
+        assert_eq!(registry.reuse_extractors(), pdf);
+        assert_eq!(registry.reuse_workbook_worker(), None);
+        // Populate the dispatch slot directly to test identity without starting
+        // a workbook worker or requiring OS isolation on the test host.
+        registry.workbook_worker = Some(isolated);
+        assert_eq!(
+            registry.reuse_workbook_worker().as_deref(),
+            Some(identity.as_str())
+        );
+        assert_eq!(registry.reuse_extractors(), pdf);
+        assert_eq!(registry.version(), legacy);
     }
 
     #[test]

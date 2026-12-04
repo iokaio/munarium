@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Reuse only verified, complete, source-independent extraction results.
 
+use std::sync::Arc;
+
 use munarium_core::{sources::SourceKey, KernelError, Result};
 use munarium_extract::{
     Coordinates, Extracted, ExtractionMethod, ExtractionStatus, Located, PageSpan,
@@ -136,20 +138,11 @@ impl PgRetrieval {
         }
         if let Some(cache) = cache.filter(|_| cacheable) {
             let extracted = &result.extracted;
-            let mut coordinates = RecordBuffer {
-                bytes: Vec::new(),
-                limit: MAX_COORDINATE_BYTES,
-            };
-            if serde_json::to_writer(
-                &mut coordinates,
-                &(extracted.method, &extracted.pages, &result.coordinates),
-            )
-            .is_ok()
-            {
+            if let Some(coordinates) = encode_cache_coordinates(&result) {
                 if let Some(mut stored) = self
                     .cached_extraction(
                         &cache,
-                        Some((extracted.text.as_bytes(), &coordinates.bytes)),
+                        Some((extracted.text.as_bytes(), &coordinates)),
                         stop,
                     )
                     .await?
@@ -206,25 +199,28 @@ impl PgRetrieval {
         .map_err(storage_err)?;
         self.assert_extraction_cache_readable(&mut tx, key).await?;
         let Some((text, coordinates)) = row else {
-            let same_content: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM extraction_cache
-                 WHERE tenant_id=$1 AND collection_id=$2 AND content_sha256=$3)",
-            )
-            .bind(&self.tenant_id)
-            .bind(key.collection)
-            .bind(key.content.as_slice())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-            self.observe_cache(if same_content {
-                ExtractionCacheReason::MissDescriptor
-            } else {
-                ExtractionCacheReason::MissAbsent
-            });
+            // The probe already counted a miss before extraction. Eviction
+            // can also make this re-read miss after a conflicting insert.
+            if populate.is_none() {
+                let same_content: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM extraction_cache
+                     WHERE tenant_id=$1 AND collection_id=$2 AND content_sha256=$3)",
+                )
+                .bind(&self.tenant_id)
+                .bind(key.collection)
+                .bind(key.content.as_slice())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(storage_err)?;
+                self.observe_cache(if same_content {
+                    ExtractionCacheReason::MissDescriptor
+                } else {
+                    ExtractionCacheReason::MissAbsent
+                });
+            }
             return Ok(None);
         };
-        let (method, pages, coordinates): CoordinatesRecord = serde_json::from_slice(&coordinates)
-            .map_err(|_| KernelError::Storage("invalid extraction cache coordinates".into()))?;
+        let (method, pages, coordinates) = decode_cache_coordinates(&coordinates)?;
         let text = String::from_utf8(text)
             .map_err(|_| KernelError::Storage("invalid extraction cache text".into()))?;
         sqlx::query(
@@ -284,6 +280,42 @@ impl PgRetrieval {
     }
 }
 
+fn encode_cache_coordinates(result: &Located) -> Option<Vec<u8>> {
+    let mut record = RecordBuffer {
+        bytes: Vec::new(),
+        limit: MAX_COORDINATE_BYTES,
+    };
+    serde_json::to_writer(
+        &mut record,
+        &(
+            result.extracted.method,
+            &result.extracted.pages,
+            &result.coordinates,
+        ),
+    )
+    .ok()?;
+    Some(record.bytes)
+}
+
+fn decode_cache_coordinates(bytes: &[u8]) -> Result<CoordinatesRecord> {
+    let (method, mut pages, mut coordinates): CoordinatesRecord = serde_json::from_slice(bytes)
+        .map_err(|_| KernelError::Storage("invalid extraction cache coordinates".into()))?;
+    pages.shrink_to_fit();
+    if let Coordinates::Cells(cells) = &mut coordinates {
+        cells.shrink_to_fit();
+        // Serde reconstructs an Arc for every name. Restore the contiguous
+        // sharing used by the extractor and charged by the spool budget.
+        let mut previous: Option<&Arc<str>> = None;
+        for cell in cells {
+            if let Some(sheet) = previous.filter(|sheet| *sheet == &cell.sheet) {
+                cell.sheet = Arc::clone(sheet);
+            }
+            previous = Some(&cell.sheet);
+        }
+    }
+    Ok((method, pages, coordinates))
+}
+
 fn decode_snapshot_sha256(hash: &str) -> Result<[u8; 32]> {
     let mut bytes = [0; 32];
     hex::decode_to_slice(hash, &mut bytes)
@@ -315,4 +347,50 @@ fn cacheable_extraction(result: &Located, exact: bool, bytes: &[u8]) -> bool {
             ExtractionMethod::Text => std::str::from_utf8(bytes).is_ok(),
             _ => true,
         }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use munarium_extract::{CellSpan, CellValueKind};
+
+    #[test]
+    fn text_at_the_cache_limit_is_eligible_and_one_byte_more_is_skipped() {
+        let mut result = Located::unknown(Extracted {
+            text: "x".repeat(16 * 1024 * 1024),
+            status: ExtractionStatus::Ok,
+            method: ExtractionMethod::Text,
+            pages: Vec::new(),
+            note: None,
+            failure: None,
+        });
+        assert!(cacheable_extraction(&result, false, b"x"));
+        result.extracted.text.push('x');
+        assert!(!cacheable_extraction(&result, false, b"x"));
+    }
+
+    #[test]
+    fn coordinate_encoding_skips_rows_larger_than_one_mebibyte() {
+        let mut result = Located::unknown(
+            munarium_extract::ExtractorRegistry::new().extract("text/plain", b"x"),
+        );
+        let cell = |name: Arc<str>| CellSpan {
+            start: 0,
+            end: 1,
+            sheet: name,
+            row: 1,
+            column: 1,
+            value_kind: CellValueKind::Literal,
+        };
+        result.coordinates = Coordinates::Cells(vec![cell("".into())]);
+        let overhead = encode_cache_coordinates(&result).unwrap().len();
+        let name_bytes = 1024 * 1024 - overhead;
+        result.coordinates = Coordinates::Cells(vec![cell("x".repeat(name_bytes).into())]);
+        assert_eq!(
+            encode_cache_coordinates(&result).unwrap().len(),
+            1024 * 1024
+        );
+        result.coordinates = Coordinates::Cells(vec![cell("x".repeat(name_bytes + 1).into())]);
+        assert!(encode_cache_coordinates(&result).is_none());
+    }
 }

@@ -351,6 +351,54 @@ mod tests {
     }
 
     #[test]
+    fn recipe_identity_binds_effective_settings_without_disclosing_endpoint_or_key() {
+        use sha2::Digest;
+        let mut base = cfg();
+        let endpoint_marker = "di-example.cognitiveservices.azure.com";
+        let key_marker = "fictional-recipe-key";
+        base.auth = DocIntelAuth::Key {
+            key: key_marker.into(),
+        };
+        let identity = |config| AzureDocIntel::new(config).unwrap().recipe_identity();
+        let initial = identity(base.clone());
+        assert!(!initial.contains(endpoint_marker));
+        assert!(!initial.contains(key_marker));
+        assert!(initial.contains(&format!(
+            "{:x}",
+            sha2::Sha256::digest(base.endpoint.as_bytes())
+        )));
+        assert!(initial.contains(API_VERSION));
+        assert!(initial.contains(&base.model));
+        let rotated = AzureDocIntelConfig {
+            auth: DocIntelAuth::Key {
+                key: "fictional-rotated-key".into(),
+            },
+            ..base.clone()
+        };
+        assert_eq!(identity(rotated), initial);
+        for changed in [
+            AzureDocIntelConfig {
+                endpoint: "https://other.example".into(),
+                ..base.clone()
+            },
+            AzureDocIntelConfig {
+                model: "fixture-model".into(),
+                ..base.clone()
+            },
+            AzureDocIntelConfig {
+                max_bytes: base.max_bytes + 1,
+                ..base.clone()
+            },
+            AzureDocIntelConfig {
+                timeout: base.timeout + Duration::from_nanos(1),
+                ..base
+            },
+        ] {
+            assert_ne!(identity(changed), initial);
+        }
+    }
+
+    #[test]
     fn only_scannable_media_is_accepted() {
         let p = AzureDocIntel::new(cfg()).expect("provider");
         for yes in [
