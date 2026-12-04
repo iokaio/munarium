@@ -3227,13 +3227,11 @@ fn lifetime(c: &munarium_access::AccessClaims) -> i64 {
     c.exp - c.iat
 }
 
-/// The typed gRPC issuer, called in process.
-async fn issue_grpc(state: &Arc<AppState>, ttl_secs: u64) -> munarium_access::AccessClaims {
+fn grpc_issue_request(
+    credential: &str,
+    ttl_secs: u64,
+) -> tonic::Request<munarium_proto::mmp::v1::IssueAccessTokenRequest> {
     use munarium_proto::mmp::v1 as pb;
-    use pb::admin_service_server::AdminService as _;
-    let svc = crate::grpc_platform::AdminSvc {
-        state: state.clone(),
-    };
     let mut req = tonic::Request::new(pb::IssueAccessTokenRequest {
         uid: "grpc-reader".into(),
         access_level: 0,
@@ -3242,10 +3240,34 @@ async fn issue_grpc(state: &Arc<AppState>, ttl_secs: u64) -> munarium_access::Ac
         runbook_refs: vec![],
         ttl_secs,
     });
-    req.metadata_mut()
-        .insert("authorization", format!("Bearer {MGMT}").parse().unwrap());
-    let resp = svc.issue_access_token(req).await.unwrap().into_inner();
-    munarium_access::verify(SECRET, &resp.token).unwrap()
+    req.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {credential}").parse().unwrap(),
+    );
+    req
+}
+
+/// The typed gRPC issuer, called in process.
+async fn issue_grpc(state: &Arc<AppState>, ttl_secs: u64) -> munarium_access::AccessClaims {
+    use munarium_proto::mmp::v1::admin_service_server::AdminService as _;
+    let svc = crate::grpc_platform::AdminSvc {
+        state: state.clone(),
+    };
+    let resp = svc
+        .issue_access_token(grpc_issue_request(MGMT, ttl_secs))
+        .await
+        .unwrap()
+        .into_inner();
+    let claims = munarium_access::verify(SECRET, &resp.token).unwrap();
+    assert_eq!(resp.jti, claims.jti);
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(&resp.expires_at)
+            .unwrap()
+            .to_utc(),
+        chrono::DateTime::from_timestamp(claims.exp, 0).unwrap(),
+        "the reported expiry is the signed one"
+    );
+    claims
 }
 
 /// Preserve the grant and signed lifetime while moving its expiry relative to now.
@@ -3261,6 +3283,8 @@ fn aged(claims: &munarium_access::AccessClaims, seconds_past_expiry: i64) -> Str
 /// and that only the management plane can choose a lifetime.
 #[tokio::test]
 async fn a7_t1_issued_lifetime_precedence_bounds_and_malformed_input() {
+    use munarium_proto::mmp::v1::admin_service_server::AdminService as _;
+
     // The built-in default (3,600) and a configured default (900).
     let builtin = AppState::new_with_mcp(
         broker_config(None, "tenant-a7", "a7-builtin", 3600),
@@ -3332,6 +3356,14 @@ async fn a7_t1_issued_lifetime_precedence_bounds_and_malformed_input() {
     let (status, body) = issue_raw(&rc, RW, grant("reader", Some(json!(60)))).await;
     assert_eq!(status, 403);
     assert!(body.get("token").is_none());
+    let grpc = crate::grpc_platform::AdminSvc {
+        state: configured.clone(),
+    };
+    let denied = grpc
+        .issue_access_token(grpc_issue_request(RW, 60))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code(), tonic::Code::PermissionDenied);
 
     // The typed gRPC issuer: zero is an omitted value there (the v1.4
     // behaviour), so it takes the configured default; the bounds clamp.
@@ -3341,6 +3373,20 @@ async fn a7_t1_issued_lifetime_precedence_bounds_and_malformed_input() {
     assert_eq!(lifetime(&issue_grpc(&configured, 120).await), 120);
     assert_eq!(lifetime(&issue_grpc(&configured, 86_400).await), 86_400);
     assert_eq!(lifetime(&issue_grpc(&configured, 86_401).await), 86_400);
+
+    for (configured_ttl, expected) in [(0, 1), (86_401, 86_400)] {
+        let state = AppState::new_with_mcp(
+            broker_config(None, "tenant-a7", "a7-clamped", configured_ttl),
+            enabled(),
+        )
+        .await
+        .unwrap();
+        let router = crate::rest::router(state.clone());
+        let (_, rest) = issue_ok(&router, "reader", None).await;
+        let grpc = issue_grpc(&state, 0).await;
+        assert_eq!(lifetime(&rest), expected, "REST default {configured_ttl}");
+        assert_eq!(lifetime(&grpc), expected, "gRPC default {configured_ttl}");
+    }
 }
 
 #[test]

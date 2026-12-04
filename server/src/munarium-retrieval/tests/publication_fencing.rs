@@ -31,7 +31,7 @@ use munarium_retrieval::mirror::{
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::artifacts::{ArtifactCatalog, ArtifactState, BindingSlot};
 use munarium_store_pg::attempts::{AttemptState, BuildAttempts, IntentState};
-use munarium_store_pg::jobs::{BuildJobs, JobFence, JobId, STALE_GENERATION_MESSAGE};
+use munarium_store_pg::jobs::{BuildJob, BuildJobs, JobFence, JobId, STALE_GENERATION_MESSAGE};
 use munarium_store_pg::sources::PgSourceStore;
 use munarium_store_pg::PgStore;
 use sqlx::Row as _;
@@ -197,9 +197,9 @@ impl Fixture {
         }
     }
 
-    /// Neither stale path can renew the lease or complete the job, and the
-    /// row still belongs to the current generation.
-    async fn assert_stale_writes_refused(&self, stale: &JobFence, current: &JobFence) {
+    /// Read the job after verifying that the retired generation cannot renew
+    /// its lease or complete it.
+    async fn job_after_refusing_stale_writes(&self, stale: &JobFence) -> BuildJob {
         let jobs = self.jobs();
         assert!(
             !jobs
@@ -222,11 +222,14 @@ impl Fixture {
                 .unwrap(),
             "a retired generation cannot complete the job"
         );
-        let job = jobs
-            .get(&self.tenant, &stale.job_id)
+        jobs.get(&self.tenant, &stale.job_id)
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn assert_stale_writes_refused(&self, stale: &JobFence, current: &JobFence) {
+        let job = self.job_after_refusing_stale_writes(stale).await;
         assert_eq!(
             (job.state.as_str(), job.attempts, job.result),
             ("running", current.generation, None)
@@ -1058,6 +1061,11 @@ async fn a_direct_build_resumed_after_its_replacement_finished_changes_nothing()
     pause.resume.send(()).unwrap();
     let err = old.await.unwrap().unwrap_err();
     assert!(err.to_string().contains(STALE_GENERATION_MESSAGE), "{err}");
+    let job = f.job_after_refusing_stale_writes(&gen1).await;
+    assert_eq!(
+        (job.state.as_str(), job.attempts, job.result),
+        ("succeeded", gen2.generation, Some(serde_json::json!({})))
+    );
     assert_eq!(f.direct_rows().await, rows_before);
     assert_eq!(f.stored_objects(), objects_before);
     assert_eq!(
