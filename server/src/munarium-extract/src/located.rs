@@ -411,8 +411,13 @@ fn read_xlsx(bytes: &[u8], limit: u64) -> Check<Table> {
             table.mark_gap(WORKBOOK);
             continue;
         };
-        if reader.dimensions().len() > limit {
-            table.mark_gap(GRID_LIMIT);
+        let dimensions = reader.dimensions();
+        let mut declared_bounds = Bounds::default();
+        if let Err(gap) = declared_bounds
+            .add(dimensions.start, limit)
+            .and_then(|_| declared_bounds.add(dimensions.end, limit))
+        {
+            table.mark_gap(gap);
             continue;
         }
         let checkpoint = (table.text.len(), table.spans.len());
@@ -698,6 +703,28 @@ mod tests {
             assert_eq!(accepted.text, "1\n3");
         }
         assert_eq!(absolute((u32::MAX, 0), 1, 0), Err(COORDINATE));
+    }
+
+    #[test]
+    fn a_cell_with_an_unrepresentable_coordinate_is_not_emitted() {
+        let sheet: Arc<str> = "Harbor".into();
+        let mut table = Table::default();
+        for position in [(u32::MAX, 0), (0, u32::MAX)] {
+            let cell = calamine::Cell::new(position, Data::Int(1));
+            let mut bounds = Bounds::default();
+            assert_eq!(bounds.add(cell.get_position(), CELL_LIMIT), Err(COORDINATE));
+            assert_eq!(
+                table.workbook_cell(
+                    &sheet,
+                    cell.get_position(),
+                    &cell.get_value().to_string(),
+                    CellValueKind::Literal,
+                ),
+                Err(COORDINATE),
+            );
+        }
+        assert!(table.text.is_empty());
+        assert!(table.spans.is_empty());
     }
 
     #[test]
