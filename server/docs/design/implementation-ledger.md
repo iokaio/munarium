@@ -61,6 +61,21 @@ items from that review. See the dated implementation entry for their status.
 16. **A8 overshoot:** actual usage always settles. When it exceeds the reservation, the finished attempt is charged in full, the excess is recorded and counted in a metric, and later attempts are refused once the balance is exhausted; a request allowance can be overshot by at most one attempt's estimate error. *To implement* with item 15.
 17. **Rust client R11 fields in 1.5, as a breaking change:** add `retryable` and `retry_action` to the public error enum in the Rust client 1.5, mark the enum `#[non_exhaustive]` in the same release, and call out the break in the changelog and migration notes. The maintainer accepted that Cargo treats 1.4 → 1.5 as compatible. *To implement.*
 
+## Maintainer decisions (3 December 2026)
+
+Made on the open questions of the [competitive alignment](competitive-alignment.md) and [indexing alignment](indexing-alignment.md) plans. Each item is in scope for v1.5 unless it says otherwise.
+
+1. **MCP tools (WP1):** governed-memory access over MCP ships in v1.5. The MCP catalog is consolidated to **at most seven tools** in total, replacing today's eleven, with the memory reads folded in. *To design for approval, then implement.*
+2. **Ledger evaluation (WP2):** a new D6 decision (population, useful effect, controls) precedes any preregistered qualifying run. Harness work continues now.
+3. **Citation locators (WP3):** locators are format-specific and very important: paragraph-number spans for DOCX and Markdown, line-number ranges for code, and column/row pairs and ranges for tables, spreadsheets and CSV. *To implement in v1.5.* PDF and other formats: *open.*
+4. **Compliance readiness (WP4):** Server only. *Revisit after the v1.5 release.*
+5. **Document stores (WP5):** add connectors for common document stores. *Selection open.*
+6. **Evidence exports (WP6):** the evidence package (JSON plus Matrix canonical CSV) and Office output (Word, Excel and PowerPoint) both ship in v1.5; Office output is not deferred.
+7. **Packaging (WP7):** dropped. No packaging or marketplace assessment.
+8. **Preparation spool (IX-1):** opt-in, direct jobs only, off by default, with per-job limits. *Revisit after the v1.5 release.*
+9. **Derived-work reuse (IX-2):** in v1.5, under a new recipe version that binds `max_chars` and every chunker setting, with reuse limited to the same tenant and collection and cached text and vectors erased with the source.
+10. **Coverage checks (IX-3):** incomplete extraction or locator coverage is reported only; it does not block verification in this release.
+
 ### 21 November 2026 implementation
 
 The working tree based on `72810a0` applies the approved PDF, retry guidance,

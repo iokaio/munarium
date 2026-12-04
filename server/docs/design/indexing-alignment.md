@@ -4,7 +4,9 @@
 bounded preparation, safe reuse and more precise chunk provenance for Munarium
 Server. AIRK optimizes local navigation over a changing workspace; Server builds
 governed, versioned evidence for authorized readers. Matching AIRK's architecture
-or its indexing speed is not the objective.
+or its indexing speed is not the objective. The maintainer decided the IX-1, IX-2
+and IX-3 questions on 3 December 2026; see the
+[decisions](implementation-ledger.md#maintainer-decisions-3-december-2026).
 
 ## Scope and inspected revisions
 

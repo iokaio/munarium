@@ -6,6 +6,11 @@ Repository evidence was inspected on `feat/clearview` at
 `feat/clearview` checkout at `79aa8c573011e8095c171dc532b01f19a6ecda63`.
 Matrix inspection used tracked public files only, without builds or writes.
 The evaluation remains Proposed; the repository-linking decision below is accepted.
+The maintainer decided its open questions on 3 December 2026, including v1.5 scope
+for MCP consolidation, format-specific locators and Office output, and dropping
+WP7. Where this plan and those
+[decisions](implementation-ledger.md#maintainer-decisions-3-december-2026)
+differ, the decisions win.
 
 ## Purpose and scope
 
