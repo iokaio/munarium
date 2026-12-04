@@ -94,6 +94,13 @@ Maintainer decisions recorded on 3 and 4 December 2026:
   - **Notices:** the transitive licenses of the Office extra are recorded in the client notices (lxml BSD-3-Clause, Pillow MIT-CMU, XlsxWriter BSD-2-Clause, et-xmlfile MIT, typing-extensions PSF-2.0).
   - **Validation:** with Office installed, 255 tests passed and the live tests were skipped. Without it, 252 passed. Ruff, strict mypy, the compatibility, license and link checks also passed. An Antigravity review and a Copilot re-review were resolved, and the re-review verdict was merge.
 
+- **W2-B IX-1 bounded Datastore sealing** (`clearview/ix1-datastore-bounded`) bounds memory and disk while sealing spooled direct builds into Datastore artifacts.
+  - **Byte budgets:** shard writers charge identifiers, queued postings and sidecars before allocating. Exhaustion returns a typed `ByteBudgetExceeded` error rather than an I/O error.
+  - **DiskANN:** bounded direct builds refuse DiskANN before an attempt is claimed, so no attempt is left to fail later. The job cannot succeed on retry until the builder configuration changes.
+  - **Staging sweep:** every reconciler tick sweeps the staging root. A stage is removed only when it is a real local directory with a marker file, its lock is held, and its attempt is terminal. A running attempt is expired only by its owning node after its lease lapses. One failing stage is logged and skipped without stopping the sweep.
+  - **Hard links:** where a filesystem does not support hard links, staging copies the component within the same disk quota. Permission errors are not masked.
+  - **Validation:** 478 Server unit tests, the workspace library tests, the PostgreSQL sweep and DiskANN refusal tests, 12 `docs_coverage` tests, Clippy with default and all features, formatting, and the runner, catalog, equivalence, format and `boundaries.retrieval` gates passed. An Antigravity review and a Copilot re-review were resolved, and the re-review verdict was merge.
+
 ### 3 December 2026 implementation
 
 Units run on separate branches from `1fe76ea`, each reviewed independently before merging.
