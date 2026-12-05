@@ -132,6 +132,18 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/collections/{id} */
     public ApiResponse getCollection(ApiRequest request) { return call("GetCollection", "GET", "/v1/collections/{id}", "application/json", request); }
     public CompletableFuture<ApiResponse> getCollectionAsync(ApiRequest request) { return async(() -> getCollection(request)); }
+    /** GET /v1/collections/{id}/inference */
+    public ApiResponse getInference(ApiRequest request) { return call("GetInference", "GET", "/v1/collections/{id}/inference", "application/json", request); }
+    public CompletableFuture<ApiResponse> getInferenceAsync(ApiRequest request) { return async(() -> getInference(request)); }
+    /** PUT /v1/collections/{id}/inference */
+    public ApiResponse putInference(ApiRequest request) { return call("PutInference", "PUT", "/v1/collections/{id}/inference", "application/json", request); }
+    public CompletableFuture<ApiResponse> putInferenceAsync(ApiRequest request) { return async(() -> putInference(request)); }
+    /** POST /v1/collections/{id}/inference/enroll */
+    public ApiResponse enrollInference(ApiRequest request) { return call("EnrollInference", "POST", "/v1/collections/{id}/inference/enroll", "application/json", request); }
+    public CompletableFuture<ApiResponse> enrollInferenceAsync(ApiRequest request) { return async(() -> enrollInference(request)); }
+    /** POST /v1/collections/{id}/inference/rollback */
+    public ApiResponse rollbackInference(ApiRequest request) { return call("RollbackInference", "POST", "/v1/collections/{id}/inference/rollback", "application/json", request); }
+    public CompletableFuture<ApiResponse> rollbackInferenceAsync(ApiRequest request) { return async(() -> rollbackInference(request)); }
     /** GET /v1/command-recovery */
     public ApiResponse commandRecoveryPolicy(ApiRequest request) { return call("CommandRecoveryPolicy", "GET", "/v1/command-recovery", "application/json", request); }
     public CompletableFuture<ApiResponse> commandRecoveryPolicyAsync(ApiRequest request) { return async(() -> commandRecoveryPolicy(request)); }
@@ -195,6 +207,15 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/index-build-jobs/{job_id}/cancel */
     public ApiResponse cancelJob(ApiRequest request) { return call("CancelJob", "POST", "/v1/index-build-jobs/{job_id}/cancel", "application/json", request); }
     public CompletableFuture<ApiResponse> cancelJobAsync(ApiRequest request) { return async(() -> cancelJob(request)); }
+    /** GET /v1/index-build-jobs/{job_id}/events */
+    public ApiResponse listJobEvents(ApiRequest request) { return call("ListJobEvents", "GET", "/v1/index-build-jobs/{job_id}/events", "application/json", request); }
+    public CompletableFuture<ApiResponse> listJobEventsAsync(ApiRequest request) { return async(() -> listJobEvents(request)); }
+    /** GET /v1/index-build-jobs/{job_id}/progress */
+    public ApiResponse getJobProgress(ApiRequest request) { return call("GetJobProgress", "GET", "/v1/index-build-jobs/{job_id}/progress", "application/json", request); }
+    public CompletableFuture<ApiResponse> getJobProgressAsync(ApiRequest request) { return async(() -> getJobProgress(request)); }
+    /** GET /v1/index-build-jobs/{job_id}/versions */
+    public ApiResponse listJobVersions(ApiRequest request) { return call("ListJobVersions", "GET", "/v1/index-build-jobs/{job_id}/versions", "application/json", request); }
+    public CompletableFuture<ApiResponse> listJobVersionsAsync(ApiRequest request) { return async(() -> listJobVersions(request)); }
     /** GET /v1/indexes/{shape_ref} */
     public ApiResponse getIndex(ApiRequest request) { return call("GetIndex", "GET", "/v1/indexes/{shape_ref}", "application/json", request); }
     public CompletableFuture<ApiResponse> getIndexAsync(ApiRequest request) { return async(() -> getIndex(request)); }
@@ -264,6 +285,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/providers/{name}/health */
     public ApiResponse providerHealth(ApiRequest request) { return call("ProviderHealth", "GET", "/v1/providers/{name}/health", "application/json", request); }
     public CompletableFuture<ApiResponse> providerHealthAsync(ApiRequest request) { return async(() -> providerHealth(request)); }
+    /** POST /v1/providers/{name}/inference-probe */
+    public ApiResponse probeProvider(ApiRequest request) { return call("ProbeProvider", "POST", "/v1/providers/{name}/inference-probe", "application/json", request); }
+    public CompletableFuture<ApiResponse> probeProviderAsync(ApiRequest request) { return async(() -> probeProvider(request)); }
     /** GET /v1/reports/audit */
     public ApiResponse audit(ApiRequest request) { return call("Audit", "GET", "/v1/reports/audit", "application/json", request); }
     public CompletableFuture<ApiResponse> auditAsync(ApiRequest request) { return async(() -> audit(request)); }
@@ -291,6 +315,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/reports/runbooks */
     public ApiResponse runbookReport(ApiRequest request) { return call("RunbookReport", "GET", "/v1/reports/runbooks", "application/json", request); }
     public CompletableFuture<ApiResponse> runbookReportAsync(ApiRequest request) { return async(() -> runbookReport(request)); }
+    /** GET /v1/reports/scale */
+    public ApiResponse scaleReport(ApiRequest request) { return call("ScaleReport", "GET", "/v1/reports/scale", "application/json", request); }
+    public CompletableFuture<ApiResponse> scaleReportAsync(ApiRequest request) { return async(() -> scaleReport(request)); }
     /** GET /v1/reports/sessions */
     public ApiResponse sessionsReport(ApiRequest request) { return call("SessionsReport", "GET", "/v1/reports/sessions", "application/json", request); }
     public CompletableFuture<ApiResponse> sessionsReportAsync(ApiRequest request) { return async(() -> sessionsReport(request)); }

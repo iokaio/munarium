@@ -85,6 +85,14 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ActivateCollectionIndexAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ActivateCollectionIndex", "POST", "/v1/collections/{collection_id}/activate-index", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/collections/{id}</summary>
     public Task<ApiResponse> GetCollectionAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetCollection", "GET", "/v1/collections/{id}", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/collections/{id}/inference</summary>
+    public Task<ApiResponse> GetInferenceAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetInference", "GET", "/v1/collections/{id}/inference", "application/json", request ?? new(), ct);
+    /// <summary>PUT /v1/collections/{id}/inference</summary>
+    public Task<ApiResponse> PutInferenceAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("PutInference", "PUT", "/v1/collections/{id}/inference", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/collections/{id}/inference/enroll</summary>
+    public Task<ApiResponse> EnrollInferenceAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("EnrollInference", "POST", "/v1/collections/{id}/inference/enroll", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/collections/{id}/inference/rollback</summary>
+    public Task<ApiResponse> RollbackInferenceAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("RollbackInference", "POST", "/v1/collections/{id}/inference/rollback", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/command-recovery</summary>
     public Task<ApiResponse> CommandRecoveryPolicyAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("CommandRecoveryPolicy", "GET", "/v1/command-recovery", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/command-recovery</summary>
@@ -127,6 +135,12 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> GetJobAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetJob", "GET", "/v1/index-build-jobs/{job_id}", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/index-build-jobs/{job_id}/cancel</summary>
     public Task<ApiResponse> CancelJobAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("CancelJob", "POST", "/v1/index-build-jobs/{job_id}/cancel", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/index-build-jobs/{job_id}/events</summary>
+    public Task<ApiResponse> ListJobEventsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ListJobEvents", "GET", "/v1/index-build-jobs/{job_id}/events", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/index-build-jobs/{job_id}/progress</summary>
+    public Task<ApiResponse> GetJobProgressAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetJobProgress", "GET", "/v1/index-build-jobs/{job_id}/progress", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/index-build-jobs/{job_id}/versions</summary>
+    public Task<ApiResponse> ListJobVersionsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ListJobVersions", "GET", "/v1/index-build-jobs/{job_id}/versions", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/indexes/{shape_ref}</summary>
     public Task<ApiResponse> GetIndexAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetIndex", "GET", "/v1/indexes/{shape_ref}", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/indexes/{shape_ref}/build</summary>
@@ -173,6 +187,8 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ProviderEmbedAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ProviderEmbed", "POST", "/v1/providers/{name}/embed", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/providers/{name}/health</summary>
     public Task<ApiResponse> ProviderHealthAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ProviderHealth", "GET", "/v1/providers/{name}/health", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/providers/{name}/inference-probe</summary>
+    public Task<ApiResponse> ProbeProviderAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ProbeProvider", "POST", "/v1/providers/{name}/inference-probe", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/audit</summary>
     public Task<ApiResponse> AuditAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("Audit", "GET", "/v1/reports/audit", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/budget-usage</summary>
@@ -191,6 +207,8 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> MonetaryReportAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("MonetaryReport", "GET", "/v1/reports/money", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/runbooks</summary>
     public Task<ApiResponse> RunbookReportAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("RunbookReport", "GET", "/v1/reports/runbooks", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/reports/scale</summary>
+    public Task<ApiResponse> ScaleReportAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ScaleReport", "GET", "/v1/reports/scale", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/sessions</summary>
     public Task<ApiResponse> SessionsReportAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("SessionsReport", "GET", "/v1/reports/sessions", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/timeseries</summary>

@@ -1,5 +1,44 @@
 # Munarium clients — release notes
 
+## 1.5.0 — unreleased, Server 1.5 alignment
+
+- Python adds an experimental v0 evidence ZIP API and `munarium-evidence` CLI.
+  Exports preserve checked-answer status, cited excerpts, available locators and
+  provenance. Sealed Matrix CSV is included when the public row read reproduces
+  the sealed digest. The optional `office` extra adds DOCX, XLSX and PPTX output.
+- Align source package versions, version-handshake targets and Rust wire crates
+  with Server 1.5.0; the declared N/N-1 range is 1.5/1.4, pending qualification.
+  Published 1.4.0 packages keep their 1.4/1.3 range.
+- Include the client changes made since the 1.4.0 publication for the Server 1.5
+  wire fields. Package publication remains a separate action.
+- Expose the Server 1.5 wire fields on the typed facades over REST, SSE and
+  typed gRPC: the turn option `collection_availability` (`report` | `require`)
+  with the response `coverage` and the per-member `outcome`/`reason` progress
+  members (C1), and the search option `disclose_execution` with the response
+  `execution` (R1). Each option is sent only when set and each response member
+  is optional, so requests to and responses from a Server 1.4 are unchanged.
+  Rust adds `turn_covered`, `turn_stream_covered` and `search_disclosed`, whose
+  default trait implementations keep existing implementers compiling; its
+  `turn`, `turn_stream` and `search` refuse the new options client-side rather
+  than drop their response members.
+- Expose the multi-collection read `execution` (IR-3: `version`, `stages`, one
+  receipt per enrolled member and stage) on the typed turn result over REST
+  and SSE `done`, and the optional `collection` member on every stage receipt,
+  including a single search's `execution.stages`. Both are optional, so a turn
+  of unenrolled collections or from a Server 1.4 decodes unchanged. Typed gRPC
+  `TurnResponse` carries no such field, so the gRPC result's `execution` is
+  always absent. Rust already decodes both through `turn_covered` and
+  `turn_stream_covered`. No typed facade wraps `POST /v1.2/query`; its
+  `execution` member reaches callers through the generated untyped Server API
+  clients as part of the JSON body.
+- Python, .NET, Java and Rust errors carry the R11 `retryable` and `retry_action`
+  guidance from problem+json or gRPC `ErrorInfo`. It is informational: retry
+  behavior is unchanged and turns stay send-once.
+- **Rust source break.** `MunariumError` is now `#[non_exhaustive]`, and
+  its head-conflict, overload, rate-limit, run-lock and unexpected variants carry
+  optional retry fields. Update exhaustive matches and variant constructors
+  when Cargo resolves 1.5. See the [migration notes](docs/concepts/compatibility-and-errors.md#rust-client-15-migration).
+
 ## 1.4.0 — 2026-10-09, Server 1.4 clients
 
 - Align source package versions, version-handshake targets and Rust wire crates

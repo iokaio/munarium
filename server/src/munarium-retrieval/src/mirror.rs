@@ -31,25 +31,30 @@
 //! `serving`, never touches the collection's active pointer, and never fails a
 //! user request: mirror failures are telemetry (§9.2).
 
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use munarium_core::{KernelError, Result};
 
-use crate::build_metrics::{BuildMetrics, BuildTimer, Observer};
+use crate::build_metrics::{BuildMetrics, BuildTimer, IndexBuildPhase, IndexBuildTimer, Observer};
+use crate::damage::{PublicationCheck, PublicationGate};
 use munarium_datastore::model::*;
-use munarium_datastore::shard::{SealedArtifact, ShardWriter, MANIFEST};
+use munarium_datastore::shard::{BoundedShardWriter, SealedArtifact, ShardWriter, MANIFEST};
 use munarium_datastore::store::{ArtifactStore, LocalFileStore};
 use munarium_datastore::PreparedChunk;
-use munarium_retrieval_pg::export::{ExportStats, ExportedSource};
+use munarium_retrieval_pg::direct::SpooledChunks;
+use munarium_retrieval_pg::export::ExportedSource;
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::artifacts::{
-    ArtifactCatalog, ArtifactState, BindingSlot, InsertOutcome, NewArtifact,
+    ArtifactCatalog, ArtifactState, BindingSlot, FencedBind, InsertOutcome, NewArtifact,
 };
 use munarium_store_pg::attempts::{
-    reconcile_sealed, AttemptMode, AttemptState, BuildAttempts, ClaimOutcome, SealedVerdict,
+    reconcile_sealed, AttemptMode, AttemptState, BuildAttempts, ClaimOutcome, IntentState,
+    PublicationIntent, SealedVerdict,
 };
+use munarium_store_pg::jobs::{JobFence, JobSignal, ProgressPhase, StopReason};
 
 /// Supplies an `ArtifactStore` rooted at a prefix.
 ///
@@ -107,6 +112,9 @@ pub enum BuildPhase {
     AfterComponentUpload,
     AfterManifestWrite,
     BeforeBinding,
+    /// A queued direct build committed its PostgreSQL logical version and
+    /// has not yet acquired an artifact attempt (ClearView R6).
+    AfterLogicalCommit,
 }
 
 /// Returns `Err` to interrupt the build at that phase.
@@ -193,6 +201,22 @@ pub struct MirrorContext {
     /// and stays exact. Lives here rather than in an env read inside the
     /// build, so a test can pin it and the server reads env at its edge.
     pub vector_policy: VectorPolicy,
+    /// The job claim a QUEUED build runs under (ClearView R4). `None` for a
+    /// synchronous build, which keeps its existing artifact-attempt authority
+    /// unchanged. With `Some`, the build links its attempt to the claim,
+    /// commits a publication intent before cataloguing or uploading, and
+    /// binds `staged` only while the claim's generation is current.
+    pub job_fence: Option<JobFence>,
+    /// The worker-local stop signal for that claim (ClearView R6). The
+    /// builder stops it on a confirmed cancel or lease loss; the build checks
+    /// it, and revalidates the claim, at each safe boundary
+    /// ([`MirrorContext::checkpoint`]). `None` for a synchronous build.
+    pub job_signal: Option<JobSignal>,
+    /// Fleet blocks at publication (ClearView ART1/ART2, the 20 November
+    /// 2026 decision): a build whose result is a blocked pin is refused in
+    /// `enforce` and reported in `observe`. `None` is
+    /// `MUNARIUM_ARTIFACT_DAMAGE_MODE=off`, and publication is unchanged.
+    pub publication_damage: Option<PublicationGate>,
 }
 
 impl std::fmt::Debug for MirrorContext {
@@ -204,6 +228,12 @@ impl std::fmt::Debug for MirrorContext {
             .field("artifact_prefix", &self.artifact_prefix)
             .field("faults", &self.faults.is_some())
             .field("observer", &self.observer.is_some())
+            .field("job_fence", &self.job_fence.is_some())
+            .field("job_signal", &self.job_signal)
+            .field(
+                "publication_damage",
+                &self.publication_damage.as_ref().map(|g| g.mode()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -238,6 +268,269 @@ impl MirrorContext {
             None => Ok(()),
         }
     }
+
+    /// Run the failure-injection hook at `phase`. Public so the direct build,
+    /// which lives in its own module, can expose its own pause points.
+    pub fn inject(&self, phase: BuildPhase) -> Result<()> {
+        self.fault(phase)
+    }
+
+    /// Stop with the fence's stale error if the worker-local signal has
+    /// already stopped, without a database round trip. Writes no progress.
+    /// A synchronous build always continues.
+    pub fn stop_if_signalled(&self) -> Result<()> {
+        match (&self.job_fence, &self.job_signal) {
+            (Some(fence), Some(signal)) if signal.stopped().is_some() => Err(fence.stale()),
+            _ => Ok(()),
+        }
+    }
+
+    /// A safe boundary of a queued build (ClearView R6): between sources,
+    /// between versions, before seal and before upload.
+    ///
+    /// Stops the build with the fence's stale error when the worker-local
+    /// signal has stopped, or when the claim is no longer current in
+    /// PostgreSQL. The check is the fenced progress write (ClearView R9):
+    /// `phase` and the counters are recorded only while the claim is
+    /// current, so the same statement is how a build learns of a cancel that
+    /// committed since its last boundary, and how it revalidates a lease
+    /// whose last renewal failed with an error. If PostgreSQL cannot answer,
+    /// the build does not go on to its next shared write. `None` counters
+    /// keep their recorded values. A synchronous build has no fence and
+    /// always continues.
+    ///
+    /// A DRAIN does not stop the build at [`ProgressPhase::Uploading`] (see
+    /// [`drain_finishes`]): past that point the attempt is sealed and
+    /// catalogued under a committed intent, the claim is still current, and
+    /// finishing is the only way the current generation can bind it. The
+    /// claim is still revalidated there, so a cancel or lost lease stops the
+    /// build exactly as before (ClearView R6).
+    pub async fn checkpoint(
+        &self,
+        phase: ProgressPhase,
+        units_done: Option<u64>,
+        units_total: Option<u64>,
+    ) -> Result<()> {
+        let Some(fence) = &self.job_fence else {
+            return Ok(());
+        };
+        if let Some(signal) = &self.job_signal {
+            match signal.stopped() {
+                None => {}
+                Some(StopReason::Draining) if drain_finishes(phase) => {
+                    tracing::info!(
+                        job_id = %fence.job_id,
+                        generation = fence.generation,
+                        "queued build draining past its publication intent; finishing the upload"
+                    );
+                }
+                Some(_) => return Err(fence.stale()),
+            }
+        }
+        let current = self
+            .attempts
+            .record_job_progress(fence, phase, units_done, units_total)
+            .await?;
+        let reason = if current {
+            None
+        } else {
+            Some(
+                self.attempts
+                    .job_claim_stop_reason(fence)
+                    .await?
+                    .unwrap_or(StopReason::LeaseLost),
+            )
+        };
+        match reason {
+            None => {
+                if let Some(signal) = &self.job_signal {
+                    signal.set_uncertain(false);
+                }
+                Ok(())
+            }
+            Some(reason) => {
+                if let Some(signal) = &self.job_signal {
+                    signal.stop(reason);
+                }
+                tracing::info!(
+                    job_id = %fence.job_id,
+                    generation = fence.generation,
+                    cancelled = reason == StopReason::Cancelled,
+                    "queued build stopping at a safe boundary"
+                );
+                Err(fence.stale())
+            }
+        }
+    }
+}
+
+/// Whether a DRAINING builder carries on through the safe boundary at
+/// `phase` rather than stopping there (SCALE-2).
+///
+/// Only the boundary before upload. A build there has sealed its attempt,
+/// committed its publication intent and catalogued the artifact while its
+/// claim was current. Stopping would release the claim to a replacement
+/// while the attempt stays `sealed` under a generation that can no longer
+/// bind, and only the owning node's reconciler could still publish it. A
+/// draining claim is still current, so the build finishes and binds within
+/// the shutdown grace. If the grace runs out first the process is aborted,
+/// the claim lapses as after a crash, and the replacement generation waits
+/// for the sealed attempt rather than deferring to it (see
+/// [`await_earlier_generation`]). Every earlier boundary still stops: the
+/// attempt is then failed and its staging removed, and the replacement
+/// builds afresh. A cancel or lost lease stops at every boundary.
+pub fn drain_finishes(phase: ProgressPhase) -> bool {
+    phase == ProgressPhase::Uploading
+}
+
+/// How often a queued build re-examines a plan that an earlier generation
+/// of its own job still holds (see [`await_earlier_generation`]).
+const EARLIER_GENERATION_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What acquiring a plan's single-flight attempt came to.
+enum Acquired {
+    /// This build claimed a fresh attempt and does the work.
+    Claimed(String),
+    /// No work for this build: the outcome to report.
+    Finished(MirrorOutcome),
+}
+
+/// Steps 3a and 3b, shared by mirror and direct builds: reuse a verified
+/// artifact, defer to a live attempt on the plan, or claim a new attempt.
+///
+/// A queued build does NOT defer to an attempt an earlier generation of its
+/// own job still holds. That generation is retired and never binds, so
+/// deferring would let the job finish with the version unbound, and with
+/// nothing published once that attempt's owner is gone. It waits instead,
+/// at safe boundaries, until the attempt resolves; then the loop runs
+/// again: a verified artifact is reused and bound by the current
+/// generation, and a failed or lapsed attempt leaves the plan free to
+/// claim. A retired generation still never binds, and only its recorded
+/// intent can finish (ClearView R4).
+async fn acquire_attempt(
+    ctx: &MirrorContext,
+    index_version_id: &str,
+    plan_hash: &str,
+    mode: AttemptMode,
+) -> Result<Acquired> {
+    loop {
+        // Step 3a: reuse. A verified artifact for this exact plan means the
+        // work is already done, and doing it again would spend a build
+        // producing the same bytes under a new attempt.
+        for existing in ctx.catalog.artifacts_for_version(index_version_id).await? {
+            if existing.artifact_plan_sha256 == plan_hash
+                && existing.state == ArtifactState::Verified
+            {
+                // A queued build under the CURRENT claim fills an empty
+                // `staged` slot for the artifact it reuses. A retired
+                // generation that finished its recorded intent never binds,
+                // so without this the replacement would leave the version
+                // verified but unbound.
+                // A reused artifact is this build's result, so a blocked
+                // one is refused before it is bound or reported as built.
+                guard_blocked_publication(ctx, index_version_id, &existing.artifact_id).await?;
+                if let Some(fence) = &ctx.job_fence {
+                    bind_staged_fenced(ctx, index_version_id, &existing.artifact_id, fence).await?;
+                    record_disposition(ctx, fence, index_version_id, "reused").await;
+                }
+                return Ok(Acquired::Finished(MirrorOutcome::AlreadyBuilt {
+                    artifact_id: existing.artifact_id,
+                }));
+            }
+        }
+
+        // An earlier generation of this job still holds the plan: wait for
+        // it rather than deferring to it. Checked BEFORE the deferrals below,
+        // so an attempt seen there cannot be that generation's: a retired
+        // generation links no new attempt, and one it already held would
+        // have been seen here.
+        if await_earlier_generation(ctx, index_version_id, plan_hash).await? {
+            continue;
+        }
+
+        // An attempt that sealed and then failed before publishing is still
+        // in-flight work on this plan, but it has dropped out of the
+        // `running` single-flight index. Rebuilding past it would duplicate
+        // the work and — because the lexical engine is not byte-deterministic
+        // — produce a SECOND artifact id for one plan. Defer to it while its
+        // lease is fresh; once the lease lapses the reconciler abandons it
+        // and this proceeds.
+        if let Some(sealed) = ctx
+            .attempts
+            .sealed_for_plan(index_version_id, plan_hash)
+            .await?
+        {
+            if let Some(fence) = &ctx.job_fence {
+                record_disposition(ctx, fence, index_version_id, "deferred").await;
+            }
+            return Ok(Acquired::Finished(MirrorOutcome::AlreadyRunning {
+                owner_node_id: sealed.owner_node_id,
+            }));
+        }
+
+        // Step 3b: claim. Single-flight is the database's decision, not a
+        // read-then-write here.
+        match ctx
+            .attempts
+            .claim(
+                index_version_id,
+                plan_hash,
+                mode,
+                &ctx.node_id,
+                // The ROOT, because the attempt id that names this build's
+                // own directory is minted by the claim itself. The directory
+                // is always `<this>/<attempt_id>`, which is how the
+                // reconciler finds it, so recording the root states
+                // something true rather than a path that will not exist.
+                ctx.staging_root.to_str(),
+            )
+            .await?
+        {
+            ClaimOutcome::Claimed(id) => return Ok(Acquired::Claimed(id)),
+            ClaimOutcome::AlreadyRunning { owner_node_id } => {
+                if let Some(fence) = &ctx.job_fence {
+                    record_disposition(ctx, fence, index_version_id, "deferred").await;
+                }
+                return Ok(Acquired::Finished(MirrorOutcome::AlreadyRunning {
+                    owner_node_id,
+                }));
+            }
+        }
+    }
+}
+
+/// Wait one poll for a plan an earlier generation of this queued build's
+/// own job still holds. `Ok(false)` at once when no such attempt exists, or
+/// for a synchronous build.
+///
+/// Each poll is a safe boundary: a cancel, lost lease or drain stops the
+/// waiting build there (a drain then releases the claim, which holds no
+/// work yet). The wait is bounded by the attempt's own lease: it ends when
+/// the attempt publishes, fails, or lapses unrenewed.
+async fn await_earlier_generation(
+    ctx: &MirrorContext,
+    index_version_id: &str,
+    plan_hash: &str,
+) -> Result<bool> {
+    let Some(fence) = &ctx.job_fence else {
+        return Ok(false);
+    };
+    if !ctx
+        .attempts
+        .earlier_generation_holds_plan(fence, index_version_id, plan_hash)
+        .await?
+    {
+        return Ok(false);
+    }
+    ctx.checkpoint(ProgressPhase::Publishing, None, None)
+        .await?;
+    tracing::debug!(
+        job_id = %fence.job_id,
+        generation = fence.generation,
+        "an earlier generation of this build job still holds the plan; waiting for it"
+    );
+    tokio::time::sleep(EARLIER_GENERATION_POLL).await;
+    Ok(true)
 }
 
 /// How often the lease is extended while chunks stream.
@@ -265,6 +558,84 @@ pub enum ChunkFeed<'a> {
     Export(MirrorTarget<'a>),
     /// The chunks are already in hand.
     Prepared(Vec<PreparedChunk>),
+    /// Ordered, verified records from this queued job's preparation attempt.
+    Spooled {
+        reader: SpooledChunks<'a>,
+        count: u64,
+        byte_limit: u64,
+    },
+}
+
+const BOUNDED_STAGE_MARKER: &str = ".bounded-seal";
+
+enum SealWriter {
+    Memory(ShardWriter),
+    Bounded(Box<BoundedShardWriter>),
+}
+
+async fn stage_spooled(
+    ctx: &MirrorContext,
+    dimensions: Option<usize>,
+    seal_dir: &Path,
+    mut reader: SpooledChunks<'_>,
+    count: u64,
+    byte_limit: u64,
+) -> Result<(BoundedShardWriter, Arc<std::fs::File>)> {
+    let seal_dir = seal_dir.to_owned();
+    let (send, mut receive) = tokio::sync::mpsc::channel(1);
+    let work = tokio::task::spawn_blocking(move || -> Result<_> {
+        let storage = |e| KernelError::Storage(format!("bounded shard staging: {e}"));
+        let dir = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        let dir = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut dir = dir;
+            dir.mode(0o700);
+            dir
+        };
+        dir.create(&seal_dir).map_err(storage)?;
+        let owner =
+            std::fs::File::create_new(seal_dir.join(BOUNDED_STAGE_MARKER)).map_err(storage)?;
+        owner.lock().map_err(storage)?;
+        let staging = LocalFileStore::new(&seal_dir)
+            .map_err(|e| KernelError::Storage(format!("bounded stage: {e}")))?;
+        let mut writer = ShardWriter::bounded(dimensions, staging, byte_limit)
+            .map_err(|e| KernelError::Storage(format!("bounded shard writer: {e}")))?;
+        while let Some(chunk) = receive.blocking_recv() {
+            writer
+                .add(chunk)
+                .map_err(|e| KernelError::Storage(format!("bounded shard writer: {e}")))?;
+        }
+        Ok((writer, Arc::new(owner)))
+    });
+    let feed = async {
+        let mut read = 0;
+        while let Some(chunk) = reader.next_chunk().await? {
+            ctx.stop_if_signalled()?;
+            if send
+                .send(crate::direct::artifact_chunk(chunk))
+                .await
+                .is_err()
+            {
+                // The writer's error is returned by the join below.
+                break;
+            }
+            read += 1;
+        }
+        if read != count {
+            return Err(KernelError::Storage(
+                "direct spool chunk count changed".into(),
+            ));
+        }
+        Ok(())
+    }
+    .await;
+    drop(send);
+    let writer = work
+        .await
+        .map_err(|e| KernelError::Storage(format!("staging task: {e}")))??;
+    feed?;
+    Ok(writer)
 }
 
 pub async fn mirror_index(
@@ -292,62 +663,15 @@ pub async fn mirror_index(
         .plan_sha256()
         .map_err(|e| KernelError::InvalidInput(format!("canonical plan: {e}")))?;
 
-    // Step 3a: reuse. A verified artifact for this exact plan means the work is
-    // already done, and doing it again would spend a build producing the same
-    // bytes under a new attempt.
-    for existing in ctx.catalog.artifacts_for_version(index_version_id).await? {
-        if existing.artifact_plan_sha256 == plan_hash && existing.state == ArtifactState::Verified {
-            let outcome = Ok(MirrorOutcome::AlreadyBuilt {
-                artifact_id: existing.artifact_id,
-            });
-            report(ctx, "mirror", &BuildTimer::start(), &outcome);
-            return outcome;
-        }
-    }
-
-    // An attempt that sealed and then failed before publishing is still
-    // in-flight work on this plan, but it has dropped out of the `running`
-    // single-flight index. Rebuilding past it would duplicate the work and —
-    // because the lexical engine is not byte-deterministic — produce a SECOND
-    // artifact id for one plan. Defer to it while its lease is fresh; once the
-    // lease lapses the reconciler abandons it and this proceeds.
-    if let Some(sealed) = ctx
-        .attempts
-        .sealed_for_plan(index_version_id, &plan_hash)
-        .await?
-    {
-        let outcome = Ok(MirrorOutcome::AlreadyRunning {
-            owner_node_id: sealed.owner_node_id,
-        });
-        report(ctx, "mirror", &BuildTimer::start(), &outcome);
-        return outcome;
-    }
-
-    // Step 3b: claim. Single-flight is the database's decision, not a
-    // read-then-write here.
-    let attempt_id = match ctx
-        .attempts
-        .claim(
-            index_version_id,
-            &plan_hash,
-            AttemptMode::Mirror,
-            &ctx.node_id,
-            // The ROOT, because the attempt id that names this build's own
-            // directory is minted by the claim itself. The directory is always
-            // `<this>/<attempt_id>`, which is how the reconciler finds it, so
-            // recording the root states something true rather than a path that
-            // will not exist.
-            ctx.staging_root.to_str(),
-        )
-        .await?
-    {
-        ClaimOutcome::Claimed(id) => id,
-        ClaimOutcome::AlreadyRunning { owner_node_id } => {
-            let outcome = Ok(MirrorOutcome::AlreadyRunning { owner_node_id });
-            report(ctx, "mirror", &BuildTimer::start(), &outcome);
-            return outcome;
-        }
-    };
+    let attempt_id =
+        match acquire_attempt(ctx, index_version_id, &plan_hash, AttemptMode::Mirror).await? {
+            Acquired::Claimed(id) => id,
+            Acquired::Finished(done) => {
+                let outcome = Ok(done);
+                report(ctx, "mirror", &BuildTimer::start(), &outcome);
+                return outcome;
+            }
+        };
 
     // Everything past the claim must reach a terminal attempt state or the
     // lease leaks until it expires. Run the body once and record the outcome.
@@ -362,6 +686,7 @@ pub async fn mirror_index(
         plan,
         &attempt_id,
         &mut timer,
+        None,
     )
     .await;
     report(ctx, "mirror", &timer, &outcome);
@@ -407,6 +732,11 @@ pub async fn mirror_index(
                     "a sealed mirror build failed before publication; leaving it for the reconciler"
                 );
             } else {
+                // A queued build that recorded an intent and then failed
+                // before sealing will never publish it.
+                if ctx.job_fence.is_some() {
+                    fail_pending_intent(ctx, &attempt_id, &e.to_string()).await;
+                }
                 ctx.attempts
                     .mark_failed(&attempt_id, "mirror_build_failed", &e.to_string())
                     .await
@@ -437,6 +767,30 @@ pub async fn direct_index(
     plan: &ArtifactBuildPlan,
     chunks: Vec<PreparedChunk>,
 ) -> Result<MirrorOutcome> {
+    direct_index_with_feed(
+        ctx,
+        pg,
+        target,
+        index_version_id,
+        spec,
+        plan,
+        ChunkFeed::Prepared(chunks),
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn direct_index_with_feed(
+    ctx: &MirrorContext,
+    pg: &PgRetrieval,
+    target: MirrorTarget<'_>,
+    index_version_id: &str,
+    spec: &BuildSpec,
+    plan: &ArtifactBuildPlan,
+    feed: ChunkFeed<'_>,
+    index_timer: Option<&mut IndexBuildTimer<'_>>,
+) -> Result<MirrorOutcome> {
     if spec.reconstructed {
         return Err(KernelError::InvalidInput(
             "a direct build's BuildSpec must not be marked reconstructed: its hash is the \
@@ -459,60 +813,45 @@ pub async fn direct_index(
              spec are one identity and may not drift"
         )));
     }
+    if matches!(&feed, ChunkFeed::Spooled { .. })
+        && plan
+            .vector
+            .as_ref()
+            .is_some_and(|v| v.kind != VectorKind::Exact)
+    {
+        return Err(KernelError::InvalidInput(
+            "bounded direct seal requires exact vectors. Set \
+             MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off or unset \
+             MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES on this builder"
+                .into(),
+        ));
+    }
     let plan_hash = plan
         .plan_sha256()
         .map_err(|e| KernelError::InvalidInput(format!("canonical plan: {e}")))?;
 
-    for existing in ctx.catalog.artifacts_for_version(index_version_id).await? {
-        if existing.artifact_plan_sha256 == plan_hash && existing.state == ArtifactState::Verified {
-            let outcome = Ok(MirrorOutcome::AlreadyBuilt {
-                artifact_id: existing.artifact_id,
-            });
-            report(ctx, "direct", &BuildTimer::start(), &outcome);
-            return outcome;
-        }
-    }
-    if let Some(sealed) = ctx
-        .attempts
-        .sealed_for_plan(index_version_id, &plan_hash)
-        .await?
-    {
-        let outcome = Ok(MirrorOutcome::AlreadyRunning {
-            owner_node_id: sealed.owner_node_id,
-        });
-        report(ctx, "direct", &BuildTimer::start(), &outcome);
-        return outcome;
-    }
-    let attempt_id = match ctx
-        .attempts
-        .claim(
-            index_version_id,
-            &plan_hash,
-            AttemptMode::Direct,
-            &ctx.node_id,
-            ctx.staging_root.to_str(),
-        )
-        .await?
-    {
-        ClaimOutcome::Claimed(id) => id,
-        ClaimOutcome::AlreadyRunning { owner_node_id } => {
-            let outcome = Ok(MirrorOutcome::AlreadyRunning { owner_node_id });
-            report(ctx, "direct", &BuildTimer::start(), &outcome);
-            return outcome;
-        }
-    };
+    let attempt_id =
+        match acquire_attempt(ctx, index_version_id, &plan_hash, AttemptMode::Direct).await? {
+            Acquired::Claimed(id) => id,
+            Acquired::Finished(done) => {
+                let outcome = Ok(done);
+                report(ctx, "direct", &BuildTimer::start(), &outcome);
+                return outcome;
+            }
+        };
 
     let mut timer = BuildTimer::start();
     let outcome = mirror_body(
         ctx,
         pg,
-        ChunkFeed::Prepared(chunks),
+        feed,
         target,
         index_version_id,
         spec,
         plan,
         &attempt_id,
         &mut timer,
+        index_timer,
     )
     .await;
     report(ctx, "direct", &timer, &outcome);
@@ -549,6 +888,11 @@ pub async fn direct_index(
                     "a sealed direct build failed before publication; leaving it for the reconciler"
                 );
             } else {
+                // A queued build that recorded an intent and then failed
+                // before sealing will never publish it.
+                if ctx.job_fence.is_some() {
+                    fail_pending_intent(ctx, &attempt_id, &e.to_string()).await;
+                }
                 ctx.attempts
                     .mark_failed(&attempt_id, "direct_build_failed", &e.to_string())
                     .await
@@ -571,13 +915,26 @@ async fn mirror_body(
     plan: &ArtifactBuildPlan,
     attempt_id: &str,
     timer: &mut BuildTimer,
+    mut index_timer: Option<&mut IndexBuildTimer<'_>>,
 ) -> Result<MirrorOutcome> {
     ctx.fault(BuildPhase::AfterClaim)?;
+
+    // ClearView R4: a queued build links its attempt to the job claim before
+    // any work that could be published, under the job row's lock. A claim
+    // retired before this point leaves no link and publishes nothing.
+    if let Some(fence) = &ctx.job_fence {
+        if !ctx
+            .attempts
+            .link_job(fence, attempt_id, index_version_id)
+            .await?
+        {
+            return Err(fence.stale());
+        }
+    }
 
     // Steps 4-5: stream committed chunks into a writer, OUTSIDE any
     // transaction. Not holding one is the whole reason attempts exist.
     let dims = spec.embedder.as_ref().map(|e| e.dimensions as usize);
-    let mut writer = ShardWriter::new(dims);
 
     let lease_lost = Arc::new(AtomicBool::new(false));
     // Held for the whole build, not just the export: sealing a large corpus
@@ -586,8 +943,10 @@ async fn mirror_body(
     // stops it on every path out.
     let _beat = spawn_heartbeat(ctx, attempt_id, Arc::clone(&lease_lost));
 
-    let stats: ExportStats = match feed {
+    let seal_dir = ctx.staging_dir(attempt_id);
+    let (writer, chunks, stage_owner) = match feed {
         ChunkFeed::Export(export_target) => {
+            let mut writer = ShardWriter::new(dims);
             let add = |c: munarium_retrieval_pg::export::ExportedChunk| -> Result<()> {
                 writer
                     .add(PreparedChunk {
@@ -609,7 +968,7 @@ async fn mirror_body(
                     })
                     .map_err(|e| KernelError::Storage(format!("shard writer: {e}")))
             };
-            match export_target {
+            let stats = match export_target {
                 MirrorTarget::Collection { collection_id } => {
                     pg.export_collection_chunks(collection_id, index_version_id, add)
                         .await
@@ -617,34 +976,33 @@ async fn mirror_body(
                 MirrorTarget::LegacyShape { .. } => {
                     pg.export_legacy_chunks(index_version_id, add).await
                 }
-            }?
+            }?;
+            (SealWriter::Memory(writer), stats.chunks, None)
         }
         ChunkFeed::Prepared(chunks) => {
-            // The chunks are in hand and COMPLETE by construction: the direct
-            // builder extracted them in this process moments ago. The stats
-            // are derived from what is actually written, not asserted.
-            let mut sources = std::collections::HashSet::new();
-            let mut with_embedding = 0u64;
+            let mut writer = ShardWriter::new(dims);
             let count = chunks.len() as u64;
             for c in chunks {
-                sources.insert(c.source_id.clone());
-                if c.embedding.is_some() {
-                    with_embedding += 1;
-                }
                 writer
                     .add(c)
                     .map_err(|e| KernelError::Storage(format!("shard writer: {e}")))?;
             }
-            ExportStats {
-                chunks: count,
-                sources: sources.len() as u64,
-                with_embedding,
-                complete: true,
-            }
+            (SealWriter::Memory(writer), count, None)
+        }
+        ChunkFeed::Spooled {
+            reader,
+            count,
+            byte_limit,
+        } => {
+            let (writer, owner) =
+                stage_spooled(ctx, dims, &seal_dir, reader, count, byte_limit).await?;
+            (SealWriter::Bounded(Box::new(writer)), count, Some(owner))
         }
     };
     timer.finished_export();
     ctx.fault(BuildPhase::AfterExport)?;
+    // ClearView R6: a safe boundary before the (long) seal.
+    ctx.checkpoint(ProgressPhase::Sealing, None, None).await?;
 
     // A build that lost its lease must not publish: another node may already
     // have reclaimed the plan and be building it too.
@@ -666,15 +1024,21 @@ async fn mirror_body(
     // On the BLOCKING pool. Sealing is synchronous CPU and disk work — hashing
     // every component and building a lexical index — and running it on an async
     // worker starves the runtime this process serves requests with.
-    let seal_dir = ctx.staging_dir(attempt_id);
+    if let Some(timer) = &mut index_timer {
+        timer.phase(IndexBuildPhase::Seal);
+    }
     let seal_spec = spec.clone();
     let seal_plan = plan.clone();
+    let seal_owner = stage_owner.clone();
     let sealed = tokio::task::spawn_blocking(move || -> Result<SealedArtifact> {
+        let _owner = seal_owner;
         let staging = LocalFileStore::new(seal_dir)
             .map_err(|e| KernelError::Storage(format!("staging: {e}")))?;
-        let sealed = writer
-            .seal(&seal_spec, &seal_plan, &staging)
-            .map_err(|e| KernelError::Storage(format!("seal: {e}")))?;
+        let sealed = match writer {
+            SealWriter::Memory(writer) => writer.seal(&seal_spec, &seal_plan, &staging),
+            SealWriter::Bounded(writer) => writer.seal(&seal_spec, &seal_plan),
+        }
+        .map_err(|e| KernelError::Storage(format!("seal: {e}")))?;
         sealed
             .publish_manifest(&staging)
             .map_err(|e| KernelError::Storage(format!("staging manifest: {e}")))?;
@@ -683,7 +1047,14 @@ async fn mirror_body(
     .await
     .map_err(|e| KernelError::Storage(format!("seal task: {e}")))??;
     timer.finished_seal();
+    if let Some(timer) = index_timer {
+        timer.phase(IndexBuildPhase::Publish);
+    }
     ctx.fault(BuildPhase::AfterSeal)?;
+    // ClearView R6: a cancel that committed during the seal stops the build
+    // here, before it can commit a publication intent.
+    ctx.checkpoint(ProgressPhase::Publishing, None, None)
+        .await?;
 
     // The same lease check again, AFTER the seal. The heartbeat ran through
     // the seal (that is why it is held for the whole build), but the flag it
@@ -701,13 +1072,54 @@ async fn mirror_body(
         ));
     }
 
-    // Step 7: catalog as `sealed`, converging on conflict.
     let final_prefix = ctx.artifact_prefix_for(
         target,
         &spec.scope.id,
         index_version_id,
         &sealed.artifact_id,
     );
+
+    // ClearView R4: the decision to publish. A queued build commits ONE
+    // immutable manifest key and digest under the job row's lock, while its
+    // generation is current, and before the catalog insert or any upload. A
+    // generation retired before this commit publishes nothing; one retired
+    // after it may only finish this exact intent and never binds.
+    let intent = match &ctx.job_fence {
+        None => None,
+        Some(fence) => {
+            let intent = PublicationIntent {
+                attempt_id: attempt_id.to_string(),
+                index_version_id: index_version_id.to_string(),
+                job_id: fence.job_id.clone(),
+                job_generation: fence.generation,
+                artifact_id: sealed.artifact_id.clone(),
+                manifest_key: manifest_key(&final_prefix),
+                // The artifact id IS the sha256 of the canonical manifest
+                // bytes; `publish_and_verify` re-checks the stored object
+                // against this digest before anything is recorded.
+                manifest_sha256: sealed.artifact_id.clone(),
+                state: IntentState::Pending,
+                outcome_detail: None,
+            };
+            if !ctx
+                .attempts
+                .commit_publication_intent(
+                    fence,
+                    attempt_id,
+                    index_version_id,
+                    &intent.artifact_id,
+                    &intent.manifest_key,
+                    &intent.manifest_sha256,
+                )
+                .await?
+            {
+                return Err(fence.stale());
+            }
+            Some((fence, intent))
+        }
+    };
+
+    // Step 7: catalog as `sealed`, converging on conflict.
     let new = NewArtifact {
         index_version_id: index_version_id.to_string(),
         artifact_id: sealed.artifact_id.clone(),
@@ -731,9 +1143,17 @@ async fn mirror_body(
     };
     match ctx.catalog.insert_sealed(&new).await? {
         InsertOutcome::Converged { .. } => {
+            // A rebuild that converges on a blocked artifact id would
+            // otherwise report the blocked pin as this build's result.
+            guard_blocked_publication(ctx, index_version_id, &sealed.artifact_id).await?;
+            if intent.is_some() {
+                ctx.attempts
+                    .resolve_publication_intent(attempt_id, IntentState::Converged, None)
+                    .await?;
+            }
             return Ok(MirrorOutcome::Converged {
                 artifact_id: sealed.artifact_id,
-            })
+            });
         }
         InsertOutcome::Inserted | InsertOutcome::Adopted { .. } => {}
         InsertOutcome::Blocked { existing_state } => {
@@ -752,6 +1172,13 @@ async fn mirror_body(
         .mark_sealed(attempt_id, &sealed.artifact_id)
         .await?;
     ctx.fault(BuildPhase::AfterCatalogInsert)?;
+    // ClearView R6: the boundary before upload. A queued build stopped here
+    // (cancelled, or its lease lost) leaves its attempt `sealed` and its
+    // intent pending; only that exact intent can still finish, through the
+    // sealed-attempt reconciler, and a newer generation of the same job waits
+    // for it and binds the result. A DRAINING build does not stop here: its
+    // claim is still current, so it finishes and binds (`drain_finishes`).
+    ctx.checkpoint(ProgressPhase::Uploading, None, None).await?;
 
     let bound_staged = publish_and_verify(
         ctx,
@@ -760,14 +1187,20 @@ async fn mirror_body(
         &sealed.artifact_id,
         &sealed.manifest,
         &ctx.staging_dir(attempt_id),
+        intent.as_ref().map(|(fence, intent)| (*fence, intent)),
     )
     .await?;
+    if intent.is_some() {
+        ctx.attempts
+            .resolve_publication_intent(attempt_id, IntentState::Published, None)
+            .await?;
+    }
 
     timer.finished_publish();
     timer.bytes = new.bytes_len.max(0) as u64;
     Ok(MirrorOutcome::Published {
         artifact_id: sealed.artifact_id,
-        chunks: stats.chunks,
+        chunks,
         bound_staged,
     })
 }
@@ -807,6 +1240,13 @@ fn report(
 /// prefix, `mark_verified` only moves `sealed`→`verified`, and the binding is
 /// inserted only into an empty slot. Re-running it after a crash reproduces the
 /// same bytes at the same keys.
+///
+/// `fenced` is a queued build's job claim and the publication intent it
+/// committed (ClearView R4). With it, publication is limited to that intent:
+/// the manifest key and digest must be the recorded ones, an object already at
+/// the key must verify against the digest and is never overwritten, and the
+/// `staged` binding is made only while the claim is current. `None` is the
+/// unfenced publication, unchanged.
 async fn publish_and_verify(
     ctx: &MirrorContext,
     index_version_id: &str,
@@ -814,7 +1254,14 @@ async fn publish_and_verify(
     artifact_id: &str,
     manifest: &ArtifactManifest,
     staging_dir: &Path,
+    fenced: Option<(&JobFence, &PublicationIntent)>,
 ) -> Result<bool> {
+    if let Some((_, intent)) = fenced {
+        require_intent_target(intent, index_version_id, final_prefix, artifact_id)?;
+    }
+    // Before any byte is written: a blocked pin is not republished.
+    guard_blocked_publication(ctx, index_version_id, artifact_id).await?;
+    let intent_digest = fenced.map(|(_, intent)| intent.manifest_sha256.clone());
     // Steps 8 and 9 run on the BLOCKING pool.
     //
     // `ArtifactStore` is a synchronous trait — the datastore crate is
@@ -837,12 +1284,58 @@ async fn publish_and_verify(
                 None => Ok(()),
             }
         };
+        let bounded = dir
+            .join(BOUNDED_STAGE_MARKER)
+            .try_exists()
+            .map_err(|e| KernelError::Storage(format!("staging: {e}")))?;
         let staging =
             LocalFileStore::new(dir).map_err(|e| KernelError::Storage(format!("staging: {e}")))?;
+
+        // A fenced publication first checks what is already at the intent's
+        // key. Matching bytes mean an earlier run already published this
+        // exact intent (the manifest goes last, after every component), so
+        // nothing is written again; bytes that do not match are refused and
+        // left in place for an operator rather than overwritten.
+        if let Some(digest) = &intent_digest {
+            if store
+                .exists(MANIFEST)
+                .map_err(|e| KernelError::Storage(format!("manifest probe: {e}")))?
+            {
+                let existing = store
+                    .get_component(MANIFEST, None)
+                    .map_err(|e| KernelError::Storage(format!("existing manifest: {e}")))?;
+                munarium_datastore::verify::verify_manifest_bytes(&existing, digest).map_err(
+                    |e| {
+                        KernelError::Storage(format!(
+                            "the publication intent's key already holds a different manifest; \
+                             it was not overwritten: {e}"
+                        ))
+                    },
+                )?;
+                return Ok(());
+            }
+        }
 
         // Step 8: components to the immutable prefix. The manifest is NOT among
         // them; it goes last, after everything it names is durable.
         for component in &components {
+            if bounded {
+                let file = staging.open_component(&component.path).map_err(|e| {
+                    KernelError::Storage(format!("read staged {}: {e}", component.path))
+                })?;
+                let mut checked = CheckedComponent {
+                    file,
+                    remaining: component.bytes_len,
+                    hash: sha2::Sha256::default(),
+                    want: &component.sha256,
+                };
+                store
+                    .put_component_from(&component.path, &mut checked, component.bytes_len)
+                    .map_err(|e| {
+                        KernelError::Storage(format!("transfer staged {}: {e}", component.path))
+                    })?;
+                continue;
+            }
             let bytes = staging.get_component(&component.path, None).map_err(|e| {
                 KernelError::Storage(format!("read staged {}: {e}", component.path))
             })?;
@@ -890,8 +1383,203 @@ async fn publish_and_verify(
     // Step 11: a `staged` binding if the version has none — and NEVER
     // `serving`, and never the active pointer. A mirror adds an implementation
     // of a version that already exists; promoting it is a separate operation
-    // with its own safety argument.
-    bind_staged_if_empty(ctx, index_version_id, artifact_id).await
+    // with its own safety argument. A fenced publication binds only while its
+    // claim is current: a retired generation never calls the unfenced bind.
+    match fenced {
+        None => bind_staged_if_empty(ctx, index_version_id, artifact_id).await,
+        Some((fence, _)) => bind_staged_fenced(ctx, index_version_id, artifact_id, fence).await,
+    }
+}
+
+/// Refuse, in `enforce`, to publish or bind a pin that carries an active
+/// fleet block; report it in `observe`; do nothing in `off` (see
+/// [`PublicationGate`]). The refusal is an `artifact-blocked` error that
+/// names only ids, so a build job records `artifact_blocked` (C2). An
+/// unavailable check refuses in `enforce` with `datastore-unavailable`.
+async fn guard_blocked_publication(
+    ctx: &MirrorContext,
+    index_version_id: &str,
+    artifact_id: &str,
+) -> Result<()> {
+    let Some(gate) = &ctx.publication_damage else {
+        return Ok(());
+    };
+    let mode = gate.mode().as_str();
+    let report = |refused: bool| {
+        if let Some(observer) = &ctx.observer {
+            observer.publication_blocked(mode, refused);
+        }
+    };
+    match gate.check(index_version_id, artifact_id).await {
+        PublicationCheck::Clear => Ok(()),
+        PublicationCheck::BlockedObserved(blocked) => {
+            tracing::warn!(
+                index_version_id = %blocked.index_version_id,
+                artifact_id = %blocked.artifact_id,
+                incident_id = %blocked.incident_id,
+                mode,
+                "a build's result is a fleet-blocked artifact; observe mode publishes it, and \
+                 serving still refuses it"
+            );
+            report(false);
+            Ok(())
+        }
+        PublicationCheck::Refused(blocked) => {
+            tracing::warn!(
+                index_version_id = %blocked.index_version_id,
+                artifact_id = %blocked.artifact_id,
+                incident_id = %blocked.incident_id,
+                mode,
+                "publication refused: the build's result is a fleet-blocked artifact"
+            );
+            report(true);
+            Err(blocked.into())
+        }
+        PublicationCheck::Unavailable(e) => {
+            tracing::warn!(error = %e, mode, "the integrity check for publication is unavailable");
+            if gate.mode() == crate::damage::DamageMode::Enforce {
+                Err(KernelError::DatastoreUnavailable(
+                    "the integrity check for publication is unavailable; nothing was published"
+                        .into(),
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The canonical manifest's full object key under an artifact prefix.
+// Verify the bytes that actually go to the destination. All streaming stores
+// read through EOF before making the component visible.
+struct CheckedComponent<'a> {
+    file: std::fs::File,
+    remaining: u64,
+    hash: sha2::Sha256,
+    want: &'a str,
+}
+
+impl Read for CheckedComponent<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        use sha2::Digest;
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            if self.file.read(&mut [0])? != 0
+                || hex::encode(self.hash.clone().finalize()) != self.want
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "staged component hash or length mismatch",
+                ));
+            }
+            return Ok(0);
+        }
+        let capacity = self.remaining.min(buffer.len() as u64) as usize;
+        let n = self.file.read(&mut buffer[..capacity])?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "staged component is truncated",
+            ));
+        }
+        self.hash.update(&buffer[..n]);
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
+
+fn manifest_key(final_prefix: &str) -> String {
+    format!("{final_prefix}/{MANIFEST}")
+}
+
+/// Refuse to publish anything other than the intent's exact target.
+fn require_intent_target(
+    intent: &PublicationIntent,
+    index_version_id: &str,
+    final_prefix: &str,
+    artifact_id: &str,
+) -> Result<()> {
+    if intent.index_version_id != index_version_id
+        || intent.artifact_id != artifact_id
+        || intent.manifest_sha256 != artifact_id
+        || intent.manifest_key != manifest_key(final_prefix)
+    {
+        return Err(KernelError::InvalidInput(format!(
+            "attempt {} may publish only its recorded intent; this publication names another \
+             manifest key or digest",
+            intent.attempt_id
+        )));
+    }
+    Ok(())
+}
+
+/// Step 11 for a queued build: bind `staged` only if the slot is empty AND
+/// the job claim is still current, both under the job row's lock.
+async fn bind_staged_fenced(
+    ctx: &MirrorContext,
+    index_version_id: &str,
+    artifact_id: &str,
+    fence: &JobFence,
+) -> Result<bool> {
+    match ctx
+        .catalog
+        .bind_new_if_empty_fenced(
+            index_version_id,
+            BindingSlot::Staged,
+            artifact_id,
+            &ctx.node_id,
+            Some("mirror build"),
+            fence,
+        )
+        .await?
+    {
+        FencedBind::Bound(_) => Ok(true),
+        FencedBind::Occupied => Ok(false),
+        FencedBind::Superseded => {
+            tracing::warn!(
+                artifact_id = %artifact_id,
+                "build job claim was superseded; the published artifact was left unbound"
+            );
+            Ok(false)
+        }
+    }
+}
+
+/// Record a version's disposition for a queued build, best effort: the
+/// outcome read reports a version without one as untouched, which is the
+/// conservative reading (ClearView R6).
+async fn record_disposition(
+    ctx: &MirrorContext,
+    fence: &JobFence,
+    index_version_id: &str,
+    disposition: &str,
+) {
+    match ctx
+        .attempts
+        .record_version_disposition(fence, index_version_id, disposition)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => tracing::info!(
+            job_id = %fence.job_id,
+            "build job claim was superseded; a version disposition was not recorded"
+        ),
+        Err(e) => tracing::warn!(error = %e, "could not record a build-job version disposition"),
+    }
+}
+
+/// Mark a queued build's pending intent failed, best effort. Used when the
+/// build fails before it sealed, so nothing will resume the intent.
+async fn fail_pending_intent(ctx: &MirrorContext, attempt_id: &str, detail: &str) {
+    if let Err(e) = ctx
+        .attempts
+        .resolve_publication_intent(attempt_id, IntentState::Failed, Some(detail))
+        .await
+    {
+        tracing::warn!(error = %e, "could not record a failed publication intent");
+    }
 }
 
 /// Step 11 on its own: bind `artifact_id` into the version's `staged` slot if
@@ -1007,6 +1695,8 @@ pub async fn reconcile_attempts(ctx: &MirrorContext) -> Result<ReconcileReport> 
         match reconcile_sealed(&row, &ctx.node_id, staging_present) {
             SealedVerdict::NotOurs { .. } => report.left_alone += 1,
             SealedVerdict::Abandon { reason } => {
+                // A queued build's pending intent, if any, ends with it.
+                fail_pending_intent(ctx, &row.attempt_id, reason).await;
                 ctx.attempts
                     .mark_failed(&row.attempt_id, "publication_abandoned", reason)
                     .await?;
@@ -1022,6 +1712,7 @@ pub async fn reconcile_attempts(ctx: &MirrorContext) -> Result<ReconcileReport> 
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "could not resume a sealed build");
+                        fail_pending_intent(ctx, &row.attempt_id, &e.to_string()).await;
                         ctx.attempts
                             .mark_failed(&row.attempt_id, "publication_abandoned", &e.to_string())
                             .await?;
@@ -1036,6 +1727,167 @@ pub async fn reconcile_attempts(ctx: &MirrorContext) -> Result<ReconcileReport> 
         }
     }
     Ok(report)
+}
+
+/// Reclaim marked stages under this deployment's root after their locks are
+/// acquired and the database confirms that their attempts are terminal.
+/// The caller supplies the attempt lookup because this sweep spans tenants.
+pub async fn reclaim_bounded_stages<F, Check>(root: PathBuf, retire_if_orphaned: F) -> Result<usize>
+where
+    F: FnMut(String) -> Check,
+    Check: std::future::Future<Output = Result<bool>>,
+{
+    reclaim_bounded_stages_with(root, retire_if_orphaned, std::fs::remove_dir_all::<PathBuf>).await
+}
+
+async fn reclaim_bounded_stages_with<F, Check>(
+    root: PathBuf,
+    mut retire_if_orphaned: F,
+    remove_stage: impl Fn(PathBuf) -> io::Result<()> + Clone + Send + 'static,
+) -> Result<usize>
+where
+    F: FnMut(String) -> Check,
+    Check: std::future::Future<Output = Result<bool>>,
+{
+    let stages = stage_fs(move || {
+        let root = match root.canonicalize() {
+            Ok(root) => root,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut stages = Vec::new();
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !name
+                .strip_prefix("att-")
+                .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => stages.push((name, entry.path())),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(stage = %name, error = %e, "could not inspect bounded stage")
+                }
+            }
+        }
+        Ok(stages)
+    })
+    .await?;
+    let mut reclaimed = 0;
+    for (id, path) in stages {
+        let candidate = path.clone();
+        let file = match stage_fs(move || lock_bounded_stage(&candidate)).await {
+            Ok(Some(file)) => file,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(stage = %id, error = %e, "could not lock bounded stage");
+                continue;
+            }
+        };
+        if retire_if_orphaned(id.clone()).await? {
+            let remove_stage = remove_stage.clone();
+            match stage_fs(move || {
+                if !is_local_stage(&path)? {
+                    return Ok(false);
+                }
+                // Windows cannot reliably unlink a locked file. The
+                // terminal attempt cannot acquire a new builder here.
+                drop(file);
+                match remove_stage(path) {
+                    Ok(()) => Ok(true),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+                    Err(e) => Err(e),
+                }
+            })
+            .await
+            {
+                Ok(removed) => reclaimed += usize::from(removed),
+                Err(e) => tracing::warn!(stage = %id, error = %e, "could not remove bounded stage"),
+            }
+        }
+    }
+    Ok(reclaimed)
+}
+
+#[cfg(test)]
+mod bounded_stage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stage_removal_error_does_not_stop_reclamation() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..2 {
+            let path = dir.path().join(format!("att-{n:032x}"));
+            std::fs::create_dir(&path).unwrap();
+            std::fs::File::create_new(path.join(BOUNDED_STAGE_MARKER)).unwrap();
+        }
+        let removals = Arc::new(AtomicUsize::new(0));
+        let called = Arc::clone(&removals);
+        let reclaimed = reclaim_bounded_stages_with(
+            dir.path().to_owned(),
+            |_| async { Ok(true) },
+            move |path| {
+                if called.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
+                std::fs::remove_dir_all(path)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(removals.load(Ordering::Relaxed), 2);
+        assert_eq!(reclaimed, 1);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+async fn stage_fs<T: Send + 'static>(
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| KernelError::Storage(format!("bounded stage cleanup task: {e}")))?
+        .map_err(|e| KernelError::Storage(format!("bounded stage cleanup: {e}")))
+}
+
+fn lock_bounded_stage(path: &Path) -> io::Result<Option<std::fs::File>> {
+    use std::fs::{self, OpenOptions, TryLockError};
+    // Skip a symlink or reparse point even if the target has a marker.
+    if !is_local_stage(path)? {
+        return Ok(None);
+    }
+    let marker = path.join(BOUNDED_STAGE_MARKER);
+    match fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let file = match OpenOptions::new().read(true).write(true).open(marker) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+fn is_local_stage(path: &Path) -> io::Result<bool> {
+    match path.canonicalize() {
+        Ok(resolved) => Ok(resolved == path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Republish a sealed attempt from its own staging directory.
@@ -1082,6 +1934,41 @@ async fn resume_publication(
             kind: "artifact",
             id: artifact_id.clone(),
         })?;
+    // ClearView R4: an attempt a queued build acquired may finish only the
+    // intent its generation committed, and binds only if that generation is
+    // still current. An unlinked attempt (a synchronous build, or one from a
+    // v1.4 builder) resumes exactly as before.
+    let intent = match ctx.attempts.job_link(attempt_id).await? {
+        None => None,
+        Some(link) => {
+            let intent = ctx
+                .attempts
+                .publication_intent(attempt_id)
+                .await?
+                .ok_or_else(|| {
+                    KernelError::Storage(format!(
+                        "attempt {attempt_id} belongs to build job {} but recorded no \
+                         publication intent; it cannot be resumed",
+                        link.job_id
+                    ))
+                })?;
+            if intent.job_id != link.job_id || intent.job_generation != link.job_generation {
+                return Err(KernelError::Storage(format!(
+                    "attempt {attempt_id}'s publication intent does not match its job link"
+                )));
+            }
+            require_intent_target(
+                &intent,
+                &row.index_version_id,
+                &artifact.artifact_uri,
+                &artifact_id,
+            )?;
+            let fence = intent.fence(ctx.catalog.tenant_id(), &row.owner_node_id);
+            Some((fence, intent))
+        }
+    };
+    let fenced = intent.as_ref().map(|(fence, intent)| (fence, intent));
+
     if artifact.state == ArtifactState::Verified {
         // Someone finished publication — or THIS attempt did, and crashed
         // between marking the artifact verified (step 10) and binding it
@@ -1089,7 +1976,19 @@ async fn resume_publication(
         // there before the caller marks the attempt succeeded: a verified
         // artifact with no binding is not servable, and the slot is filled
         // only if it is empty, so a finished publication is left alone.
-        bind_staged_if_empty(ctx, &row.index_version_id, &artifact_id).await?;
+        // A blocked pin is not bound.
+        guard_blocked_publication(ctx, &row.index_version_id, &artifact_id).await?;
+        match fenced {
+            None => {
+                bind_staged_if_empty(ctx, &row.index_version_id, &artifact_id).await?;
+            }
+            Some((fence, _)) => {
+                bind_staged_fenced(ctx, &row.index_version_id, &artifact_id, fence).await?;
+                ctx.attempts
+                    .resolve_publication_intent(attempt_id, IntentState::Published, None)
+                    .await?;
+            }
+        }
         return Ok(());
     }
 
@@ -1100,8 +1999,14 @@ async fn resume_publication(
         &artifact_id,
         &manifest,
         staging_dir,
+        fenced,
     )
     .await?;
+    if fenced.is_some() {
+        ctx.attempts
+            .resolve_publication_intent(attempt_id, IntentState::Published, None)
+            .await?;
+    }
     Ok(())
 }
 

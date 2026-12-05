@@ -38,6 +38,86 @@ pub trait ArtifactStore: Send + Sync {
     fn get_component(&self, path: &str, range: Option<ByteRange>) -> Result<Vec<u8>, Error>;
     fn head_component(&self, path: &str) -> Result<u64, Error>;
     fn exists(&self, path: &str) -> Result<bool, Error>;
+
+    /// Store a component from a reader that yields exactly `len` bytes or
+    /// returns an error. Implementations must read through EOF successfully
+    /// before committing the component. The default keeps small custom stores usable
+    /// without allowing a whole large component into memory.
+    fn put_component_from(&self, path: &str, reader: &mut dyn Read, len: u64) -> Result<(), Error> {
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        if len > LIMIT {
+            return Err(Error::Unsupported(
+                "this artifact store does not stream large components".into(),
+            ));
+        }
+        let mut bytes = vec![0; len as usize];
+        reader.read_exact(&mut bytes)?;
+        if reader.read(&mut [0])? != 0 {
+            return Err(Error::Integrity(
+                "streamed component exceeds its length".into(),
+            ));
+        }
+        self.put_component(path, &bytes)
+    }
+
+    /// Read a whole component together with the stored generation of the
+    /// object the bytes came from (ClearView ART1/ART2).
+    ///
+    /// The generation is the store's own object version, an ETag or a
+    /// version id, taken from the SAME read that returned the bytes, so it
+    /// names exactly the object that was hashed. A store that reports no
+    /// stable generation returns `None`, which is what the default does:
+    /// the bytes of [`ArtifactStore::get_component`] with no generation.
+    /// Callers must treat `None` as "unknown", never as equal to a known
+    /// generation. Use [`storage_generation_token`] to form the value.
+    fn get_component_with_generation(&self, path: &str) -> Result<StoredComponent, Error> {
+        Ok(StoredComponent {
+            bytes: self.get_component(path, None)?,
+            generation: None,
+        })
+    }
+}
+
+/// A whole component and the stored generation it was read at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredComponent {
+    pub bytes: Vec<u8>,
+    /// See [`ArtifactStore::get_component_with_generation`].
+    pub generation: Option<String>,
+}
+
+/// The longest generation token [`storage_generation_token`] returns. The
+/// damage ledger accepts at most 128 bytes.
+pub const STORAGE_GENERATION_MAX: usize = 128;
+
+/// Form a bounded, comparable generation token from what a store reported.
+///
+/// A version id is preferred over an ETag: where a store reports one it
+/// identifies the stored object exactly. The token is prefixed with its kind
+/// (`version:` or `etag:`), so a version id never compares equal to an ETag
+/// that happens to have the same text. A value that is empty after trimming
+/// is absent. A value too long for the ledger, or one carrying control
+/// characters, is replaced by `sha256:` and the hex digest of the reported
+/// text, which still compares equal exactly when the reported values do.
+pub fn storage_generation_token(version: Option<&str>, e_tag: Option<&str>) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    fn pick(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|v| !v.is_empty())
+    }
+    let (kind, raw) = match (pick(version), pick(e_tag)) {
+        (Some(v), _) => ("version", v),
+        (None, Some(e)) => ("etag", e),
+        (None, None) => return None,
+    };
+    let token = format!("{kind}:{raw}");
+    if token.len() <= STORAGE_GENERATION_MAX && !token.chars().any(char::is_control) {
+        Some(token)
+    } else {
+        Some(format!(
+            "sha256:{}",
+            hex::encode(Sha256::digest(token.as_bytes()))
+        ))
+    }
 }
 
 /// The local-filesystem store, behind the `artifact-file` feature.
@@ -62,6 +142,11 @@ impl LocalFileStore {
         &self.root
     }
 
+    /// Open a normalized, artifact-relative component for streaming reads.
+    pub fn open_component(&self, path: &str) -> Result<fs::File, Error> {
+        Ok(fs::File::open(self.resolve(path)?)?)
+    }
+
     /// Resolve a component path under the root.
     ///
     /// Normalization is re-applied here rather than trusted from the caller.
@@ -81,6 +166,32 @@ impl ArtifactStore for LocalFileStore {
             fs::create_dir_all(parent)?;
         }
         fs::write(&target, bytes)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    fn put_component_from(&self, path: &str, reader: &mut dyn Read, len: u64) -> Result<(), Error> {
+        let target = self.resolve(path)?;
+        let parent = target
+            .parent()
+            .ok_or_else(|| Error::Path("artifact component has no parent".into()))?;
+        fs::create_dir_all(parent)?;
+        // tempfile persists through Win32. Give it extended-length absolute
+        // paths so a tenant/version/artifact prefix can exceed MAX_PATH.
+        #[cfg(windows)]
+        let (parent, target) = {
+            let parent = fs::canonicalize(parent)?;
+            let name = target
+                .file_name()
+                .ok_or_else(|| Error::Path("artifact component has no filename".into()))?;
+            let target = parent.join(name);
+            (parent, target)
+        };
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        if std::io::copy(&mut reader.take(len.saturating_add(1)), &mut temp)? != len {
+            return Err(Error::Integrity("streamed component length changed".into()));
+        }
+        temp.persist(target).map_err(|e| e.error)?;
         Ok(())
     }
 
@@ -131,6 +242,20 @@ mod tests {
         );
     }
 
+    #[cfg(all(windows, feature = "lexical-tantivy"))]
+    #[test]
+    fn streaming_handles_long_artifact_prefixes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("a".repeat(110)).join("b".repeat(110));
+        let store = LocalFileStore::new(root).unwrap();
+        let path = "records/chunks.bin";
+        assert!(store.root().join(path).as_os_str().len() > 260);
+        store
+            .put_component_from(path, &mut b"verified bytes".as_slice(), 14)
+            .unwrap();
+        assert_eq!(store.get_component(path, None).unwrap(), b"verified bytes");
+    }
+
     #[test]
     fn reads_a_range() {
         let dir = tempfile::tempdir().unwrap();
@@ -140,6 +265,50 @@ mod tests {
             .get_component("a.bin", Some(ByteRange { start: 2, end: 5 }))
             .unwrap();
         assert_eq!(got, b"234");
+    }
+
+    /// A local directory reports no stable generation: a whole read carries
+    /// none, which is the trait's default and the pre-ClearView behavior.
+    #[test]
+    fn the_local_store_reports_no_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalFileStore::new(dir.path()).unwrap();
+        store.put_component("a.bin", b"abc").unwrap();
+        let got = store.get_component_with_generation("a.bin").unwrap();
+        assert_eq!(got.bytes, b"abc");
+        assert_eq!(got.generation, None);
+    }
+
+    #[test]
+    fn generation_tokens_are_kinded_bounded_and_prefer_the_version() {
+        assert_eq!(storage_generation_token(None, None), None);
+        assert_eq!(storage_generation_token(Some("  "), Some("")), None);
+        assert_eq!(
+            storage_generation_token(None, Some("\"0x8D\"")).as_deref(),
+            Some("etag:\"0x8D\"")
+        );
+        assert_eq!(
+            storage_generation_token(Some("v7"), Some("\"e\"")).as_deref(),
+            Some("version:v7")
+        );
+        // The same text as a version and as an ETag is two generations.
+        assert_ne!(
+            storage_generation_token(Some("x"), None),
+            storage_generation_token(None, Some("x"))
+        );
+        let long = "z".repeat(400);
+        let a = storage_generation_token(Some(&long), None).unwrap();
+        assert!(
+            a.starts_with("sha256:") && a.len() <= STORAGE_GENERATION_MAX,
+            "{a}"
+        );
+        assert_eq!(Some(a), storage_generation_token(Some(&long), None));
+        let control = storage_generation_token(None, Some("a\nb")).unwrap();
+        assert!(control.starts_with("sha256:"), "{control}");
+        assert_ne!(
+            storage_generation_token(Some(&long), None),
+            storage_generation_token(Some(&"y".repeat(400)), None)
+        );
     }
 
     /// The store re-normalizes rather than trusting its caller: this is the

@@ -9,15 +9,14 @@
 //! exactly one partition. The partition is also the unit the DBA detaches in
 //! the manual deletion runbook — no API deletes index data.
 
-use crate::{chunk_text, local_embed, storage_err, PgRetrieval, LOCAL_EMBEDDER};
-use crate::{CHUNKER_VERSION, EMBED_DIMS};
+use crate::EMBED_DIMS;
+use crate::{local_embed, storage_err, PgRetrieval, LOCAL_EMBEDDER};
 use munarium_core::retrieval::{
     CollectionInfo, CollectionSearchResult, LexicalQueryPlan, MergeWeights, PreparedSearchQuery,
     QueryEmbedder, QueryExpansionRule, SearchHit, SearchParams, SearchResult,
 };
 use munarium_core::{KernelError, Result};
 use pgvector::Vector;
-use sha2::Digest as _;
 use sqlx::Row;
 use std::collections::HashSet;
 
@@ -821,8 +820,60 @@ impl PgRetrieval {
         watermark_seq: u64,
         activate: bool,
     ) -> Result<munarium_core::retrieval::IndexVersion> {
-        self.assert_scope_readable("collection", collection_id)
-            .await?;
+        self.build_collection_index_with(collection_id, max_chars, watermark_seq, activate, None)
+            .await
+    }
+
+    /// The build, optionally as a semantic index (ClearView IR-2).
+    ///
+    /// `None` is the v1.4 build: the identity string and manifest are exactly
+    /// what they always were, so a hash-only deployment keeps its index ids.
+    /// `Some` appends the semantic space to the identity, so the semantic
+    /// index is a NEW index version beside the existing one, and records it
+    /// in the manifest. Its chunks are the same chunks; the semantic vectors
+    /// live in the companion table and are filled by the caller.
+    pub(crate) async fn build_collection_index_with(
+        &self,
+        collection_id: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+        activate: bool,
+        semantic: Option<&crate::semantic::SemanticSpace>,
+    ) -> Result<munarium_core::retrieval::IndexVersion> {
+        use crate::index_build_metrics::{IndexBuildKind, IndexBuildTimer};
+
+        let observer = self
+            .index_build_observer
+            .as_deref()
+            .filter(|_| semantic.is_none());
+        let mut timer = IndexBuildTimer::start(observer, IndexBuildKind::Collection);
+        let result = self
+            .build_collection_index_inner(
+                collection_id,
+                max_chars,
+                watermark_seq,
+                activate,
+                semantic,
+                &mut timer,
+            )
+            .await;
+        timer.finish(&result);
+        result
+    }
+
+    pub(crate) async fn build_collection_index_inner(
+        &self,
+        collection_id: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+        activate: bool,
+        semantic: Option<&crate::semantic::SemanticSpace>,
+        timer: &mut crate::index_build_metrics::IndexBuildTimer<'_>,
+    ) -> Result<munarium_core::retrieval::IndexVersion> {
+        use crate::index_build_metrics::IndexBuildPhase;
+
+        let max_chars = self.chunk_limit(max_chars);
+        self.assert_collection_build_readable(collection_id).await?;
         let watermark_seq = crate::pg_watermark(watermark_seq)?;
         let info = self.collection_by_id(collection_id).await?;
         let sources = sqlx::query(
@@ -838,6 +889,7 @@ impl PgRetrieval {
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
+        timer.intended_sources(sources.len());
         if sources.is_empty() {
             return Err(KernelError::InvalidInput(format!(
                 "no sources bound to collection '{}' — ingest or bind sources first",
@@ -864,38 +916,41 @@ impl PgRetrieval {
         // The extractor version joins the identity: improving DOCX/PDF/OCR
         // extraction changes the TEXT for the same bytes, so it must produce
         // a new index rather than silently serving the old chunks.
-        let identity = format!(
-            "{collection_id}|{}|{CHUNKER_VERSION}|{LOCAL_EMBEDDER}|{}|{}",
-            info.shape_ref,
-            self.extractors.version(),
-            source_set.join(",")
+        let chunker = self.chunker_version();
+        let extractors = self.extractor_version();
+        let recipe_sources = self.index_recipe_sources(&source_set, &sources);
+        let mut identity = format!(
+            "{collection_id}|{}|{chunker}|{LOCAL_EMBEDDER}|{extractors}|{recipe_sources}",
+            info.shape_ref
         );
-        let index_id = format!(
-            "idx-{}",
-            &hex::encode(sha2::Sha256::digest(identity.as_bytes()))[..16]
-        );
-
-        let manifest = serde_json::json!({
+        if let Some(space) = semantic {
+            identity.push_str("|semantic:");
+            identity.push_str(&space.identity);
+        }
+        let mut manifest = serde_json::json!({
             "collection_id": collection_id,
             "collection_name": info.name,
             "shape_ref": info.shape_ref,
-            "chunker": CHUNKER_VERSION,
-            "extractors": self.extractors.version(),
+            "chunker": chunker,
+            "extractors": extractors,
             "embedder": { "provider": "local", "model": LOCAL_EMBEDDER, "dims": EMBED_DIMS },
             "source_set": source_hashes,
             "max_chars": max_chars,
         });
+        self.bind_reuse_recipe(&mut identity, &mut manifest, max_chars);
+        let (index_id, exists) = self.resolve_recipe_version(&identity).await?;
+        if self.exact_max_chars.is_some() {
+            manifest["location_coverage_sources"] = serde_json::json!(sources.len());
+        }
+        if let (Some(space), Some(object)) = (semantic, manifest.as_object_mut()) {
+            object.insert("semantic".into(), space.manifest());
+        }
 
-        let exists =
-            sqlx::query("SELECT 1 AS one FROM index_versions WHERE tenant_id = $1 AND id = $2")
-                .bind(&self.tenant_id)
-                .bind(&index_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(storage_err)?
-                .is_some();
-
-        if !exists {
+        let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
+        if exists {
+            timer.reuse_sources();
+        } else {
+            timer.phase(IndexBuildPhase::Write);
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
             sqlx::query(
                 "INSERT INTO index_versions
@@ -914,29 +969,42 @@ impl PgRetrieval {
 
             let mut batch = ChunkBatch::default();
             for row in &sources {
-                let sid: String = row.get("source_id");
-                let path: String = row.get("filename");
-                let hash: String = row.get("content_hash");
-                let media_type: String = row.get("media_type");
-                let key = munarium_core::sources::SourceKey::new(&self.tenant_id, &path, &hash)?;
-                let bytes = self.sources.get(&key).await?;
+                timer.begin_source();
+                let source = crate::direct::PreparedSource {
+                    source_id: row.get("source_id"),
+                    filename: row.get("filename"),
+                    content_hash: row.get("content_hash"),
+                    media_type: row.get("media_type"),
+                };
+                let sid = &source.source_id;
+                let path = &source.filename;
+                let hash = &source.content_hash;
                 // DOCX/PDF become text here; anything already text passes
                 // through. A failure is recorded per source and the build
                 // continues — one bad document never fails the build.
-                let extracted = self.extract_source(&media_type, &bytes).await;
-                self.record_extraction(&mut *tx, &sid, &extracted).await?;
-                self.record_chunk_provenance(
-                    &mut tx, &index_id, &sid, &path, &extracted, max_chars,
-                )
-                .await?;
-                let text = extracted.text;
-                for (ordinal, chunk) in chunk_text(&text, max_chars).iter().enumerate() {
+                let extracted = self
+                    .read_collection_extraction(collection_id, &source, None, None, timer)
+                    .await?;
+                deferred.observe(sid, &extracted.extracted)?;
+                timer.phase(IndexBuildPhase::Prepare);
+                let chunks = self.prepare_index_chunks(&extracted, max_chars)?;
+                timer.phase(IndexBuildPhase::Write);
+                self.record_extraction(&mut *tx, sid, &extracted.extracted)
+                    .await?;
+                self.record_chunk_provenance(&mut tx, &index_id, sid, path, chunks.metadata)
+                    .await?;
+                if let Some(outcome) = chunks.outcome {
+                    self.record_source_outcome(&mut tx, &index_id, sid, hash, path, &outcome)
+                        .await?;
+                }
+                timer.phase(IndexBuildPhase::Prepare);
+                for (ordinal, chunk) in chunks.texts.iter().enumerate() {
                     // chunk_id keys on source_id, not the hash: two sources
                     // with identical bytes would otherwise collide here.
                     batch.push(
                         format!("{sid}#{ordinal}"),
-                        &sid,
-                        &hash,
+                        sid,
+                        hash,
                         i32::try_from(ordinal).map_err(|_| {
                             KernelError::Storage("chunk ordinal exceeds PostgreSQL INTEGER".into())
                         })?,
@@ -944,21 +1012,31 @@ impl PgRetrieval {
                         Vector::from(local_embed(chunk)),
                     );
                     if batch.len() >= CHUNK_INSERT_BATCH {
+                        timer.phase(IndexBuildPhase::Write);
                         batch
                             .flush(&mut tx, &self.tenant_id, collection_id, &index_id)
                             .await?;
+                        timer.phase(IndexBuildPhase::Prepare);
                     }
                 }
+                timer.finish_source(&extracted.extracted, chunks.texts.len());
             }
+            timer.phase(IndexBuildPhase::Write);
             batch
                 .flush(&mut tx, &self.tenant_id, collection_id, &index_id)
                 .await?;
+            self.record_deferred(&mut *tx, &index_id, &deferred).await?;
+            timer.phase(IndexBuildPhase::Commit);
             tx.commit().await.map_err(storage_err)?;
+            timer.committed();
+            timer.phase(IndexBuildPhase::Maintenance);
+            deferred.finish(&self.tenant_id, &format!("collection:{collection_id}"));
             // Corpus-adaptive stop terms read this at query time (entry 21).
             self.record_lexeme_frequency(collection_id, &index_id)
                 .await?;
         }
 
+        timer.phase(IndexBuildPhase::Finish);
         sqlx::query(
             "UPDATE index_versions SET watermark_seq = $3 WHERE tenant_id = $1 AND id = $2",
         )
@@ -981,12 +1059,14 @@ impl PgRetrieval {
         // and the partition name is the sanitized identifier `partition_name`
         // derives — maintenance commands take no bind parameters, hence the
         // format.
+        timer.phase(IndexBuildPhase::Maintenance);
         let partition = partition_name(collection_id)?;
         sqlx::query(&format!("VACUUM (ANALYZE) {partition}"))
             .execute(&self.pool)
             .await
             .map_err(storage_err)?;
 
+        timer.phase(IndexBuildPhase::Finish);
         if activate {
             self.activate_collection_index(collection_id, &index_id)
                 .await?;
@@ -1076,7 +1156,10 @@ impl PgRetrieval {
         .fetch_one(&self.pool)
         .await
         .map_err(storage_err)?;
-        Ok(serde_json::json!({ "chunks": count, "self_probe_hits": hits }))
+        Ok(
+            serde_json::json!({ "chunks": count, "self_probe_hits": hits,
+            "location_coverage": self.index_location_coverage(index_id).await? }),
+        )
     }
 
     /// Drop chunk data for inactive collection versions beyond the newest
@@ -1089,6 +1172,12 @@ impl PgRetrieval {
              WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
                 SELECT id FROM index_versions
                  WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
+                   AND id NOT IN (
+                       -- ClearView IR-4: the enrolled semantic index and the
+                       -- prior approved index rollback restores are kept.
+                       SELECT p FROM collection_inference_bindings b,
+                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
+                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
                  ORDER BY built_at DESC OFFSET $3
              )
             "#,
@@ -1106,6 +1195,35 @@ impl PgRetrieval {
              WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
                 SELECT id FROM index_versions
                  WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
+                   AND id NOT IN (
+                       -- ClearView IR-4: the enrolled semantic index and the
+                       -- prior approved index rollback restores are kept.
+                       SELECT p FROM collection_inference_bindings b,
+                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
+                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
+                 ORDER BY built_at DESC OFFSET $3
+             )
+            "#,
+        )
+        .bind(&self.tenant_id)
+        .bind(collection_id)
+        .bind(keep as i64)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        // A retired semantic index's companion vectors go with its chunks.
+        sqlx::query(
+            r#"
+            DELETE FROM semantic_chunk_vectors
+             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
+                SELECT id FROM index_versions
+                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
+                   AND id NOT IN (
+                       -- ClearView IR-4: the enrolled semantic index and the
+                       -- prior approved index rollback restores are kept.
+                       SELECT p FROM collection_inference_bindings b,
+                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
+                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
                  ORDER BY built_at DESC OFFSET $3
              )
             "#,
@@ -1122,6 +1240,12 @@ impl PgRetrieval {
              WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
                 SELECT id FROM index_versions
                  WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
+                   AND id NOT IN (
+                       -- ClearView IR-4: the enrolled semantic index and the
+                       -- prior approved index rollback restores are kept.
+                       SELECT p FROM collection_inference_bindings b,
+                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
+                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
                  ORDER BY built_at DESC OFFSET $3
              )
             "#,
@@ -1211,6 +1335,17 @@ impl PgRetrieval {
         collection_id: &str,
         index_version: Option<&str>,
     ) -> Result<(String, i64)> {
+        self.resolve_collection_index(collection_id, index_version)
+            .await
+            .map(|(id, watermark, _)| (id, watermark))
+    }
+
+    /// Also resolves whether a hash read must replay an immutable version.
+    async fn resolve_collection_index(
+        &self,
+        collection_id: &str,
+        index_version: Option<&str>,
+    ) -> Result<(String, i64, bool)> {
         match index_version {
             Some(id) => {
                 let row = sqlx::query(
@@ -1223,19 +1358,24 @@ impl PgRetrieval {
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(storage_err)?;
-                row.map(|r| (r.get::<String, _>("id"), r.get::<i64, _>("watermark_seq")))
+                row.map(|r| (r.get("id"), r.get("watermark_seq"), true))
             }
             None => {
                 let row = sqlx::query(
-                    "SELECT id, watermark_seq FROM index_versions
-                      WHERE tenant_id = $1 AND collection_id = $2 AND active",
+                    "SELECT v.id, v.watermark_seq, EXISTS (
+                                SELECT 1 FROM collection_inference_bindings b
+                                 WHERE b.tenant_id = v.tenant_id AND b.collection_id = v.collection_id
+                                   AND b.state = 'rolled_back' AND b.prior_index_id = v.id
+                            ) AS restored
+                       FROM index_versions v
+                      WHERE v.tenant_id = $1 AND v.collection_id = $2 AND v.active",
                 )
                 .bind(&self.tenant_id)
                 .bind(collection_id)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(storage_err)?;
-                row.map(|r| (r.get::<String, _>("id"), r.get::<i64, _>("watermark_seq")))
+                row.map(|r| (r.get("id"), r.get("watermark_seq"), r.get("restored")))
             }
         }
         .ok_or_else(|| KernelError::NotFound {
@@ -1249,6 +1389,21 @@ impl PgRetrieval {
         collection_id: &str,
         prepared: &PreparedSearchQuery,
         index_version: Option<&str>,
+    ) -> Result<SearchResult> {
+        self.search_collection_leg(collection_id, prepared, index_version, None)
+            .await
+    }
+
+    /// The collection search, with the vector leg drawn either from the
+    /// built-in hash vectors (`semantic = None`) or
+    /// from a semantic index's companion vectors (ClearView IR-2). The
+    /// lexical leg, fusion and envelope are the same code either way.
+    pub(crate) async fn search_collection_leg(
+        &self,
+        collection_id: &str,
+        prepared: &PreparedSearchQuery,
+        index_version: Option<&str>,
+        semantic: Option<&crate::semantic::SemanticQuery>,
     ) -> Result<SearchResult> {
         // A prepared query with no lexical plan still has to name the text it
         // came from; an empty plan is the caller asking for the vector leg
@@ -1273,8 +1428,8 @@ impl PgRetrieval {
             }
         };
         let query: &str = plan.original.as_str();
-        let (index_id, watermark) = self
-            .resolve_index_version(collection_id, index_version)
+        let (index_id, watermark, exact_hash) = self
+            .resolve_collection_index(collection_id, index_version)
             .await?;
 
         let expanded_query: &str = plan.expanded.as_str();
@@ -1402,34 +1557,52 @@ impl PgRetrieval {
         // `embedding <=> NULL` is NULL, so an ORDER BY over it returns rows in
         // arbitrary order, which would look like a working vector leg while
         // being noise. Absent is absent.
-        let vector = match qvec {
-            None => Vec::new(),
-            Some(qvec) => {
-                let ef_search = prepared.vector_candidates.clamp(40, 1000);
+        let vector = match (semantic, qvec) {
+            (Some(semantic), _) => {
+                self.semantic_vector_leg(
+                    collection_id,
+                    &index_id,
+                    semantic,
+                    prepared.vector_candidates,
+                    &demotions_json,
+                )
+                .await?
+            }
+            (None, None) => Vec::new(),
+            (None, Some(qvec)) => {
                 let mut tx = self.pool.begin().await.map_err(storage_err)?;
-                sqlx::query("SELECT set_config('hnsw.ef_search', $1, true)")
-                    .bind(ef_search.to_string())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(storage_err)?;
-                sqlx::query("SAVEPOINT iterative_scan")
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(storage_err)?;
-                if sqlx::query("SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)")
-                    .execute(&mut *tx)
-                    .await
-                    .is_err()
-                {
-                    sqlx::query("ROLLBACK TO SAVEPOINT iterative_scan")
+                let order = if exact_hash {
+                    // The expression prevents use of the partition-wide HNSW
+                    // graph. Break ties before LIMIT so replay selects the same
+                    // candidate set even when adjacent versions change.
+                    "(embedding <=> $4) + 0, chunk_id"
+                } else {
+                    let ef_search = prepared.vector_candidates.clamp(40, 1000);
+                    sqlx::query("SELECT set_config('hnsw.ef_search', $1, true)")
+                        .bind(ef_search.to_string())
                         .execute(&mut *tx)
                         .await
                         .map_err(storage_err)?;
-                }
-                // Preserve the HNSW candidate selection, then rerank that bounded
-                // pool with the runbook's content penalties (same rule forms as the
-                // lexical leg; an empty rule list adds 0 and keeps the ANN order).
-                let vector = sqlx::query(
+                    sqlx::query("SAVEPOINT iterative_scan")
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(storage_err)?;
+                    if sqlx::query(
+                        "SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)",
+                    )
+                    .execute(&mut *tx)
+                    .await
+                    .is_err()
+                    {
+                        sqlx::query("ROLLBACK TO SAVEPOINT iterative_scan")
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(storage_err)?;
+                    }
+                    "embedding <=> $4"
+                };
+                // Apply runbook content penalties to the selected pool.
+                let sql = format!(
                     "WITH rules AS (
                         SELECT (rule->>'vector_distance_penalty')::double precision AS penalty,
                                CASE WHEN rule->>'match' = 'phrase'
@@ -1452,20 +1625,21 @@ impl PgRetrieval {
                               FROM collection_chunks
                              WHERE tenant_id = $1 AND collection_id = $2
                                AND index_version_id = $3
-                             ORDER BY embedding <=> $4
+                             ORDER BY {order}
                              LIMIT $5
                        ) AS candidates
                       ORDER BY distance, candidates.chunk_id",
-            )
-            .bind(&self.tenant_id)
-            .bind(collection_id)
-            .bind(&index_id)
-            .bind(&qvec)
-            .bind(prepared.vector_candidates)
-            .bind(&demotions_json)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(storage_err)?;
+            );
+                let vector = sqlx::query(&sql)
+                    .bind(&self.tenant_id)
+                    .bind(collection_id)
+                    .bind(&index_id)
+                    .bind(&qvec)
+                    .bind(prepared.vector_candidates)
+                    .bind(&demotions_json)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(storage_err)?;
                 tx.commit().await.map_err(storage_err)?;
                 vector
             }
@@ -1473,6 +1647,7 @@ impl PgRetrieval {
 
         tracing::debug!(target: "munarium_retrieval::work", engine = "postgres", leg = "vector",
             enabled = prepared.embedding.is_some(),
+            exact_hash = exact_hash && semantic.is_none(),
             requested = prepared.vector_candidates, candidate_limit = prepared.vector_candidates,
             fetched = vector.len(), accepted = vector.len(),
             adapter_rejected = 0, rejection_reason = "none", refill_count = 0,
@@ -1488,9 +1663,14 @@ impl PgRetrieval {
             prepared.top_k
         });
 
-        let envelope = self
+        let mut envelope = self
             .envelope_for(&mut hits, index_id, crate::read_watermark(watermark)?)
             .await?;
+        if let Some(semantic) = semantic {
+            // The vector leg that ran is the semantic one; the envelope names
+            // its identity instead of the hash embedder's.
+            envelope.provider_fingerprint = Some(semantic.fingerprint.clone());
+        }
         self.assert_sources_readable(&envelope.source_ids).await?;
         Ok(SearchResult { hits, envelope })
     }

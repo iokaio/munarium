@@ -32,7 +32,8 @@ deterministically rebuilt under a pin; every retrieval answer carries a provenan
 
 ## About this repository
 
-Server **1.4.0** is published for Linux AMD64 and ARM64. The
+The source version is **1.5.0 (unreleased)**. Server **1.4.0** is the last
+published image, for Linux AMD64 and ARM64. The
 [1.4 release and upgrade guide](docs/guides/server-1.4.md) covers
 Haiku 5.5 compatibility and the experimental Governance Platform additions. The detailed
 [1.3.0 release notes](docs/guides/release-notes-1.3.0.md) review all 42 PRs since
@@ -82,7 +83,7 @@ release's published limitations.
 ## Quickstart (dev profile)
 
 Prerequisites: Docker with Compose for the container stack. Native Server builds
-use **Rust 1.98.0**, pinned in [rust-toolchain.toml](rust-toolchain.toml). The pin
+use **Rust 1.100.1**, pinned in [rust-toolchain.toml](rust-toolchain.toml). The pin
 is the tested toolchain, not a minimum; only `munarium-datastore` declares one.
 YAML configuration uses pinned `serde-saphyr` 2.0.0; `serde_yaml` and its
 unmaintained `unsafe-libyaml` backend are removed. Historical single-key runbook
@@ -131,7 +132,7 @@ Three planes, one service — each built and documented:
 |---|---|---|---|
 | **HTTP REST** | 8080 (443 via gateway) | JSON, problem+json errors, OpenAPI | [docs/api/rest.md](docs/api/rest.md) |
 | **gRPC via gateway** | 443 | HTTP/2, content-type routed by Envoy to the gRPC upstream | [docs/api/grpc.md](docs/api/grpc.md) |
-| **gRPC direct TCP** | 50051 | plaintext tonic listener; configure TLS on an external proxy for remote access | [docs/api/grpc.md](docs/api/grpc.md) |
+| **gRPC direct TCP** | 50051 | plaintext in the legacy profile; use a TLS proxy for remote access. The platform profile supports direct mTLS | [docs/api/grpc.md](docs/api/grpc.md) |
 
 The proto files under [proto/mmp/v1/](proto/mmp/v1/) are normative. Errors:
 [docs/api/errors.md](docs/api/errors.md).
@@ -195,8 +196,28 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_DOCINTEL_AUTH` | `managed_identity` | `managed_identity` (no secret exists) \| `key` |
 | `MUNARIUM_DOCINTEL_KEY_REF` | — | required under `key`: env-var name, or `file:/path` |
 | `MUNARIUM_DOCINTEL_MODEL` / `_MAX_BYTES` / `_TIMEOUT_SECS` | `prebuilt-read` / 100 MiB / 180 | model and per-document bounds |
+| `MUNARIUM_PDF_EXTRACTION` | `inline` | PDF extraction uses `inline` (in process, identity `pdf-text@1`) or `isolated` (a resource-limited child, identity `pdf-text-isolated@1{...}`). On 64-bit Linux, `isolated` also enables `exact@1` workbook extraction. Switching changes the extractor identity. Existing indexes keep serving until a rebuild is verified and activated. [Worker settings](docs/guides/document-intelligence.md#isolated-pdf-extraction) · [Exact-span extraction](docs/guides/document-intelligence.md#exact-span-extraction) |
+| `MUNARIUM_PDF_EXTRACTION_MEMORY_MIB` / `_CPU_SECS` / `_TIMEOUT_SECS` / `_MAX_OUTPUT_MIB` | 512 / 30 / 60 / 64 | `isolated` only. Child address space (MiB) and CPU time (s), enforced by the OS on 64-bit Linux, plus the wall-clock deadline (s) and output cap (MiB). The workbook cap includes text, coordinates and framing. All four settings join the extractor identity. [Frozen B4 profile](docs/design/pdf-isolation-measurements.md#production-limits-frozen-on-21-november-2026) |
+| `MUNARIUM_PDF_EXTRACTION_CONCURRENCY` / `_QUEUE_SECS` | 2 / 120 | `isolated` only. Number of children per process and seconds a document can wait for a slot before it is deferred. [Isolated PDF configuration](docs/guides/document-intelligence.md#isolated-pdf-extraction) |
+| `MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET` | `false` | `isolated` only: `true` lets an over-budget document escalate to document intelligence. By default it does not, and the refusal is logged |
+| `MUNARIUM_PDF_EXTRACTION_DEFERRED` | `skip` | `isolated` only. `skip` builds without deferred documents and logs the count. `fail` stops the build with the `extraction-deferred` problem. A queued build records the C2 code `extraction_deferred`. [Error registry](docs/api/errors.md#problem-extraction-deferred) |
+| `MUNARIUM_CONSOLE_SESSIONS` | `legacy` | console login: `legacy` (v1.4: the `/admin` cookie holds the mgmt token) \| `enabled` (allows revocable sessions: the cookie holds an opaque handle; sign-out and revocation apply on every replica sharing the database). `enabled` takes effect only while the console fleet mode, switched once with `munarium-server console-fleet enable`, is `enabled`; until then the replica serves the v1.4 login. See [console sessions](docs/design/console-sessions.md#cutover) for the cutover and rollback |
+| `MUNARIUM_CONSOLE_SESSION_IDLE_SECS` / `_MAX_SECS` | `1800` / `28800` | `enabled` only: idle expiry (60–86400) and absolute expiry from sign-in (300–604800, at least the idle value). Use the same values on every replica |
+| `MUNARIUM_CONSOLE_COOKIE_SECURE` | `false` | `enabled` only: `true` sets `Secure` and the `__Host-munarium_console` cookie name (`Path=/`). Use it whenever browsers reach the console over HTTPS, including through a TLS-terminating gateway |
+| `MUNARIUM_MCP` | `disabled` | the opt-in MCP endpoint (ClearView): `enabled` registers `POST /mcp` on the REST listener for agents holding a capability token with the `mcp` scope. Unset, there is no route, task or MCP table access. Requires authentication and `MUNARIUM_TOKEN_SECRET`, and is refused under `platform-v1`. See [operating the MCP endpoint](docs/ops/mcp.md) |
+| `MUNARIUM_MCP_ALLOWED_ORIGINS` | empty | exact origins accepted on MCP requests that carry an `Origin` header (others get 403); requests without one are unaffected |
+| `MUNARIUM_MCP_MAX_CONCURRENCY` | `0` (= half the REST ordinary pool) | MCP requests in flight per replica, inside the REST ceiling (each also takes one ordinary R7 slot). **Provisional** |
+| `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions. Generation still needs the policy file (A2) |
+| `MUNARIUM_MCP_GENERATION_POLICY` | unset | path to the trusted per-collection/index generation policy (budget owner, request and UTC-day token allowances); unset means no MCP generation |
+| `MUNARIUM_MCP_EXECUTION` | `enabled` | `recovery-only` limits `search`, `ask` and `close_session` to receipt recovery (drain before disabling) |
+| `MUNARIUM_MCP_RESULT_MAX_BYTES` / `_INPUT_MAX_BYTES` | `262144` / `1048576` | bounds on a whole MCP response and request body |
+| `MUNARIUM_MCP_AUDIT_DEADLINE_MS` / `_CALL_DEADLINE_SECS` / `_KEY_MAX_VALIDITY_SECS` | `2000` / `300` / `86400` | durable-admission acknowledgment deadline, admitted tool deadline, and the longest operation-key lifetime |
 | `MUNARIUM_LOG` / `MUNARIUM_LOG_FORMAT` | `info` / `pretty` | tracing filter / `json` for structured JSON lines |
 | `MUNARIUM_MAX_CONCURRENCY` | `512` | in-flight request ceiling per plane per instance; at the limit new /v1 and /mmp.v1 requests get 503 `overloaded` + `Retry-After: 1` (health routes never shed) |
+| `MUNARIUM_CONTROL_RESERVE` | `0` (off) | slots per plane carved out of `MUNARIUM_MAX_CONCURRENCY`, never added to it, for allowlisted control operations (rollout, job cancel, artifact promote, token revoke and their status reads). A control request uses the reserve only when no ordinary slot is free and only after the route's own authentication and role check pass. Must leave at least one ordinary slot, or startup fails with a config error ([admission classes](docs/ops/admission.md)) |
+| `MUNARIUM_HEAVY_CONCURRENCY` | `0` (off) | heavy requests (synchronous builds, runs, turns, answers, provider calls, large uploads) in flight per plane, inside the ordinary slots; heavy work never uses the reserve. At most `MUNARIUM_MAX_CONCURRENCY - MUNARIUM_CONTROL_RESERVE` ([admission classes](docs/ops/admission.md)) |
+| `MUNARIUM_INFERENCE` | `disabled` | `enabled` lets this process call an `openai-compatible` inference endpoint for enrolled collections (probe, semantic builds, serving and shadow stages). `disabled` sends nothing; any other value stops startup. Installation alone never enables calls: a collection must also be bound and enrolled ([inference endpoints](docs/guides/inference-endpoints.md)) |
+| `MUNARIUM_INFERENCE_CONCURRENCY` | `8` | outbound inference calls in flight per process (1–1024); a call waits no longer than its request deadline |
 | `MUNARIUM_IDEMPOTENCY_TTL_SECS` | `86400` | idempotency-key retention, pruned by the per-instance janitor; `0` keeps records forever |
 | `MUNARIUM_REPLICA_COUNT` | `1` | instances sharing this database. `>1` arms cluster-mode validation (refuses per-process stores) and divides provider rate budgets so the CLUSTER honors a configured rpm/tpm ([docs/ops/clustering.md](docs/ops/clustering.md)) |
 | `MUNARIUM_REGISTRY_TTL_SECS` | `15` | shape/provider registry staleness bound across instances; `0` = load-once (single-instance only) — also bounds how fast a `POST /v1/max-tokens` replacement reaches the other replicas |
@@ -222,6 +243,10 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_DATASTORE_ALLOW_SHORT_PIN_HORIZON` | `false` | `true` accepts a horizon below the TTLs in force; otherwise that configuration is refused |
 | `MUNARIUM_DATASTORE_RETIRED_RETENTION` | 2× the derived pin horizon (seconds) | retention policy validated against the configured pin horizon; a lower value is refused. An explicit longer pin horizon does not increase this default, so set retention explicitly as needed |
 | `MUNARIUM_DATASTORE_ROLLOUT_REFRESH_MS` | `15000` (min 1000) | the readiness warmer's re-read interval for the rollout selector |
+| `MUNARIUM_ARTIFACT_DAMAGE_MODE` | `off` | durable artifact damage handling on Datastore replicas: `off` (v1.4), `observe` (record findings, honor blocks) or `enforce` (also commit fleet blocks and verified clearances). An unknown value keeps the Datastore unarmed. See `docs/ops/artifact-damage.md` |
+| `MUNARIUM_ARTIFACT_VERIFIER_KEY_FILE` | unset | this replica's Ed25519 artifact damage verifier key file (from `munarium-server artifact-damage generate-verifier-key`). Its public key must be enrolled with `artifact-damage enroll-verifier`. Unset: observations are recorded but never count toward a fleet block or clearance. An unreadable or malformed file keeps the Datastore unarmed |
+| `MUNARIUM_ARTIFACT_DAMAGE_REPLICAS` | `multi` | the artifact damage independence rule: `multi` (two verifier identities) or `single` (one declared replica's two runs and fetches spaced by the interval below, recorded as `single_replica` assurance). `single` is refused when `MUNARIUM_REPLICA_COUNT` is above 1 |
+| `MUNARIUM_ARTIFACT_DAMAGE_SINGLE_INTERVAL_SECS` | `300` | with `MUNARIUM_ARTIFACT_DAMAGE_REPLICAS=single`, the minimum spacing between the two runs, 60 to 3600 |
 | `MUNARIUM_DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS` | `120000` | how long startup hydration may take before `/readyz` reports the unmet scope |
 | `MUNARIUM_DATASTORE_RECONCILE_INTERVAL_SECS` | `60` (min 30) | interval for reconciling interrupted sealed-build attempts/publication; also runs at startup |
 | `MUNARIUM_DATASTORE_BUILDER` | unset (off) | `enabled` runs the durable build-job loop on this process (`POST /v1/index-build-jobs`); any Postgres-connected process with the staging configuration can be a builder |
@@ -231,8 +256,8 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_DATASTORE_SHADOW_MAX_CONCURRENT` | `2` | shadow comparisons in flight |
 | `MUNARIUM_DATASTORE_QUERY_TIMEOUT_MS` | `5000` (min 1) | the shadow query deadline; not a timeout for all serving requests |
 | `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | `4096` | DIRECT builds with vectors choose DiskANN at or above this chunk-count threshold when `vector-diskann` is compiled in. `off` forces exact; numeric values clamp to at least 1; invalid values warn and select exact. Existing artifacts and mirror plans are unchanged |
-| `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID` | `local` | the environment scope of node snapshots and plane expectations (a process serves every tenant, so these are per environment, not per tenant) |
-| `MUNARIUM_DEPLOYMENT_PLANE` | `rest` | plane label in serving-node snapshots, matched by fleet promotion expectations |
+| `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID` | `local` | the environment scope of node snapshots, plane expectations, replica heartbeats and the console fleet mode (a process serves every tenant, so these are per environment, not per tenant) |
+| `MUNARIUM_DEPLOYMENT_PLANE` | `rest` | plane label in serving-node snapshots and replica heartbeats, matched by fleet promotion expectations |
 | `MUNARIUM_DEPLOYMENT_REVISION` | `local` | deployment revision label in serving-node snapshots, matched by fleet promotion expectations |
 | `MUNARIUM_SESSION_IDLE_TTL_SECS` | `0` (off) | idle-session expiry: open sessions idle longer than this are stamped `expired` by the janitor; further turns answer 409 `session-not-open` |
 | `MUNARIUM_INSTANCE_ID` | `HOSTNAME`→`COMPUTERNAME`→random | this instance's identity in logs and interaction rows |
@@ -274,7 +299,7 @@ future architecture; it is not a list of environment switches that enable every 
 | Pooling | direct sqlx pool | pgcat transaction pooling, watermark-routed replicas |
 | Secrets | env/file in compose; your secret store (Key Vault, CSI) when deployed | Secrets Store CSI + customer vault |
 | Cells | one | share-nothing fleet, tenant placement |
-| gRPC transport security | plaintext listener | TLS at an ingress/proxy; direct-listener TLS is not implemented |
+| gRPC transport security | plaintext listener in the legacy profile | TLS at an ingress/proxy; the experimental platform profile supports direct mTLS ([platform Stage 1](docs/platform-stage1.md)) |
 
 ## Conformance
 

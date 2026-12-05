@@ -4,6 +4,7 @@
 param([string]$ReceiptPath)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/validation.ps1"
+if (-not (Test-ValidationClosureScope)) { exit (Invoke-ValidationFreshProcess $PSCommandPath $PSBoundParameters) }
 $root = Split-Path (Split-Path $PSScriptRoot)
 $inputs = @(
     'server/tools/test-datastore-permissions.ps1',

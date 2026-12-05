@@ -156,6 +156,11 @@ pub struct AppState {
     /// Optional document-intelligence escalation. None by default; one
     /// instance shared by every tenant.
     doc_intel: Option<Arc<dyn DocumentIntelligence>>,
+    /// Text extractors shared by every tenant. With
+    /// `MUNARIUM_PDF_EXTRACTION=isolated`, the admission cap covers PDF and
+    /// eligible `exact@1` workbook extraction across the process.
+    extractors: Arc<munarium_extract::ExtractorRegistry>,
+    extraction_reuse: bool,
     /// Which engine serves retrieval. Resolved once at startup and carried on
     /// every coordinator handle, so a request cannot observe a mode change
     /// halfway through. `Postgres` unless configured otherwise.
@@ -177,6 +182,10 @@ pub struct AppState {
         std::sync::OnceLock<Option<std::sync::Arc<crate::datastore_serving::DatastoreParts>>>,
     /// Maintained by the readiness warmer; read (never computed) by /readyz.
     datastore_readiness: std::sync::Arc<crate::datastore_serving::DatastoreReadiness>,
+    /// The optional inference endpoint (ClearView IR-1 to IR-4). Off unless
+    /// `MUNARIUM_INFERENCE=enabled`; even then nothing is sent until an
+    /// operator probes a configuration and enrolls a collection.
+    pub inference: Arc<crate::inference::InferenceRuntime>,
     /// Process metrics (counters/histograms); gauges are polled at render
     /// time by `metrics::render`. Arc because the interaction writer task
     /// holds a clone (it outlives no AppState borrow). See metrics.rs for
@@ -195,12 +204,20 @@ pub struct AppState {
     /// meta routes — /healthz, /readyz — must keep answering under
     /// overload, or orchestrators kill exactly the instances that are
     /// working hardest.
-    pub rest_permits: Arc<tokio::sync::Semaphore>,
-    pub grpc_permits: Arc<tokio::sync::Semaphore>,
+    ///
+    /// Since R7/B3 the pools live in `admission` (`admission.rs`): each
+    /// plane's `ordinary` pool is `MUNARIUM_MAX_CONCURRENCY` minus the opt-in
+    /// control reserve, which is the whole ceiling by default, beside the
+    /// reserve and the opt-in heavy bound.
+    pub admission: crate::admission::Admission,
     /// Set by main's shutdown watcher the moment a stop signal fires; both
     /// planes' /readyz flip to 503 "draining" so load balancers stop
     /// routing while in-flight work finishes under the grace window.
     pub draining: std::sync::atomic::AtomicBool,
+    /// The build-job builder loop, when this process runs one
+    /// (`MUNARIUM_DATASTORE_BUILDER=enabled`). Taken by main's shutdown path,
+    /// which waits for the loop to finish or release its claim (SCALE-2).
+    pub(crate) builder_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Chronology rules assets in MEMORY-store mode only (dev/tests); pg
     /// mode persists to the chronology_rules table. (tenant, name) -> yaml.
     chrono_rules_mem: Mutex<HashMap<(String, String), String>>,
@@ -209,6 +226,18 @@ pub struct AppState {
     /// invalidates in-flight forms, which re-render — an accepted caveat
     /// documented in docs/security-posture.md.
     pub boot_secret: String,
+    /// The console login (ClearView U10): `legacy` by default; under
+    /// `MUNARIUM_CONSOLE_SESSIONS=enabled`, revocable sessions in the shared
+    /// `console_sessions` table (in process on the memory store).
+    pub console: crate::console_sessions::ConsoleSessions,
+    /// This process's replica identity and deployment environment: the scope
+    /// of its heartbeat and of the console fleet mode (ClearView SCALE-3 and
+    /// LOGIN1, `replica_fleet.rs`).
+    pub fleet: crate::replica_fleet::FleetIdentity,
+    /// The opt-in MCP endpoint (ClearView A1-A9): settings, the per-replica
+    /// concurrency bound and, in tests, admission fault injection. With
+    /// `MUNARIUM_MCP` unset nothing reads it beyond the router's switch.
+    pub mcp: crate::mcp::McpRuntime,
 }
 
 pub struct IdemRecord {
@@ -293,6 +322,28 @@ fn build_source_store(config: &Config, stores: &StoreRegistry) -> Result<Arc<dyn
     }
 }
 
+/// Build the extractor registry. `Inline` is the v1.4 registry, identity
+/// `extract@1[docx@1,pdf-text@1]`. `Isolated` swaps in the child-process PDF
+/// extractor under its own identity and enables `exact@1` workbook extraction
+/// on 64-bit Linux. Existing indexes keep serving until a rebuild under the new
+/// identity is verified and activated.
+fn build_extractors(
+    pdf_extraction: crate::config::PdfExtractionConfig,
+) -> Result<Arc<munarium_extract::ExtractorRegistry>> {
+    let registry = munarium_extract::ExtractorRegistry::new();
+    let registry = match pdf_extraction {
+        crate::config::PdfExtractionConfig::Inline => registry,
+        crate::config::PdfExtractionConfig::Isolated(limits, policy) => {
+            let isolated = munarium_extract::IsolatedPdfExtractor::from_current_exe(limits)
+                .map_err(|e| KernelError::InvalidInput(format!("MUNARIUM_PDF_EXTRACTION: {e}")))?;
+            registry
+                .with_isolated_pdf(isolated)
+                .with_isolated_policy(policy)
+        }
+    };
+    Ok(Arc::new(registry))
+}
+
 /// Build the configured document-intelligence provider, if any.
 ///
 /// `None` is the default and a complete configuration — local extraction
@@ -332,7 +383,142 @@ fn build_doc_intel(config: &Config) -> Result<Option<Arc<dyn DocumentIntelligenc
 }
 
 impl AppState {
+    /// The v1.4 admission shape: one pool per plane, sized
+    /// `MUNARIUM_MAX_CONCURRENCY`, with no control reserve and no heavy bound.
+    /// Production startup uses `new_with_admission` with validated settings.
+    #[cfg(test)]
     pub async fn new(config: Config) -> Result<Arc<Self>> {
+        let admission = crate::admission::AdmissionConfig::legacy(config.max_concurrency);
+        Self::new_with_admission(config, admission).await
+    }
+
+    /// Builds the state with explicit admission settings (R7/B3). `main`
+    /// validates them from the environment before calling this.
+    pub async fn new_with_admission(
+        config: Config,
+        admission: crate::admission::AdmissionConfig,
+    ) -> Result<Arc<Self>> {
+        // Validated by main beside `Config::from_env`, like the PDF profile;
+        // read here so `Config` literals in tests keep the v1.4 default.
+        let console = crate::console_sessions::ConsoleSessionSettings::from_env()
+            .map_err(KernelError::InvalidInput)?;
+        // The MCP endpoint (ClearView A1-A9), validated by main the same way.
+        let mcp = crate::mcp::McpSettings::from_env().map_err(KernelError::InvalidInput)?;
+        let extraction_reuse =
+            crate::config::extraction_reuse_from_env().map_err(KernelError::InvalidInput)?;
+        Self::build(config, admission, console, mcp, extraction_reuse, None).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn new_with_index_recipe(
+        config: Config,
+        extraction_reuse: bool,
+    ) -> Result<Arc<Self>> {
+        let admission = crate::admission::AdmissionConfig::legacy(config.max_concurrency);
+        Self::build(
+            config,
+            admission,
+            crate::console_sessions::ConsoleSessionSettings::default(),
+            crate::mcp::McpSettings::default(),
+            extraction_reuse,
+            None,
+        )
+        .await
+    }
+
+    /// Builds the state with explicit MCP settings (tests: replicas with the
+    /// endpoint on and off in one process).
+    #[cfg(test)]
+    pub async fn new_with_mcp(config: Config, mcp: crate::mcp::McpSettings) -> Result<Arc<Self>> {
+        let admission = crate::admission::AdmissionConfig::legacy(config.max_concurrency);
+        Self::build(
+            config,
+            admission,
+            crate::console_sessions::ConsoleSessionSettings::default(),
+            mcp,
+            false,
+            None,
+        )
+        .await
+    }
+
+    /// `new_with_mcp` with explicit admission classes (R7 saturation tests).
+    #[cfg(test)]
+    pub async fn new_with_mcp_admission(
+        config: Config,
+        admission: crate::admission::AdmissionConfig,
+        mcp: crate::mcp::McpSettings,
+    ) -> Result<Arc<Self>> {
+        Self::build(
+            config,
+            admission,
+            crate::console_sessions::ConsoleSessionSettings::default(),
+            mcp,
+            false,
+            None,
+        )
+        .await
+    }
+
+    /// Builds the state with explicit console-login settings (tests: one
+    /// process can then hold replicas in different modes).
+    #[cfg(test)]
+    pub async fn new_with_console(
+        config: Config,
+        console: crate::console_sessions::ConsoleSessionSettings,
+    ) -> Result<Arc<Self>> {
+        let admission = crate::admission::AdmissionConfig::legacy(config.max_concurrency);
+        Self::build(
+            config,
+            admission,
+            console,
+            crate::mcp::McpSettings::default(),
+            false,
+            None,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn new_with_metrics(
+        config: Config,
+        metrics: Arc<crate::metrics::Metrics>,
+        extraction_reuse: bool,
+    ) -> Result<Arc<Self>> {
+        let admission = crate::admission::AdmissionConfig::legacy(config.max_concurrency);
+        Self::build(
+            config,
+            admission,
+            crate::console_sessions::ConsoleSessionSettings::default(),
+            crate::mcp::McpSettings::default(),
+            extraction_reuse,
+            Some(metrics),
+        )
+        .await
+    }
+
+    async fn build(
+        config: Config,
+        admission: crate::admission::AdmissionConfig,
+        console: crate::console_sessions::ConsoleSessionSettings,
+        mcp: crate::mcp::McpSettings,
+        extraction_reuse: bool,
+        metrics: Option<Arc<crate::metrics::Metrics>>,
+    ) -> Result<Arc<Self>> {
+        if admission.ceiling != config.max_concurrency {
+            return Err(KernelError::InvalidInput(
+                "admission ceiling must equal MUNARIUM_MAX_CONCURRENCY".into(),
+            ));
+        }
+        mcp.check_compatible(&config)
+            .map_err(KernelError::InvalidInput)?;
+        let metrics = match metrics {
+            Some(metrics) => metrics,
+            None => {
+                Arc::new(crate::metrics::Metrics::from_env().map_err(KernelError::InvalidInput)?)
+            }
+        };
+        let mcp = crate::mcp::McpRuntime::new(mcp, admission.ordinary());
         let stores = match config.store {
             StoreKind::Memory => StoreRegistry::Mem(RwLock::new(HashMap::new())),
             StoreKind::Postgres => {
@@ -386,7 +572,6 @@ impl AppState {
                 None
             }
         };
-        let metrics = Arc::new(crate::metrics::Metrics::default());
         let interactions_tx = crate::interactions::spawn_writer(
             match &stores {
                 StoreRegistry::Pg(base) => Some(base.pool().clone()),
@@ -536,8 +721,32 @@ impl AppState {
                 "document intelligence disabled (MUNARIUM_DOCINTEL=none) — local extraction only"
             ),
         }
-        let rest_permits = Arc::new(tokio::sync::Semaphore::new(config.max_concurrency));
-        let grpc_permits = Arc::new(tokio::sync::Semaphore::new(config.max_concurrency));
+        let pdf_extraction =
+            crate::config::pdf_extraction_from_env().map_err(KernelError::InvalidInput)?;
+        let extractors = build_extractors(pdf_extraction)?;
+        match pdf_extraction {
+            crate::config::PdfExtractionConfig::Inline => {}
+            crate::config::PdfExtractionConfig::Isolated(limits, policy) => tracing::info!(
+                extractors = %extractors.version(),
+                os_limits = munarium_extract::isolated::os_limits(),
+                max_concurrent = limits.max_concurrent,
+                queue_wait_secs = limits.queue_wait.as_secs(),
+                escalate_over_budget = policy.escalate_over_budget,
+                deferred = policy.deferred.as_str(),
+                "isolated PDF extraction enabled (MUNARIUM_PDF_EXTRACTION=isolated). \
+                 On 64-bit Linux this also enables exact@1 workbook extraction. \
+                 Indexes keep their identity until rebuilt, verified and activated."
+            ),
+        }
+        let admission = crate::admission::Admission::new(admission);
+        let inference = Arc::new(crate::inference::InferenceRuntime::new(
+            crate::inference::InferenceSettings::from_env().map_err(KernelError::InvalidInput)?,
+            match &stores {
+                StoreRegistry::Pg(base) => Some(base.pool().clone()),
+                StoreRegistry::Mem(_) => None,
+            },
+            budgets.clone(),
+        ));
         let matrix_http =
             crate::evidence_providers::MatrixProvider::client(std::time::Duration::from_secs(5))?;
         let matrix_breaker = Arc::new(crate::evidence_providers::CircuitBreaker::default());
@@ -577,6 +786,8 @@ impl AppState {
             evidence,
             budgets,
             doc_intel,
+            extractors,
+            extraction_reuse,
             retrieval_mode,
             datastore_capabilities,
             shadow: std::sync::OnceLock::new(),
@@ -585,9 +796,13 @@ impl AppState {
                 crate::datastore_serving::DatastoreReadiness::default(),
             ),
             metrics,
-            rest_permits,
-            grpc_permits,
+            admission,
+            inference,
             draining: std::sync::atomic::AtomicBool::new(false),
+            builder_task: std::sync::Mutex::new(None),
+            console: crate::console_sessions::ConsoleSessions::new(console),
+            fleet: crate::replica_fleet::FleetIdentity::from_env(),
+            mcp,
             chrono_rules_mem: Mutex::new(HashMap::new()),
             // Two v4 UUIDs = 256 bits of CSPRNG-backed entropy.
             boot_secret: format!(
@@ -717,6 +932,32 @@ impl AppState {
                     tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
                 }
             });
+        }
+        // MCP operation-key janitor (ClearView §5.3): only on an enabled
+        // endpoint with the durable store. Deletes keys a day past their
+        // immutable expiry, judged on the database clock; an expired key is
+        // refused whether or not its row remains, so pruning reopens nothing.
+        if state.mcp.settings.enabled {
+            if let Some(pool) = state.pg_pool().cloned() {
+                let jitter =
+                    std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 300) as u64);
+                tokio::spawn(async move {
+                    tokio::time::sleep(jitter).await;
+                    loop {
+                        match crate::mcp_store::prune_keys(&pool, 86_400).await {
+                            Ok(0) => {}
+                            Ok(n) => tracing::info!(pruned = n, "MCP operation-key janitor"),
+                            Err(e) => tracing::warn!(error = %e, "MCP operation-key sweep failed"),
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                    }
+                });
+            } else {
+                tracing::warn!(
+                    "MUNARIUM_MCP=enabled on the memory store: discovery and listing work, \
+                     but every tool call is refused (no durable audit store, A6)"
+                );
+            }
         }
         Ok(state)
     }
@@ -934,13 +1175,24 @@ impl AppState {
                 "retrieval requires the postgres store (MUNARIUM_STORE=postgres)".into(),
             )
         })?;
-        let pg = munarium_retrieval_pg::PgRetrieval::with_source_store(
+        let mut pg = munarium_retrieval_pg::PgRetrieval::with_source_store(
             pool.clone(),
             tenant_id,
             self.sources.clone(),
         )
-        .with_doc_intel(self.doc_intel.clone());
-        let mut retrieval = munarium_retrieval::Retrieval::new(pg, self.retrieval_mode);
+        .with_doc_intel(self.doc_intel.clone())
+        .with_extractors(Arc::clone(&self.extractors))
+        .with_extraction_reuse(self.extraction_reuse);
+        if self.metrics.index_build_enabled() {
+            pg = pg.with_index_build_observer(self.metrics.clone());
+        }
+        // Every collection read consults the binding table (one primary-key
+        // lookup); an unbound collection keeps the v1.4 path.
+        let mut retrieval = munarium_retrieval::Retrieval::new(pg, self.retrieval_mode)
+            .with_inference(Arc::new(crate::inference::Governor {
+                runtime: self.inference.clone(),
+                tenant: tenant_id.to_string(),
+            }));
         if self.retrieval_mode == munarium_retrieval::RetrievalMode::Datastore {
             if let Some(parts) = self.datastore_parts() {
                 retrieval = retrieval.with_serving(parts.serving_plane(pool, tenant_id));
@@ -1339,4 +1591,15 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 pub fn request_hash(body: &[u8]) -> String {
     use sha2::Digest;
     hex::encode(sha2::Sha256::digest(body))
+}
+
+/// A bare PostgreSQL retrieval handle for tests that measure the backend
+/// directly. Constructed here because this module is the one place Server may
+/// name `munarium_retrieval_pg` (the retrieval boundary gate).
+#[cfg(test)]
+pub(crate) fn pg_retrieval_for_tests(
+    pool: sqlx::PgPool,
+    tenant: &str,
+) -> munarium_retrieval_pg::PgRetrieval {
+    munarium_retrieval_pg::PgRetrieval::new(pool, tenant)
 }

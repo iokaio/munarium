@@ -92,7 +92,10 @@ impl ProviderRegistry {
         if let Some(pool) = state.pg_pool() {
             sqlx::query(
                 "INSERT INTO provider_configs (tenant_id, name, yaml) VALUES ($1, $2, $3)
-                 ON CONFLICT (tenant_id, name) DO UPDATE SET yaml = EXCLUDED.yaml",
+                 ON CONFLICT (tenant_id, name) DO UPDATE SET yaml = EXCLUDED.yaml,
+                     text_changed_at = CASE WHEN provider_configs.yaml = EXCLUDED.yaml
+                                            THEN provider_configs.text_changed_at
+                                            ELSE now() END",
             )
             .bind(tenant)
             .bind(&name)
@@ -398,6 +401,7 @@ async fn complete_guarded(
         .providers
         .resolve(state, tenant, name, req.provider.as_deref())
         .await?;
+    crate::inference::refuse_ungoverned(&entry.doc)?;
     // Bind managed-probe policy to the exact resolved entry that will dispatch,
     // even if a configuration was replaced after the diagnostics inventory read.
     if require_daily_total && entry.doc.spec.budgets.daily_total_tokens.is_none() {
@@ -488,9 +492,26 @@ async fn complete_guarded(
             }
         }
     }
+    // ClearView A8/A9: under an MCP tool dispatch, every physical attempt of
+    // this completion is reserved against the MCP allowances by the attempt
+    // observer, sized by this bound. Native traffic computes nothing here.
+    let mcp_bound = match crate::mcp_generation::current() {
+        Some(_) => Some(crate::mcp_generation::bound_for(
+            &state.mcp.settings.generation,
+            &input,
+            schema.as_ref(),
+        )?),
+        None => None,
+    };
     let started = std::time::Instant::now();
-    let (result, admitted) =
-        crate::money_api::capture(state, tenant, &entry, &model, estimated_units, async {
+    let (result, admitted) = crate::money_api::capture(
+        state,
+        tenant,
+        &entry,
+        &model,
+        estimated_units,
+        mcp_bound,
+        async {
             match schema {
                 Some(schema) => {
                     entry
@@ -500,8 +521,9 @@ async fn complete_guarded(
                 }
                 None => entry.provider.complete_detailed(input).await,
             }
-        })
-        .await;
+        },
+    )
+    .await;
     if !admitted {
         if let Some(r) = cap_reservation.take() {
             if state.budgets().release(&r).await.is_err() {
@@ -606,6 +628,9 @@ pub async fn op_embed(
         .providers
         .resolve(state, tenant, name, req.provider.as_deref())
         .await?;
+    // Before the cache too: an inference endpoint's vectors are never served
+    // or produced here.
+    crate::inference::refuse_ungoverned(&entry.doc)?;
     if let Some(version_id) = req.version_id.as_deref() {
         store.head(version_id).await?;
     }
@@ -648,6 +673,7 @@ pub async fn op_embed(
                 &entry,
                 &model,
                 est,
+                None,
                 entry.provider.embed(EmbeddingRequest {
                     model: model.clone(),
                     inputs,
@@ -814,6 +840,7 @@ pub async fn op_provider_health(
     name: &str,
 ) -> Result<dto::ProviderHealthResponse> {
     let entry = state.providers.get(state, tenant, name).await?;
+    crate::inference::refuse_ungoverned(&entry.doc)?;
     let health = entry.provider.health().await?;
     Ok(dto::ProviderHealthResponse {
         healthy: health.healthy,

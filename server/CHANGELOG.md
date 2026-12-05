@@ -5,6 +5,127 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
+## 1.5.0 — unreleased
+
+### Breaking changes
+
+- Server MCP now offers six tools. `list` selects collections or runbooks,
+  `search` replaces `search_collection`, `ask` combines stateless questions,
+  session creation and turns, and `get_evidence` also pages evidence rows.
+  Opening a runbook session through `ask` now requires
+  `MUNARIUM_MCP_PAID_TOOLS=enabled`, even with `complete: false`. The former
+  `open_session` tool could run with paid tools disabled.
+  Publication authorization uses native REST. Recover outstanding operations
+  using the old catalog before upgrading, then refresh client tool definitions.
+  [MCP migration guide](docs/ops/mcp.md#migrate-mcp-callers-to-15)
+
+### Other changes
+
+- Add opt-in inference for enrolled collections through an `openai-compatible`
+  endpoint. `MUNARIUM_INFERENCE` defaults to `disabled`; probes, binding,
+  enrollment and rollback have dedicated routes. See [inference endpoints](docs/guides/inference-endpoints.md).
+  The reference endpoint, [Munarium Lens](https://github.com/iokaio/munarium-lens), is coming in its own
+  repository; it is not yet released and not required for this release.
+- Add opt-in MCP over `POST /mcp`, with scoped capabilities, durable admission,
+  budget controls and recovery. Add build-job progress, events and per-version
+  reads, cooperative cancellation, fair claiming and fenced publication.
+- Add optional retrieval execution and partial-coverage disclosure, typed retry
+  guidance and stable build-job failure codes. See the [REST reference](docs/api/rest.md)
+  and [error registry](docs/api/errors.md).
+- Align the Matrix consumer publisher and CI checkout with Matrix 1.5.0 at
+  `67074b7692ed0e80553aba2c735a378932966a95`; the audited contract extraction
+  remains at `2203173`. Matrix is published separately and its former submodule
+  has been removed. See [Matrix pin receipts](docs/design/matrix-switch-receipts.md).
+- PowerShell validation entry scripts restart in a fresh `pwsh -NoProfile -File`
+  process when invoked from a session, forwarding parameters and exit status.
+  CI uses cargo-deny 0.22.3. See [validation](docs/guides/validation.md).
+
+- Build with Rust 1.100.1, pinned in `rust-toolchain.toml` and in the Dockerfile
+  builder (`rust:1.100.1-alpine`, by digest), so local builds, CI and the image
+  use the same compiler. The pin was 1.98.0.
+- Update `ed25519-dalek` to 3.0.0 and `curve25519-dalek` to 5.1.0 for
+  RUSTSEC-2026-0620, `url` to 2.5.9 for RUSTSEC-2026-0592, and the yanked
+  `pin-project-lite` 0.2.17 to 0.2.19. Ed25519 key and signature encodings are
+  unchanged, and the existing signing and verification tests pass unmodified.
+- The additive-migration gate now accepts `DROP CONSTRAINT` when the same
+  migration adds a constraint to the same table, which is how PostgreSQL widens
+  a CHECK constraint. Dropped tables, columns and unreplaced constraints are
+  still rejected.
+- Extend opt-in PostgreSQL build metrics to direct and semantic builds, with
+  extraction-cache outcomes, spool and artifact phases, and embedding endpoint time.
+
+- Add the opt-in `reuse@1` index recipe. It binds effective chunker settings,
+  including `max_chars`, across build paths and reuses complete extraction
+  results within a PostgreSQL tenant and collection. PostgreSQL original
+  cleanup also deletes linked extraction cache entries.
+
+- Add the opt-in `exact@1` chunker for format-specific paragraph, line,
+  spreadsheet cell and PDF page locators in search-hit metadata. Migration
+  0089 records per-version source outcomes for report-only verification.
+  Set `MUNARIUM_PDF_EXTRACTION=isolated` to enable workbook extraction on
+  64-bit Linux.
+  The worker checks grids, records and expanded values before parsing.
+  Build jobs preserve committed results when coverage cannot be read.
+  See the [citation locator guide](docs/citation-locators.md).
+- Add an opt-in P13 ledger diagnostic for disputed claims, corrections, pinned
+  source replay and revoked access. It records native checks and five mandatory
+  negative controls alongside the scripted answer and citation results.
+- Add opt-in, ordered preparation for queued PostgreSQL direct builds. The
+  builder verifies fetched source hashes, stages chunks in a quota-limited
+  attempt spool, and commits under the existing job fence. See the
+  [Datastore guide](docs/guides/datastore.md#postgresql-direct-build-preparation).
+- Add opt-in, bounded Datastore sealing for queued direct builds with the
+  preparation spool and exact vectors. Records and vectors stream into
+  attempt-owned staging, and component checksums are verified during upload.
+  See the [Datastore guide](docs/guides/datastore.md#bounded-datastore-direct-build-sealing).
+- Deduplicate exact passage inputs within each semantic build request, fill
+  every matching chunk, and split serial requests at the configured JSON byte
+  limit. Budget accounting follows the inputs sent to the endpoint.
+- Add opt-in PostgreSQL collection and shape build metrics for exclusive
+  phase timings, source outcomes and complete-build chunk goodput.
+- Freeze the opt-in isolated PDF profile at 30 CPU seconds and 60 seconds
+  elapsed. Deferred extraction under the `fail` policy has a typed problem
+  and job code.
+- Replay pinned and restored PostgreSQL hash reads with exact vector search
+  and deterministic tie-breaking. The I3 runner keeps the embedding-only
+  qualification and rollback replay measurements independently.
+- Share one MCP generation policy across Helm serving and builder pods.
+  Replica heartbeats carry its digest (migration 0088) and MCP generation
+  pauses during digest disagreement. Token reservations use a per-model
+  estimate. Observed excess is recorded, charged and counted.
+- Prepare Server/mmctl and SDK source versions 1.5.0, with SDK target range
+  1.5/1.4. Image and package publication remain separate actions; installation
+  defaults stay on published Server 1.4.0.
+- Add migrations 0043–0047, 0050, 0060, 0070 and 0080–0090 (build
+  publication fencing and job records, console sessions, artifact damage, MCP
+  endpoint, inference stages and placement, replica heartbeats, source outcomes
+  and extraction reuse). A v1.4.0 binary does not start
+  against a database that carries them: take a backup before upgrading and
+  roll back by restoring it. Data written after the upgrade is lost on
+  rollback. See the [1.5 upgrade and rollback guide](docs/guides/server-1.5.md).
+- Add replica heartbeats and a fleet-wide console login mode (additive
+  migration 0087). `GET /v1/reports/scale` and the console Health page show
+  live replicas against `MUNARIUM_REPLICA_COUNT` and warn when more are live.
+  `munarium-server console-fleet enable` switches console sessions on for the
+  whole fleet, refused while a live replica cannot serve them or the live
+  count differs from the expected one; `disable` returns to the v1.4 login
+  and increments an epoch that ends every earlier session handle.
+  `MUNARIUM_CONSOLE_SESSIONS=enabled` alone no longer starts sessions. See
+  [console sessions](docs/design/console-sessions.md#cutover).
+- Remove the Windows Job Object binding from isolated PDF extraction, so
+  `munarium-extract` forbids `unsafe` code. Production runs on Linux, where
+  the child's memory and CPU limits come from `setrlimit` (`os=rlimit`).
+  Windows builds are for development and testing only: they apply no OS limit
+  and their extractor identity records `os=none` instead of `os=job`.
+- Mark the isolated PDF child non-dumpable on Linux before it reads a
+  document. `RLIMIT_CORE=0` does not stop a host whose `core_pattern` pipes
+  dumps to a handler (systemd-coredump, apport, a crash collector), and a
+  child that reaches its memory limit aborts, so its address space reached
+  that handler. Extracted text and the extractor identity are unchanged.
+  Linux measurements of the provisional limits on public documents, with
+  proposed production limits for review, are in
+  [the B4 record](docs/design/pdf-isolation-measurements.md#linux-measurements-20-november-2026).
+
 ## 1.4.0 — 2026-10-09
 
 - Support explicit `claude-haiku-5-5` requests by omitting temperature, including

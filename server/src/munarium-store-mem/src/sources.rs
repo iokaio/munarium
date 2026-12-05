@@ -67,6 +67,21 @@ impl SourceStore for MemSourceStore {
             })
     }
 
+    async fn get_bounded(&self, key: &SourceKey, max_bytes: usize) -> Result<Vec<u8>> {
+        let blobs = self.read()?;
+        let name = key.blob_name();
+        let bytes = blobs.get(&name).ok_or(KernelError::NotFound {
+            kind: "source blob",
+            id: name,
+        })?;
+        if bytes.len() > max_bytes {
+            return Err(KernelError::Storage(
+                "source exceeds direct-build input limit".into(),
+            ));
+        }
+        Ok(bytes.clone())
+    }
+
     async fn exists(&self, key: &SourceKey) -> Result<bool> {
         Ok(self.read()?.contains_key(&key.blob_name()))
     }
@@ -98,6 +113,11 @@ mod tests {
         let uri = store.put(&k, "text/markdown", b"one").await.expect("put");
         assert_eq!(uri, "mem://demo/a/b.md");
         assert_eq!(store.get(&k).await.expect("get"), b"one");
+        assert_eq!(store.get_bounded(&k, 3).await.expect("bounded get"), b"one");
+        assert!(matches!(
+            store.get_bounded(&k, 2).await,
+            Err(KernelError::Storage(_))
+        ));
 
         // Same path, new bytes: an update, not a second blob.
         store.put(&k, "text/markdown", b"two").await.expect("put2");

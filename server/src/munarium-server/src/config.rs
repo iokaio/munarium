@@ -1,6 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Env-var config surface — the contract in README.md.
 
+use munarium_retrieval::direct::DirectSpoolLimits;
+
+/// Queued PostgreSQL direct preparation is opt-in on builders.
+pub(crate) fn direct_spool_from_env() -> munarium_core::Result<Option<DirectSpoolLimits>> {
+    direct_spool_from_lookup(|key| std::env::var(key))
+}
+
+fn direct_spool_from_lookup(
+    lookup: impl Fn(&str) -> Result<String, std::env::VarError>,
+) -> munarium_core::Result<Option<DirectSpoolLimits>> {
+    use munarium_core::KernelError;
+    use std::env::VarError;
+
+    match lookup("MUNARIUM_DATASTORE_DIRECT_SPOOL").as_deref() {
+        Err(VarError::NotPresent) | Ok("off") => return Ok(None),
+        Ok("enabled") => {}
+        _ => {
+            return Err(KernelError::InvalidInput(
+                "MUNARIUM_DATASTORE_DIRECT_SPOOL must be off or enabled".into(),
+            ))
+        }
+    }
+
+    fn number<T: std::str::FromStr>(
+        lookup: &impl Fn(&str) -> Result<String, VarError>,
+        key: &str,
+        default: T,
+    ) -> munarium_core::Result<T> {
+        match lookup(key) {
+            Err(VarError::NotPresent) => Ok(default),
+            value => value
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| KernelError::InvalidInput(format!("{key} must be an integer"))),
+        }
+    }
+
+    let limits = DirectSpoolLimits::new(
+        number(&lookup, "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES", 2)?,
+        number(
+            &lookup,
+            "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES",
+            256 * 1024 * 1024,
+        )?,
+        number(
+            &lookup,
+            "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES",
+            8 * 1024 * 1024 * 1024,
+        )?,
+    )?;
+    const SEAL_BYTES: &str = "MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES";
+    if matches!(lookup(SEAL_BYTES), Err(VarError::NotPresent)) {
+        return Ok(Some(limits));
+    }
+    limits
+        .with_seal_bytes(number(&lookup, SEAL_BYTES, 0)?)
+        .map(Some)
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub http_addr: String,
@@ -91,6 +150,27 @@ pub struct Config {
     pub source_store: SourceStoreConfig,
     /// Optional escalation for documents local extraction cannot read.
     pub doc_intel: DocIntelConfig,
+}
+
+/// Where PDF text extraction runs (R3/B4). `Inline` is the default and is
+/// exactly v1.4: `pdf-text@1` in process, extractor-set identity
+/// `extract@1[docx@1,pdf-text@1]`. `Isolated` runs the same parser in a
+/// resource-limited child of this binary under the identity
+/// `pdf-text-isolated@1{...}`, so an index built with it is a new index that
+/// must be verified and activated like any other. `Isolated` also carries how
+/// builds treat the profile's refusals ([`munarium_extract::IsolatedPdfPolicy`]),
+/// which is not part of the identity.
+///
+/// Read by [`pdf_extraction_from_env`] beside `Config::from_env` rather than
+/// stored on `Config`, so the many test fixtures that build a `Config`
+/// literal keep compiling unchanged and keep the v1.4 default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdfExtractionConfig {
+    Inline,
+    Isolated(
+        munarium_extract::IsolatedPdfLimits,
+        munarium_extract::IsolatedPdfPolicy,
+    ),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,6 +445,44 @@ impl Config {
     }
 }
 
+pub(crate) fn extraction_reuse_from_env() -> Result<bool, String> {
+    extraction_reuse_from(|key| std::env::var(key))
+}
+
+fn extraction_reuse_from(
+    lookup: impl FnOnce(&str) -> Result<String, std::env::VarError>,
+) -> Result<bool, String> {
+    match lookup("MUNARIUM_INDEX_RECIPE").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("legacy") => Ok(false),
+        Ok(munarium_retrieval::REUSE_RECIPE_VERSION) => Ok(true),
+        _ => Err("MUNARIUM_INDEX_RECIPE must be legacy or reuse@1".into()),
+    }
+}
+
+#[cfg(test)]
+mod extraction_reuse_tests {
+    use super::*;
+
+    #[test]
+    fn index_recipe_enrollment_requires_explicit_reuse_version() {
+        let lookup = |value: Option<&str>| {
+            extraction_reuse_from(|key| {
+                assert_eq!(key, "MUNARIUM_INDEX_RECIPE");
+                value
+                    .map(str::to_owned)
+                    .ok_or(std::env::VarError::NotPresent)
+            })
+        };
+        assert_eq!(lookup(None), Ok(false));
+        assert_eq!(lookup(Some("legacy")), Ok(false));
+        assert_eq!(lookup(Some("reuse@1")), Ok(true));
+        assert_eq!(
+            lookup(Some("reuse@2")),
+            Err("MUNARIUM_INDEX_RECIPE must be legacy or reuse@1".into())
+        );
+    }
+}
+
 /// `MUNARIUM_SOURCE_STORE` = az | pg | mem | s3 | gcs | file.
 ///
 /// Defaults to `pg` under the memory ledger (nothing to serve bytes from
@@ -561,6 +679,113 @@ fn doc_intel_from_env() -> Result<DocIntelConfig, String> {
         }
         other => Err(format!(
             "MUNARIUM_DOCINTEL must be none|azure, got '{other}'.              Other providers plug in here — see docs/guides/document-intelligence.md"
+        )),
+    }
+}
+
+/// `MUNARIUM_PDF_EXTRACTION` = inline | isolated. **Default: inline.**
+///
+/// `inline` keeps v1.4 PDF extraction and its index identity. `isolated`
+/// uses the child worker for PDFs and enables `exact@1` workbook extraction
+/// on 64-bit Linux. The shared worker uses the `MUNARIUM_PDF_EXTRACTION_*`
+/// settings below. The defaults are documented in
+/// server/docs/design/pdf-isolation-measurements.md. The bounds and the two
+/// build policies apply only under `isolated` (maintainer decision,
+/// 20 November 2026).
+///
+/// - `MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET` = true | false.
+///   **Default: false**: an over-budget document is not escalated to paid
+///   document intelligence, and the refusal is logged.
+/// - `MUNARIUM_PDF_EXTRACTION_DEFERRED` = skip | fail. **Default: skip**: a
+///   build leaves deferred documents out and logs how many; `fail` fails the
+///   build instead.
+pub fn pdf_extraction_from_env() -> Result<PdfExtractionConfig, String> {
+    pdf_extraction_from(|key| std::env::var(key).ok())
+}
+
+/// The parser behind [`pdf_extraction_from_env`], over any lookup, so tests
+/// never mutate the process environment other tests read.
+fn pdf_extraction_from(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<PdfExtractionConfig, String> {
+    const MIB: u64 = 1024 * 1024;
+    let number = |key: &str, default: u64| -> Result<u64, String> {
+        match var(key) {
+            None => Ok(default),
+            Some(v) => v.parse().map_err(|e| format!("{key}: {e}")),
+        }
+    };
+    let mebibytes = |key: &str, default: u64| -> Result<u64, String> {
+        number(key, default / MIB)?
+            .checked_mul(MIB)
+            .ok_or_else(|| format!("{key} is too large"))
+    };
+    match var("MUNARIUM_PDF_EXTRACTION")
+        .as_deref()
+        .unwrap_or("inline")
+    {
+        "inline" | "" => Ok(PdfExtractionConfig::Inline),
+        "isolated" => {
+            let d = munarium_extract::IsolatedPdfLimits::DEFAULT_PROFILE;
+            let limits = munarium_extract::IsolatedPdfLimits {
+                memory_bytes: mebibytes("MUNARIUM_PDF_EXTRACTION_MEMORY_MIB", d.memory_bytes)?,
+                cpu_seconds: number("MUNARIUM_PDF_EXTRACTION_CPU_SECS", d.cpu_seconds)?,
+                wall_clock: std::time::Duration::from_secs(number(
+                    "MUNARIUM_PDF_EXTRACTION_TIMEOUT_SECS",
+                    d.wall_clock.as_secs(),
+                )?),
+                max_output_bytes: usize::try_from(mebibytes(
+                    "MUNARIUM_PDF_EXTRACTION_MAX_OUTPUT_MIB",
+                    d.max_output_bytes as u64,
+                )?)
+                .map_err(|_| "MUNARIUM_PDF_EXTRACTION_MAX_OUTPUT_MIB is too large".to_string())?,
+                max_concurrent: usize::try_from(number(
+                    "MUNARIUM_PDF_EXTRACTION_CONCURRENCY",
+                    d.max_concurrent as u64,
+                )?)
+                .map_err(|_| "MUNARIUM_PDF_EXTRACTION_CONCURRENCY is too large".to_string())?,
+                queue_wait: std::time::Duration::from_secs(number(
+                    "MUNARIUM_PDF_EXTRACTION_QUEUE_SECS",
+                    d.queue_wait.as_secs(),
+                )?),
+            };
+            limits
+                .validate()
+                .map_err(|e| format!("MUNARIUM_PDF_EXTRACTION=isolated: {e}"))?;
+            let escalate_over_budget = match var("MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET")
+                .as_deref()
+                .unwrap_or("false")
+            {
+                "true" | "1" => true,
+                "false" | "0" | "" => false,
+                other => {
+                    return Err(format!(
+                        "MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET must be true|false, got '{other}'"
+                    ))
+                }
+            };
+            let deferred = match var("MUNARIUM_PDF_EXTRACTION_DEFERRED")
+                .as_deref()
+                .unwrap_or("skip")
+            {
+                "skip" | "" => munarium_extract::DeferredPolicy::Skip,
+                "fail" => munarium_extract::DeferredPolicy::Fail,
+                other => {
+                    return Err(format!(
+                        "MUNARIUM_PDF_EXTRACTION_DEFERRED must be skip|fail, got '{other}'"
+                    ))
+                }
+            };
+            Ok(PdfExtractionConfig::Isolated(
+                limits,
+                munarium_extract::IsolatedPdfPolicy {
+                    escalate_over_budget,
+                    deferred,
+                },
+            ))
+        }
+        other => Err(format!(
+            "MUNARIUM_PDF_EXTRACTION must be inline|isolated, got '{other}'"
         )),
     }
 }
@@ -965,6 +1190,131 @@ mod source_store_tests {
 }
 
 #[cfg(test)]
+mod pdf_extraction_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn parse(vars: &[(&str, &str)]) -> Result<PdfExtractionConfig, String> {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        pdf_extraction_from(|k| vars.get(k).cloned())
+    }
+
+    #[test]
+    fn the_default_is_v14_inline_extraction() {
+        assert_eq!(parse(&[]).expect("default"), PdfExtractionConfig::Inline);
+        // The bounds and policies are ignored unless the profile is selected.
+        for key in [
+            "MUNARIUM_PDF_EXTRACTION_MEMORY_MIB",
+            "MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET",
+            "MUNARIUM_PDF_EXTRACTION_DEFERRED",
+        ] {
+            assert_eq!(
+                parse(&[(key, "not a value")]).expect("inline"),
+                PdfExtractionConfig::Inline
+            );
+        }
+        assert_eq!(
+            parse(&[("MUNARIUM_PDF_EXTRACTION", "inline")]).expect("inline"),
+            PdfExtractionConfig::Inline
+        );
+    }
+
+    #[test]
+    fn isolated_uses_the_provisional_defaults_and_reads_overrides() {
+        assert_eq!(
+            parse(&[("MUNARIUM_PDF_EXTRACTION", "isolated")]).expect("isolated"),
+            PdfExtractionConfig::Isolated(
+                munarium_extract::IsolatedPdfLimits::DEFAULT_PROFILE,
+                munarium_extract::IsolatedPdfPolicy::default()
+            )
+        );
+        let PdfExtractionConfig::Isolated(l, _) = parse(&[
+            ("MUNARIUM_PDF_EXTRACTION", "isolated"),
+            ("MUNARIUM_PDF_EXTRACTION_MEMORY_MIB", "256"),
+            ("MUNARIUM_PDF_EXTRACTION_CPU_SECS", "5"),
+            ("MUNARIUM_PDF_EXTRACTION_TIMEOUT_SECS", "12"),
+            ("MUNARIUM_PDF_EXTRACTION_MAX_OUTPUT_MIB", "8"),
+            ("MUNARIUM_PDF_EXTRACTION_CONCURRENCY", "1"),
+            ("MUNARIUM_PDF_EXTRACTION_QUEUE_SECS", "0"),
+        ])
+        .expect("isolated") else {
+            panic!("isolated expected");
+        };
+        assert_eq!(l.memory_bytes, 256 * 1024 * 1024);
+        assert_eq!(l.cpu_seconds, 5);
+        assert_eq!(l.wall_clock, std::time::Duration::from_secs(12));
+        assert_eq!(l.max_output_bytes, 8 * 1024 * 1024);
+        assert_eq!(l.max_concurrent, 1);
+        assert_eq!(l.queue_wait, std::time::Duration::ZERO);
+    }
+
+    /// Maintainer decision (20 November 2026): no over-budget escalation and
+    /// skipped deferred documents unless configured otherwise.
+    #[test]
+    fn isolated_policies_default_to_no_escalation_and_skip() {
+        let policy = |vars: &[(&str, &str)]| {
+            let mut all = vec![("MUNARIUM_PDF_EXTRACTION", "isolated")];
+            all.extend_from_slice(vars);
+            match parse(&all).expect("isolated") {
+                PdfExtractionConfig::Isolated(_, p) => p,
+                other => panic!("isolated expected, got {other:?}"),
+            }
+        };
+        let default = policy(&[]);
+        assert!(!default.escalate_over_budget);
+        assert_eq!(default.deferred, munarium_extract::DeferredPolicy::Skip);
+        let set = policy(&[
+            ("MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET", "true"),
+            ("MUNARIUM_PDF_EXTRACTION_DEFERRED", "fail"),
+        ]);
+        assert!(set.escalate_over_budget);
+        assert_eq!(set.deferred, munarium_extract::DeferredPolicy::Fail);
+        let explicit = policy(&[
+            ("MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET", "false"),
+            ("MUNARIUM_PDF_EXTRACTION_DEFERRED", "skip"),
+        ]);
+        assert_eq!(explicit, default);
+        for (key, bad) in [
+            ("MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET", "yes"),
+            ("MUNARIUM_PDF_EXTRACTION_DEFERRED", "retry"),
+        ] {
+            let err = parse(&[("MUNARIUM_PDF_EXTRACTION", "isolated"), (key, bad)])
+                .expect_err("invalid policy");
+            assert!(err.contains(key), "{err}");
+        }
+    }
+
+    #[test]
+    fn invalid_settings_fail_closed() {
+        assert!(parse(&[("MUNARIUM_PDF_EXTRACTION", "sandbox")]).is_err());
+        let err = parse(&[
+            ("MUNARIUM_PDF_EXTRACTION", "isolated"),
+            ("MUNARIUM_PDF_EXTRACTION_CPU_SECS", "0"),
+        ])
+        .expect_err("zero CPU");
+        assert!(err.contains("CPU"), "{err}");
+        assert!(parse(&[
+            ("MUNARIUM_PDF_EXTRACTION", "isolated"),
+            ("MUNARIUM_PDF_EXTRACTION_CONCURRENCY", "0"),
+        ])
+        .is_err());
+        assert!(parse(&[
+            ("MUNARIUM_PDF_EXTRACTION", "isolated"),
+            ("MUNARIUM_PDF_EXTRACTION_MEMORY_MIB", "lots"),
+        ])
+        .is_err());
+        assert!(parse(&[
+            ("MUNARIUM_PDF_EXTRACTION", "isolated"),
+            ("MUNARIUM_PDF_EXTRACTION_MEMORY_MIB", "18446744073709551615"),
+        ])
+        .is_err());
+    }
+}
+
+#[cfg(test)]
 mod doc_intel_tests {
     use super::*;
 
@@ -1130,5 +1480,82 @@ mod doc_intel_tests {
         std::env::set_var("MUNARIUM_REPLICA_COUNT", "0");
         assert!(parse_replica_count().is_err());
         clear_cluster_vars();
+    }
+}
+
+#[cfg(test)]
+mod direct_spool_tests {
+    use super::*;
+
+    const MODE: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL";
+    const SOURCES: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES";
+    const PREPARATION: &str = "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES";
+    const QUOTA: &str = "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES";
+    const SEAL: &str = "MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES";
+
+    fn lookup(settings: &[(&str, &str)]) -> munarium_core::Result<Option<DirectSpoolLimits>> {
+        direct_spool_from_lookup(|key| {
+            settings
+                .iter()
+                .find_map(|&(k, v)| (k == key).then(|| v.to_owned()))
+                .ok_or(std::env::VarError::NotPresent)
+        })
+    }
+
+    #[test]
+    fn defaults_off_and_explicit_enablement_has_default_limits() {
+        assert_eq!(lookup(&[]).unwrap(), None);
+        assert_eq!(lookup(&[(MODE, "off"), (SOURCES, "unused")]).unwrap(), None);
+        assert_eq!(
+            lookup(&[(MODE, "enabled")]).unwrap(),
+            Some(DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * 1024 * 1024 * 1024).unwrap())
+        );
+        assert!(lookup(&[(MODE, "automatic")])
+            .unwrap_err()
+            .to_string()
+            .contains(MODE));
+    }
+
+    #[test]
+    fn enabled_spool_refuses_non_integers_and_out_of_range_limits() {
+        for key in [SOURCES, PREPARATION, QUOTA, SEAL] {
+            let err = lookup(&[(MODE, "enabled"), (key, "1.5")]).unwrap_err();
+            assert!(err.to_string().contains(key));
+        }
+        for (key, value) in [
+            (SOURCES, "0"),
+            (SOURCES, "33"),
+            (PREPARATION, "8191"),
+            (PREPARATION, "1073741825"),
+            (QUOTA, "0"),
+            (SEAL, "0"),
+        ] {
+            assert!(
+                lookup(&[(MODE, "enabled"), (key, value)]).is_err(),
+                "{key}={value}"
+            );
+        }
+        let minimum = lookup(&[
+            (MODE, "enabled"),
+            (SOURCES, "1"),
+            (PREPARATION, "4096"),
+            (QUOTA, "1"),
+        ])
+        .unwrap();
+        assert_eq!(minimum, Some(DirectSpoolLimits::new(1, 4096, 1).unwrap()));
+    }
+
+    #[test]
+    fn bounded_seal_requires_the_preparation_spool_and_a_positive_cap() {
+        assert_eq!(lookup(&[(SEAL, "1000000")]).unwrap(), None);
+        assert_eq!(
+            lookup(&[(MODE, "enabled"), (SEAL, "1000000")]).unwrap(),
+            Some(
+                DirectSpoolLimits::new(2, 256 * 1024 * 1024, 8 * 1024 * 1024 * 1024)
+                    .unwrap()
+                    .with_seal_bytes(1_000_000)
+                    .unwrap()
+            ),
+        );
     }
 }

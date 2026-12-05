@@ -107,7 +107,7 @@ backend, per backend:
 | `s3` | `aws s3 rm --recursive s3://<bucket>/<tenant>/<prefix>/` |
 | `gcs` | `gcloud storage rm -r gs://<bucket>/<tenant>/<prefix>/` |
 | `file` | delete the directory under `MUNARIUM_FILE_ROOT` (`<root>/<tenant>/<prefix>/`) |
-| `pg` | `DELETE FROM source_blobs WHERE tenant_id = :'tenant' AND blob_name LIKE :'tenant' \|\| '/<prefix>/%';` — the one backend the same DB session as the partition drop can also clean |
+| `pg` | Delete the originals and linked extraction cache entries in the transaction below. |
 
 Two cautions before any of these:
 
@@ -119,6 +119,33 @@ that binds it, not just the one you retired. Verify each path is bound only
 - **Scope the prefix precisely.** Matching everywhere in this system is a
   literal `starts_with`, so `<tenant>/north` also sweeps
   `<tenant>/northgate-archive/`. Use the trailing slash.
+
+For a manual PostgreSQL legal purge, apply the approved source denials and
+quiesce builds and source writes for the affected paths before deleting bytes.
+Set the `psql` variables `tenant` and `filename_prefix` to the approved tenant
+and literal filename prefix, with a trailing slash. The cache links identify
+entries used by earlier revisions as well as the current source. Deleting a
+shared cache entry removes its links and leaves other sources' original bytes
+available under their own policies. Use the governed [source retention procedure](source-retention.md)
+for ordinary PostgreSQL deny-and-erase requests.
+
+```sql
+BEGIN;
+
+DELETE FROM extraction_cache c
+USING extraction_cache_sources l, sources s
+WHERE s.tenant_id = :'tenant'
+  AND starts_with(s.filename, :'filename_prefix')
+  AND (l.tenant_id, l.source_id) = (s.tenant_id, s.source_id)
+  AND (c.tenant_id, c.collection_id, c.content_sha256, c.descriptor_sha256) =
+      (l.tenant_id, l.collection_id, l.content_sha256, l.descriptor_sha256);
+
+DELETE FROM source_blobs
+WHERE tenant_id = :'tenant'
+  AND starts_with(blob_name, :'tenant' || '/' || :'filename_prefix');
+
+COMMIT;
+```
 
 Deleting source bytes does not erase every derived copy. Datastore record
 archives and their L0/L1 caches can retain historical passage text after

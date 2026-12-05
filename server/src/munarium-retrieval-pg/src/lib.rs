@@ -43,11 +43,16 @@ use sha2::Digest as _;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 
+use index_build_metrics::{IndexBuildKind, IndexBuildObserver, IndexBuildPhase, IndexBuildTimer};
+
 mod collections;
 pub mod direct;
 pub mod export;
+mod extraction_cache;
+pub mod index_build_metrics;
 pub mod provenance;
 pub mod required;
+pub mod semantic;
 pub use collections::{
     expand_query, merge_hits, merge_hits_weighted, number_query_digits, pairs_tsquery,
     select_collection_indices, tsquery_lexemes,
@@ -62,9 +67,13 @@ pub use munarium_core::retrieval::{
 // Re-exported so this crate's surface is unchanged by the move. PgSourceStore
 // is a STORAGE backend and now lives with the other ones; PgRetrieval::new
 // still defaults to it so tests and `docker compose up` need no object store.
+/// The cancellation a queued build hands to [`PgRetrieval::extract_collection_prepared_stoppable`].
+pub use munarium_extract::Cancellation;
 pub use munarium_store_pg::PgSourceStore;
 
 pub const CHUNKER_VERSION: &str = "para@2";
+pub const EXACT_CHUNKER_VERSION: &str = munarium_shapes::EXACT_SPAN_CHUNKER;
+pub const REUSE_RECIPE_VERSION: &str = "reuse@1";
 pub const LOCAL_EMBEDDER: &str = "local-hash@1";
 pub const EMBED_DIMS: usize = 256;
 
@@ -76,6 +85,10 @@ fn pg_watermark(value: u64) -> Result<i64> {
     i64::try_from(value)
         .map_err(|_| KernelError::Storage("watermark_seq exceeds PostgreSQL BIGINT".into()))
 }
+
+/// Per-leg candidate pool of the legacy shape-scoped hybrid search. Named so
+/// the coordinator's execution disclosure (R1) reports the pool that ran.
+pub const LEGACY_CANDIDATE_N: i64 = 50;
 
 fn read_watermark(value: i64) -> Result<u64> {
     u64::try_from(value)
@@ -224,6 +237,104 @@ pub fn local_embed(text: &str) -> Vec<f32> {
 }
 
 // ---------------------------------------------------------------------------
+// deferred documents (R3/B4)
+// ---------------------------------------------------------------------------
+
+/// The error a build returns when the isolated PDF profile deferred one of
+/// its documents and `MUNARIUM_PDF_EXTRACTION_DEFERRED=fail`. It names no
+/// source, path or content.
+pub const DEFERRED_BUILD_MESSAGE: &str =
+    "isolated PDF extraction deferred a document (no extraction slot within the \
+     queue wait) and MUNARIUM_PDF_EXTRACTION_DEFERRED=fail; the build committed \
+     nothing; retry when extraction load allows";
+
+/// The manifest member listing the sources a recipe-hash (`idx-`) version
+/// skipped as deferred. Present only when a build skipped one, which only
+/// the isolated PDF profile can cause.
+pub const DEFERRED_SOURCES_MEMBER: &str = "deferred_sources";
+
+/// Applies the isolated profile's deferred-document policy across one build.
+///
+/// `Skip` (the default) collects deferred documents; the build continues
+/// without them, each is recorded `deferred` on its source, and
+/// [`finish`](Self::finish) logs how many were skipped. `Fail` refuses the
+/// build at the first deferred document, before anything is committed.
+///
+/// The failure is `ExtractionDeferred`. The caller may retry the build after
+/// extraction capacity returns. Queued jobs record `extraction_deferred`.
+#[derive(Debug)]
+pub(crate) struct DeferredDocuments {
+    policy: munarium_extract::DeferredPolicy,
+    skipped: Vec<String>,
+}
+
+impl DeferredDocuments {
+    pub(crate) fn new(policy: munarium_extract::IsolatedPdfPolicy) -> Self {
+        Self {
+            policy: policy.deferred,
+            skipped: Vec::new(),
+        }
+    }
+
+    /// Observe one source's extraction.
+    pub(crate) fn observe(
+        &mut self,
+        source_id: &str,
+        extracted: &munarium_extract::Extracted,
+    ) -> Result<()> {
+        if extracted.failure != Some(munarium_extract::FailureClass::Deferred) {
+            return Ok(());
+        }
+        match self.policy {
+            munarium_extract::DeferredPolicy::Skip => {
+                self.skipped.push(source_id.to_string());
+                Ok(())
+            }
+            munarium_extract::DeferredPolicy::Fail => Err(KernelError::ExtractionDeferred(
+                DEFERRED_BUILD_MESSAGE.to_string(),
+            )),
+        }
+    }
+
+    /// The deferred sources the build skipped, in build order.
+    pub(crate) fn skipped(&self) -> &[String] {
+        &self.skipped
+    }
+
+    /// Log the skipped documents. Counts only: no source, path or content.
+    pub(crate) fn finish(&self, tenant_id: &str, scope: &str) {
+        if !self.skipped.is_empty() {
+            tracing::warn!(
+                tenant = %tenant_id,
+                scope = %scope,
+                deferred = self.skipped.len(),
+                "build skipped {} deferred document(s): isolated PDF extraction had no slot \
+                 within the queue wait; each is recorded `deferred` on its source and a \
+                 rebuild picks it up (MUNARIUM_PDF_EXTRACTION_DEFERRED=skip)",
+                self.skipped.len()
+            );
+        }
+    }
+}
+
+/// Whether a recipe-hash version's manifest records skipped deferred
+/// sources. Such a version does not satisfy a rebuild of the same inputs.
+pub(crate) fn manifest_skipped_deferred(manifest: &serde_json::Value) -> bool {
+    manifest
+        .get(DEFERRED_SOURCES_MEMBER)
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty())
+}
+
+/// The recipe-hash version id for `identity`.
+pub(crate) fn recipe_version_id(identity: &str) -> String {
+    format!(
+        "idx-{}",
+        &hex::encode(sha2::Sha256::digest(identity.as_bytes()))[..16]
+    )
+}
+
+// ---------------------------------------------------------------------------
 // the backend
 // ---------------------------------------------------------------------------
 
@@ -242,6 +353,9 @@ pub struct PgRetrieval {
     /// Optional escalation for documents local extraction cannot read.
     /// None is the default and a complete configuration.
     pub(crate) doc_intel: Option<Arc<dyn DocumentIntelligence>>,
+    pub(crate) index_build_observer: Option<Arc<dyn IndexBuildObserver>>,
+    exact_max_chars: Option<usize>,
+    extraction_reuse: bool,
 }
 
 impl PgRetrieval {
@@ -263,6 +377,9 @@ impl PgRetrieval {
             sources,
             extractors: Arc::new(munarium_extract::ExtractorRegistry::new()),
             doc_intel: None,
+            index_build_observer: None,
+            exact_max_chars: None,
+            extraction_reuse: false,
         }
     }
 
@@ -272,6 +389,86 @@ impl PgRetrieval {
     pub fn with_doc_intel(mut self, provider: Option<Arc<dyn DocumentIntelligence>>) -> Self {
         self.doc_intel = provider;
         self
+    }
+
+    /// Use this extractor registry instead of the v1.4 default. The server
+    /// shares one registry across tenants, so the isolated PDF profile's
+    /// concurrency cap is per process rather than per handle.
+    pub fn with_extractors(mut self, extractors: Arc<munarium_extract::ExtractorRegistry>) -> Self {
+        self.extractors = extractors;
+        self
+    }
+
+    /// Observe ordinary and shape build attempts, including early failures and cancellation.
+    pub fn with_index_build_observer(mut self, observer: Arc<dyn IndexBuildObserver>) -> Self {
+        self.index_build_observer = Some(observer);
+        self
+    }
+
+    /// Start opt-in telemetry for a coordinated PostgreSQL-backed build.
+    pub fn index_build_timer(&self, kind: IndexBuildKind) -> IndexBuildTimer<'_> {
+        IndexBuildTimer::start(self.index_build_observer.as_deref(), kind)
+    }
+
+    /// Select the exact-span recipe for this build handle. The limit is
+    /// stored with the profile so a direct BuildSpec can bind it before commit.
+    pub fn with_exact_spans(mut self, max_chars: usize) -> Self {
+        self.exact_max_chars = Some(max_chars);
+        self
+    }
+
+    /// Enroll this build handle in the complete, versioned IX-2 recipe.
+    pub fn with_extraction_reuse(mut self, enabled: bool) -> Self {
+        self.extraction_reuse = enabled;
+        self
+    }
+
+    pub fn extraction_reuse_enabled(&self) -> bool {
+        self.extraction_reuse
+    }
+
+    pub fn chunker_version(&self) -> &'static str {
+        if self.exact_max_chars.is_some() {
+            EXACT_CHUNKER_VERSION
+        } else {
+            CHUNKER_VERSION
+        }
+    }
+
+    fn chunk_limit(&self, legacy_limit: usize) -> usize {
+        self.exact_max_chars.unwrap_or(legacy_limit)
+    }
+
+    fn index_recipe_sources(&self, legacy: &[String], sources: &[sqlx::postgres::PgRow]) -> String {
+        if self.exact_max_chars.is_none() && !self.extraction_reuse {
+            return legacy.join(",");
+        }
+        let snapshot: Vec<_> = sources
+            .iter()
+            .map(|row| {
+                [
+                    row.get::<&str, _>("source_id"),
+                    row.get("content_hash"),
+                    row.get("filename"),
+                    row.get("media_type"),
+                ]
+            })
+            .collect();
+        hex::encode(sha2::Sha256::digest(
+            serde_json::json!(snapshot).to_string().as_bytes(),
+        ))
+    }
+
+    fn assert_build_bytes(&self, bytes: &[u8], hash: &str) -> Result<()> {
+        if (self.exact_max_chars.is_some() || self.extraction_reuse)
+            && hex::encode(sha2::Sha256::digest(bytes)) != hash
+        {
+            self.observe_cache(index_build_metrics::ExtractionCacheReason::HashMismatch);
+            return Err(KernelError::Storage(
+                "fetched source differs from the index snapshot".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn source_store(&self) -> &Arc<dyn SourceStore> {
@@ -290,7 +487,46 @@ impl PgRetrieval {
     /// The extractor-set version, which joins the index identity so an
     /// extractor improvement forces a rebuild instead of serving stale text.
     pub fn extractor_version(&self) -> String {
-        self.extractors.version()
+        let registry = self.extractors.version();
+        match self.exact_max_chars {
+            Some(max_chars) => {
+                format!("{registry}|located@4|{EXACT_CHUNKER_VERSION}|max_chars={max_chars}")
+            }
+            None => registry,
+        }
+    }
+
+    /// Digest of configuration shared by all extraction descriptors in this build.
+    pub fn extraction_profile_sha256(&self) -> String {
+        let policy = self.extractors.isolated_policy();
+        let profile = serde_json::json!([
+            munarium_extract::EXTRACTOR_SET_VERSION,
+            self.exact_max_chars.is_some().then_some("located@4"),
+            self.extractors.reuse_extractors(),
+            self.extractors.reuse_workbook_worker(),
+            policy.deferred.as_str(),
+            policy.escalate_over_budget,
+            self.doc_intel
+                .as_ref()
+                .map(|provider| provider.recipe_identity()),
+        ]);
+        hex::encode(sha2::Sha256::digest(profile.to_string()))
+    }
+
+    fn bind_reuse_recipe(
+        &self,
+        identity: &mut String,
+        manifest: &mut serde_json::Value,
+        max_chars: usize,
+    ) {
+        if self.extraction_reuse {
+            let profile = self.extraction_profile_sha256();
+            identity.push_str(&format!(
+                "|{REUSE_RECIPE_VERSION}|max_chars={max_chars}|{profile}"
+            ));
+            manifest["recipe"] = serde_json::json!(REUSE_RECIPE_VERSION);
+            manifest["extraction_profile_sha256"] = serde_json::json!(profile);
+        }
     }
 
     /// Extract a source's text, escalating to the document-intelligence
@@ -307,33 +543,93 @@ impl PgRetrieval {
         media_type: &str,
         bytes: &[u8],
     ) -> munarium_extract::Extracted {
+        self.extract_index_source(media_type, "", bytes, None, false)
+            .await
+            .extracted
+    }
+
+    /// [`extract_source`](Self::extract_source) that also stops when `stop`
+    /// is cancelled (ClearView R6 with R3). A queued build passes the
+    /// cancellation its job's stop signal sets, so a cancel or lost lease
+    /// kills and reaps an isolated PDF child at once instead of waiting for
+    /// it to finish. The in-process v1.4 extractors cannot be interrupted
+    /// and ignore it.
+    async fn extract_index_source(
+        &self,
+        media_type: &str,
+        path: &str,
+        bytes: &[u8],
+        stop: Option<&munarium_extract::Cancellation>,
+        exact: bool,
+    ) -> munarium_extract::Located {
+        use munarium_extract::{Extracted, Located};
         // Local extraction is synchronous CPU work — a PDF parse with no time
         // bound, a DOCX inflate and XML walk — and it ran on the async worker
         // that also serves /readyz, heartbeats and every other request on
         // this replica. On the blocking pool instead; the copy of the bytes
         // is what makes the closure `'static`, and it is bounded by the
         // 256 MiB source ceiling.
+        //
+        // A blocking task cannot be cancelled, but the isolated PDF profile
+        // (R3/B4) can stop its child: dropping this future drops the guard,
+        // which cancels, and the child is killed and reaped. The in-process
+        // v1.4 extractors ignore the flag.
+        //
+        // The per-source cancellation is a child of `stop`, so the drop guard
+        // ends only this source while a job stop ends every source.
+        let cancel = stop
+            .map(munarium_extract::Cancellation::child)
+            .unwrap_or_default();
+        let _cancel_on_drop = cancel.guard();
         let extractors = Arc::clone(&self.extractors);
         let media = media_type.to_string();
+        let path = path.to_string();
         let owned = bytes.to_vec();
-        let local =
-            match tokio::task::spawn_blocking(move || extractors.extract(&media, &owned)).await {
-                Ok(extracted) => extracted,
-                // A panic inside an extractor is a failed document, not a failed
-                // build — the same rule `ExtractorRegistry::extract` applies to
-                // an extractor error.
-                Err(e) => munarium_extract::Extracted::empty(
-                    munarium_extract::ExtractionMethod::Text,
-                    format!("extraction task failed: {e}"),
-                ),
-            };
-        if local.status == munarium_extract::ExtractionStatus::Ok {
-            return local;
-        }
+        let local = match tokio::task::spawn_blocking(move || {
+            if exact {
+                extractors.extract_located(&media, &path, &owned, &cancel)
+            } else {
+                Located::unknown(extractors.extract_cancellable(&media, &owned, &cancel))
+            }
+        })
+        .await
+        {
+            Ok(extracted) => extracted,
+            // A panic inside an extractor is a failed document, not a failed
+            // build — the same rule `ExtractorRegistry::extract` applies to
+            // an extractor error.
+            Err(e) => Located::unknown(Extracted::empty(
+                munarium_extract::ExtractionMethod::Text,
+                format!("extraction task failed: {e}"),
+            )),
+        };
+        // v1.4's rule, unchanged for every v1.4 result: anything but `ok`
+        // may escalate. The isolated profile never escalates a document it
+        // deferred, a cancelled extraction or a broken child, and escalates
+        // an over-budget document only when the policy enables it (off by
+        // default) — see `Extracted::escalation_eligible`.
         let Some(provider) = &self.doc_intel else {
             return local;
         };
         if !provider.supports(media_type) {
+            return local;
+        }
+        let policy = self.extractors.isolated_policy();
+        if !local.extracted.escalation_eligible(&policy) {
+            if let Some(munarium_extract::FailureClass::OverBudget(budget)) =
+                local.extracted.failure
+            {
+                // The refusal names the bound; the note is the profile's own
+                // text (sizes and limits), never document content.
+                tracing::warn!(
+                    tenant = %self.tenant_id,
+                    provider = provider.id(),
+                    budget = budget.as_str(),
+                    note = local.extracted.note.as_deref().unwrap_or(""),
+                    "over-budget document not escalated to document intelligence \
+                     (MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET=false)"
+                );
+            }
             return local;
         }
         match provider.analyze(media_type, bytes).await {
@@ -343,13 +639,14 @@ impl PgRetrieval {
                     pages = analyzed.pages_analyzed,
                     "document intelligence recovered text local extraction could not"
                 );
-                munarium_extract::Extracted {
+                Located::unknown(Extracted {
                     text: analyzed.text,
                     status: munarium_extract::ExtractionStatus::Ok,
                     method: munarium_extract::ExtractionMethod::Ocr,
                     pages: Vec::new(),
                     note: Some(analyzed.provider_fingerprint),
-                }
+                    failure: None,
+                })
             }
             Ok(analyzed) => {
                 // The service read it and found nothing. That is an answer,
@@ -369,6 +666,85 @@ impl PgRetrieval {
                 local
             }
         }
+    }
+
+    async fn extract_build_source(
+        &self,
+        media_type: &str,
+        path: &str,
+        bytes: &[u8],
+        stop: Option<&Cancellation>,
+    ) -> munarium_extract::Located {
+        self.extract_index_source(
+            media_type,
+            path,
+            bytes,
+            stop,
+            self.exact_max_chars.is_some(),
+        )
+        .await
+    }
+
+    /// The id a recipe-hash (`idx-`) build of `identity` uses, and whether
+    /// that version already exists (an existing complete version is reused,
+    /// not rebuilt).
+    ///
+    /// The id is a hash of the build's inputs, computed before extraction,
+    /// so a version that skipped deferred documents would otherwise satisfy
+    /// every later rebuild of the same inputs and the documents would never
+    /// be indexed. Such a version records them in its manifest
+    /// ([`DEFERRED_SOURCES_MEMBER`]); a rebuild that finds one moves on to
+    /// the next id in a deterministic chain (`identity|after-deferred:<id>`)
+    /// and builds there. Versions stay append-only. Without a deferral, which
+    /// only the isolated PDF profile produces, the first id is the v1.4 id.
+    pub(crate) async fn resolve_recipe_version(&self, identity: &str) -> Result<(String, bool)> {
+        let mut identity = identity.to_string();
+        loop {
+            let id = recipe_version_id(&identity);
+            let manifest: Option<serde_json::Value> = sqlx::query_scalar(
+                "SELECT manifest FROM index_versions WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(&self.tenant_id)
+            .bind(&id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
+            match manifest {
+                None => return Ok((id, false)),
+                Some(m) if manifest_skipped_deferred(&m) => {
+                    identity = format!("{identity}|after-deferred:{id}");
+                }
+                Some(_) => return Ok((id, true)),
+            }
+        }
+    }
+
+    /// Record, inside the build's transaction, the deferred sources a
+    /// recipe-hash build skipped. Nothing is written when none were.
+    pub(crate) async fn record_deferred<'e, E>(
+        &self,
+        ex: E,
+        index_id: &str,
+        deferred: &DeferredDocuments,
+    ) -> Result<()>
+    where
+        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+    {
+        if deferred.skipped().is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE index_versions SET manifest = manifest || jsonb_build_object($3::text, $4::jsonb)
+              WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(&self.tenant_id)
+        .bind(index_id)
+        .bind(DEFERRED_SOURCES_MEMBER)
+        .bind(serde_json::json!(deferred.skipped()))
+        .execute(ex)
+        .await
+        .map_err(storage_err)?;
+        Ok(())
     }
 
     /// Record how a source's text was obtained. Visible on the source row so
@@ -391,7 +767,8 @@ impl PgRetrieval {
         if extracted.status != munarium_extract::ExtractionStatus::Ok {
             tracing::warn!(
                 tenant = %self.tenant_id, source = %source_id,
-                status = extracted.status.as_str(),
+                status = extracted.status_label(),
+                class = extracted.failure.map(|f| f.as_str()).unwrap_or(""),
                 note = extracted.note.as_deref().unwrap_or(""),
                 "source produced no indexable text"
             );
@@ -402,7 +779,9 @@ impl PgRetrieval {
         )
         .bind(&self.tenant_id)
         .bind(source_id)
-        .bind(extracted.status.as_str())
+        // v1.4 values for every v1.4 result; the isolated profile adds
+        // `over_budget`, `deferred` and `cancelled`.
+        .bind(extracted.status_label())
         .bind(extracted.method.as_str())
         .execute(ex)
         .await
@@ -724,7 +1103,10 @@ impl PgRetrieval {
         .fetch_one(&self.pool)
         .await
         .map_err(storage_err)?;
-        Ok(serde_json::json!({ "chunks": count, "self_probe_hits": hits }))
+        Ok(
+            serde_json::json!({ "chunks": count, "self_probe_hits": hits,
+            "location_coverage": self.index_location_coverage(index_id).await? }),
+        )
     }
 
     /// Drop chunk data for inactive versions beyond the newest `keep`
@@ -771,6 +1153,24 @@ impl PgRetrieval {
         watermark_seq: u64,
         activate: bool,
     ) -> Result<IndexVersion> {
+        let mut timer =
+            IndexBuildTimer::start(self.index_build_observer.as_deref(), IndexBuildKind::Shape);
+        let result = self
+            .build_shape_index(shape_ref, max_chars, watermark_seq, activate, &mut timer)
+            .await;
+        timer.finish(&result);
+        result
+    }
+
+    async fn build_shape_index(
+        &self,
+        shape_ref: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+        activate: bool,
+        timer: &mut IndexBuildTimer<'_>,
+    ) -> Result<IndexVersion> {
+        let max_chars = self.chunk_limit(max_chars);
         self.assert_scope_readable("shape", shape_ref).await?;
         let watermark_seq = pg_watermark(watermark_seq)?;
         let sources = sqlx::query(
@@ -782,6 +1182,7 @@ impl PgRetrieval {
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
+        timer.intended_sources(sources.len());
         if sources.is_empty() {
             return Err(KernelError::InvalidInput(format!(
                 "no sources bound to shape '{shape_ref}' — PutSource with shape_ref first"
@@ -804,35 +1205,31 @@ impl PgRetrieval {
                 )
             })
             .collect();
-        let identity = format!(
-            "{shape_ref}|{CHUNKER_VERSION}|{LOCAL_EMBEDDER}|{}|{}",
-            self.extractors.version(),
-            source_set.join(",")
-        );
-        let index_id = format!(
-            "idx-{}",
-            &hex::encode(sha2::Sha256::digest(identity.as_bytes()))[..16]
-        );
+        let chunker = self.chunker_version();
+        let extractors = self.extractor_version();
+        let recipe_sources = self.index_recipe_sources(&source_set, &sources);
+        let mut identity =
+            format!("{shape_ref}|{chunker}|{LOCAL_EMBEDDER}|{extractors}|{recipe_sources}");
 
-        let manifest = serde_json::json!({
+        let mut manifest = serde_json::json!({
             "shape_ref": shape_ref,
-            "chunker": CHUNKER_VERSION,
-            "extractors": self.extractors.version(),
+            "chunker": chunker,
+            "extractors": extractors,
             "embedder": { "provider": "local", "model": LOCAL_EMBEDDER, "dims": EMBED_DIMS },
             "source_set": source_hashes,
             "max_chars": max_chars,
         });
+        self.bind_reuse_recipe(&mut identity, &mut manifest, max_chars);
+        let (index_id, exists) = self.resolve_recipe_version(&identity).await?;
+        if self.exact_max_chars.is_some() {
+            manifest["location_coverage_sources"] = serde_json::json!(sources.len());
+        }
 
-        let exists =
-            sqlx::query("SELECT 1 AS one FROM index_versions WHERE tenant_id = $1 AND id = $2")
-                .bind(&self.tenant_id)
-                .bind(&index_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(storage_err)?
-                .is_some();
-
-        if !exists {
+        let mut deferred = DeferredDocuments::new(self.extractors.isolated_policy());
+        if exists {
+            timer.reuse_sources();
+        } else {
+            timer.phase(IndexBuildPhase::Write);
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
             sqlx::query(
                 "INSERT INTO index_versions (tenant_id, id, shape_ref, manifest, watermark_seq, active)
@@ -848,21 +1245,36 @@ impl PgRetrieval {
             .map_err(storage_err)?;
 
             for row in &sources {
+                timer.begin_source();
                 let sid: String = row.get("source_id");
                 let path: String = row.get("filename");
                 let hash: String = row.get("content_hash");
                 let media_type: String = row.get("media_type");
                 let key = SourceKey::new(&self.tenant_id, &path, &hash)?;
                 let bytes = self.sources.get(&key).await?;
-                let extracted = self.extract_source(&media_type, &bytes).await;
-                self.record_extraction(&mut *tx, &sid, &extracted).await?;
-                self.record_chunk_provenance(
-                    &mut tx, &index_id, &sid, &path, &extracted, max_chars,
-                )
-                .await?;
-                let text = extracted.text;
-                for (ordinal, chunk) in chunk_text(&text, max_chars).iter().enumerate() {
-                    sqlx::query(
+                timer.source_fetched(bytes.len());
+                self.assert_build_bytes(&bytes, &hash)?;
+                let extracted = self
+                    .extract_build_source(&media_type, &path, &bytes, None)
+                    .await;
+                deferred.observe(&sid, &extracted.extracted)?;
+                timer.phase(IndexBuildPhase::Prepare);
+                let chunks = self.prepare_index_chunks(&extracted, max_chars)?;
+                timer.phase(IndexBuildPhase::Write);
+                self.record_extraction(&mut *tx, &sid, &extracted.extracted)
+                    .await?;
+                self.record_chunk_provenance(&mut tx, &index_id, &sid, &path, chunks.metadata)
+                    .await?;
+                if let Some(outcome) = chunks.outcome {
+                    self.record_source_outcome(&mut tx, &index_id, &sid, &hash, &path, &outcome)
+                        .await?;
+                }
+                timer.phase(IndexBuildPhase::Prepare);
+                for (ordinal, chunk) in chunks.texts.iter().enumerate() {
+                    if ordinal > 0 {
+                        timer.phase(IndexBuildPhase::Prepare);
+                    }
+                    let insert = sqlx::query(
                         "INSERT INTO index_chunks
                             (tenant_id, index_version_id, chunk_id, source_id, source_hash, ordinal, text, embedding)
                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -878,15 +1290,23 @@ impl PgRetrieval {
                         KernelError::Storage("chunk ordinal exceeds PostgreSQL INTEGER".into())
                     })?)
                     .bind(chunk)
-                    .bind(Vector::from(local_embed(chunk)))
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(storage_err)?;
+                    .bind(Vector::from(local_embed(chunk)));
+                    timer.phase(IndexBuildPhase::Write);
+                    insert.execute(&mut *tx).await.map_err(storage_err)?;
                 }
+                timer.finish_source(&extracted.extracted, chunks.texts.len());
             }
+            timer.phase(IndexBuildPhase::Write);
+            self.record_deferred(&mut *tx, &index_id, &deferred).await?;
+            timer.phase(IndexBuildPhase::Commit);
             tx.commit().await.map_err(storage_err)?;
+            timer.committed();
         }
 
+        timer.phase(IndexBuildPhase::Finish);
+        if !deferred.skipped().is_empty() {
+            deferred.finish(&self.tenant_id, &format!("shape:{shape_ref}"));
+        }
         // refresh the watermark on re-activation of an identical version
         sqlx::query(
             "UPDATE index_versions SET watermark_seq = $3 WHERE tenant_id = $1 AND id = $2",
@@ -974,7 +1394,7 @@ impl RetrievalBackend for PgRetrieval {
         let (index_id, watermark) = self
             .resolve_index(&q.shape_ref, q.index_version.as_deref())
             .await?;
-        let candidate_n = 50i64;
+        let candidate_n = LEGACY_CANDIDATE_N;
 
         // lexical candidates
         // OR-semantics lexical leg — same rewrite as the collection path
@@ -1064,6 +1484,9 @@ fn sample_text(text: &str, budget: usize) -> String {
         .collect::<Vec<_>>()
         .join("\n…\n")
 }
+
+#[cfg(test)]
+mod extraction_tests;
 
 #[cfg(test)]
 mod tests {

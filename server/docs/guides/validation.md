@@ -21,6 +21,13 @@ that is absent is `not_run` with `missing_environment`, while a configured
 service failure remains failed. Optional measurement campaigns stay unselected
 until their separate prerequisites and scope are declared.
 
+Each of these entry scripts can be started from an open PowerShell prompt or
+with `pwsh -File`. Several steps are closures that need the runner's functions
+in the global scope, which only `-File` provides. Started from a prompt, an entry
+script therefore reruns itself with `pwsh -NoProfile -File`, forwarding its
+parameters, and exits with that run's code. `test_validation.py` runs a closure
+step both ways and checks that every entry script performs this check.
+
 `-All` selects every test tier. `-Enterprise` remains accepted as an alias for
 `-Platform`; new examples use `-Platform`. The default profile clears the test
 database URL for workspace tests and restores the caller's value afterward.
@@ -63,6 +70,21 @@ the ignored database tests), exercises Server authority handlers, and runs real
 mTLS REST/gRPC tests against the built binary. Existing catalog commands and
 other jobs are unchanged. Negative controls reject removing the new triggers,
 disabling the job, or skipping its authority and live-transport tests.
+
+The November 2026 additions (maintainer decision 13, 20 November 2026) add two
+catalog requirements. `compat.regression` runs the local compatibility harness's
+stdlib unit tests (`tools/compat/test_compat.py`) as its own `lint-test` step and in
+`gates.ps1`; the Docker-based replay stays local. `contract.matrix` gains
+`tools/matrix_pin.py --check` after `tools/check_matrix_contract.py`. CI keeps the
+audited Matrix checkout for the first command and adds a second checkout at the
+publisher revision named in `munarium-core/src/matrix_pin.rs`, selected through
+`MUNARIUM_MATRIX_PIN_ROOT`. The historical source record is unchanged and every
+existing command remains; the baseline adds the new catalog entries, a step record
+with no pre-P16 block for the compat step and the audited orchestration hash.
+Regression controls require the pinned ref to equal the tracked pin. They reject
+removing, reordering or weakening either Matrix command, removing or retargeting the
+compat tests, disabling or moving the pinned checkout, and advancing the audited
+ref. A fixture shows that `--check` refuses a clean checkout at another revision.
 
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public
 mirror fallback for the two Server CI services, client conformance and the
@@ -120,8 +142,13 @@ Boundary commands reject nonzero `cargo tree`, empty/malformed output and missin
 requested roots. Retrieval and migration checks recurse over their source trees
 and reject missing trees. Fixtures cover every crate rule, nested retrieval
 imports, destructive DDL, resolution failure and valid controls. The migration
-check remains a lexical rule, not a SQL parser or proof of additive schema
-semantics. A dependency scan checks the selected normal graph, not every possible
+check rejects `DROP TABLE`, `DROP COLUMN` and any other `ALTER TABLE ... DROP`.
+The one exception is `DROP CONSTRAINT` in a migration that also adds a constraint
+to the same table, because PostgreSQL widens a CHECK constraint only by dropping
+and re-adding it. A dropped constraint without a replacement on that table is
+still rejected. The check remains a lexical rule, not a SQL parser or proof of
+additive schema semantics; it does not verify that the replacement constraint is
+wider. A dependency scan checks the selected normal graph, not every possible
 feature/platform combination. Semantic answer verification and human review
 remain separate obligations.
 

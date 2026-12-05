@@ -24,6 +24,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use munarium_retrieval::build_metrics::{
+    ExtractionCacheReason, IndexBuildKind, IndexBuildMetrics, IndexBuildObserver,
+    IndexBuildOutcome, IndexBuildPhase, SourceOutcomes,
+};
+
 /// Histogram buckets in seconds. Fixed for every duration metric: request
 /// latencies and provider calls share a range from sub-10ms to the 30s
 /// provider timeout.
@@ -35,6 +40,36 @@ pub const BUCKETS: [f64; 12] = [
 /// HELP/TYPE only for metrics with at least one series (plus build_info and
 /// the polled gauges, which always exist).
 const METRICS_META: &[(&str, &str, &str)] = &[
+    (
+        "munarium_mcp_requests_total",
+        "counter",
+        "MCP endpoint requests by JSON-RPC method (bounded set) and outcome.",
+    ),
+    (
+        "munarium_mcp_tool_calls_total",
+        "counter",
+        "MCP tool calls by tool and outcome (completed, refused, receipt, audit-refused, ...).",
+    ),
+    (
+        "munarium_mcp_admissions_total",
+        "counter",
+        "Confirmed durable MCP admissions (A6) by tool and form.",
+    ),
+    (
+        "munarium_mcp_audit_refusals_total",
+        "counter",
+        "MCP tool calls refused because the durable admission was not confirmed, by reason.",
+    ),
+    (
+        "munarium_mcp_dispatches_total",
+        "counter",
+        "MCP tool handlers started after a confirmed admission, by tool.",
+    ),
+    (
+        "munarium_mcp_generation_excess_tokens_total",
+        "counter",
+        "Provider-reported MCP tokens settled above their reservation estimates.",
+    ),
     (
         "munarium_build_info",
         "gauge",
@@ -59,6 +94,32 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "munarium_db_pool_idle",
         "gauge",
         "Idle connections in the sqlx pool (postgres store only).",
+    ),
+    // Replica, pool and queue diagnostics (SCALE-3, scale_diagnostics.rs).
+    (
+        "munarium_db_pool_max_connections",
+        "gauge",
+        "Configured MUNARIUM_DB_MAX_CONNS for the sqlx pool (postgres store only).",
+    ),
+    (
+        "munarium_replica_count",
+        "gauge",
+        "Configured MUNARIUM_REPLICA_COUNT: the provider RPM/TPM divisor. Compare with the number of live scrape targets.",
+    ),
+    (
+        "munarium_index_build_queue_up",
+        "gauge",
+        "1 when this scrape read the durable build-job backlog, 0 when the read failed (the backlog series are then absent). Postgres store only.",
+    ),
+    (
+        "munarium_index_build_jobs",
+        "gauge",
+        "Open durable build jobs across all tenants, by state (pending|running). Every replica reports the same shared queue.",
+    ),
+    (
+        "munarium_index_build_oldest_pending_seconds",
+        "gauge",
+        "Age of the oldest pending durable build job across all tenants; 0 when none is pending.",
     ),
     (
         "munarium_interactions_queue_depth",
@@ -100,6 +161,29 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "counter",
         "Requests refused 503 overloaded by the concurrency-limit load shed.",
     ),
+    // Admission by work class (R7/B3, admission.rs). Labelled by plane,
+    // class (ordinary|control|heavy) and slot or pool only: the classes are a
+    // fixed allowlist, so the series set is bounded, and no tenant label.
+    (
+        "munarium_admission_total",
+        "counter",
+        "Requests admitted, by plane, work class (ordinary|control|heavy) and slot (ordinary|reserve).",
+    ),
+    (
+        "munarium_admission_shed_total",
+        "counter",
+        "Requests shed 503 overloaded, by plane and work class; each is also counted in munarium_load_shed_total.",
+    ),
+    (
+        "munarium_admission_slots",
+        "gauge",
+        "Configured admission capacity per plane and pool (ordinary|reserve|heavy); reserve and heavy appear only when enabled.",
+    ),
+    (
+        "munarium_admission_slots_in_use",
+        "gauge",
+        "Admission slots held now, per plane and pool (ordinary|reserve|heavy).",
+    ),
     // Derived-index builds. Labelled by mode and outcome
     // only: a tenant, collection, version or artifact label here would
     // multiply cardinality by the corpus count and publish the tenant list to
@@ -123,6 +207,43 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "munarium_index_build_duration_seconds",
         "histogram",
         "Derived-index build time by mode and phase (export|seal|publish|total).",
+    ),
+    (
+        "munarium_pg_index_build_total",
+        "counter",
+        "Observed PostgreSQL index build attempts by kind and outcome.",
+    ),
+    (
+        "munarium_pg_extraction_cache_total",
+        "counter",
+        "Governed extraction cache activity by reason.",
+    ),
+    (
+        "munarium_pg_index_build_duration_seconds",
+        "histogram",
+        "PostgreSQL index build wall time by kind, outcome and exclusive phase, plus total.",
+    ),
+    (
+        "munarium_pg_index_build_sources_total",
+        "counter",
+        "Intended and reconciled source counts by index build kind, build outcome and source outcome.",
+    ),
+    (
+        "munarium_pg_index_build_source_bytes_total",
+        "counter",
+        "Source bytes read by index build kind and outcome, including unsuccessful attempts.",
+    ),
+    (
+        "munarium_pg_index_build_goodput_chunks_total",
+        "counter",
+        "Chunks committed by complete, newly built PostgreSQL indexes, by kind.",
+    ),
+    // ClearView ART1/ART2: a build whose result was a fleet-blocked pin.
+    // Labelled by damage mode and action only; the ids go to the log.
+    (
+        "munarium_artifact_publication_blocked_total",
+        "counter",
+        "Builds whose result was a fleet-blocked artifact, by damage mode (observe|enforce) and action (refused|published).",
     ),
 ];
 
@@ -161,6 +282,7 @@ type Key = (&'static str, String);
 pub struct Metrics {
     counters: RwLock<HashMap<Key, Arc<AtomicU64>>>,
     histograms: RwLock<HashMap<Key, Arc<Histogram>>>,
+    index_build_enabled: bool,
 }
 
 /// Escape a label value per the exposition format: backslash, double quote,
@@ -208,6 +330,54 @@ fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 }
 
 impl Metrics {
+    const INDEX_BUILD_SETTING: &str = "MUNARIUM_PG_INDEX_BUILD_METRICS";
+
+    pub(crate) fn from_env() -> Result<Self, String> {
+        let value = match std::env::var(Self::INDEX_BUILD_SETTING) {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(format!(
+                    "{} must be true or false",
+                    Self::INDEX_BUILD_SETTING
+                ));
+            }
+        };
+        Self::from_lookup(|_| value)
+    }
+
+    pub(crate) fn from_lookup(lookup: impl FnOnce(&str) -> Option<String>) -> Result<Self, String> {
+        let index_build_enabled = match lookup(Self::INDEX_BUILD_SETTING).as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(_) => {
+                return Err(format!(
+                    "{} must be true or false",
+                    Self::INDEX_BUILD_SETTING
+                ))
+            }
+        };
+        Ok(Self {
+            index_build_enabled,
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn index_build_enabled(&self) -> bool {
+        self.index_build_enabled
+    }
+
+    /// The sum of a counter's series whose label text contains `needle`
+    /// (empty matches every series). Read by the console's replica-scoped
+    /// health page; the sum covers every tenant this replica serves.
+    pub fn counter_sum(&self, metric: &str, needle: &str) -> u64 {
+        read(&self.counters)
+            .iter()
+            .filter(|((m, l), _)| *m == metric && l.contains(needle))
+            .map(|(_, c)| c.load(Ordering::Relaxed))
+            .sum()
+    }
+
     pub fn inc(&self, metric: &'static str, labels: String) {
         self.inc_by(metric, labels, 1);
     }
@@ -293,6 +463,111 @@ impl Metrics {
     }
 }
 
+impl IndexBuildObserver for Metrics {
+    fn extraction_cache(&self, reason: ExtractionCacheReason) {
+        self.inc(
+            "munarium_pg_extraction_cache_total",
+            labels(&[("reason", reason.as_str())]),
+        );
+    }
+
+    fn index_build_finished(&self, report: &IndexBuildMetrics) {
+        let kind = match report.kind {
+            IndexBuildKind::Collection => "collection",
+            IndexBuildKind::Shape => "shape",
+            IndexBuildKind::Direct => "direct",
+            IndexBuildKind::DirectSpool => "direct_spool",
+            IndexBuildKind::Semantic => "semantic",
+        };
+        let outcome = match report.outcome {
+            IndexBuildOutcome::Completed => "completed",
+            IndexBuildOutcome::AlreadyBuilt => "already_built",
+            IndexBuildOutcome::Partial => "partial",
+            IndexBuildOutcome::Deferred => "deferred",
+            IndexBuildOutcome::Failed => "failed",
+            IndexBuildOutcome::Cancelled => "cancelled",
+        };
+        let base = [("kind", kind), ("outcome", outcome)];
+        self.inc("munarium_pg_index_build_total", labels(&base));
+        if report.source_bytes > 0 {
+            self.inc_by(
+                "munarium_pg_index_build_source_bytes_total",
+                labels(&base),
+                report.source_bytes,
+            );
+        }
+        if report.outcome == IndexBuildOutcome::Completed && report.committed_chunks > 0 {
+            self.inc_by(
+                "munarium_pg_index_build_goodput_chunks_total",
+                labels(&[("kind", kind)]),
+                report.committed_chunks,
+            );
+        }
+
+        let SourceOutcomes {
+            intended,
+            indexed,
+            cache_hit,
+            reused,
+            empty,
+            failed,
+            deferred,
+            cancelled,
+            uncommitted,
+            not_attempted,
+        } = report.sources;
+        for (source_outcome, count) in [
+            ("intended", intended),
+            ("indexed", indexed),
+            ("cache_hit", cache_hit),
+            ("reused", reused),
+            ("empty", empty),
+            ("failed", failed),
+            ("deferred", deferred),
+            ("cancelled", cancelled),
+            ("uncommitted", uncommitted),
+            ("not_attempted", not_attempted),
+        ] {
+            if count > 0 {
+                self.inc_by(
+                    "munarium_pg_index_build_sources_total",
+                    labels(&[base[0], base[1], ("source_outcome", source_outcome)]),
+                    count,
+                );
+            }
+        }
+
+        let phases = report.phase_durations().map(|(phase, elapsed)| {
+            let phase = match phase {
+                IndexBuildPhase::Plan => "plan",
+                IndexBuildPhase::Fetch => "fetch",
+                IndexBuildPhase::Extract => "extract",
+                IndexBuildPhase::Prepare => "prepare",
+                IndexBuildPhase::Write => "write",
+                IndexBuildPhase::Commit => "commit",
+                IndexBuildPhase::Maintenance => "maintenance",
+                IndexBuildPhase::Finish => "finish",
+                IndexBuildPhase::Cache => "cache",
+                IndexBuildPhase::Verify => "verify",
+                IndexBuildPhase::Stage => "stage",
+                IndexBuildPhase::SpoolSync => "spool_sync",
+                IndexBuildPhase::Seal => "seal",
+                IndexBuildPhase::Publish => "publish",
+                IndexBuildPhase::Embed => "embed",
+            };
+            (phase, elapsed)
+        });
+        for (phase, elapsed) in phases.chain([("total", report.total)]) {
+            self.observe(
+                "munarium_pg_index_build_duration_seconds",
+                labels(&[base[0], base[1], ("phase", phase)]),
+                elapsed.as_secs_f64(),
+            );
+        }
+        tracing::debug!(?report, "PostgreSQL index build measured");
+    }
+}
+
 fn help_type_once(out: &mut String, metric: &'static str, emitted: &mut Vec<&'static str>) {
     if emitted.contains(&metric) {
         return;
@@ -315,8 +590,19 @@ pub fn status_class(status: u16) -> &'static str {
     }
 }
 
-/// The full exposition: build info + polled gauges + recorded series.
+/// The full exposition with no asynchronously read samples. The ops plane
+/// uses [`render_with`].
+#[cfg(test)]
 pub fn render(state: &crate::state::AppState) -> String {
+    render_with(state, &[])
+}
+
+/// [`render`] plus `extra` samples read asynchronously by the caller (the
+/// ops plane's build-queue read). Samples of one metric must be adjacent.
+pub fn render_with(
+    state: &crate::state::AppState,
+    extra: &[crate::scale_diagnostics::Sample],
+) -> String {
     let mut out = String::with_capacity(4096);
     let mut emitted: Vec<&'static str> = Vec::new();
 
@@ -331,6 +617,26 @@ pub fn render(state: &crate::state::AppState) -> String {
         out.push_str(&format!("munarium_db_pool_connections {}\n", pool.size()));
         help_type_once(&mut out, "munarium_db_pool_idle", &mut emitted);
         out.push_str(&format!("munarium_db_pool_idle {}\n", pool.num_idle()));
+        help_type_once(&mut out, "munarium_db_pool_max_connections", &mut emitted);
+        out.push_str(&format!(
+            "munarium_db_pool_max_connections {}\n",
+            state.config.db_max_conns
+        ));
+    }
+
+    help_type_once(&mut out, "munarium_replica_count", &mut emitted);
+    out.push_str(&format!(
+        "munarium_replica_count {}\n",
+        state.config.replica_count
+    ));
+
+    for (metric, labels, value) in extra {
+        help_type_once(&mut out, metric, &mut emitted);
+        if labels.is_empty() {
+            out.push_str(&format!("{metric} {value}\n"));
+        } else {
+            out.push_str(&format!("{metric}{{{labels}}} {value}\n"));
+        }
     }
 
     let tx = &state.interactions_tx;
@@ -338,13 +644,679 @@ pub fn render(state: &crate::state::AppState) -> String {
     help_type_once(&mut out, "munarium_interactions_queue_depth", &mut emitted);
     out.push_str(&format!("munarium_interactions_queue_depth {depth}\n"));
 
+    // Admission capacity and use per plane and pool (R7/B3), polled live.
+    let usage: Vec<(&str, &str, usize, usize)> = [&state.admission.rest, &state.admission.grpc]
+        .into_iter()
+        .flat_map(|plane| {
+            plane
+                .usage()
+                .into_iter()
+                .map(move |(pool, capacity, in_use)| (plane.plane, pool, capacity, in_use))
+        })
+        .collect();
+    help_type_once(&mut out, "munarium_admission_slots", &mut emitted);
+    for (plane, pool, capacity, _) in &usage {
+        let l = labels(&[("plane", plane), ("pool", pool)]);
+        out.push_str(&format!("munarium_admission_slots{{{l}}} {capacity}\n"));
+    }
+    help_type_once(&mut out, "munarium_admission_slots_in_use", &mut emitted);
+    for (plane, pool, _, in_use) in &usage {
+        let l = labels(&[("plane", plane), ("pool", pool)]);
+        out.push_str(&format!(
+            "munarium_admission_slots_in_use{{{l}}} {in_use}\n"
+        ));
+    }
+
     state.metrics.render_recorded(&mut out, &mut emitted);
     out
 }
 
 #[cfg(test)]
+pub(crate) const INDEX_BUILD_OVERHEAD_PAIRS: usize = 20;
+
+#[cfg(test)]
+pub(crate) fn report_index_build_overhead(kind: &str, pairs: &[[f64; 2]]) -> bool {
+    fn median(mut values: Vec<f64>) -> f64 {
+        values.sort_by(f64::total_cmp);
+        let mid = values.len() / 2;
+        (values[mid - 1] + values[mid]) / 2.0
+    }
+    assert_eq!(pairs.len(), INDEX_BUILD_OVERHEAD_PAIRS);
+    let off = median(pairs.iter().map(|pair| pair[0]).collect());
+    let on = median(pairs.iter().map(|pair| pair[1]).collect());
+    let overhead = median(pairs.iter().map(|[off, on]| on - off).collect());
+    let limit = f64::max(1.0, 0.05 * off);
+    println!(
+        "{kind}: {} pairs, off {off:.3} ms, on {on:.3} ms, paired overhead {overhead:+.3} ms (limit {limit:.3} ms)",
+        pairs.len()
+    );
+    overhead <= limit
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::datastore_builds::MetricsObserver;
+    use munarium_retrieval::build_metrics::BuildObserver;
+    use std::time::Duration;
+
+    const INDEX_BUILD_KINDS: [(IndexBuildKind, &str, &[&str]); 5] = [
+        (IndexBuildKind::Collection, "collection", &[]),
+        (IndexBuildKind::Shape, "shape", &[]),
+        (
+            IndexBuildKind::Direct,
+            "direct",
+            &["cache", "verify", "stage", "seal", "publish"],
+        ),
+        (
+            IndexBuildKind::DirectSpool,
+            "direct_spool",
+            &["cache", "verify", "stage", "spool_sync", "seal", "publish"],
+        ),
+        (
+            IndexBuildKind::Semantic,
+            "semantic",
+            &["cache", "verify", "embed"],
+        ),
+    ];
+    const BASE_PHASES: [&str; 8] = [
+        "plan",
+        "fetch",
+        "extract",
+        "prepare",
+        "write",
+        "commit",
+        "maintenance",
+        "finish",
+    ];
+
+    fn sample_index_build_report(
+        kind: IndexBuildKind,
+        outcome: IndexBuildOutcome,
+    ) -> IndexBuildMetrics {
+        use IndexBuildOutcome::*;
+
+        let sources = match (kind, outcome) {
+            (IndexBuildKind::Shape, Cancelled) => SourceOutcomes {
+                intended: 2,
+                cancelled: 1,
+                uncommitted: 1,
+                ..Default::default()
+            },
+            (IndexBuildKind::Collection, Failed) => SourceOutcomes {
+                intended: 2,
+                failed: 1,
+                not_attempted: 1,
+                ..Default::default()
+            },
+            (
+                IndexBuildKind::Direct | IndexBuildKind::DirectSpool | IndexBuildKind::Semantic,
+                Completed,
+            ) => SourceOutcomes {
+                intended: 2,
+                indexed: 1,
+                cache_hit: 1,
+                ..Default::default()
+            },
+            (_, AlreadyBuilt) => SourceOutcomes {
+                intended: 2,
+                reused: 2,
+                ..Default::default()
+            },
+            (_, Partial) => SourceOutcomes {
+                intended: 2,
+                indexed: 1,
+                empty: 1,
+                ..Default::default()
+            },
+            (_, Deferred) => SourceOutcomes {
+                intended: 2,
+                indexed: 1,
+                deferred: 1,
+                ..Default::default()
+            },
+            // Failure and cancellation can happen after the chunks commit.
+            (_, Completed | Failed | Cancelled) => SourceOutcomes {
+                intended: 2,
+                indexed: 2,
+                ..Default::default()
+            },
+        };
+        let phases = [Duration::from_millis(10); IndexBuildPhase::ALL.len()];
+        let mut report = IndexBuildMetrics {
+            kind,
+            outcome,
+            sources,
+            source_bytes: if outcome == AlreadyBuilt { 0 } else { 20 },
+            committed_chunks: if sources.indexed > 0 { 3 } else { 0 },
+            phases,
+            total: Duration::ZERO,
+        };
+        report.total = report.phase_durations().map(|(_, duration)| duration).sum();
+        report
+    }
+
+    fn sampled_index_build_metrics() -> Metrics {
+        let metrics = Metrics::default();
+        for (kind, _, _) in INDEX_BUILD_KINDS {
+            for outcome in [
+                IndexBuildOutcome::Completed,
+                IndexBuildOutcome::AlreadyBuilt,
+                IndexBuildOutcome::Partial,
+                IndexBuildOutcome::Deferred,
+                IndexBuildOutcome::Failed,
+                IndexBuildOutcome::Cancelled,
+            ] {
+                metrics.index_build_finished(&sample_index_build_report(kind, outcome));
+            }
+        }
+        metrics
+    }
+
+    #[test]
+    fn pg_index_build_metrics_switch_accepts_only_true_false_or_unset() {
+        for (value, expected) in [(None, false), (Some("false"), false), (Some("true"), true)] {
+            let metrics = Metrics::from_lookup(|key| {
+                assert_eq!(key, "MUNARIUM_PG_INDEX_BUILD_METRICS");
+                value.map(str::to_owned)
+            })
+            .unwrap();
+            assert_eq!(metrics.index_build_enabled(), expected);
+        }
+        for value in ["", "1", "yes", "TRUE"] {
+            let error = Metrics::from_lookup(|_| Some(value.to_owned()))
+                .err()
+                .unwrap();
+            assert_eq!(
+                error,
+                "MUNARIUM_PG_INDEX_BUILD_METRICS must be true or false"
+            );
+        }
+    }
+
+    #[test]
+    fn pg_index_build_metrics_observer_drops_disabled_observations() {
+        let report = sample_index_build_report(IndexBuildKind::Shape, IndexBuildOutcome::Completed);
+        for value in [None, Some("false"), Some("true")] {
+            let metrics = Arc::new(Metrics::from_lookup(|_| value.map(str::to_owned)).unwrap());
+            MetricsObserver::new(metrics.clone()).index_build_finished(&report);
+            let mut out = String::new();
+            metrics.render_recorded(&mut out, &mut Vec::new());
+            if value == Some("true") {
+                assert!(out.contains(
+                    "munarium_pg_index_build_total{kind=\"shape\",outcome=\"completed\"} 1"
+                ));
+            } else {
+                assert!(out.is_empty(), "disabled observer recorded {out}");
+            }
+        }
+    }
+
+    #[test]
+    fn extraction_cache_metrics_use_the_bounded_reason_label() {
+        let metrics = Metrics::default();
+        for reason in [
+            ExtractionCacheReason::Hit,
+            ExtractionCacheReason::Hit,
+            ExtractionCacheReason::MissAbsent,
+            ExtractionCacheReason::MissDescriptor,
+            ExtractionCacheReason::BlockedRetention,
+            ExtractionCacheReason::HashMismatch,
+        ] {
+            metrics.extraction_cache(reason);
+        }
+        let mut output = String::new();
+        metrics.render_recorded(&mut output, &mut Vec::new());
+        let counter = "munarium_pg_extraction_cache_total";
+        assert!(output.contains(&format!("# TYPE {counter} counter")));
+        for (reason, count) in [
+            ("hit", 2),
+            ("miss_absent", 1),
+            ("miss_descriptor", 1),
+            ("blocked_retention", 1),
+            ("hash_mismatch", 1),
+        ] {
+            assert!(output.contains(&format!("{counter}{{reason=\"{reason}\"}} {count}\n")));
+        }
+    }
+
+    #[test]
+    fn pg_index_build_metrics_render_all_families_with_metadata_and_declared_labels() {
+        let metrics = sampled_index_build_metrics();
+        let mut out = String::new();
+        metrics.render_recorded(&mut out, &mut Vec::new());
+        for (name, kind, suffix) in [
+            ("munarium_pg_index_build_total", "counter", ""),
+            (
+                "munarium_pg_index_build_duration_seconds",
+                "histogram",
+                "_count",
+            ),
+            ("munarium_pg_index_build_sources_total", "counter", ""),
+            ("munarium_pg_index_build_source_bytes_total", "counter", ""),
+            (
+                "munarium_pg_index_build_goodput_chunks_total",
+                "counter",
+                "",
+            ),
+        ] {
+            assert!(
+                out.contains(&format!("# HELP {name} ")),
+                "missing help for {name}"
+            );
+            assert!(
+                out.contains(&format!("# TYPE {name} {kind}\n")),
+                "missing type for {name}"
+            );
+            for (_, build_kind, _) in INDEX_BUILD_KINDS {
+                assert!(
+                    out.contains(&format!("\n{name}{suffix}{{kind=\"{build_kind}\"")),
+                    "missing {build_kind} samples for {name}"
+                );
+            }
+        }
+        for line in out.lines().filter(|line| !line.starts_with('#')) {
+            let (name, rest) = line.split_once('{').unwrap();
+            let (label_text, _) = rest.split_once('}').unwrap();
+            let keys: Vec<_> = label_text
+                .split(',')
+                .map(|pair| pair.split_once('=').unwrap().0)
+                .collect();
+            let expected: &[&str] = match name {
+                "munarium_pg_index_build_total" | "munarium_pg_index_build_source_bytes_total" => {
+                    &["kind", "outcome"]
+                }
+                "munarium_pg_index_build_sources_total" => &["kind", "outcome", "source_outcome"],
+                "munarium_pg_index_build_goodput_chunks_total" => &["kind"],
+                "munarium_pg_index_build_duration_seconds_bucket" => {
+                    &["kind", "outcome", "phase", "le"]
+                }
+                "munarium_pg_index_build_duration_seconds_sum"
+                | "munarium_pg_index_build_duration_seconds_count" => &["kind", "outcome", "phase"],
+                _ => panic!("unexpected series: {name}"),
+            };
+            assert_eq!(keys, expected, "{line}");
+            let value = |key| {
+                label_text
+                    .split(',')
+                    .filter_map(|pair| pair.split_once('='))
+                    .find_map(|(k, v)| (k == key).then(|| v.trim_matches('"')))
+            };
+            let (_, _, extra_phases) = INDEX_BUILD_KINDS
+                .into_iter()
+                .find(|(_, kind, _)| Some(*kind) == value("kind"))
+                .unwrap();
+            if let Some(phase) = value("phase") {
+                assert!(
+                    phase == "total"
+                        || BASE_PHASES.contains(&phase)
+                        || extra_phases.contains(&phase),
+                    "{line}"
+                );
+            }
+            if let Some(outcome) = value("outcome") {
+                assert!(
+                    [
+                        "completed",
+                        "already_built",
+                        "partial",
+                        "deferred",
+                        "failed",
+                        "cancelled"
+                    ]
+                    .contains(&outcome),
+                    "{line}"
+                );
+            }
+            if let Some(outcome) = value("source_outcome") {
+                assert!(
+                    [
+                        "intended",
+                        "indexed",
+                        "cache_hit",
+                        "reused",
+                        "empty",
+                        "failed",
+                        "deferred",
+                        "cancelled",
+                        "uncommitted",
+                        "not_attempted"
+                    ]
+                    .contains(&outcome),
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pg_index_build_metrics_reconcile_and_only_count_complete_goodput() {
+        let metrics = sampled_index_build_metrics();
+        let mut out = String::new();
+        metrics.render_recorded(&mut out, &mut Vec::new());
+        let samples: Vec<_> = out.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(metrics.counter_sum("munarium_pg_index_build_total", ""), 30);
+        let goodput: Vec<_> = samples
+            .iter()
+            .filter(|line| line.starts_with("munarium_pg_index_build_goodput_chunks_total"))
+            .copied()
+            .collect();
+        assert_eq!(
+            goodput,
+            [
+                "munarium_pg_index_build_goodput_chunks_total{kind=\"collection\"} 3",
+                "munarium_pg_index_build_goodput_chunks_total{kind=\"direct\"} 3",
+                "munarium_pg_index_build_goodput_chunks_total{kind=\"direct_spool\"} 3",
+                "munarium_pg_index_build_goodput_chunks_total{kind=\"semantic\"} 3",
+                "munarium_pg_index_build_goodput_chunks_total{kind=\"shape\"} 3",
+            ]
+        );
+        for (_, kind, extra_phases) in INDEX_BUILD_KINDS {
+            for outcome in [
+                "completed",
+                "already_built",
+                "partial",
+                "deferred",
+                "failed",
+                "cancelled",
+            ] {
+                let base = format!("kind=\"{kind}\",outcome=\"{outcome}\"");
+                let source_samples = samples.iter().filter(|line| {
+                    line.starts_with("munarium_pg_index_build_sources_total{")
+                        && line.contains(&base)
+                });
+                let (mut intended, mut accounted_for) = (0, 0);
+                for sample in source_samples {
+                    let count: u64 = sample.rsplit_once(' ').unwrap().1.parse().unwrap();
+                    if sample.contains("source_outcome=\"intended\"") {
+                        intended += count;
+                    } else {
+                        accounted_for += count;
+                    }
+                }
+                assert_eq!((intended, accounted_for), (2, 2), "{base}");
+                if outcome != "already_built" {
+                    let line = format!("munarium_pg_index_build_source_bytes_total{{{base}}} 20");
+                    assert!(samples.contains(&line.as_str()), "missing sample {line}");
+                }
+            }
+            let base = format!("kind=\"{kind}\",outcome=\"completed\"");
+            let duration_samples = samples.iter().filter(|line| {
+                line.starts_with("munarium_pg_index_build_duration_seconds_sum{")
+                    && line.contains(&base)
+            });
+            let (mut total, mut phases) = (0.0, 0.0);
+            for sample in duration_samples {
+                let seconds: f64 = sample.rsplit_once(' ').unwrap().1.parse().unwrap();
+                if sample.contains("phase=\"total\"") {
+                    total += seconds;
+                } else {
+                    phases += seconds;
+                }
+            }
+            for phase in BASE_PHASES.into_iter().chain(extra_phases.iter().copied()) {
+                assert!(
+                    samples.iter().any(|line| line
+                        .starts_with("munarium_pg_index_build_duration_seconds_count{")
+                        && line.contains(&base)
+                        && line.contains(&format!("phase=\"{phase}\""))),
+                    "missing phase {phase} for {base}"
+                );
+            }
+            let expected = (BASE_PHASES.len() + extra_phases.len()) as f64 / 100.0;
+            assert!((total - expected).abs() < 0.000_01, "{base}");
+            assert!((phases - total).abs() < 0.000_01, "{base}");
+        }
+        for outcome in ["cancelled", "uncommitted"] {
+            let line = format!("munarium_pg_index_build_sources_total{{kind=\"shape\",outcome=\"cancelled\",source_outcome=\"{outcome}\"}} 1");
+            assert!(samples.contains(&line.as_str()), "missing sample {line}");
+        }
+    }
+
+    /// Fresh builds over identical fixture bytes, alternating observer order.
+    /// The paired median overhead budget is max(5% of baseline median, 1 ms).
+    #[tokio::test]
+    #[ignore = "manual overhead measurement against disposable PostgreSQL"]
+    async fn pg_index_build_metrics_overhead() {
+        use munarium_store_pg::PgStore;
+        use std::time::Instant;
+
+        let url =
+            std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("disposable database required");
+        let tenant = format!("ix0-overhead-{}", uuid::Uuid::new_v4());
+        let store = PgStore::connect_with_pool_size(&url, &tenant, 2)
+            .await
+            .unwrap();
+        let baseline = crate::state::pg_retrieval_for_tests(store.pool().clone(), &tenant);
+        let registry = Arc::new(Metrics::default());
+        let instrumented = baseline.clone().with_index_build_observer(registry.clone());
+        let text = "Fictional corpus fixture for indexing and timing.\n\n".repeat(24);
+        const PAIRS: usize = 20;
+        const SOURCES: usize = 12;
+        let mut over_budget = Vec::new();
+
+        for kind in [IndexBuildKind::Collection, IndexBuildKind::Shape] {
+            let mut baseline_ms = Vec::with_capacity(PAIRS);
+            let mut enabled_ms = Vec::with_capacity(PAIRS);
+            for pair in 0..=PAIRS {
+                let mut scopes = Vec::with_capacity(2);
+                for arm in 0..2 {
+                    let scope = format!("ix0-{kind:?}-{pair}-{arm}").to_lowercase();
+                    let shape = format!("{scope}@1");
+                    let collection = if kind == IndexBuildKind::Collection {
+                        Some(
+                            baseline
+                                .ensure_collection(&scope, &shape, 0, &[], None)
+                                .await
+                                .unwrap(),
+                        )
+                    } else {
+                        None
+                    };
+                    for source in 0..SOURCES {
+                        let path = format!("{scope}/{source}.txt");
+                        let (sid, _, _) = baseline
+                            .put_source("", "text/plain", &path, Some(&shape), text.as_bytes())
+                            .await
+                            .unwrap();
+                        if let Some(col) = &collection {
+                            baseline.bind_source(&col.id, &sid, None).await.unwrap();
+                        }
+                    }
+                    scopes.push((shape, collection));
+                }
+                // Stage both fixtures up front so no uploads or DDL separate
+                // the measurements within a pair.
+                let mut results = [0.0; 2];
+                let arms = [&baseline, &instrumented];
+                for arm in [pair % 2, 1 - pair % 2] {
+                    let retrieval = arms[arm];
+                    let (shape, collection) = &scopes[arm];
+                    let start = Instant::now();
+                    if let Some(col) = collection {
+                        retrieval
+                            .build_collection_index(&col.id, 400, 1, true)
+                            .await
+                            .unwrap();
+                    } else {
+                        retrieval.build_index(shape, 400, 1, true).await.unwrap();
+                    }
+                    results[arm] = start.elapsed().as_secs_f64() * 1000.0;
+                }
+                if pair > 0 {
+                    baseline_ms.push(results[0]);
+                    enabled_ms.push(results[1]);
+                }
+            }
+            let median = |mut samples: Vec<f64>| {
+                samples.sort_by(f64::total_cmp);
+                (samples[PAIRS / 2 - 1] + samples[PAIRS / 2]) / 2.0
+            };
+            let overhead = median(
+                baseline_ms
+                    .iter()
+                    .zip(&enabled_ms)
+                    .map(|(off, on)| on - off)
+                    .collect(),
+            );
+            let off = median(baseline_ms);
+            let on = median(enabled_ms);
+            let budget = (off * 0.05).max(1.0);
+            println!("{kind:?}: {PAIRS} pairs of {SOURCES} sources, baseline {off:.3} ms, enabled {on:.3} ms, paired delta {overhead:+.3} ms, budget {budget:.3} ms");
+            if overhead > budget {
+                over_budget.push(kind);
+            }
+        }
+        assert!(
+            over_budget.is_empty(),
+            "overhead budget exceeded for {over_budget:?}"
+        );
+        assert_eq!(
+            registry.counter_sum("munarium_pg_index_build_total", "outcome=\"completed\""),
+            2 * (PAIRS as u64 + 1)
+        );
+        assert_eq!(
+            registry.counter_sum("munarium_pg_index_build_total", ""),
+            2 * (PAIRS as u64 + 1)
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "manual overhead measurement against disposable PostgreSQL"]
+    async fn pg_direct_index_build_metrics_overhead() {
+        use munarium_retrieval::direct::DirectSpoolLimits;
+        use munarium_retrieval::mirror::{LocalStoreFactory, MirrorContext, VectorPolicy};
+        use munarium_retrieval::{Retrieval, RetrievalMode};
+        use munarium_store_pg::{
+            artifacts::ArtifactCatalog, attempts::BuildAttempts, jobs::JobFence, PgStore,
+        };
+        use std::time::Instant;
+
+        let url =
+            std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("disposable database required");
+        let tenant = format!("ix0-direct-overhead-{}", uuid::Uuid::new_v4().simple());
+        let store = PgStore::connect_with_pool_size(&url, &tenant, 4)
+            .await
+            .unwrap();
+        let baseline = crate::state::pg_retrieval_for_tests(store.pool().clone(), &tenant);
+        let registry = Arc::new(Metrics::from_lookup(|_| Some("true".into())).unwrap());
+        let staging = tempfile::tempdir().unwrap();
+        let artifacts = tempfile::tempdir().unwrap();
+        let context = MirrorContext {
+            catalog: ArtifactCatalog::new(store.pool().clone(), &tenant),
+            attempts: BuildAttempts::new(store.pool().clone(), &tenant),
+            stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
+            node_id: "ix0-trial".into(),
+            staging_root: staging.path().to_owned(),
+            artifact_prefix: "v1".into(),
+            tenant_path_hash: "t0000".into(),
+            faults: None,
+            observer: None,
+            vector_policy: VectorPolicy {
+                approx_threshold: None,
+            },
+            job_fence: None,
+            job_signal: None,
+            publication_damage: None,
+        };
+        let limits = DirectSpoolLimits::new(2, 4 * 1024 * 1024, 16 * 1024 * 1024)
+            .unwrap()
+            .with_seal_bytes(32 * 1024 * 1024)
+            .unwrap();
+        let text = "Fictional corpus fixture for direct indexing and timing.\n\n".repeat(24);
+        let mut within_budget = true;
+        for (kind, spooled, warm) in [
+            ("direct", false, false),
+            ("direct_spool", true, false),
+            ("direct_cache_hit", false, true),
+        ] {
+            let pg = baseline.clone().with_extraction_reuse(warm);
+            let arms = [&pg, &pg.clone().with_index_build_observer(registry.clone())];
+            let mut samples = Vec::with_capacity(INDEX_BUILD_OVERHEAD_PAIRS);
+            for pair in 0..=INDEX_BUILD_OVERHEAD_PAIRS {
+                let mut builds = Vec::with_capacity(2);
+                for arm in 0..2 {
+                    let name = format!("{kind}-{pair}-{arm}");
+                    let col = pg
+                        .ensure_collection(&name, "trial@1", 0, &[], None)
+                        .await
+                        .unwrap();
+                    for source in 0..12 {
+                        let path = format!("{name}/{source}.txt");
+                        let (id, _, _) = pg
+                            .put_source("", "text/plain", &path, None, text.as_bytes())
+                            .await
+                            .unwrap();
+                        pg.bind_source(&col.id, &id, None).await.unwrap();
+                    }
+                    if warm {
+                        pg.build_collection_index(&col.id, 400, 1, false)
+                            .await
+                            .unwrap();
+                    }
+                    let mut context = context.clone();
+                    if spooled {
+                        let job = format!("trial-{name}");
+                        sqlx::query(
+                            "INSERT INTO index_build_jobs
+                                (tenant_id,job_id,kind,scope_kind,scope_id,state,claimed_by,claimed_at,attempts,requested_by)
+                             VALUES ($1,$2,'direct','collection',$3,'running',$4,'infinity',1,'test')",
+                        ).bind(&tenant).bind(&job).bind(&col.id).bind(&context.node_id)
+                            .execute(store.pool()).await.unwrap();
+                        context.job_fence = Some(JobFence {
+                            tenant_id: tenant.clone(),
+                            job_id: job,
+                            node_id: context.node_id.clone(),
+                            generation: 1,
+                        });
+                    }
+                    builds.push((col.id, context));
+                }
+                let mut times = [0.0; 2];
+                for arm in [pair % 2, 1 - pair % 2] {
+                    let retrieval = Retrieval::new(arms[arm].clone(), RetrievalMode::Postgres);
+                    let (collection, context) = &builds[arm];
+                    let start = Instant::now();
+                    let outcome = retrieval
+                        .build_collection_direct_with_limits(
+                            context,
+                            collection,
+                            400,
+                            1,
+                            spooled.then_some(limits),
+                        )
+                        .await
+                        .unwrap();
+                    times[arm] = start.elapsed().as_secs_f64() * 1000.0;
+                    assert!(outcome.committed);
+                }
+                if pair > 0 {
+                    samples.push(times);
+                }
+            }
+            within_budget &= report_index_build_overhead(kind, &samples);
+        }
+        let attempts = INDEX_BUILD_OVERHEAD_PAIRS as u64 + 1;
+        assert_eq!(
+            registry.counter_sum("munarium_pg_index_build_total", "outcome=\"completed\""),
+            3 * attempts
+        );
+        assert_eq!(
+            registry.counter_sum("munarium_pg_index_build_total", ""),
+            3 * attempts
+        );
+        assert_eq!(
+            registry.counter_sum(
+                "munarium_pg_index_build_sources_total",
+                "source_outcome=\"cache_hit\""
+            ),
+            12 * attempts
+        );
+        assert!(
+            within_budget,
+            "one or more direct paths exceeded the overhead limit"
+        );
+    }
 
     #[test]
     fn a_poisoned_metrics_lock_keeps_recording_and_rendering() {
@@ -447,6 +1419,15 @@ mod tests {
             "munarium_provider_tokens_total",
             "munarium_runbook_step_transitions_total",
             "munarium_load_shed_total",
+            "munarium_admission_total",
+            "munarium_admission_shed_total",
+            "munarium_admission_slots",
+            "munarium_admission_slots_in_use",
+            "munarium_db_pool_max_connections",
+            "munarium_replica_count",
+            "munarium_index_build_queue_up",
+            "munarium_index_build_jobs",
+            "munarium_index_build_oldest_pending_seconds",
         ] {
             assert!(
                 METRICS_META.iter().any(|(n, _, _)| *n == name),

@@ -21,19 +21,43 @@ use munarium_core::{KernelError, Result};
 use munarium_datastore::shard::OpenShard;
 use munarium_datastore::store::ArtifactStore;
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
-use munarium_retrieval::build_metrics::{BuildMetrics, BuildObserver};
+use munarium_retrieval::build_metrics::{
+    BuildMetrics, BuildObserver, IndexBuildMetrics, IndexBuildObserver,
+};
 use munarium_retrieval::mirror::{
     ArtifactStoreFactory, LocalStoreFactory, MirrorContext, MirrorOutcome,
 };
 use munarium_retrieval::RequiredVersionsPolicy;
 use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot};
 use munarium_store_pg::attempts::BuildAttempts;
+use munarium_store_pg::jobs::{JobFence, JobSignal};
 
 use munarium_api_types as dto;
 
 use crate::error::ApiError;
 use crate::state::AppState;
 use sqlx::Row as _;
+
+fn staging_root() -> Result<std::path::PathBuf> {
+    std::env::var("MUNARIUM_DATASTORE_STAGING_ROOT")
+        .or_else(|_| {
+            std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
+                .map(|r| format!("{}/staging", r.trim_end_matches(['/', '\\'])))
+        })
+        .map(std::path::PathBuf::from)
+        .map_err(|_| {
+            KernelError::InvalidInput(
+                "a mirror build needs MUNARIUM_DATASTORE_STAGING_ROOT (or \
+                 MUNARIUM_DATASTORE_LOCAL_ROOT, under which a staging/ directory is used): \
+                 content is sealed locally before it is published"
+                    .into(),
+            )
+        })
+}
+
+pub(crate) async fn reclaim_direct_spools_at_startup() -> Result<usize> {
+    munarium_retrieval::direct::reclaim_direct_spools(staging_root()?).await
+}
 
 /// Records build cost into the process metrics.
 ///
@@ -84,6 +108,22 @@ impl BuildObserver for MetricsObserver {
             );
         }
     }
+
+    fn index_build_finished(&self, metrics: &IndexBuildMetrics) {
+        if self.metrics.index_build_enabled() {
+            self.metrics.index_build_finished(metrics);
+        }
+    }
+
+    fn publication_blocked(&self, mode: &'static str, refused: bool) {
+        self.metrics.inc(
+            "munarium_artifact_publication_blocked_total",
+            crate::metrics::labels(&[
+                ("mode", mode),
+                ("action", if refused { "refused" } else { "published" }),
+            ]),
+        );
+    }
 }
 
 /// An artifact store factory over a cloud object client.
@@ -91,8 +131,8 @@ impl BuildObserver for MetricsObserver {
 /// Holds the `ObjectSourceStore` rather than the raw `object_store` client, so
 /// the `object_store` crate stays inside `munarium-store-objects` — the one
 /// place that owns cloud client construction.
-struct ObjectStoreFactory {
-    store: Arc<munarium_store_objects::ObjectSourceStore>,
+pub(crate) struct ObjectStoreFactory {
+    pub(crate) store: Arc<munarium_store_objects::ObjectSourceStore>,
 }
 
 impl std::fmt::Debug for ObjectStoreFactory {
@@ -171,26 +211,27 @@ impl AppState {
                     .into(),
             )
         })?;
-        let staging_root = std::env::var("MUNARIUM_DATASTORE_STAGING_ROOT")
-            .or_else(|_| {
-                std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
-                    .map(|r| format!("{}/staging", r.trim_end_matches(['/', '\\'])))
-            })
-            .map_err(|_| {
-                KernelError::InvalidInput(
-                    "a mirror build needs MUNARIUM_DATASTORE_STAGING_ROOT (or \
-                     MUNARIUM_DATASTORE_LOCAL_ROOT, under which a staging/ directory is used): \
-                     content is sealed locally before it is published"
-                        .into(),
-                )
-            })?;
+        let staging_root = staging_root()?;
+
+        // ClearView ART1/ART2: publication refuses a fleet-blocked pin in
+        // `enforce` and reports it in `observe`. Read at the server edge
+        // like every other datastore knob. An unknown mode refuses the build
+        // rather than publishing as if `off`, as it refuses to arm serving.
+        let damage_mode = munarium_retrieval::damage::DamageMode::parse(
+            &std::env::var("MUNARIUM_ARTIFACT_DAMAGE_MODE").unwrap_or_default(),
+        )?;
 
         Ok(MirrorContext {
+            publication_damage: munarium_retrieval::damage::PublicationGate::for_mode(
+                damage_mode,
+                pool.clone(),
+                tenant_id,
+            ),
             catalog: ArtifactCatalog::new(pool.clone(), tenant_id),
             attempts: BuildAttempts::new(pool.clone(), tenant_id),
             stores: self.artifact_store_factory()?,
             node_id: self.config.instance_id.clone(),
-            staging_root: std::path::PathBuf::from(staging_root),
+            staging_root,
             artifact_prefix: std::env::var("MUNARIUM_DATASTORE_ARTIFACT_PREFIX")
                 .unwrap_or_else(|_| "v1".to_string()),
             tenant_path_hash: tenant_path_hash(tenant_id),
@@ -199,6 +240,9 @@ impl AppState {
             // The exact/approximate decision for direct builds, read at the
             // server edge like every other datastore env knob.
             vector_policy: munarium_retrieval::mirror::VectorPolicy::from_env(),
+            // Synchronous by default; the builder loop sets the claim's fence.
+            job_fence: None,
+            job_signal: None,
         })
     }
 }
@@ -400,7 +444,21 @@ pub async fn op_rebuild_artifact(
     tenant_id: &str,
     index_version_id: &str,
 ) -> Result<dto::IndexArtifactBuildDto> {
-    let ctx = state.mirror_context(tenant_id)?;
+    op_rebuild_artifact_fenced(state, tenant_id, index_version_id, None, None).await
+}
+
+/// [`op_rebuild_artifact`] for a queued rebuild job, fenced by its claim
+/// (ClearView R4). `None` is the synchronous operation.
+pub async fn op_rebuild_artifact_fenced(
+    state: &AppState,
+    tenant_id: &str,
+    index_version_id: &str,
+    fence: Option<&JobFence>,
+    signal: Option<&JobSignal>,
+) -> Result<dto::IndexArtifactBuildDto> {
+    let mut ctx = state.mirror_context(tenant_id)?;
+    ctx.job_fence = fence.cloned();
+    ctx.job_signal = signal.cloned();
     let outcome = state
         .retrieval_for(tenant_id)?
         .rebuild_version(&ctx, index_version_id)
@@ -602,7 +660,23 @@ pub async fn op_backfill_collection(
     tenant_id: &str,
     collection_id: &str,
 ) -> Result<dto::IndexArtifactBackfillResponse> {
-    let ctx = state.mirror_context(tenant_id)?;
+    op_backfill_collection_fenced(state, tenant_id, collection_id, None, None).await
+}
+
+/// [`op_backfill_collection`] for a queued backfill job, fenced by its claim
+/// (ClearView R4): every version's attempt is linked to the claim and
+/// publishes only through an intent committed while it is current. `None` is
+/// the synchronous operation.
+pub async fn op_backfill_collection_fenced(
+    state: &AppState,
+    tenant_id: &str,
+    collection_id: &str,
+    fence: Option<&JobFence>,
+    signal: Option<&JobSignal>,
+) -> Result<dto::IndexArtifactBackfillResponse> {
+    let mut ctx = state.mirror_context(tenant_id)?;
+    ctx.job_fence = fence.cloned();
+    ctx.job_signal = signal.cloned();
 
     // The policy comes from the scope's own rollout row when it has one, so a
     // backfill covers exactly what the selector will later demand. A scope with
@@ -724,6 +798,122 @@ mod tests {
         assert!(artifact_object_store(&crate::config::SourceStoreConfig::Pg, "indexes").is_err());
         assert!(artifact_object_store(&crate::config::SourceStoreConfig::Mem, "indexes").is_err());
     }
+
+    #[tokio::test]
+    async fn startup_sweep_reclaims_only_unlocked_orphans_in_its_staging_root() {
+        use munarium_store_pg::attempts::{tenants_with_sealed_attempts, AttemptState};
+        use std::fs;
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+            return;
+        };
+        let nonce = uuid::Uuid::new_v4().simple();
+        let tenant = format!("bounded-sweep-{nonce}");
+        let node = format!("builder-{nonce}");
+        let other = format!("old-builder-{nonce}");
+        let store = munarium_store_pg::PgStore::connect(&url, &tenant)
+            .await
+            .unwrap();
+        let pool = store.pool();
+        let attempts = BuildAttempts::new(pool.clone(), &tenant);
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let cases = [
+            ("crashed", &node, "running", true),
+            ("live", &node, "running", false),
+            ("locked", &node, "running", true),
+            ("foreign", &other, "running", true),
+            ("terminal-foreign", &other, "failed", true),
+            ("other-root", &node, "failed", true),
+        ];
+        let mut stages = std::collections::HashMap::new();
+        for (case, owner, state, expired) in cases {
+            let id = format!("att-{}", uuid::Uuid::new_v4().simple());
+            sqlx::query(
+                "INSERT INTO index_build_attempts
+                    (tenant_id, attempt_id, index_version_id, artifact_plan_sha256,
+                     mode, state, owner_node_id, lease_expires_at)
+                 VALUES ($1, $2, $3, $4, 'direct', $5, $6,
+                     now() + CASE WHEN $7 THEN interval '-1 hour' ELSE interval '1 hour' END)",
+            )
+            .bind(&tenant)
+            .bind(&id)
+            .bind(case)
+            .bind("fictional-plan")
+            .bind(state)
+            .bind(owner)
+            .bind(expired)
+            .execute(pool)
+            .await
+            .unwrap();
+            let path = if case == "other-root" {
+                outside.path()
+            } else {
+                root.path()
+            }
+            .join(&id);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join(".bounded-seal"), b"").unwrap();
+            fs::write(path.join("fictional-work"), b"test").unwrap();
+            stages.insert(case, (id, path));
+        }
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(stages["locked"].1.join(".bounded-seal"))
+            .unwrap();
+        locked.lock().unwrap();
+        assert!(tenants_with_sealed_attempts(pool, &node)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let staging_root = root.path().to_path_buf();
+        assert_eq!(
+            sweep_bounded_stages(pool, &node, staging_root.clone())
+                .await
+                .unwrap(),
+            2
+        );
+        for case in ["crashed", "terminal-foreign"] {
+            assert!(!stages[case].1.exists(), "{case} should be reclaimed");
+        }
+        for case in ["live", "locked", "foreign", "other-root"] {
+            assert!(stages[case].1.is_dir(), "{case} should stay intact");
+        }
+        assert_eq!(
+            attempts
+                .get(&stages["crashed"].0)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            AttemptState::Expired
+        );
+        let expiry_code: Option<String> = sqlx::query_scalar(
+            "SELECT failure_code FROM index_build_attempts WHERE tenant_id = $1 AND attempt_id = $2",
+        )
+        .bind(&tenant)
+        .bind(&stages["crashed"].0)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(expiry_code.as_deref(), Some("lease_expired"));
+        for case in ["live", "locked", "foreign"] {
+            assert_eq!(
+                attempts.get(&stages[case].0).await.unwrap().unwrap().state,
+                AttemptState::Running
+            );
+        }
+        drop(locked);
+        assert_eq!(
+            sweep_bounded_stages(pool, &node, staging_root)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(!stages["locked"].1.exists());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -787,7 +977,8 @@ pub async fn verify_artifacts(
     params(("index_version_id" = String, Path, description = "logical index version id")),
     responses(
         (status = 200, description = "what the build did", body = dto::IndexArtifactBuildDto),
-        (status = 404, description = "no such index version")
+        (status = 404, description = "no such index version"),
+        (status = 409, description = "artifact-blocked: the build's result is a fleet-blocked artifact (MUNARIUM_ARTIFACT_DAMAGE_MODE=enforce); nothing was published, and only a verified repair clears it")
     )
 )]
 pub async fn rebuild_artifact(
@@ -938,6 +1129,17 @@ pub async fn backfill(
 /// the catalog.
 const MIN_RECONCILE_INTERVAL_SECS: u64 = 30;
 
+async fn sweep_bounded_stages(
+    pool: &sqlx::PgPool,
+    node_id: &str,
+    root: std::path::PathBuf,
+) -> Result<usize> {
+    munarium_retrieval::mirror::reclaim_bounded_stages(root, |id| async move {
+        munarium_store_pg::attempts::retire_orphaned_direct_stage(pool, &id, node_id).await
+    })
+    .await
+}
+
 /// Start the interval reconciler for interrupted builds (§7.4).
 ///
 /// Runs once at startup and then on an interval, because the case it exists for
@@ -965,6 +1167,15 @@ pub fn spawn_reconciler(state: &Arc<AppState>) {
     tokio::spawn(async move {
         loop {
             let Some(st) = weak.upgrade() else { break };
+            // A pre-seal crash has no tenant in the sealed-attempt list.
+            // Sweep this deployment's root independently, even with no sealed work.
+            if let Ok(root) = staging_root() {
+                match sweep_bounded_stages(&pool, &node_id, root).await {
+                    Ok(0) => {}
+                    Ok(reclaimed) => tracing::info!(reclaimed, "reclaimed bounded build staging"),
+                    Err(e) => tracing::warn!(error = %e, "bounded staging reclamation failed"),
+                }
+            }
             match munarium_store_pg::attempts::tenants_with_sealed_attempts(&pool, &node_id).await {
                 Ok(tenants) => {
                     for tenant in tenants {

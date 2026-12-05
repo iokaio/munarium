@@ -22,13 +22,16 @@
 //! thread, so a violation fails loudly at the first call rather than deadlocking
 //! under load — which is the failure mode worth having.
 
+use std::io::Read;
 use std::sync::Arc;
 
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
 use tokio::runtime::Handle;
 
-use munarium_datastore::store::{ArtifactStore, ByteRange};
+use munarium_datastore::store::{
+    storage_generation_token, ArtifactStore, ByteRange, StoredComponent,
+};
 use munarium_datastore::verify::normalize_component_path;
 use munarium_datastore::Error as DsError;
 
@@ -143,6 +146,64 @@ impl ArtifactStore for ObjectArtifactStore {
         })
     }
 
+    fn put_component_from(
+        &self,
+        path: &str,
+        reader: &mut dyn Read,
+        mut len: u64,
+    ) -> Result<(), DsError> {
+        const PART_BYTES: u64 = 8 * 1024 * 1024;
+        let key = self.key(path)?;
+        self.block(async {
+            if len <= PART_BYTES {
+                let mut part = vec![0; len as usize];
+                reader.read_exact(&mut part)?;
+                if reader.read(&mut [0])? != 0 {
+                    return Err(DsError::Integrity(
+                        "streamed component exceeds its length".into(),
+                    ));
+                }
+                return self
+                    .store
+                    .put(&key, part.into())
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| self.map_err("PUT", path, e));
+            }
+            let mut upload = self
+                .store
+                .put_multipart(&key)
+                .await
+                .map_err(|e| self.map_err("start multipart upload", path, e))?;
+            let result = async {
+                while len != 0 {
+                    let mut part = vec![0; len.min(PART_BYTES) as usize];
+                    reader.read_exact(&mut part)?;
+                    len -= part.len() as u64;
+                    upload
+                        .put_part(part.into())
+                        .await
+                        .map_err(|e| self.map_err("upload part", path, e))?;
+                }
+                if reader.read(&mut [0])? != 0 {
+                    return Err(DsError::Integrity(
+                        "streamed component exceeds its length".into(),
+                    ));
+                }
+                upload
+                    .complete()
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| self.map_err("complete multipart upload", path, e))
+            }
+            .await;
+            if result.is_err() {
+                let _ = upload.abort().await;
+            }
+            result
+        })
+    }
+
     fn get_component(&self, path: &str, range: Option<ByteRange>) -> Result<Vec<u8>, DsError> {
         let key = self.key(path)?;
         self.block(async {
@@ -175,6 +236,29 @@ impl ArtifactStore for ObjectArtifactStore {
                         .map_err(|e| self.map_err("GET range", path, e))
                 }
             }
+        })
+    }
+
+    /// One GET: the bytes and the generation the store reported for the
+    /// object it served them from (its version id when versioning reports
+    /// one, else its ETag). Taking both from the same response is the
+    /// point: a separate HEAD could name a newer object than the bytes.
+    fn get_component_with_generation(&self, path: &str) -> Result<StoredComponent, DsError> {
+        let key = self.key(path)?;
+        self.block(async {
+            let got = self
+                .store
+                .get(&key)
+                .await
+                .map_err(|e| self.map_err("GET", path, e))?;
+            let generation =
+                storage_generation_token(got.meta.version.as_deref(), got.meta.e_tag.as_deref());
+            let bytes = got
+                .bytes()
+                .await
+                .map(|b| b.to_vec())
+                .map_err(|e| self.map_err("GET body", path, e))?;
+            Ok(StoredComponent { bytes, generation })
         })
     }
 
@@ -234,6 +318,40 @@ mod tests {
             );
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn streamed_component_commits_only_after_reading_to_eof() {
+        let s = store("v1/stream");
+        blocking(move || {
+            let bytes = vec![17; 8 * 1024 * 1024 + 17];
+            s.put_component_from("one.bin", &mut bytes.as_slice(), bytes.len() as u64)
+                .unwrap();
+            assert_eq!(s.get_component("one.bin", None).unwrap(), bytes);
+
+            let invalid = std::io::Error::new(std::io::ErrorKind::InvalidData, "bad stream");
+            let mut broken = bytes.as_slice().chain(std::io::repeat(0).take(1));
+            let err = s
+                .put_component_from("one.bin", &mut broken, bytes.len() as u64)
+                .unwrap_err();
+            assert!(matches!(err, DsError::Integrity(_)));
+            let mut broken = std::io::repeat(0)
+                .take(bytes.len() as u64)
+                .chain(FailAtEof(Some(invalid)));
+            assert!(s
+                .put_component_from("one.bin", &mut broken, bytes.len() as u64)
+                .is_err());
+            assert_eq!(s.get_component("one.bin", None).unwrap(), bytes);
+        })
+        .await;
+    }
+
+    struct FailAtEof(Option<std::io::Error>);
+
+    impl Read for FailAtEof {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.take().map_or(Ok(0), Err)
+        }
     }
 
     #[tokio::test]
@@ -304,6 +422,35 @@ mod tests {
             let err = s.get_component("missing.bin", None).unwrap_err();
             assert!(matches!(err, DsError::Integrity(_)), "{err}");
             assert!(!s.exists("missing.bin").unwrap());
+        })
+        .await;
+    }
+
+    /// An object store reports the generation of the object a read served,
+    /// and a rewrite of the same key is a new generation even when the bytes
+    /// are identical.
+    #[tokio::test]
+    async fn a_read_reports_the_stored_generation_and_a_rewrite_changes_it() {
+        let s = store("v1/gen");
+        blocking(move || {
+            s.put_component("a.bin", b"one").unwrap();
+            let first = s.get_component_with_generation("a.bin").unwrap();
+            assert_eq!(first.bytes, b"one");
+            let g1 = first
+                .generation
+                .expect("the in-memory store reports an ETag");
+            assert!(g1.starts_with("etag:"), "{g1}");
+            assert_eq!(
+                s.get_component_with_generation("a.bin").unwrap().generation,
+                Some(g1.clone()),
+                "an unchanged object keeps its generation"
+            );
+            s.put_component("a.bin", b"one").unwrap();
+            let again = s.get_component_with_generation("a.bin").unwrap();
+            assert_eq!(again.bytes, b"one");
+            assert_ne!(again.generation, Some(g1), "a rewrite is a new generation");
+            let err = s.get_component_with_generation("missing.bin").unwrap_err();
+            assert!(matches!(err, DsError::Integrity(_)), "{err}");
         })
         .await;
     }

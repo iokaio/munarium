@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 import frozen_eval as ev
+import p13_cases as cases
 import p13_live as live
 
 
@@ -86,49 +87,103 @@ def validate_measurements(manifest, measured):
                         )
 
 
-def check_reports(root):
-    directory = Path(root) / "server/conformance/results"
+def validate_report(report, manifest, raw, grading):
+    ev.envelope(report, "live_analysis")
+    ev.require(
+        report["manifest_id"] == raw["manifest_id"] == manifest["id"]
+        and report["raw_id"] == grading["raw_id"] == raw["id"]
+        and report["grading_id"] == grading["id"],
+        "analysis_reference_mismatch",
+    )
+    ev.require(
+        report["source"] == manifest["source"] == raw["source"],
+        "analysis_source_mismatch",
+    )
+    validate_measurements(manifest, raw["latency_repetitions"])
+    live_source_matches = manifest["source"].get(
+        "scripts/p13_live.py"
+    ) == ev.source_identity(Path(live.__file__))
+    if manifest["campaign"] == cases.LEDGER_CAMPAIGN:
+        ev.validate_raw(manifest, raw)
+        ev.envelope(grading, "grading")
+        ev.require(
+            grading["manifest_id"] == manifest["id"]
+            and grading["source"] == manifest["source"]
+            and ev.ids(grading["scores"]) == ev.ids(manifest["cases"]),
+            "diagnostic_grading_reference_mismatch",
+        )
+        ev.require(
+            isinstance(report.get("ledger_diagnostic"), dict),
+            "invalid_ledger_diagnostic_block",
+        )
+        ev.require(
+            report["governance"]["d6_verdict"] == "diagnostic_only",
+            "ledger_diagnostic_claims_qualification",
+        )
+        if live_source_matches and manifest["source"].get(
+            "scripts/p13_cases.py"
+        ) == ev.source_identity(Path(cases.__file__)):
+            ev.require(
+                report["ledger_diagnostic"]
+                == live.ledger_summary(manifest, raw, grading),
+                "ledger_diagnostic_analysis_mismatch",
+            )
+    else:
+        ev.require("ledger_diagnostic" not in report, "unrecognized_ledger_diagnostic")
+    if live_source_matches:
+        ev.require(
+            report["governance"] == live.paired_summary(manifest, raw, grading),
+            "governance_analysis_mismatch",
+        )
+        ev.require(
+            report["calibration"]
+            == live.calibration(manifest, raw["latency_repetitions"]),
+            "latency_analysis_mismatch",
+        )
+
+
+def check_reports(root, directory=None):
+    explicit_directory = directory is not None
+    directory = (
+        Path(directory)
+        if directory is not None
+        else Path(root) / "server/conformance/results"
+    )
+    analyses = sorted(directory.glob("analysis-*.json"))
+    if explicit_directory and not analyses:
+        return ["no live analyses found"]
     findings = []
     records = {
         record["id"]: record
         for record in (ev.read(p) for p in directory.glob("sha256-*.json"))
     }
-    for path in directory.glob("analysis-*.json"):
+    for path in analyses:
         try:
             report = ev.read(path)
-            ev.envelope(report, "live_analysis")
             manifest, raw, grading = [
                 records[report[field]]
                 for field in ("manifest_id", "raw_id", "grading_id")
             ]
-            ev.require(
-                raw["manifest_id"] == manifest["id"] and grading["raw_id"] == raw["id"],
-                "analysis_reference_mismatch",
-            )
-            ev.require(
-                report["source"] == manifest["source"] == raw["source"],
-                "analysis_source_mismatch",
-            )
-            validate_measurements(manifest, raw["latency_repetitions"])
-            if manifest["source"].get("scripts/p13_live.py") == ev.source_identity(
-                Path(live.__file__)
-            ):
-                ev.require(
-                    report["governance"] == live.paired_summary(manifest, raw, grading),
-                    "governance_analysis_mismatch",
-                )
-                ev.require(
-                    report["calibration"]
-                    == live.calibration(manifest, raw["latency_repetitions"]),
-                    "latency_analysis_mismatch",
-                )
-        except (ValueError, TypeError, KeyError, OSError) as exc:
+            validate_report(report, manifest, raw, grading)
+        except (
+            AttributeError,
+            IndexError,
+            ValueError,
+            TypeError,
+            KeyError,
+            OSError,
+        ) as exc:
             findings.append(f"{path.name}: {exc}")
     return findings
 
 
 if __name__ == "__main__":
-    errors = check_reports(ev.ROOT)
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", nargs="?", type=Path)
+    args = parser.parse_args()
+    errors = check_reports(ev.ROOT, args.directory)
     for error in errors:
         print(error)
     print(f"Live analysis validation: {len(errors)} finding(s)")

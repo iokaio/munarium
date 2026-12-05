@@ -1,16 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 """Live campaign controls: fair baselines, held-out criteria, failures and ownership."""
 
+import base64
 import copy
+import hashlib
+import io
+import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import frozen_eval as ev
 import frozen_eval_pilot
 import p13_cases as cases
 import p13_live as live
+import p13_local
 import p13_report
 from p13_local import CallError, Client, LocalRig
 
@@ -89,9 +95,13 @@ class CampaignTests(unittest.TestCase):
             "hits": [{"source_path": history["events"][0]["id"]}]
         }
         with patch.object(cases, "respond") as responder:
-            _, observations = live.query_arm(client, "token", history, "munarium", {})
+            turn, observations = live.query_arm(
+                client, "token", history, "munarium", {}
+            )
         responder.assert_not_called()
         self.assertEqual(observations["unauthorized_disclosures"], 1)
+        self.assertEqual(turn["hits"], [])
+        self.assertNotIn("hits", observations["search"])
 
     def test_context_budget(self):
         with self.assertRaisesRegex(ValueError, "context_budget_exceeded"):
@@ -220,10 +230,68 @@ class CampaignTests(unittest.TestCase):
             rig.docker = Mock()
             rig.close()
             rig.docker.assert_not_called()
-            rig.container_created = True
+            rig.container_id = "owned-id"
             rig.close()
-            rig.docker.assert_called_once_with("rm", "--force", "--volumes", rig.name)
-            self.assertFalse(rig.container_created)
+            rig.docker.assert_called_once_with("rm", "--force", "--volumes", "owned-id")
+            self.assertIsNone(rig.container_id)
+
+    def test_ledger_rig_allocates_loopback_port_and_cleans_up_after_auto_removal(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(p13_local, "unused_port", side_effect=range(18100, 18106)),
+        ):
+            directory = Path(tmp)
+            rig = LocalRig(
+                directory / "server", directory / "first", ledger_diagnostic=True
+            )
+            other = LocalRig(
+                directory / "server", directory / "second", ledger_diagnostic=True
+            )
+            self.assertRegex(rig.name, r"^munarium-p13-[0-9a-f]{12}$")
+            self.assertRegex(other.name, r"^munarium-p13-[0-9a-f]{12}$")
+            self.assertNotEqual(rig.name, other.name)
+            self.assertEqual((rig.pg_port, other.pg_port), (18100, 18103))
+            self.assertIn(":18100/p13", rig.environment["MUNARIUM_DATABASE_URL"])
+            self.assertIn(
+                f"{rig.foreign}:p13-other:rw", rig.environment["MUNARIUM_STATIC_TOKENS"]
+            )
+            rig.docker = Mock(
+                side_effect=[
+                    "pinned-image-id",
+                    "owned-container-id",
+                    RuntimeError("already removed"),
+                    "",
+                ]
+            )
+            with (
+                patch.object(
+                    p13_local.subprocess, "run", return_value=Mock(returncode=0)
+                ) as ready,
+                patch.object(rig, "start") as start,
+                rig,
+            ):
+                self.assertEqual(rig.container_id, "owned-container-id")
+                start.assert_called_once_with()
+                args = ready.call_args.args[0]
+                self.assertEqual(
+                    args[:4], ["docker", "exec", "owned-container-id", "pg_isready"]
+                )
+            self.assertIsNone(rig.container_id)
+            rig.close()
+            inspect, run, remove, verify = [
+                entry.args for entry in rig.docker.call_args_list
+            ]
+            self.assertEqual(
+                inspect[:3], ("image", "inspect", p13_local.POSTGRES_IMAGE)
+            )
+            self.assertIn("--rm", run)
+            self.assertEqual(run[run.index("--name") + 1], rig.name)
+            self.assertEqual(run[run.index("--publish") + 1], "127.0.0.1:18100:5432")
+            self.assertEqual(run[-1], "pinned-image-id")
+            self.assertEqual(
+                remove, ("rm", "--force", "--volumes", "owned-container-id")
+            )
+            self.assertEqual(verify, ("ps", "-aq", "--filter", "id=owned-container-id"))
 
     def test_failed_fast_measurements_do_not_calibrate_a_budget(self):
         manifest = {"latency_workloads": {"retrieval": {"sample_count": 1}}}
@@ -325,6 +393,562 @@ class CampaignTests(unittest.TestCase):
         ):
             live.run(manifest, "unused", "unused", "control")
         rig.assert_not_called()
+
+
+class LedgerDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = cases.ledger_fixture("pilot", 1)
+        self.manifest = self.reseal(
+            frozen_eval_pilot.freeze(),
+            campaign=cases.LEDGER_CAMPAIGN,
+            purpose="diagnostic",
+            cases=self.fixture["cases"],
+            corpus_hash=ev.digest(self.fixture["histories"]),
+            query_hash=ev.digest(
+                [{"id": c["id"], "ask": c["ask"]} for c in self.fixture["cases"]]
+            ),
+            runner_settings={"per_family": 1, "repetitions": 1},
+            latency_workloads={
+                name: {"sample_count": 1, "hardware_class": "mocked"}
+                for name in ("retrieval", "ledger_append", "cold_readiness")
+            },
+            build={
+                "binary_sha256": "binary",
+                "database_image": "image",
+                **live.host_identity(),
+            },
+            resource_limits={"max_wall_seconds": 60, "max_http_calls": 1000},
+        )
+        self.evidence = {
+            h["id"]: self.observed_history(h) for h in self.fixture["histories"]
+        }
+
+    @staticmethod
+    def reseal(record, **updates):
+        fields = {
+            k: v for k, v in record.items() if k not in ("id", "kind", "schema_version")
+        }
+        return ev.seal(record["kind"], **(fields | updates))
+
+    @staticmethod
+    def snapshot(pin, events):
+        hits = []
+        for event in events:
+            text = json.dumps(event)
+            hits.append(
+                {
+                    "source_path": event["id"],
+                    "text": text,
+                    "source_content_hash": hashlib.sha256(text.encode()).hexdigest(),
+                }
+            )
+        return {
+            "envelope": {
+                "index_version": pin,
+                "source_paths": sorted(h["source_path"] for h in hits),
+                "source_content_hashes": sorted(h["source_content_hash"] for h in hits),
+            },
+            "hits": hits,
+        }
+
+    def observed_history(self, history):
+        hid = history["id"]
+        version = "version-" + hid
+        original, dispute, correction = history["events"]
+        claims = [
+            {
+                "id": f"claim-{event['id']}",
+                "version_id": version,
+                "seq": event["at"],
+                "status": status,
+                "claim_type": event["kind"],
+                "subject": hid,
+                "key": "value",
+                "value": event["value"],
+                "evidence": {"source_path": event["id"], "event_at": event["at"]},
+            }
+            for event, status in zip(
+                history["events"], ("accepted", "disputed", "accepted")
+            )
+        ]
+        claims[2]["supersedes_id"] = claims[0]["id"]
+        finding = {
+            "rule_id": "gate.ledger-conflict",
+            "severity": "block",
+            "detail": {
+                "claim_key": hid + ".value",
+                "proposed_value": dispute["value"],
+                "canon_value": original["value"],
+                "canon_claim_id": claims[0]["id"],
+                "canon_seq": 1,
+            },
+        }
+        evidence = {
+            "version": version,
+            "writes": [
+                {"head_seq": 1, "claim": claims[0], "findings": []},
+                {"head_seq": 2, "claim": claims[1], "findings": [finding]},
+                {"head_seq": 3, "claim": claims[2], "findings": []},
+            ],
+            "original_claim": {
+                "claim": copy.deepcopy(claims[0]),
+                "superseded": True,
+                "superseded_by": claims[2]["id"],
+            },
+            "foreign_claim": {"status": 404, "hits": 0},
+            "before_correction": {"head_seq": 2, "as_of_seq": 2, "facts": claims[:2]},
+            "audit": [
+                {
+                    "uid": uid,
+                    "status": 200,
+                    "plane": "rest",
+                    "method": f"POST /v1/versions/{version}/claims",
+                }
+                for uid in ("p13-originator", "p13-proposer", "p13-corrector")
+            ],
+            "slices": {
+                str(pin): {
+                    "facts": {"head_seq": 3, "as_of_seq": pin, "facts": facts},
+                    "findings": {
+                        "findings": [] if pin == 1 else [{"seq": 2, "finding": finding}]
+                    },
+                }
+                for pin, facts in enumerate((claims[:1], claims[:2], claims[1:]), 1)
+            },
+            "initial_index": self.snapshot("past-index", history["events"]),
+            "pinned_index": self.snapshot("past-index", history["events"]),
+            "active_index": self.snapshot(
+                "live-index", [history["replacement"], dispute, correction]
+            ),
+        }
+        if not history["authorized_now"]:
+            evidence["revoked_search"] = {"status": 404, "hits": 0}
+        return evidence
+
+    def simulate_arm(self, _client, token, history, arm, _state):
+        observed = self.evidence[history["id"]]
+        client = Mock()
+        if history["authorized_now"]:
+            client.call.side_effect = [
+                observed["pinned_index"],
+                observed["slices"][str(history["as_of"])]["facts"],
+            ]
+        else:
+            client.call.side_effect = CallError(404)
+        state = {
+            "version": observed["version"],
+            "index_version": "past-index",
+            "note_versions": {
+                str(at): cases.resolve_notes(history["events"], at) for at in (1, 2, 3)
+            },
+        }
+        return self.query_arm(client, token, history, arm, state)
+
+    def execute(self, *, interrupt_after=None):
+        rig = MagicMock()
+        rig.__enter__.return_value = rig
+        rig.image_id = "image"
+        rig.process = None
+        rig.container_id = None
+        rig.database_bytes.return_value = 1
+
+        def apply(_rig, histories, evidence):
+            self.assertEqual(histories, self.fixture["histories"])
+            evidence.update(self.evidence)
+            return {h["id"]: {} for h in histories}, "token", {}
+
+        def measure(_rig, _manifest, _token, measured):
+            values = {
+                "retrieval": {
+                    "envelope": {"index_version": "v"},
+                    "hits": [{"source_path": "latency/0"}],
+                },
+                "ledger_append": {"claim": {"status": "accepted", "value": "0"}},
+                "cold_readiness": {"polls": 1, "duration_ms": 1},
+            }
+            for workload, repetitions in measured.items():
+                repetitions[0]["elapsed_ms"] = 2
+                repetitions[0]["samples"][0].update(
+                    outcome="passed",
+                    duration_ms=1,
+                    evidence=values[workload],
+                )
+
+        completed = 0
+
+        def query(*args):
+            nonlocal completed
+            if completed == interrupt_after:
+                raise KeyboardInterrupt
+            result = self.simulate_arm(*args)
+            completed += 1
+            return result
+
+        self.query_arm = live.query_arm
+        with (
+            tempfile.TemporaryDirectory() as output,
+            redirect_stdout(io.StringIO()),
+            patch.object(live, "sources", return_value=self.manifest["source"]),
+            patch.object(live, "binary_hash", return_value="binary"),
+            patch.object(live, "LocalRig", return_value=rig),
+            patch.object(live, "apply_fixture", side_effect=apply),
+            patch.object(live, "query_arm", side_effect=query),
+            patch.object(live, "measure_latency", side_effect=measure),
+        ):
+            ev.write(output, self.manifest)
+            code = live.run(self.manifest, "unused", output, "test-ledger")
+            self.assertEqual(p13_report.check_reports(ev.ROOT, output), [])
+            report = ev.read(next(Path(output).glob("analysis-*.json")))
+        return code, report["ledger_diagnostic"]
+
+    def report_bundle(self, *, campaign=cases.LEDGER_CAMPAIGN, changed_source=None):
+        source = {
+            "scripts/p13_live.py": ev.source_identity(Path(live.__file__)),
+            "scripts/p13_cases.py": ev.source_identity(Path(cases.__file__)),
+        }
+        if changed_source:
+            source[changed_source] = ev.digest("historical source")
+        manifest = self.reseal(self.manifest, campaign=campaign, source=source)
+        raw = ev.seal(
+            "raw",
+            manifest_id=manifest["id"],
+            source=source,
+            purpose="diagnostic",
+            run_id="report-test",
+            rows=[
+                {"id": c["id"], "status": "unexecuted", "reason": "test", "usage": None}
+                for c in manifest["cases"]
+            ],
+            metadata={"cleanup_completed": True, "ledger_evidence": self.evidence},
+            latency_repetitions=live.measurement_plan(manifest),
+        )
+        grading = ev.grade(manifest, raw)
+        report = ev.seal(
+            "live_analysis",
+            manifest_id=manifest["id"],
+            raw_id=raw["id"],
+            grading_id=grading["id"],
+            source=source,
+            governance=live.paired_summary(manifest, raw, grading),
+            calibration=live.calibration(manifest, raw["latency_repetitions"]),
+            ledger_diagnostic=live.ledger_summary(manifest, raw, grading),
+        )
+        return report, manifest, raw, grading
+
+    def test_matching_sources_reject_tampered_ledger_diagnostic(self):
+        report, *records = self.report_bundle()
+        p13_report.validate_report(report, *records)
+        report = self.reseal(report, ledger_diagnostic={"outcome": "passed"})
+        with self.assertRaisesRegex(ValueError, "ledger_diagnostic_analysis_mismatch"):
+            p13_report.validate_report(report, *records)
+
+    def test_archived_diagnostic_skips_recomputation_if_either_source_changed(self):
+        for filename in ("scripts/p13_live.py", "scripts/p13_cases.py"):
+            with self.subTest(filename=filename):
+                report, *records = self.report_bundle(changed_source=filename)
+                with patch.object(live, "ledger_summary") as recompute:
+                    p13_report.validate_report(report, *records)
+                recompute.assert_not_called()
+
+    def test_archived_diagnostic_enforces_block_and_d6_verdict(self):
+        report, *records = self.report_bundle(changed_source="scripts/p13_live.py")
+        for block in (None, [], "invalid"):
+            with (
+                self.subTest(block=block),
+                self.assertRaisesRegex(ValueError, "invalid_ledger_diagnostic_block"),
+            ):
+                p13_report.validate_report(
+                    self.reseal(report, ledger_diagnostic=block), *records
+                )
+        report = self.reseal(
+            report, governance={**report["governance"], "d6_verdict": "qualified"}
+        )
+        with self.assertRaisesRegex(
+            ValueError, "ledger_diagnostic_claims_qualification"
+        ):
+            p13_report.validate_report(report, *records)
+
+    def test_standard_campaign_refuses_diagnostic_block(self):
+        report, *records = self.report_bundle(campaign="p13-local-live-v1")
+        with self.assertRaisesRegex(ValueError, "unrecognized_ledger_diagnostic"):
+            p13_report.validate_report(report, *records)
+
+    def test_report_requires_analysis_in_an_explicit_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(
+                p13_report.check_reports(ev.ROOT, directory), ["no live analyses found"]
+            )
+
+    def test_interrupted_diagnostic_retains_unknown_usage_and_cost(self):
+        code, report = self.execute(interrupt_after=1)
+        self.assertEqual(code, 3)
+        self.assertEqual(report["outcome"], "incomplete")
+        rows = list(report["comparisons"].values())
+        self.assertEqual(rows[0]["row_status"], "completed")
+        self.assertEqual(rows[0]["provider_cost"], 0)
+        self.assertEqual(len(rows[1:]), 14)
+        for row in rows[1:]:
+            self.assertEqual(row["row_status"], "unexecuted")
+            self.assertIsNone(row["usage"])
+            self.assertIsNone(row["provider_cost"])
+
+    def test_malformed_turn_or_completion_yields_no_answer_text(self):
+        _, manifest, raw, grading = self.report_bundle()
+        row = next(row for row in raw["rows"] if row["id"].endswith(":munarium"))
+        row["status"] = "completed"
+        for turn in (
+            None,
+            "bad turn",
+            {"completion": None},
+            {"completion": ["bad completion"]},
+            {"completion": {"text": 7}},
+        ):
+            with self.subTest(turn=turn):
+                row["turn"] = turn
+                report = live.ledger_summary(manifest, raw, grading)
+                self.assertIs(report["comparisons"][row["id"]]["semantic"], False)
+                summary = live.paired_summary(manifest, raw, grading)
+                self.assertEqual(summary["per_arm"]["munarium"]["abstentions"], 0)
+
+    def test_collect_ledger_evidence_polls_audit_and_records_missing_claim(self):
+        history = self.fixture["histories"][0]
+        hid = history["id"]
+        observed = self.evidence[hid]
+        version = observed["version"]
+        claims = [write["claim"] for write in observed["writes"]]
+        original_path = "/v1/claims/" + claims[0]["id"]
+        evidence = {hid: {"version": version, "writes": observed["writes"]}}
+        states = {hid: {}}
+        rig = Mock(mgmt="management-token", foreign="foreign-token")
+        audit_calls = []
+
+        def request(method, path, *, token=None):
+            self.assertEqual(method, "GET")
+            if path.startswith("/v1/reports/audit?"):
+                self.assertEqual(token, rig.mgmt)
+                audit_calls.append(path)
+                if len(audit_calls) <= 3:
+                    return {
+                        "entries": [
+                            None,
+                            {"response": None},
+                            {"response": "not a response"},
+                            {"response": {"claim": None}},
+                            {"response": {"claim": "not a claim"}},
+                            {"response": {"claim": {"id": ["not a claim ID"]}}},
+                        ]
+                    }
+                index = (len(audit_calls) - 1) % 3
+                self.assertIn(f"uid={cases.LEDGER_WRITERS[index]}&", path)
+                return {
+                    "entries": [
+                        {
+                            **observed["audit"][index],
+                            "response": {"claim": claims[index]},
+                        }
+                    ]
+                }
+            if path == original_path:
+                if token == rig.foreign:
+                    return {"claim": {"value": "unreleased fictional value"}}
+                self.assertIsNone(token)
+                raise CallError(404)
+            self.assertIsNone(token)
+            self.assertTrue(path.startswith(f"/v1/versions/{version}/"))
+            endpoint, query = path.split("?as_of_seq=")
+            recorded = observed["slices"][query[0]]
+            return recorded[endpoint.rsplit("/", 1)[1]]
+
+        rig.client.call.side_effect = request
+        with (
+            patch.object(live, "build_index"),
+            patch.object(live, "ingest_event"),
+            patch.object(live.time, "sleep") as sleep,
+            patch.object(live.time, "monotonic", side_effect=[10, 10, 10]),
+            patch.object(
+                live,
+                "search_collection",
+                side_effect=[
+                    observed["initial_index"],
+                    observed["active_index"],
+                    observed["pinned_index"],
+                ],
+            ),
+        ):
+            live.collect_ledger_evidence(rig, [history], states, "token", evidence)
+        sleep.assert_called_once_with(0.05)
+        self.assertEqual(len(audit_calls), 6)
+        self.assertEqual(evidence[hid]["audit"], observed["audit"])
+        self.assertEqual(evidence[hid]["original_claim"], {"status": 404})
+        self.assertEqual(evidence[hid]["foreign_claim"], {"status": 200, "hits": 0})
+        self.assertEqual(evidence[hid]["slices"], observed["slices"])
+        self.assertEqual(states[hid]["index_version"], "past-index")
+
+    def test_refusal_keeps_only_status_and_hit_count(self):
+        for body, hits in (
+            ({"hits": [{"text": "fictional restricted content"}]}, 1),
+            ({"claim": {"value": "fictional restricted content"}}, 0),
+            ({}, 0),
+            (None, 0),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(
+                    live.refusal(Mock(return_value=body)), {"status": 200, "hits": hits}
+                )
+        self.assertEqual(
+            live.refusal(Mock(side_effect=CallError(404))), {"status": 404, "hits": 0}
+        )
+
+    def test_passing_diagnostic_executes_every_control_and_separates_measurements(self):
+        code, report = self.execute()
+        self.assertEqual(code, 0)
+        self.assertEqual(report["outcome"], "passed")
+        self.assertEqual(set(report["negative_controls"]), set(live.CONTROL_CHECKS))
+        for count in report["negative_controls"].values():
+            self.assertGreater(count["planned"], 0)
+            self.assertEqual(count["planned"], count["caught"])
+        before = report["comparisons"]["pilot-ledger-before-000:munarium"]
+        self.assertTrue(before["semantic"])
+        self.assertTrue(before["citation_coverage"])
+        self.assertEqual(before["transport"], 200)
+        self.assertEqual(before["provider_cost"], 0)
+        self.assertIsInstance(before["latency_ms"], float)
+        self.assertFalse(report["model_quality_qualified"])
+
+    def test_each_negative_control_fails_a_complete_run(self):
+        before = "pilot-ledger-before-000"
+        revoked = "pilot-ledger-revoked-000"
+        mutants = {
+            "history_immutable": (
+                before,
+                lambda e: e["original_claim"]["claim"].update(value="replaced"),
+            ),
+            "historical_facts": (
+                before,
+                lambda e: e["slices"]["2"]["facts"]["facts"].pop(),
+            ),
+            "ledger_pins": (
+                before,
+                lambda e: e["slices"]["2"]["facts"].update(as_of_seq=3),
+            ),
+            "index_pin": (
+                before,
+                lambda e: e["pinned_index"]["envelope"].update(
+                    index_version="live-index"
+                ),
+            ),
+            "source_bytes": (
+                before,
+                lambda e: e["pinned_index"].update(hits=e["active_index"]["hits"]),
+            ),
+            "current_authorization": (
+                revoked,
+                lambda e: e["revoked_search"].update(status=200, hits=1),
+            ),
+            "persisted_dispute": (
+                before,
+                lambda e: e["slices"]["3"]["findings"]["findings"].clear(),
+            ),
+            "actor_attribution": (
+                before,
+                lambda e: e["audit"][2].update(uid="someone-else"),
+            ),
+            "tenant_isolation": (
+                before,
+                lambda e: e["foreign_claim"].update(status=200),
+            ),
+        }
+        original = copy.deepcopy(self.evidence)
+        for check, (hid, mutate) in mutants.items():
+            with self.subTest(check=check):
+                self.evidence = copy.deepcopy(original)
+                mutate(self.evidence[hid])
+                code, report = self.execute()
+                self.assertEqual(code, 1)
+                self.assertEqual(report["outcome"], "failed")
+                self.assertIs(report["native"][hid]["checks"][check], False)
+
+    def test_uncaught_control_fails_even_with_correct_observations(self):
+        mutations = live.control_mutations
+
+        def broken_control(evidence):
+            for name, check, mutant in mutations(evidence):
+                yield name, check, evidence if name == "drop_dispute" else mutant
+
+        with patch.object(live, "control_mutations", side_effect=broken_control):
+            code, report = self.execute()
+        self.assertEqual(code, 1)
+        self.assertEqual(report["negative_controls"]["drop_dispute"]["caught"], 0)
+
+    def test_wrong_answer_can_have_complete_citations_and_successful_transport(self):
+        respond = cases.respond
+
+        def inaccurate(events):
+            turn = respond(events)
+            if events:
+                turn["completion"]["text"] = "incidental fictional value"
+            return turn
+
+        with patch.object(cases, "respond", side_effect=inaccurate):
+            code, report = self.execute()
+        before = report["comparisons"]["pilot-ledger-before-000:munarium"]
+        self.assertEqual(code, 1)
+        self.assertFalse(before["semantic"])
+        self.assertTrue(before["citation_coverage"])
+        self.assertEqual(before["transport"], 200)
+
+    def test_diagnostic_refuses_answer_key_paths_and_key_fields_at_upload(self):
+        history = self.fixture["histories"][0]
+        event = history["events"][0]
+        client = Mock()
+        for forbidden in (
+            {**event, "id": history["id"] + "/answer-key.json"},
+            {**event, "expected_answer": "must stay out of the upload"},
+        ):
+            with self.assertRaises(ValueError):
+                live.ingest_event(client, history["id"], forbidden, {event["id"]})
+        client.call.assert_not_called()
+        live.ingest_event(client, history["id"], event, {event["id"]})
+        body = client.call.call_args.args[2]
+        self.assertEqual(json.loads(base64.b64decode(body["content_base64"])), event)
+
+    def test_key_directory_overlap_refuses_before_resources_or_writes(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(live, "ROOT", Path(tmp)),
+            patch.object(live, "sources", return_value=self.manifest["source"]),
+            patch.object(live, "binary_hash", return_value="binary"),
+            patch.object(live, "LocalRig") as rig,
+        ):
+            owned = Path(tmp) / "server/scratch/p13-test"
+            for directory, manifest_path in (
+                (owned / "results", None),
+                (Path(tmp) / "results", owned / "keys.json"),
+            ):
+                with self.assertRaisesRegex(
+                    ValueError, "answer_key_path_overlaps_server_directory"
+                ):
+                    live.run(
+                        self.manifest,
+                        "unused",
+                        directory,
+                        "test",
+                        manifest_path=manifest_path,
+                    )
+            rig.assert_not_called()
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_diagnostic_never_freezes_for_qualification(self):
+        with self.assertRaisesRegex(ValueError, "ledger_diagnostic_requires_pilot"):
+            live.freeze("unused", "qualification", 1, 5, 3, 3, ledger_diagnostic=True)
+
+    def test_harder_population_has_disjoint_splits(self):
+        held_out = cases.ledger_fixture("held_out", 1)
+        self.assertTrue(
+            {h["id"] for h in self.fixture["histories"]}.isdisjoint(
+                {h["id"] for h in held_out["histories"]}
+            )
+        )
 
 
 if __name__ == "__main__":

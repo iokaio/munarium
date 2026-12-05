@@ -106,6 +106,14 @@ service ServerApiService {
   rpc ActivateCollectionIndex(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/collections/{id}
   rpc GetCollection(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/collections/{id}/inference
+  rpc GetInference(ServerApiRequest) returns (ServerApiResponse);
+  // PUT /v1/collections/{id}/inference
+  rpc PutInference(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/collections/{id}/inference/enroll
+  rpc EnrollInference(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/collections/{id}/inference/rollback
+  rpc RollbackInference(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/command-recovery
   rpc CommandRecoveryPolicy(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/command-recovery
@@ -148,6 +156,12 @@ service ServerApiService {
   rpc GetJob(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/index-build-jobs/{job_id}/cancel
   rpc CancelJob(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/index-build-jobs/{job_id}/events
+  rpc ListJobEvents(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/index-build-jobs/{job_id}/progress
+  rpc GetJobProgress(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/index-build-jobs/{job_id}/versions
+  rpc ListJobVersions(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/indexes/{shape_ref}
   rpc GetIndex(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/indexes/{shape_ref}/build
@@ -194,6 +208,8 @@ service ServerApiService {
   rpc ProviderEmbed(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/providers/{name}/health
   rpc ProviderHealth(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/providers/{name}/inference-probe
+  rpc ProbeProvider(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/audit
   rpc Audit(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/budget-usage
@@ -212,6 +228,8 @@ service ServerApiService {
   rpc MonetaryReport(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/runbooks
   rpc RunbookReport(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/reports/scale
+  rpc ScaleReport(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/sessions
   rpc SessionsReport(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/timeseries

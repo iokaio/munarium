@@ -120,13 +120,13 @@ impl ShardWriter {
         plan: &ArtifactBuildPlan,
         store: &dyn ArtifactStore,
     ) -> Result<SealedArtifact, Error> {
-        if self.records.is_empty() {
+        let Some(first_id) = self.records.iter().map(|r| r.chunk_id.as_str()).min() else {
             return Err(Error::Invalid(
                 "refusing to seal an artifact with no chunks; an empty index answers every \
                  query with nothing and looks identical to a broken one"
                     .into(),
             ));
-        }
+        };
 
         let mut components = Vec::new();
         let mut put = |path: &str, purpose: ComponentPurpose, bytes: &[u8], required: bool| {
@@ -254,14 +254,6 @@ impl ShardWriter {
             engine_id: plan.lexical.engine_id.clone(),
             engine_revision: plan.lexical.engine_revision.clone(),
         });
-        // Sorted so the manifest is a function of content, not of the order
-        // this function happened to push in.
-        engines.sort_by(|a, b| {
-            a.role
-                .cmp(&b.role)
-                .then_with(|| a.engine_id.cmp(&b.engine_id))
-        });
-        components.sort_by(|a, b| a.path.cmp(&b.path));
 
         let documents = {
             let mut ids: Vec<&str> = self.records.iter().map(|r| r.source_id.as_str()).collect();
@@ -273,50 +265,813 @@ impl ShardWriter {
         // A probe over the artifact's own content: the first record, by id.
         // It proves the index ANSWERS, which a checksum cannot -- a correctly
         // transferred but wrongly built index passes every checksum.
-        let mut sorted_ids: Vec<&str> = self.records.iter().map(|r| r.chunk_id.as_str()).collect();
-        sorted_ids.sort_unstable();
-        let probes = vec![Probe {
-            id: "probe-record-first".into(),
-            kind: ProbeKind::Record,
-            query: None,
-            expect: ProbeExpectation {
-                chunk_ids: vec![sorted_ids[0].to_string()],
-                result_sha256: None,
-            },
-        }];
-
-        let manifest = ArtifactManifest {
-            manifest_version: 1,
-            format_version: plan.envelope.format_version,
-            build_spec_sha256: hex::encode(Sha256::digest(&spec_bytes)),
-            artifact_plan_sha256: hex::encode(Sha256::digest(&plan_bytes)),
+        finish_seal(
+            plan,
+            &spec_bytes,
+            &plan_bytes,
             engines,
             components,
-            range_map: None,
-            counts: Counts {
+            Counts {
                 chunks: self.records.len() as u64,
                 documents,
-                // Term counting belongs to the lexical engine; until the
-                // Tantivy adapter reports it, this is the record count rather
-                // than a guess dressed as a measurement.
                 terms: self.records.len() as u64,
                 vectors,
                 dimensions,
             },
-            reader: ReaderRange {
-                min_version: 1,
-                max_version: plan.envelope.format_version,
-                required_features: plan.envelope.feature_bits.clone(),
-            },
-            probes,
-        };
-        let artifact_id = manifest.artifact_id()?;
-        Ok(SealedArtifact {
-            manifest,
-            artifact_id,
-        })
+            first_id.to_string(),
+        )
     }
 }
+
+fn finish_seal(
+    plan: &ArtifactBuildPlan,
+    spec_bytes: &[u8],
+    plan_bytes: &[u8],
+    mut engines: Vec<EngineRef>,
+    mut components: Vec<Component>,
+    counts: Counts,
+    first_id: String,
+) -> Result<SealedArtifact, Error> {
+    // Sorted so the manifest is a function of content, not of the order
+    // this function happened to push in.
+    engines.sort_by(|a, b| {
+        a.role
+            .cmp(&b.role)
+            .then_with(|| a.engine_id.cmp(&b.engine_id))
+    });
+    components.sort_by(|a, b| a.path.cmp(&b.path));
+    let probes = vec![Probe {
+        id: "probe-record-first".into(),
+        kind: ProbeKind::Record,
+        query: None,
+        expect: ProbeExpectation {
+            chunk_ids: vec![first_id],
+            result_sha256: None,
+        },
+    }];
+
+    let manifest = ArtifactManifest {
+        manifest_version: 1,
+        format_version: plan.envelope.format_version,
+        build_spec_sha256: hex::encode(Sha256::digest(spec_bytes)),
+        artifact_plan_sha256: hex::encode(Sha256::digest(plan_bytes)),
+        engines,
+        components,
+        range_map: None,
+        counts,
+        reader: ReaderRange {
+            min_version: 1,
+            max_version: plan.envelope.format_version,
+            required_features: plan.envelope.feature_bits.clone(),
+        },
+        probes,
+    };
+    let artifact_id = manifest.artifact_id()?;
+    Ok(SealedArtifact {
+        manifest,
+        artifact_id,
+    })
+}
+
+#[cfg(feature = "lexical-tantivy")]
+mod bounded {
+    use std::collections::HashSet;
+    use std::fs::{self, File};
+    use std::io::{self, BufWriter, Read, Seek, Write};
+    use std::path::Path;
+    #[cfg(test)]
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    use super::*;
+    use crate::lexical::{write_archive, BoundedLexicalWriter};
+    use crate::store::LocalFileStore;
+
+    const RECORD_BYTES: usize = 4 * 1024 * 1024;
+    const ID_BYTES: usize = 32 * 1024 * 1024;
+    const BUFFER_BYTES: usize = 64 * 1024;
+
+    struct ByteLimit<W> {
+        writer: W,
+        remaining: u64,
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("bounded shard byte budget exhausted")]
+    struct ByteBudgetExceeded;
+
+    fn classify_byte_limit(error: Error, budget: &str) -> Error {
+        match &error {
+            Error::Io(e)
+                if e.get_ref()
+                    .is_some_and(|cause| cause.is::<ByteBudgetExceeded>()) =>
+            {
+                Error::Limit(format!("bounded {budget} byte budget exhausted"))
+            }
+            _ => error,
+        }
+    }
+
+    impl<W: Write> Write for ByteLimit<W> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if buf.len() as u64 > self.remaining {
+                return Err(io::Error::other(ByteBudgetExceeded));
+            }
+            let bytes = self.writer.write(buf)?;
+            self.remaining -= bytes as u64;
+            Ok(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.writer.flush()
+        }
+    }
+
+    fn write_bounded_archive(dir: &Path, archive: &mut ByteLimit<impl Write>) -> Result<(), Error> {
+        write_archive(dir, &mut *archive)
+            .and_then(|()| archive.flush().map_err(Error::Io))
+            .map_err(|e| classify_byte_limit(e, "lexical archive"))
+    }
+
+    fn bounded_record_frame(record: &ChunkRecord) -> Result<Vec<u8>, Error> {
+        let mut frame = ByteLimit {
+            writer: Vec::new(),
+            remaining: RECORD_BYTES as u64,
+        };
+        serde_json::to_writer(&mut frame, record)
+            .map_err(|e| Error::Limit(format!("cannot stage bounded shard record: {e}")))?;
+        frame
+            .write_all(b"\n")
+            .map_err(|e| classify_byte_limit(e.into(), "shard record"))?;
+        Ok(frame.writer)
+    }
+
+    struct FlatFiles {
+        dimensions: usize,
+        ids: BufWriter<File>,
+        values: BufWriter<File>,
+    }
+
+    /// A file-backed shard writer for lexical and exact-vector artifacts.
+    ///
+    /// Scratch files are owned by this writer and removed on drop. Supply a
+    /// fresh, private staging store. The writer never publishes a manifest.
+    /// After any `add` error the writer refuses to seal.
+    pub struct BoundedShardWriter {
+        body: BufWriter<File>,
+        index: BufWriter<File>,
+        flat: Option<FlatFiles>,
+        lexical: BoundedLexicalWriter,
+        chunks: HashSet<Box<str>>,
+        sources: HashSet<Box<str>>,
+        id_bytes: usize,
+        body_bytes: u64,
+        staged_bytes: u64,
+        lexical_bytes: u64,
+        byte_limit: u64,
+        failed: bool,
+        // Open files and the lexical worker must drop before the scratch dir.
+        scratch: tempfile::TempDir,
+        staging: LocalFileStore,
+        #[cfg(test)]
+        peak_buffers: Arc<AtomicUsize>,
+    }
+
+    impl ShardWriter {
+        /// Start a bounded, disk-backed build with an explicit staging byte
+        /// budget. Only the ordinary writer supports an approximate graph.
+        pub fn bounded(
+            dimensions: Option<usize>,
+            staging: LocalFileStore,
+            byte_limit: u64,
+        ) -> Result<BoundedShardWriter, Error> {
+            BoundedShardWriter::new(dimensions, staging, byte_limit)
+        }
+    }
+
+    impl BoundedShardWriter {
+        fn new(
+            dimensions: Option<usize>,
+            staging: LocalFileStore,
+            byte_limit: u64,
+        ) -> Result<Self, Error> {
+            if dimensions.is_some_and(|n| n == 0 || u32::try_from(n).is_err()) {
+                return Err(Error::Invalid("invalid flat vector dimensions".into()));
+            }
+            let scratch = tempfile::tempdir_in(staging.root())?;
+            let path = scratch.path();
+            for dir in ["records", "lexical", "vector", "tantivy"] {
+                fs::create_dir(path.join(dir))?;
+            }
+            let create = |name| -> Result<BufWriter<File>, Error> {
+                Ok(BufWriter::with_capacity(
+                    BUFFER_BYTES,
+                    File::create_new(path.join(name))?,
+                ))
+            };
+            let flat = if let Some(dimensions) = dimensions {
+                let mut ids = create(VECTOR_DATA)?;
+                ids.write_all(&(dimensions as u64).to_le_bytes())?;
+                ids.write_all(&0u64.to_le_bytes())?;
+                Some(FlatFiles {
+                    dimensions,
+                    ids,
+                    values: create("vector-values")?,
+                })
+            } else {
+                None
+            };
+            let lexical = BoundedLexicalWriter::new(&path.join("tantivy"))?;
+            let initial = Self {
+                body: create(RECORDS_BODY)?,
+                index: create(RECORDS_INDEX)?,
+                staged_bytes: if flat.is_some() { 16 } else { 0 },
+                flat,
+                lexical,
+                lexical_bytes: directory_bytes(&path.join("tantivy"))?,
+                chunks: HashSet::new(),
+                sources: HashSet::new(),
+                id_bytes: 0,
+                body_bytes: 0,
+                byte_limit,
+                failed: false,
+                scratch,
+                staging,
+                #[cfg(test)]
+                peak_buffers: Arc::default(),
+            };
+            initial.room(0)?;
+            Ok(initial)
+        }
+
+        /// Consume one record and its embedding. At most one serialized record
+        /// is held alongside the lexical queue and file buffers.
+        pub fn add(&mut self, chunk: PreparedChunk) -> Result<(), Error> {
+            if self.failed {
+                return Err(Error::Invalid("bounded shard writer already failed".into()));
+            }
+            let result = self.add_record(chunk);
+            self.failed = result.is_err();
+            result
+        }
+
+        fn add_record(&mut self, chunk: PreparedChunk) -> Result<(), Error> {
+            let values = match (&self.flat, chunk.embedding) {
+                (Some(flat), Some(values))
+                    if values.len() == flat.dimensions && values.iter().all(|v| v.is_finite()) =>
+                {
+                    Some(values)
+                }
+                (None, None) => None,
+                _ => {
+                    return Err(Error::Invalid(
+                        "chunk embedding disagrees with shard".into(),
+                    ))
+                }
+            };
+            if self.chunks.contains(chunk.chunk_id.as_str()) {
+                return Err(Error::Invalid("duplicate chunk id in bounded shard".into()));
+            }
+            let record = ChunkRecord {
+                chunk_id: chunk.chunk_id,
+                source_id: chunk.source_id,
+                source_path: chunk.source_path,
+                node_id: chunk.node_id,
+                ordinal: chunk.ordinal,
+                text: chunk.text,
+                text_sha256: hex::encode(chunk.text_sha256),
+                metadata: chunk.metadata,
+            };
+            let frame = bounded_record_frame(&record)?;
+            #[cfg(test)]
+            let record_bytes = frame.capacity() + record.text.capacity();
+            #[cfg(test)]
+            self.note_buffers(record_bytes);
+            // Charge a slot as well as its string contents, including room for
+            // hash table growth. A million tiny ids cannot escape the budget.
+            let new_source = !self.sources.contains(record.source_id.as_str());
+            let id_bytes = 96
+                + record.chunk_id.len()
+                + if new_source {
+                    96 + record.source_id.len()
+                } else {
+                    0
+                };
+            if self.id_bytes + id_bytes > ID_BYTES {
+                return Err(Error::Limit("bounded shard id budget exhausted".into()));
+            }
+            let vector_bytes = values.as_ref().map_or(0, |v| {
+                // Values briefly occupy both the tail and the final component.
+                4 + record.chunk_id.len() as u64 + 8 * v.len() as u64
+            });
+            let bytes = 8 + frame.len() as u64 + vector_bytes;
+            self.room(bytes)?;
+            if self.lexical.add(&record)? {
+                self.lexical_bytes = directory_bytes(&self.scratch.path().join("tantivy"))?;
+                self.room(bytes)?;
+            }
+            #[cfg(test)]
+            self.note_buffers(record_bytes + id_bytes);
+            self.index.write_all(&self.body_bytes.to_le_bytes())?;
+            self.body.write_all(&frame)?;
+            if let (Some(flat), Some(values)) = (&mut self.flat, values) {
+                flat.ids
+                    .write_all(&(record.chunk_id.len() as u32).to_le_bytes())?;
+                flat.ids.write_all(record.chunk_id.as_bytes())?;
+                for v in values {
+                    flat.values.write_all(&v.to_le_bytes())?;
+                }
+            }
+            self.body_bytes += frame.len() as u64;
+            self.staged_bytes += bytes;
+            self.id_bytes += id_bytes;
+            self.chunks.insert(record.chunk_id.into_boxed_str());
+            if new_source {
+                self.sources.insert(record.source_id.into_boxed_str());
+            }
+            Ok(())
+        }
+
+        fn room(&self, bytes: u64) -> Result<u64, Error> {
+            self.byte_limit
+                .checked_sub(self.staged_bytes)
+                .and_then(|n| n.checked_sub(self.lexical_bytes))
+                .and_then(|n| n.checked_sub(bytes))
+                .ok_or_else(|| Error::Limit("bounded shard staging byte budget exhausted".into()))
+        }
+
+        #[cfg(test)]
+        fn file_buffer_bytes(&self) -> usize {
+            self.body.capacity()
+                + self.index.capacity()
+                + self
+                    .flat
+                    .as_ref()
+                    .map_or(0, |flat| flat.ids.capacity() + flat.values.capacity())
+        }
+
+        #[cfg(test)]
+        fn note_buffers(&self, extra: usize) {
+            self.peak_buffers.fetch_max(
+                self.file_buffer_bytes() + self.id_bytes + self.lexical.queued_bytes() + extra,
+                Ordering::Relaxed,
+            );
+        }
+
+        /// Seal the component files into the staging store. The output uses
+        /// the same v1 records, flat vectors and lexical archive formats.
+        pub fn seal(
+            mut self,
+            spec: &BuildSpec,
+            plan: &ArtifactBuildPlan,
+        ) -> Result<SealedArtifact, Error> {
+            let first_id = self
+                .chunks
+                .iter()
+                .min()
+                .filter(|_| !self.failed)
+                .ok_or_else(|| {
+                    Error::Invalid("cannot seal a failed or empty bounded shard".into())
+                })?
+                .to_string();
+            match (&self.flat, &plan.vector) {
+                (None, None) => {}
+                (Some(_), Some(v))
+                    if v.engine_id == "munarium-flat" && v.kind == VectorKind::Exact => {}
+                _ => {
+                    return Err(Error::Unsupported(
+                        "bounded seal requires a matching exact or lexical-only plan".into(),
+                    ))
+                }
+            }
+            let chunks = self.chunks.len() as u64;
+            let documents = self.sources.len() as u64;
+            // Release the admission tables before finishing the engines.
+            drop(std::mem::take(&mut self.chunks));
+            drop(std::mem::take(&mut self.sources));
+            let spec_bytes = canonical_bytes(spec)?;
+            let plan_bytes = canonical_bytes(plan)?;
+            #[cfg(test)]
+            let resident = self.file_buffer_bytes() + spec_bytes.capacity() + plan_bytes.capacity();
+            #[cfg(test)]
+            self.peak_buffers
+                .fetch_max(resident + self.lexical.queued_bytes(), Ordering::Relaxed);
+            let sidecar_bytes = (spec_bytes.len() + plan_bytes.len()) as u64;
+            self.room(sidecar_bytes)?;
+            self.staged_bytes += sidecar_bytes;
+            let scratch = self.scratch.path();
+            let lexical = scratch.join("tantivy");
+            let segments = self.lexical.finish()?;
+            if plan
+                .lexical
+                .segments
+                .is_some_and(|expected| expected as usize != segments)
+            {
+                return Err(Error::Invalid(
+                    "bounded lexical index disagrees with the plan's segment count".into(),
+                ));
+            }
+            let lexical_bytes = directory_bytes(&lexical)?;
+            let remaining = self
+                .byte_limit
+                .checked_sub(self.staged_bytes)
+                .and_then(|n| n.checked_sub(lexical_bytes))
+                .ok_or_else(|| {
+                    Error::Limit("bounded shard staging byte budget exhausted".into())
+                })?;
+            fs::write(scratch.join(BUILD_SPEC), &spec_bytes)?;
+            fs::write(scratch.join(ARTIFACT_PLAN), &plan_bytes)?;
+            let mut archive = ByteLimit {
+                writer: BufWriter::with_capacity(
+                    BUFFER_BYTES,
+                    File::create_new(scratch.join(LEXICAL_INDEX))?,
+                ),
+                remaining,
+            };
+            #[cfg(test)]
+            self.peak_buffers
+                .fetch_max(resident + archive.writer.capacity(), Ordering::Relaxed);
+            write_bounded_archive(&lexical, &mut archive)?;
+            drop(archive);
+            fs::remove_dir_all(lexical)?;
+            self.body.flush()?;
+            self.index.flush()?;
+            drop((self.body, self.index));
+
+            let mut files = vec![
+                (BUILD_SPEC, ComponentPurpose::ManifestSidecar, true),
+                (ARTIFACT_PLAN, ComponentPurpose::ManifestSidecar, true),
+                (RECORDS_BODY, ComponentPurpose::Records, true),
+                (RECORDS_INDEX, ComponentPurpose::Records, true),
+                (LEXICAL_INDEX, ComponentPurpose::Lexical, true),
+            ];
+            let mut engines = vec![
+                EngineRef {
+                    role: EngineRole::Records,
+                    engine_id: "munarium-records".into(),
+                    engine_revision: "0.1.0".into(),
+                },
+                EngineRef {
+                    role: EngineRole::Lexical,
+                    engine_id: plan.lexical.engine_id.clone(),
+                    engine_revision: plan.lexical.engine_revision.clone(),
+                },
+            ];
+            let mut dimensions = None;
+            if let (Some(mut flat), Some(vector)) = (self.flat, &plan.vector) {
+                flat.values.flush()?;
+                drop(flat.values);
+                let values = scratch.join("vector-values");
+                io::copy(&mut File::open(&values)?, &mut flat.ids)?;
+                flat.ids.seek(io::SeekFrom::Start(8))?;
+                flat.ids.write_all(&chunks.to_le_bytes())?;
+                flat.ids.flush()?;
+                drop(flat.ids);
+                fs::remove_file(values)?;
+                dimensions = Some(flat.dimensions as u32);
+                files.push((VECTOR_DATA, ComponentPurpose::Vector, false));
+                engines.push(EngineRef {
+                    role: EngineRole::Vector,
+                    engine_id: vector.engine_id.clone(),
+                    engine_revision: vector.engine_revision.clone(),
+                });
+            }
+            let mut components = Vec::new();
+            let mut block = vec![0; BUFFER_BYTES];
+            #[cfg(test)]
+            self.peak_buffers.fetch_max(
+                spec_bytes.capacity() + plan_bytes.capacity() + block.capacity(),
+                Ordering::Relaxed,
+            );
+            for (path, purpose, required) in files {
+                let mut file = File::open(scratch.join(path))?;
+                let mut hash = Sha256::new();
+                let mut bytes_len = 0;
+                loop {
+                    let n = file.read(&mut block)?;
+                    if n == 0 {
+                        break;
+                    }
+                    hash.update(&block[..n]);
+                    bytes_len += n as u64;
+                }
+                components.push(Component {
+                    path: path.into(),
+                    purpose,
+                    bytes_len,
+                    sha256: hex::encode(hash.finalize()),
+                    required,
+                });
+            }
+            let sealed = finish_seal(
+                plan,
+                &spec_bytes,
+                &plan_bytes,
+                engines,
+                components,
+                Counts {
+                    chunks,
+                    documents,
+                    terms: chunks,
+                    vectors: dimensions.map(|_| chunks),
+                    dimensions,
+                },
+                first_id,
+            )?;
+            // Publication writes this canonical manifest after the components.
+            // The lexical archive no longer overlaps the Tantivy scratch here.
+            let manifest_bytes = sealed.manifest_bytes()?.len() as u64;
+            let components: u64 = sealed.manifest.components.iter().map(|c| c.bytes_len).sum();
+            let spare_bytes = self.byte_limit.saturating_sub(components);
+            if manifest_bytes > spare_bytes {
+                return Err(Error::Limit(
+                    "bounded shard manifest exceeds staging byte budget".into(),
+                ));
+            }
+            let mut moved = Vec::new();
+            for component in &sealed.manifest.components {
+                let target = self.staging.root().join(&component.path);
+                let result = stage_component(
+                    &scratch.join(&component.path),
+                    &target,
+                    component.bytes_len,
+                    spare_bytes,
+                    |source, target| fs::hard_link(source, target),
+                );
+                if let Err(error) = result {
+                    for path in moved {
+                        let _ = fs::remove_file(path);
+                    }
+                    return Err(error);
+                }
+                moved.push(target);
+            }
+            Ok(sealed)
+        }
+    }
+
+    fn stage_component(
+        source: &Path,
+        target: &Path,
+        bytes: u64,
+        spare_bytes: u64,
+        link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| Error::Path("staged component has no parent".into()))?;
+        fs::create_dir_all(parent)?;
+        // Rust leaves the Win32 ERROR_NOT_SUPPORTED code uncategorized.
+        const ERROR_NOT_SUPPORTED: i32 = 50;
+        match link(source, target) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::Unsupported | io::ErrorKind::CrossesDevices
+                ) || (cfg!(windows) && e.raw_os_error() == Some(ERROR_NOT_SUPPORTED)) => {}
+            Err(e) => return Err(e.into()),
+        }
+        if bytes > spare_bytes {
+            return Err(Error::Limit(
+                "bounded shard component copy exceeds staging byte budget".into(),
+            ));
+        }
+        let mut source_file = File::open(source)?;
+        let mut target_file = File::create_new(target)?;
+        let copied = io::copy(&mut (&mut source_file).take(bytes), &mut target_file);
+        drop((source_file, target_file));
+        let result = copied.and_then(|n| {
+            if n != bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "staged component is truncated",
+                ));
+            }
+            fs::remove_file(source)
+        });
+        if let Err(e) = result {
+            let _ = fs::remove_file(target);
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    fn directory_bytes(path: &std::path::Path) -> Result<u64, Error> {
+        let mut bytes = 0;
+        for entry in fs::read_dir(path)? {
+            bytes += entry?.metadata()?.len();
+        }
+        Ok(bytes)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn record_budget_counts_the_newline_at_four_mib() {
+            let mut record = ChunkRecord {
+                chunk_id: "c".into(),
+                source_id: "s".into(),
+                source_path: "notes.txt".into(),
+                node_id: None,
+                ordinal: 0,
+                text: String::new(),
+                text_sha256: "0".repeat(64),
+                metadata: Default::default(),
+            };
+            let body_overhead = serde_json::to_vec(&record).unwrap().len();
+            record.text = "x".repeat(RECORD_BYTES - body_overhead - 1);
+            assert_eq!(bounded_record_frame(&record).unwrap().len(), RECORD_BYTES);
+            record.text.push('x');
+            assert_eq!(serde_json::to_vec(&record).unwrap().len(), RECORD_BYTES);
+            assert!(
+                matches!(bounded_record_frame(&record), Err(Error::Limit(message))
+                if message.contains("shard record byte budget"))
+            );
+        }
+
+        #[test]
+        fn lexical_archive_reports_budget_exhaustion_as_limit() {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("meta.json"), b"fictional archive content").unwrap();
+            let mut expected = Vec::new();
+            write_archive(dir.path(), &mut expected).unwrap();
+            let mut bounded = ByteLimit {
+                writer: Vec::new(),
+                remaining: expected.len() as u64 - 1,
+            };
+            assert!(matches!(write_bounded_archive(dir.path(), &mut bounded),
+                Err(Error::Limit(message)) if message.contains("lexical archive byte budget")));
+            let mut exact = ByteLimit {
+                writer: Vec::new(),
+                remaining: expected.len() as u64,
+            };
+            write_bounded_archive(dir.path(), &mut exact).unwrap();
+            assert_eq!(exact.writer, expected);
+        }
+
+        #[test]
+        fn an_unsupported_hard_link_uses_a_quota_checked_copy() {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("source");
+            let target = dir.path().join("target");
+            let bytes = b"fictional component";
+            fs::write(&source, bytes).unwrap();
+            let unsupported = |_: &Path, _: &Path| Err(io::ErrorKind::Unsupported.into());
+            assert!(matches!(
+                stage_component(&source, &target, bytes.len() as u64, 0, unsupported),
+                Err(Error::Limit(_))
+            ));
+            assert!(!target.exists());
+            stage_component(
+                &source,
+                &target,
+                bytes.len() as u64,
+                bytes.len() as u64,
+                unsupported,
+            )
+            .unwrap();
+            assert_eq!(fs::read(&target).unwrap(), bytes);
+            assert!(
+                !source.exists(),
+                "the temporary copy is charged only until the move finishes"
+            );
+        }
+
+        #[test]
+        fn a_denied_hard_link_does_not_copy_the_component() {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("source");
+            let target = dir.path().join("target");
+            let bytes = b"fictional component";
+            fs::write(&source, bytes).unwrap();
+            let result = stage_component(&source, &target, bytes.len() as u64, u64::MAX, |_, _| {
+                Err(io::ErrorKind::PermissionDenied.into())
+            });
+            assert!(
+                matches!(result, Err(Error::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied)
+            );
+            assert_eq!(fs::read(&source).unwrap(), bytes);
+            assert!(!target.exists());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn a_windows_not_supported_error_uses_the_copy_fallback() {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("source");
+            let target = dir.path().join("target");
+            let bytes = b"fictional component";
+            fs::write(&source, bytes).unwrap();
+            stage_component(
+                &source,
+                &target,
+                bytes.len() as u64,
+                bytes.len() as u64,
+                |_, _| Err(io::Error::from_raw_os_error(50)),
+            )
+            .unwrap();
+            assert_eq!(fs::read(&target).unwrap(), bytes);
+            assert!(!source.exists());
+        }
+
+        #[test]
+        fn adding_a_chunk_that_exceeds_the_id_budget_is_refused() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = LocalFileStore::new(dir.path()).unwrap();
+            let mut writer = ShardWriter::bounded(None, store, 1024 * 1024).unwrap();
+            // Seed the existing charge to exercise admission at the production
+            // limit without having to retain 32 MiB of fixture ids.
+            let chunk_charge = 96 + "chunk".len() + 96 + "source".len();
+            writer.id_bytes = ID_BYTES - chunk_charge + 1;
+            let result = writer.add(PreparedChunk {
+                chunk_id: "chunk".into(),
+                source_id: "source".into(),
+                source_path: "notes.txt".into(),
+                node_id: None,
+                ordinal: 0,
+                text: "harbor".into(),
+                text_sha256: Sha256::digest(b"harbor").into(),
+                embedding: None,
+                metadata: Default::default(),
+            });
+            assert!(matches!(result, Err(Error::Limit(message)) if message.contains("id budget")));
+            assert!(writer.chunks.is_empty());
+            assert_eq!(writer.lexical.queued_bytes(), 0);
+        }
+
+        #[test]
+        fn large_seal_keeps_record_and_component_buffers_bounded() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = LocalFileStore::new(dir.path()).unwrap();
+            let mut writer =
+                ShardWriter::bounded(Some(3), store.clone(), 128 * 1024 * 1024).unwrap();
+            // More than 20 MiB of text in batches that exercise real lexical
+            // commits, including real postings for a repeated indexed term.
+            let text = "harbor  ".repeat(16_384);
+            let total = 160;
+            for n in 0..total {
+                writer
+                    .add(PreparedChunk {
+                        chunk_id: format!("c-{n:03}"),
+                        source_id: "s".into(),
+                        source_path: "notes.txt".into(),
+                        node_id: None,
+                        ordinal: n,
+                        text_sha256: Sha256::digest(text.as_bytes()).into(),
+                        text: text.clone(),
+                        embedding: Some(vec![1.0, -0.0, 0.5]),
+                        metadata: Default::default(),
+                    })
+                    .unwrap();
+                if n == 0 {
+                    // Test the accounting itself as well as the peak ceiling.
+                    let during_add = writer.peak_buffers.swap(0, Ordering::Relaxed);
+                    writer.note_buffers(0);
+                    assert!(writer.id_bytes > 0);
+                    assert!(writer.lexical.queued_bytes() > 0);
+                    assert_eq!(
+                        writer.peak_buffers.load(Ordering::Relaxed),
+                        writer.file_buffer_bytes()
+                            + writer.id_bytes
+                            + writer.lexical.queued_bytes()
+                    );
+                    writer.peak_buffers.fetch_max(during_add, Ordering::Relaxed);
+                }
+            }
+            let peak_buffers = Arc::clone(&writer.peak_buffers);
+            assert!(writer.body_bytes > 20 * 1024 * 1024);
+            assert!(writer.lexical_bytes > 0);
+            let spec = serde_json::from_str(include_str!(
+                "../../../contract/datastore/examples/build-spec.collection.json"
+            ))
+            .unwrap();
+            let mut plan: ArtifactBuildPlan = serde_json::from_str(include_str!(
+                "../../../contract/datastore/examples/artifact-plan.tantivy-exact.json"
+            ))
+            .unwrap();
+            plan.lexical.segments = None;
+            let sealed = writer.seal(&spec, &plan).unwrap();
+            let peak = peak_buffers.load(Ordering::Relaxed);
+            assert!(
+                (4 * 1024 * 1024..=5 * 1024 * 1024).contains(&peak),
+                "{peak}"
+            );
+            assert_eq!(sealed.manifest.counts.chunks, u64::from(total));
+            assert_eq!(sealed.manifest.counts.documents, 1);
+            assert!(store.head_component(RECORDS_BODY).unwrap() > 20 * 1024 * 1024);
+            assert!(!store.exists(MANIFEST).unwrap());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 5);
+        }
+    }
+}
+
+#[cfg(feature = "lexical-tantivy")]
+pub use bounded::BoundedShardWriter;
 
 /// What a seal produced: the manifest and the id it hashes to.
 #[derive(Debug, Clone)]

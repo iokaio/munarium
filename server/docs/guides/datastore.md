@@ -169,15 +169,89 @@ complete object-store lifecycle policy or authorize deleting catalog rows.
 
 | Variable | Default | Meaning and constraints |
 |---|---|---|
-| `MUNARIUM_DATASTORE_BUILDER` | Off | Case-insensitive `enabled` starts the durable build-job worker; it requires PostgreSQL. Does not enqueue work or select a serving engine |
+| `MUNARIUM_DATASTORE_BUILDER` | Off | Case-insensitive `enabled` starts the durable build-job worker; it requires PostgreSQL. Does not enqueue work or select a serving engine. On a stop signal the worker claims nothing more and a build in flight finishes or releases its claim at its next safe boundary within `MUNARIUM_SHUTDOWN_GRACE_SECS` (SCALE-2; see [cluster operation](../ops/clustering.md#how-to-run-it)) |
 | `MUNARIUM_DATASTORE_BUILDER_POLL_MS` | `5000` | Queue polling milliseconds, clamped to at least 250 |
-| `MUNARIUM_DATASTORE_JOB_LEASE_SECS` | `600` | Claimed-job lease seconds, clamped to at least 30; the worker renews it during execution |
+| `MUNARIUM_DATASTORE_JOB_LEASE_SECS` | `600` | Claimed-job lease seconds, clamped to at least 30; the worker renews it during execution. Each claim has a generation (the job's `attempts` after that claim), and renewal and completion require it, so a superseded claim cannot write, even from a replica restarted under the same instance name. A lapsed lease is re-offered until the job has been claimed three times. On each poll, the builder moves jobs whose final claim lapsed to `failed` and releases their target for a new request. Publication is fenced by the same generation; see [durable jobs](#5-backfill-and-verify-existing-indexes) |
+| `MUNARIUM_DATASTORE_JOB_SCHEDULING` | `fifo` | How a builder picks its next job (ClearView R8). `fifo` is the v1.4 global queue, oldest job first across tenants. `tenant_fair` gives every tenant with eligible work an equal claim turn and starts that tenant's oldest eligible job; see [fair claiming](#fair-claiming-across-tenants). Any other value stops the builder from starting. Set the same value on every builder |
+| `MUNARIUM_DATASTORE_JOB_EVENTS_PER_TENANT` | stored value (provisional `1024`) | Build-job events retained per tenant (ClearView B2). A builder writes it to the database at startup, so it applies to every writer; set the same value everywhere. A value that is not a positive integer stops the builder from starting. Provisional and unmeasured; see [progress and event history](#progress-and-event-history) |
 | `MUNARIUM_DATASTORE_RECONCILE_INTERVAL_SECS` | `60` | Interrupted sealed-build reconciliation interval, clamped to at least 30 seconds; also runs at startup |
 | `MUNARIUM_DATASTORE_ROLLOUT_REFRESH_MS` | `15000` | Serving warmer/selector refresh interval, clamped to at least 1000 milliseconds |
 | `MUNARIUM_DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS` | `120000` | Startup hydration deadline used by the readiness warmer; does not permit serving incomplete scopes after expiry |
 
+#### PostgreSQL direct-build preparation
+
+Set `MUNARIUM_DATASTORE_DIRECT_SPOOL=enabled` on builders to spill prepared
+chunks from queued direct jobs to disk before committing PostgreSQL rows.
+The default `off` uses serial in-memory preparation. These settings affect
+execution only. Jobs with identical inputs and outcomes retain their logical
+version ID, chunk order, vectors, and provenance. Activation still requires
+the ordinary operator action. Invalid enabled-spool settings prevent the
+builder from starting.
+
+| Variable | Default when enabled | Limit |
+|---|---|---|
+| `MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES` | `2` | Source slots per attempt, from 1 to 32. Completed extractions keep their slot until the builder writes them in source order |
+| `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | `268435456` (256 MiB) | Byte budget per attempt, divided evenly across source slots. Each slot reserves half for the source and its extraction copy, and half for retained extracted text and metadata. Spool frames and encoded chunk batches are capped at one slot. Allow at least 4096 bytes per slot and at most 1 GiB total |
+| `MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES` | `8589934592` (8 GiB) | Maximum spool bytes per attempt, including record framing. Must be positive |
+
+Use protected, non-serving staging storage that supports exclusive file locks.
+The builder creates a private `direct-spool-v1` directory under
+`MUNARIUM_DATASTORE_STAGING_ROOT`. On Linux the directory uses mode `0700`.
+On Windows development machines, restrict the staging ACL to the builder
+identity. Each attempt holds an exclusive file lock until it finishes.
+Enabled builders reclaim only unlocked attempt spools on startup. On failure
+or cancellation, the builder drops its own spool. Size the volume for all
+concurrent attempts plus the ordinary artifact build workspace.
+
+The builder checks fetched bytes against the source snapshot before extraction
+and checks for source replacement again before committing the prepared rows.
+If a source changes, retry the build to take a new snapshot. Source and spool
+limit errors, including disk exhaustion, fail the job with `storage_error`.
+The logical version stays inactive on commit and its writes require the
+current claim. The byte budget governs preparation buffers. Extractor working
+memory follows the selected extraction profile.
+
+#### Bounded Datastore direct-build sealing
+
+On builders with `MUNARIUM_DATASTORE_DIRECT_SPOOL=enabled`, set
+`MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES` to a positive byte count to stream exact
+direct builds from the spool into file-backed artifact staging. Leave the
+setting unset to use the existing seal. Logical version IDs, record order,
+flat-vector bytes and provenance follow the same build inputs in both modes.
+Tantivy assigns fresh segment IDs on cold builds. The bounded path writes
+separate lexical segments, so newly built artifacts can have different hashes.
+
+Size the volume for both the PostgreSQL preparation spool and the seal budget
+for each concurrent attempt. The seal budget includes the temporary vector
+tail and the overlap between the Tantivy directory and its archive. The writer
+checks Tantivy's output after each bounded indexing batch. It admits up to
+4 MiB per serialized record and caps the in-memory chunk-ID and source-ID
+tables. The source inventory and extraction outcomes remain in memory for the
+canonical build specification. A quota or disk failure reports `storage_error`.
+Staging mounts without hard links need room to copy one component while its
+scratch file is still present.
+
+If the builder's vector policy selects DiskANN for a job, bounded sealing
+returns `invalid_input` before claiming an artifact attempt. Retrying the job
+will keep returning this error until the builder configuration changes. Set
+`MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off` to use bounded sealing for all
+direct jobs on a builder. Unset `MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES` on builders
+that should use the ordinary seal with DiskANN.
+
+The builder streams and verifies components before publishing the manifest.
+Cancellation before publication intent removes that attempt's scratch and
+publishes no artifact. The earlier PostgreSQL commit can still leave an
+inactive logical version. At startup and on each reconciliation interval the
+builder scans its deployment's staging root, including when no attempts reached
+seal. A builder can expire its own pre-seal attempt after the lease expires and
+the staging lock is free. On a shared staging volume, any builder can reclaim an
+unlocked stage whose owning attempt is terminal in PostgreSQL. Keep each
+deployment's staging root separate.
+
 The reconciler handles interrupted build publication; it is not a general
-database-to-cache synchronization or backup service. Synchronous rebuild/backfill
+database-to-cache synchronization or backup service. For a queued build it
+finishes only the manifest that build's claim recorded, and binds the artifact
+only while that claim is still current. Synchronous rebuild/backfill
 API calls do not require the queued-job worker, but they still require the
 artifact and staging configuration.
 
@@ -626,12 +700,179 @@ successfully while its result reports `complete: false`.
 | Direct collection build | Same route, `kind: direct`, `collection_id`, optional `max_chars`, `watermark_seq` | `mmctl datastore jobs enqueue direct <collection-id> --max-chars N --watermark N` |
 | Inspect/list jobs | `GET /v1/index-build-jobs/{job_id}` or `GET /v1/index-build-jobs` | `mmctl datastore jobs get <job-id>` or `list` |
 | Cancel | `POST /v1/index-build-jobs/{job_id}/cancel` | `mmctl datastore jobs cancel <job-id>` |
+| Per-version outcomes | `GET /v1/index-build-jobs/{job_id}/versions`, optional `cursor`, `limit` (1 to 200, default 50) | None yet; use the API |
+| Progress | `GET /v1/index-build-jobs/{job_id}/progress` | None yet; use the API |
+| Event history | `GET /v1/index-build-jobs/{job_id}/events`, optional `cursor`, `limit` | None yet; use the API |
 
 All enqueue requests also accept an optional `correlation_id`. Job states are
 `pending`, `running`, `succeeded`, `failed`, `cancelled` and `superseded`. Inspect
-`attempts`, `claimed_by`, `result` and `error`. Lapsed leases are retried subject
-to the implementation's attempt ceiling; cancellation is not an artifact
-deletion or a serving rollback.
+`attempts`, `claimed_by`, `result`, `error` and `error_code`. Lapsed leases are
+retried subject to the implementation's attempt ceiling; cancellation is not an
+artifact deletion or a serving rollback.
+
+A failed job's `error` is a safe message (ClearView C2, migration 0047). When
+the builder classified the failure's cause, `error_code` carries a stable code
+from the [build-job failure codes](../api/errors.md#build-job-failure-codes);
+key on it, not on `error`. A failure without a classified cause, recorded before
+migration 0047, or written by a v1.4 builder during rollout reads as a generic
+build-failure message with no `error_code`. Those rows keep their original text
+in `index_build_jobs.error` for the operator, and the builder logs every cause.
+This changes displayed text: v1.4 returned the stored string, including database
+driver text.
+
+Queued builds write only under their current claim. A direct job commits its
+logical version, together with the job and claim generation that built it, only
+while that claim is current. Each artifact attempt a job starts is linked to the
+claim, and before anything is catalogued or uploaded the job records one
+publication intent: the manifest's object key and SHA-256. Each of these writes
+locks the job row and rechecks its state, generation and holder, so it
+serializes with cancellation, completion, reclaim and expired-claim cleanup.
+
+Once a claim is superseded, its execution commits and publishes nothing new,
+even on a replica restarted under the same instance name. If it had already
+recorded an intent, that execution or the reconciler may finish only that
+manifest. An existing object at the key must match the recorded digest; a
+different object is left in place and the intent is recorded as `failed`. The
+superseded claim never binds the artifact. A rebuild or backfill under the
+current claim that finds the verified artifact fills the empty `staged` slot.
+The newer claim of the SAME job does not defer to an attempt that one of its
+own earlier claims still holds (`running` or `sealed`, with a live lease):
+it waits, rechecking each second at a safe boundary, until that attempt
+publishes (and then binds the verified artifact itself), fails or lapses
+(and then builds the version). A cancel, lost lease or drain stops the wait.
+An attempt held by a different job is deferred to as before, so if such a
+job reported `deferred`, enqueue it again. Synchronous rebuild, backfill and
+verify endpoints are unchanged. The records are kept in
+`index_version_job_commits`, `index_build_attempt_jobs` and
+`index_build_publication_intents` (migration 0043).
+
+Cancellation is cooperative (ClearView R6). Cancel commits `cancelled` at once,
+with the same `ok` response and state v1.4 returned, and frees the target, so the
+same build can be enqueued again immediately; nothing waits for the old worker.
+Cancel updates the job row and so takes the same lock as the fenced writes
+above: a write that commits first is kept, one that comes later writes nothing.
+The running worker learns of the cancel at its next safe boundary and stops
+there, which frees its builder slot. The boundaries are before each source of a
+direct build (extraction, chunking and embedding of one source are one unit),
+between the PostgreSQL commit and the artifact attempt, between the versions of
+a backfill, before seal, before the publication intent and before upload. The
+job-lease renewal also stops the worker when a renewal is refused. A renewal
+that fails with an error leaves the lease uncertain: the worker keeps going
+only after it has revalidated the claim against PostgreSQL at the next
+boundary, and every shared write still rechecks the claim under the row lock.
+Inside one source's extraction, a queued direct build depends on the
+extractor. With the opt-in child-process PDF extraction
+(`MUNARIUM_PDF_EXTRACTION=isolated`, R3), the worker's stop signal cancels the
+extraction: the child is killed and reaped at once, or a document still waiting
+for a child slot is not started, and the build stops without committing
+anything, which frees its slot. The default `inline` profile and the other
+in-process extractors cannot be interrupted: the worker holds its slot until
+that source's parse returns and stops at the next boundary.
+
+What a stopped job leaves depends on which commit won:
+
+| Order of commits | Cancel response and job state | What the job leaves |
+|---|---|---|
+| Cancel before any claim | `ok: true`, `cancelled` | No worker, no version, an empty `recorded` history. |
+| Cancel after claim, before a version's publication intent | `ok: true`, `cancelled` | No manifest from that generation for the version. Its attempt is `failed` and only its own staging is removed. A direct build stopped after its commit keeps that logical version, attributed to the job. Earlier versions of a backfill stay published. |
+| Publication intent, then cancel | `ok: true`, `cancelled` | Only the recorded manifest may finish, through the worker or the sealed-attempt reconciler; it is never bound by that generation. Until then its outcome is `unknown`. |
+| Completion before cancel, or a repeated cancel | `ok: false`, existing state | The recorded outcome. Nothing new is published or reconciled. |
+
+A queued backfill or rebuild records the versions it selected before starting
+the first one. `GET /v1/index-build-jobs/{job_id}/versions` pages a job's
+per-version outcomes for the caller's tenant, ordered by version ID. Each entry
+reports whether this job committed the logical version (`logical_version`), any
+`disposition` (`reused`: a verified artifact already existed; `deferred`: another
+attempt held the plan), the newest linked attempt, `manifest` (`none`, `unknown`
+while an intent is unresolved, `published`, `converged` or `failed`), the
+artifact's `catalog` state and whether `staged` binds it. A selected version
+with no attempt, intent or disposition was never reached. `history` is
+`recorded` when every claim of the job kept these records, so an empty page
+means the job did nothing; `unavailable` for a job only a v1.4 builder claimed,
+where an empty page means unknown; and `partial` when the two were mixed. No
+job activates an index, and recovery never changes the job's terminal state.
+The records are `index_build_job_runs` and `index_build_job_versions`
+(migration 0044).
+
+The three ClearView job reads (`versions`, `progress` and `events`) validate the
+`job_id` path segment, and the `versions` cursor, before any work: 1 to 200
+characters, an ASCII letter or digit followed by letters, digits, `.`, `_`, `:` or
+`-`. Every job and index version ID Server has issued has that form. A malformed
+value is 400 `invalid-input`; the v1.4 job routes are unchanged.
+
+#### Progress and event history
+
+A queued build records its progress on the job row at the same safe boundaries
+it checks for cancellation (ClearView R9): `phase` (`extracting`, `versions`,
+`sealing`, `publishing` or `uploading`), `units_done` and `units_total` (sources
+for a direct build, versions for a backfill; a rebuild has none) and
+`last_advance_at`. The write requires the claim's node and generation, so a
+superseded holder, even one restarted under the same instance name, cannot write
+progress; it is how the build learns that it has been cancelled or superseded.
+Counts never decrease within a claim, an unknown total is absent rather than
+zero, and a new claim starts with no progress. `GET /v1/index-build-jobs/{job_id}/progress`
+returns it with the generation it belongs to.
+
+Database triggers on `index_build_jobs` record each meaningful transition in
+`index_build_job_events` (migration 0046): enqueue, claim or reclaim, a change of
+state and a change of progress phase. Heartbeats, progress counts and a repeated
+completion or cancel record nothing. Because a trigger writes the event, it
+commits or rolls back with the change, and a v1.4 writer's transitions are
+recorded too. Each job numbers its events 1, 2, 3, and so on.
+`GET /v1/index-build-jobs/{job_id}/events` pages them oldest first and returns a
+`next_cursor` bound to the tenant and job; keep polling with it for newer events.
+
+The table keeps the newest events for each tenant, independently of other
+tenants, and prunes older ones in the writing transaction. A prune skips an
+old event that a concurrent transaction is already pruning rather than
+waiting for it (migration 0086), so two job changes never block or deadlock
+on each other's prune; if that transaction rolls back, the next event for the
+tenant prunes the rows it held. When events after
+your cursor were pruned, including when none of them survive, the page reports
+`gap: true`. A job created before migration 0046 also reports a gap for its
+unrecorded earlier history. The job row's state and outcome never depend on the
+event history. The bound is set database-wide from
+`MUNARIUM_DATASTORE_JOB_EVENTS_PER_TENANT` on a builder at startup; unset leaves
+the stored value. The default of 1,024 events per tenant is provisional: event
+rates, storage, read and prune cost and the history window operators need have
+not been measured yet, so treat it as a placeholder and review it before relying
+on long histories.
+
+The operator console shows the same reads for the caller's tenant (ClearView
+U12, `mgmt` role). `/admin/build-jobs` lists the newest 50 jobs, as
+`GET /v1/index-build-jobs` does, and `/admin/build-jobs/{job_id}` shows one
+job's state, its labelled progress (for example "3 of 10 sources", or "3
+sources done, total unknown"), the last advance, its event history oldest
+first and its per-version outcomes. The page says "older history pruned" when
+the events read reports a gap, and "history unavailable" for a job only a v1.4
+builder claimed. A read that fails is shown as unavailable rather than as an
+empty list. The page reloads every five seconds while the job is pending or
+running. The reloads do not count as console activity, so a console session
+left on the page still ends at its idle limit. It is read-only; cancel a job
+through the API or `mmctl`.
+
+#### Fair claiming across tenants
+
+By default a builder claims the oldest eligible job across all tenants, so a
+tenant that enqueues hundreds of backfills is served to completion before a job
+another tenant enqueues afterward. With `MUNARIUM_DATASTORE_JOB_SCHEDULING=tenant_fair`
+the builder gives each tenant with eligible work an equal turn: the tenant served
+least recently (a tenant never served goes first) claims its own oldest eligible
+job, with the job ID breaking ties. A turn is one committed claim. The tenant's
+position (`index_build_tenant_turns`, migration 0045) advances in the claiming
+transaction, so a claim that rolls back leaves the turn available, and the claim
+locks the tenant's turn with the job row, so two builders never spend one turn
+twice; the second takes another tenant, or nothing on that poll if only one
+tenant has work. Both modes claim pending jobs and reclaim expired leases with
+attempts remaining, with the same generation fence. Expired-claim cleanup never
+consumes a turn. Equal claims are not equal worker time: builds of different
+lengths still take different shares.
+
+The fair claim sorts eligible jobs by tenant turn. On a local PostgreSQL 16
+container with 10,000 pending jobs across 100 tenants, one claim's selection
+took about 23 ms, against about 11 ms for the FIFO selection over the same rows.
+That single run is indicative only; measure at your own queue depths before
+enabling it.
 
 For scripted CLI polling, `datastore jobs get` returns exit 0 for `succeeded`,
 4 for `failed`/`cancelled`, and 3 otherwise, including `superseded`. Read the
@@ -644,6 +885,86 @@ and `watermark_seq=0`. Supply values appropriate to the intended build and inspe
 the returned `index_version_id`, `committed` and `expected_active`. Verify shape
 and retrieval behavior before production use; direct building is not a substitute
 for the runbook's approval and acceptance process.
+
+### Enroll builds in the reuse recipe
+
+Set `MUNARIUM_INDEX_RECIPE=reuse@1` after applying migration 0090. The
+default is `legacy`. Drain older builder replicas before enabling the recipe.
+Ordinary and runbook builds use the Server setting. Direct and semantic jobs
+record the choice at enqueue. The new recipe binds the effective `max_chars`
+and the selected `para@2` or `exact@1` chunker. Existing index IDs and pins
+remain readable. Verify and activate new versions through the scope's usual
+approval steps.
+
+Legacy direct `para@2` builds can publish conflicting artifacts under one
+`idx2-` ID if one collection snapshot is built with different limits and those
+limits produce different chunk counts. Keep the same `max_chars` for legacy
+retries. Enroll and rebuild with `reuse@1` before changing that limit on the
+same inputs.
+
+The extraction cache key combines tenant, collection, verified source SHA-256
+and the extraction descriptor digest. The descriptor covers the ordered
+extractor versions and limits, isolation profile, OCR escalation policy and
+provider identity, media type, and file suffix for located extraction. Changing
+these inputs invalidates the relevant entries. A chunker limit change can reuse
+the same extraction and builds a new index. Cache hits bind the current source
+ID and path, and recheck denial for that source and the collection.
+
+The cache is available for PostgreSQL source blobs and uses the same database
+at-rest policy. Admission requires a complete, successful extraction from bytes
+that match the snapshot hash. The cache stores up to 16 MiB of text and 1 MiB
+of encoded coordinates per entry. OCR results and unlocated PDF text stay on the
+extraction path because they can omit pages. Shape-only indexes and other source
+backends use the recipe identity and verify fetched bytes without caching.
+
+Successful PostgreSQL deny-and-erase cleanup removes linked cache entries for
+the source's earlier revisions as well as its current one. [Source retention](../ops/source-retention.md)
+
+#### Prune the extraction cache
+
+Each eligible content revision can add a cache row of up to about 17 MiB of
+text and coordinates, plus database and index overhead. Old revisions can
+accumulate without a total size limit in a frequently edited collection.
+Automatic eviction is follow-up work. The cache records neither creation nor
+last-use time, so this procedure prunes by current source revision.
+
+Run the transaction periodically for each enrolled collection during a
+low-traffic maintenance window. In `psql`, set `ON_ERROR_STOP` and supply
+`tenant` and `collection_id` as variables. The table locks let plain reads
+continue and prevent changes to source revisions and cache links while the
+prune runs. If the lock statement reports contention, roll back and retry
+in a later window.
+
+```sql
+BEGIN;
+
+LOCK TABLE sources, collection_sources, extraction_cache, extraction_cache_sources
+    IN EXCLUSIVE MODE NOWAIT;
+
+DELETE FROM extraction_cache AS cache
+WHERE cache.tenant_id = :'tenant'
+  AND cache.collection_id = :'collection_id'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM extraction_cache_sources AS link
+      JOIN collection_sources AS binding
+        ON (binding.tenant_id, binding.collection_id, binding.source_id) =
+           (link.tenant_id, link.collection_id, link.source_id)
+      JOIN sources AS source
+        ON (source.tenant_id, source.source_id) = (link.tenant_id, link.source_id)
+      WHERE (link.tenant_id, link.collection_id, link.content_sha256, link.descriptor_sha256) =
+            (cache.tenant_id, cache.collection_id, cache.content_sha256, cache.descriptor_sha256)
+        AND source.content_hash = encode(cache.content_sha256, 'hex')
+  );
+
+COMMIT;
+```
+
+An entry stays if any linked source is still bound to the collection with
+that content hash. Deleting a cache row cascades to its source links.
+`source_blobs`, index versions, chunks and pinned artifacts keep their
+independent lifetimes. PostgreSQL vacuum makes deleted row space reusable.
+A subsequent build can extract the text again if the same bytes are ingested.
 
 ## 6. Prewarm, promote and select Datastore serving
 
@@ -802,6 +1123,58 @@ increasing it blindly can trade disk thrashing for memory pressure. Changing the
 approximate-vector threshold only affects eligible future direct builds. Validate
 recall and ranking on held-out queries before promoting their physical artifacts.
 
+### Mixed-version builders: drain before switching
+
+A v1.4 builder does not take the job-row lock and does not record attempt links
+or publication intents, so fenced and unfenced builders must not run the queue
+at the same time. Record each step in the change record.
+
+Before enabling builders with publication fencing:
+
+1. Stop new claims on every v1.4 builder: unset `MUNARIUM_DATASTORE_BUILDER`, or
+   set it to `disabled`, and recreate those processes.
+2. Wait until their active work has drained, including sealed-attempt recovery:
+   no `running` job claimed by a v1.4 node, and no `running` or `sealed` attempt
+   owned by one. Cancel any job you do not want finished.
+3. Only then enable `MUNARIUM_DATASTORE_BUILDER` on the new builders.
+
+An artifact reclaim expires the old `running` attempt once its lease has lapsed
+and starts a new attempt with a fresh tenant-scoped `att-` ID.
+
+Before returning a v1.4 builder to service:
+
+1. Stop new claims on every newer builder as above.
+2. Drain current workers. Let running jobs complete, or cancel them and let the
+   newer builder's cleanup fail any expired final claim.
+3. Reconcile outstanding cancellations and publication intents. Keep a newer
+   process running its reconciler until no attempt is `running` or `sealed` and
+   no publication intent is `pending`.
+4. Disable fair claiming: unset `MUNARIUM_DATASTORE_JOB_SCHEDULING` or set it
+   to `fifo` on every builder. A v1.4 builder ignores the setting and claims
+   FIFO. Fenced progress needs no switch: a v1.4 builder never writes it, the
+   event triggers keep recording its transitions, and the progress read shows
+   no phase for its claims.
+5. Confirm that no retired holder can still write and that no active job needs
+   the fence. These read-only queries must all return no rows:
+
+   ```sql
+   SELECT tenant_id, job_id, claimed_by, attempts
+     FROM index_build_jobs WHERE state = 'running';
+   SELECT tenant_id, attempt_id, owner_node_id, state
+     FROM index_build_attempts WHERE state IN ('running', 'sealed');
+   SELECT tenant_id, attempt_id, job_id, job_generation
+     FROM index_build_publication_intents WHERE state = 'pending';
+   ```
+
+6. Resume legacy claiming only after those checks pass.
+
+A v1.4.0 binary refuses to start against a database with migration 0043 or any
+later migration, because it does not know them. Returning to v1.4.0 is therefore
+by restoring the backup taken before the upgrade, as described in
+[rolling back to 1.4.0](server-1.5.md#rolling-back-to-140); data written after the upgrade is lost.
+Take that backup before the first 1.5 process starts. The drain above applies
+while v1.4 and v1.5 builders share a database during the upgrade itself.
+
 Back up PostgreSQL and durable source/artifact storage with a coordinated recovery
 plan. A database restore can reference unavailable L2 objects; resolve those by
 rebuilding or rolling scopes back, then verify serving-required completeness and
@@ -817,6 +1190,8 @@ readiness. L1 and L0 are caches, not substitutes for backups. Follow the
 | Cloud artifact creation fails with PostgreSQL sources | Cloud artifact client comes from cloud source configuration; use local file artifacts or configure matching cloud source/artifact stores |
 | Permission denied on local files | UID 65532 ownership/access for the cache, staging and artifact directories |
 | Job stays pending | Builder enabled on a worker with database and storage access; inspect worker logs and lease state |
+| Verified artifact without a `staged` binding after a job was reclaimed | A superseded claim finished the manifest it had recorded but may not bind. Enqueue the rebuild or backfill again; under the current claim it reuses the verified artifact and fills the empty slot |
+| Job `failed` with "its final attempt stopped renewing its lease" | Its third claim stopped renewing (worker crash, restart or partition). Inspect that worker's logs, fix the cause, then enqueue the target again. A v1.4 builder leaves such a job `running` until a newer builder fails it |
 | Backfill responds successfully but is incomplete | Check every version outcome; retry deferred work and fix actual failed builds |
 | Promotion rejected | Staged/serving generations, verified candidate, fleet revision/mode/readiness and staged-open residency |
 | Rollout rejected | Every active/within-horizon version needs a verified serving binding; an empty scope cannot be Datastore-served |

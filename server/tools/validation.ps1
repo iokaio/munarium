@@ -18,6 +18,35 @@ function Get-ValidationSource {
     [ordered]@{ commit = "$head"; sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant(); inputs = $entries }
 }
 
+# Step bodies built with `.GetNewClosure()` resolve commands through the global
+# scope. Run with `pwsh -File`, an entry script's functions are visible there.
+# Invoked from an existing session (`./gates.ps1`), they live in the script's own
+# scope, so every such body fails before running its command. Entry scripts call
+# this check immediately after loading the runner and, when it fails, rerun
+# themselves with Invoke-ValidationFreshProcess.
+function Test-ValidationClosureScope {
+    try {
+        return [bool](& { Get-Command Test-ValidationClosureScope -CommandType Function -ErrorAction Stop }.GetNewClosure())
+    } catch { return $false }
+}
+
+# Reruns an entry script with `-File` in the same PowerShell executable and
+# returns its exit code. Switches are forwarded only when present.
+function Invoke-ValidationFreshProcess {
+    param([string]$Script, [hashtable]$Parameters = @{})
+    $arguments = @('-NoProfile', '-File', $Script)
+    foreach ($name in $Parameters.Keys) {
+        $value = $Parameters[$name]
+        if ($value -is [System.Management.Automation.SwitchParameter]) {
+            if ($value.IsPresent) { $arguments += "-$name" }
+        } else { $arguments += @("-$name", [string]$value) }
+    }
+    # Stream the child's output to the host: as function output it would be
+    # returned together with the exit code.
+    & (Get-Process -Id $PID).Path @arguments | Out-Host
+    return $LASTEXITCODE
+}
+
 function Save-ValidationReceipt {
     $json = $script:Validation.Receipt | ConvertTo-Json -Depth 30
     $tmp = $script:Validation.Path + '.tmp'

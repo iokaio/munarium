@@ -5,6 +5,7 @@
 param([switch]$Postgres, [string]$ReceiptPath)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/validation.ps1"
+if (-not (Test-ValidationClosureScope)) { exit (Invoke-ValidationFreshProcess $PSCommandPath $PSBoundParameters) }
 . "$PSScriptRoot/validation-tiers.ps1"
 Push-Location (Split-Path $PSScriptRoot)
 try {

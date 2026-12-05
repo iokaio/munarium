@@ -105,10 +105,15 @@ The fixed registry in [metrics.rs](../../src/munarium-server/src/metrics.rs) emi
 | `munarium_http_requests_total` | Request outcomes by plane, route template, method and status class | Includes the gRPC plane under the same family; inspect plane/status mapping |
 | `munarium_http_request_duration_seconds` | Request duration histogram by plane and route | No success-only label; failures/refusals affect the distribution |
 | `munarium_db_pool_connections`, `munarium_db_pool_idle` | Open/idle SQLx connections | Busy connections are their difference, not a pool-wait measurement |
+| `munarium_db_pool_max_connections` | Configured `MUNARIUM_DB_MAX_CONNS` | Compare busy connections with it; the sum across pods is the database budget |
+| `munarium_replica_count` | Configured `MUNARIUM_REPLICA_COUNT` (provider-limit divisor) | Compare with the number of live scrape targets; the Server does not observe membership |
+| `munarium_index_build_jobs{state}`, `munarium_index_build_oldest_pending_seconds`, `munarium_index_build_queue_up` | Open durable build jobs (all tenants) and oldest pending age, read per scrape | Every replica reports the same shared queue, so take the max, not the sum. `up` 0 means the read failed or exceeded 2 s, and the counts are absent |
 | `munarium_interactions_queue_depth` | Pending audit records | A sustained rise signals the writer is falling behind |
 | `munarium_interactions_dropped_total` | Failed nonblocking enqueue, including full/closed queue | Reports may undercount requests during this interval |
 | `munarium_interactions_insert_failures_total` | Failed audit inserts | Different from queue overflow; inspect database failures |
 | `munarium_load_shed_total` | Admission refusals under concurrency pressure | A capacity signal, not evidence that rejected work completed quickly |
+| `munarium_admission_total`, `munarium_admission_shed_total` | Admissions by plane, work class and slot (`ordinary`/`reserve`); sheds by plane and class ([admission classes](../ops/admission.md)) | Every shed is also in `munarium_load_shed_total`. Classes come from a fixed allowlist, so the series set is bounded |
+| `munarium_admission_slots`, `munarium_admission_slots_in_use` | Configured and held slots per plane and pool (`ordinary`, plus `reserve` and `heavy` when enabled) | Polled at scrape time; a sample, not a peak |
 | `munarium_provider_calls_total` | Instrumented completion/embedding operations, by provider/model/kind/outcome | Internal HTTP retries are not separate operations in this counter |
 | `munarium_provider_call_duration_seconds` | Instrumented provider operation latency by provider/kind | Includes the adapter operation and its retries; not a per-model histogram |
 | `munarium_provider_tokens_total` | Successful completion input/output tokens by provider/model | Not a complete billing ledger; embedding cache hits and embedding token billing are not counted here |
@@ -116,6 +121,11 @@ The fixed registry in [metrics.rs](../../src/munarium-server/src/metrics.rs) emi
 | `munarium_index_build_total` | Derived-artifact build outcomes by mode/outcome | Not all ordinary PostgreSQL index builds or upload activity |
 | `munarium_index_build_chunks_total`, `munarium_index_build_bytes_total` | Work sealed into derived artifacts | Counts artifact work, not original source bytes |
 | `munarium_index_build_duration_seconds` | Derived-artifact phase duration: export, seal, publish, total | Phase timing does not include every upstream preparation step or queue wait |
+| `munarium_pg_index_build_total`, `munarium_pg_index_build_duration_seconds` | Opt-in PostgreSQL collection and shape attempts, by kind and outcome, with exclusive phase durations and a total | Covers the builder call through readback |
+| `munarium_pg_index_build_sources_total`, `munarium_pg_index_build_source_bytes_total` | Intended and reconciled sources, and source bytes read, by kind and build outcome | Bytes include reads on failed attempts and retries |
+| `munarium_pg_index_build_goodput_chunks_total` | Newly committed chunks from complete PostgreSQL builds, by kind | Goodput here measures construction. Measure verification, approval and searchability separately |
+| `munarium_pg_extraction_cache_total` | Extraction-cache events by bounded reason | Scope denials and hash mismatches are counted separately from hits and misses |
+| `munarium_artifact_publication_blocked_total` | Builds whose result was a fleet-blocked artifact, by damage `mode` (`observe`/`enforce`) and `action` (`published`/`refused`) ([artifact damage](../ops/artifact-damage.md#builds-of-a-blocked-artifact)) | Counted only when damage handling is on; the artifact and incident ids are in the log, never in a label |
 
 Counters and histograms live in process memory and reset on restart. Gauges are
 read from current state when rendered. Persist scrapes externally. Series may
@@ -421,8 +431,134 @@ automatically rewrite the ordinary runbook execution path.
 Record at least: source bytes accepted, unique documents, extraction failures,
 chunks committed, queue wait, extraction/build/maintenance wall times, sealed
 artifact bytes, publication/verification time and first successful query against
-the approved version. The built-in artifact phase histograms complement this
-record; they do not replace missing ordinary-index or extraction phase timings.
+the approved version.
+
+### Measure PostgreSQL build phases and source coverage
+
+Set `MUNARIUM_PG_INDEX_BUILD_METRICS=true` before starting Server to observe
+collection, legacy shape, direct and semantic builds. The default is off.
+The only labels are bounded build kinds, build outcomes, phases, source outcomes
+and histogram buckets.
+Server rejects any setting other than `true` or `false` at startup.
+
+Each attempt partitions wall time from builder entry through return or future
+drop. All five kinds use these eight phases.
+
+| Phase | Work |
+|---|---|
+| `plan` | Scope and retention checks, source enumeration, recipe lookup and direct build spec |
+| `fetch` | Source key preparation and byte reads |
+| `extract` | Local extraction including queue or worker wait, plus document-intelligence escalation when used |
+| `prepare` | Chunking, local embeddings and insert parameter preparation. Semantic builds also read pending chunks, pack batches and normalize vectors here. |
+| `write` | Transaction setup, extraction records, provenance offset computation and records, and chunk inserts. Fenced direct builds also compute lexeme statistics in this transaction. Semantic vector batch writes include their individual commits. |
+| `commit` | Chunk transaction commit |
+| `maintenance` | Lexeme statistics computed outside the chunk transaction and `VACUUM (ANALYZE)` |
+| `finish` | Watermark update, requested cutover and version readback. Semantic builds also read final vector coverage and update the binding. |
+
+The additional phases distinguish source reuse, spool I/O, artifact publication
+and model calls.
+
+| Phase | Kinds | Work |
+|---|---|---|
+| `cache` | `direct`, `direct_spool`, `semantic` | Governed extraction-cache lookup, including hit validation. Cache population after a miss is part of `extract`. |
+| `verify` | `direct`, `direct_spool`, `semantic` | Source-byte checks against the pinned snapshot under the build recipe. |
+| `stage` | `direct`, `direct_spool` | Acquire the artifact attempt, including waits for earlier generations and fenced staged binding when reusing a verified artifact. Prepare and feed the Datastore writer. Spool builds also create the spool and encode and write its frames. |
+| `spool_sync` | `direct_spool` | Flush the completed preparation spool to disk with `sync_data`. |
+| `seal` | `direct`, `direct_spool` | Seal the Datastore artifact and write its local manifest. |
+| `publish` | `direct`, `direct_spool` | Write publication intent when queued, upload and verify the new artifact, bind it, and settle the attempt. |
+| `embed` | `semantic` | Await the embedding endpoint, including client-side metering and response handling inside the call. Local batch preparation and PostgreSQL writes have their own phases. |
+
+Direct preparation runs outside the chunk transaction. During a spool join,
+wall time follows the earliest active worker in snapshot order, with `fetch`
+covering waits with no active worker. Foreground progress, chunking and staging
+take precedence when they overlap worker activity. The resulting phase totals
+describe elapsed build time across the workers. The semantic observation starts
+after provider and recipe resolution and spans logical chunks, vector filling
+and the final binding update.
+
+Compare the sum of the reported phases with `phase="total"` for the same kind
+and outcome. The registry rounds each observation down to microseconds.
+Allow up to one microsecond per reported phase per attempt and compare after
+sampling stops, since a scrape can overlap a record. For attempts above the
+30-second bucket boundary, use raw durations from the opt-in Server debug log
+event `PostgreSQL index build measured`. Measure request arrival, external
+verification, approval and the first successful pinned query in the same
+experiment for end-to-end acceptance.
+
+In `munarium_pg_index_build_sources_total`, the `intended` count equals the
+sum of all other source outcomes for the same kind and build outcome. A refusal
+before enumeration has no observed source count. `indexed` means the source
+contributed chunks in a committed transaction. Direct and semantic builds
+count a source separately as `cache_hit` when its cached extraction contributed
+newly committed chunks. A cache hit reads zero source-store bytes. `reused`
+counts sources attributed to an existing logical version, including converged
+direct builds and semantic resumes. `empty`, `failed` and `deferred` record
+extraction or source processing outcomes. `cancelled`
+counts a source interrupted by cancellation, `uncommitted` counts sources whose
+prepared chunks did not reach a confirmed commit, and `not_attempted` counts
+remaining enumerated sources after an interruption. An attempt can return an
+index with a `partial`, `deferred` or `cancelled` outcome. Chunk goodput counts
+only `completed` attempts, which commit chunks for every intended source and
+return successfully. A direct attempt also needs a successful artifact outcome.
+A fresh semantic attempt must reach full vector coverage. A resumed semantic
+attempt can fill missing vectors without counting its existing chunks again.
+
+For an overhead check, set `MUNARIUM_TEST_DATABASE_URL` to a disposable
+PostgreSQL database and run the corresponding test from `server/`.
+
+```console
+cargo test -p munarium-server --bin munarium-server pg_index_build_metrics_overhead -- --ignored --nocapture
+cargo test -p munarium-server --bin munarium-server pg_direct_index_build_metrics_overhead -- --ignored --nocapture
+cargo test -p munarium-server --bin munarium-server pg_semantic_index_build_metrics_overhead -- --ignored --nocapture
+```
+
+Each kind uses one warm-up pair and 20 measured pairs of fresh builds on 12
+identical fictional inputs per arm. The test stages both inputs before timing,
+alternates arm order and measures through observer recording. The predeclared
+limit on median paired overhead is the greater of 1 ms and 5% of median baseline
+time. The direct trial covers memory preparation, a two-worker spool with
+bounded seal and a primed extraction cache. The semantic trial uses the loopback
+embedding stub with real PostgreSQL vector writes. Repeat on the target hardware
+with a representative corpus before using the result for release qualification.
+
+The 4 December 2026 local trial used Windows 11, an Intel Core i7-10750H,
+and PostgreSQL 16.15 with pgvector 0.8.6. The semantic arms reused their
+connection pools across pairs and used fresh collections. Each row reports
+20 timed pairs. The paired overhead is the median of the within-pair
+differences.
+
+| Build | Off median (ms) | On median (ms) | Paired overhead (ms) | Limit (ms) |
+|---|---:|---:|---:|---:|
+| In-memory direct | 444.993 | 458.212 | +4.725 | 22.250 |
+| Spooled direct with bounded seal | 444.905 | 458.149 | −3.609 | 22.245 |
+| In-memory direct with extraction cache hits | 395.424 | 393.188 | −0.261 | 19.771 |
+| Semantic with loopback embedding stub | 196.035 | 192.334 | −1.825 | 9.802 |
+
+All four paths stayed within their limits. Representative Linux and live model
+qualification remain open.
+
+### Measure extraction reuse
+
+Enroll PostgreSQL collection builds with `MUNARIUM_INDEX_RECIPE=reuse@1` and
+enable `MUNARIUM_PG_INDEX_BUILD_METRICS=true`. Compare a cold build with a
+build after changing one source. Hold tenant, collection, extractor settings
+and media types fixed. A repeat that reuses the entire logical version may skip
+all cache probes. Use a direct build or a new logical recipe to measure a warm
+extraction path. Compare chunk counts, extraction outcomes and citation
+coordinates along with elapsed time and source bytes read.
+
+`munarium_pg_extraction_cache_total` has a bounded `reason` label. `hit`
+means the build used a previously stored extraction. `miss_absent` means the
+scope had no row for the content digest. `miss_descriptor` means the scope had
+that digest under a different extraction descriptor. `blocked_retention`
+counts a refused scope or source read. `hash_mismatch` means fetched bytes
+differed from the snapshot and can follow a miss. Counts are cumulative per
+replica.
+
+The key includes tenant, collection, verified content SHA-256 and extraction
+descriptor. The cache retains eligible PostgreSQL text and coordinates under
+source-blob storage policy. Deny-and-erase cleanup purges linked entries.
+Embedding and artifact work still run when required. [Datastore recipe and retention](datastore.md#enroll-builds-in-the-reuse-recipe)
 
 ## 7. High-volume retrieval
 
@@ -522,6 +658,7 @@ and provider refusal semantics, rather than creating synchronized retry bursts.
 | Control | Implemented behavior | How to tune and validate |
 |---|---|---|
 | `MUNARIUM_MAX_CONCURRENCY` | Default 512, minimum 1; separate REST/gRPC ceilings per replica | Raise only if CPU, memory, pool and downstream capacity have headroom; count 503 overload and stream lifetimes |
+| `MUNARIUM_CONTROL_RESERVE` / `MUNARIUM_HEAVY_CONCURRENCY` | Default 0 (off); carved out of, and bounded inside, each plane's ceiling ([admission classes](../ops/admission.md)) | No production sizes are recommended yet. Measure `munarium_admission_slots_in_use` and `munarium_admission_shed_total` by class before and after enabling |
 | `MUNARIUM_DB_MAX_CONNS` | Default 10, minimum 2; SQLx pool per replica | Include all API/worker instances, locks, admin/monitoring and migration connections in the database budget |
 | `MUNARIUM_REPLICA_COUNT` | Default 1; enables shared-store validation and divides provider rate windows | Set to the intended participating replica count; it does not start replicas or discover autoscaling changes |
 | `MUNARIUM_REGISTRY_TTL_SECS` | Default 15 seconds | Measure configuration convergence after rollout; 0 is load-once behavior and unsuitable for changing multi-replica registries |
@@ -574,7 +711,7 @@ implement one change, and require correctness and quality to remain intact.
 | Candidate | Current constraint/evidence | Measurement that would justify the work |
 |---|---|---|
 | Longer or workload-specific duration histograms | Shared buckets end at 30 seconds | Material overflow for provider/build workloads; improved tail visibility after change |
-| Phase/queue-wait instrumentation | No complete stage trace for upload, extraction, pool waits, ordinary builds or each provider wire retry | Unexplained end-to-end time or backlog that current metrics cannot attribute |
+| Phase/queue-wait instrumentation | PostgreSQL build phases aggregate waits into their active phase. Uploads, direct preparation and provider wire retries need their own measurements | Unexplained end-to-end time or backlog that current metrics cannot attribute |
 | More efficient interaction persistence | Fixed 1024-entry queue and one-row inserts per process | Sustained queue growth, drops or database write cost; compare batching/durable buffering with foreground latency |
 | Bounded streaming buffers and cancellation propagation | SSE uses unbounded channels and work may continue after disconnect | Slow/disconnected clients increase memory or abandoned provider work; preserve terminal audit semantics |
 | Bounded parallel extraction or staged preparation | Ordinary collection builds serialize source processing in a long transaction; direct builds retain prepared chunks in memory | Source/OCR waits, long transactions or high RSS dominate large builds; preserve deterministic identity and atomic activation |

@@ -26,12 +26,17 @@ and API references when applying them to a new deployment.
 | [architecture.md](architecture.md) | The architecture of what ships: layers, crate boundaries, the data and retrieval tiers, shapes and runbooks, the deployment shapes, and the design targets the code does not yet reach. Read this before making structural decisions |
 | [security-posture.md](security-posture.md) | Why the API-management layer is the security boundary; the uid contract, capability JWTs, and credential posture |
 | [authority-audit.md](authority-audit.md) | Authority construction, transport checks, retained contexts and effect-denial coverage |
+| [Compliance readiness](compliance-readiness.md) | Candidate control topics, repository evidence and operating receipts to collect |
 | [model-evidence.md](model-evidence.md) | Model-only evidence envelopes, citation validation and adversarial boundary fixtures |
+| [Citation locators](citation-locators.md) | Precision and gaps for document hits, answer references, session citations and sealed evidence |
 | [wire-compatibility.md](wire-compatibility.md) | Integer carriers and store limits, unknown-field/presence policy, SDK boundaries and P11 compatibility evidence |
 | [panic-boundaries.md](panic-boundaries.md) | The production panic policy: the enforced lints and their two exemptions, lock-poisoning decisions, and the P15 inventory of fixed sites and silent defaults |
 | [embedded-support.md](embedded-support.md) | Which crates are supported Rust libraries (D5): the embedded datastore's declared surface, feature sets, minimum compiler and how its isolated consumer qualifies them; every other crate is internal |
 | [lessons-from-vcp.md](lessons-from-vcp.md) | Public engineering recommendations prompted by downstream use, grounded in Server sources and mapped to the implementation plan |
 | [lessons-from-vcp-impl.md](lessons-from-vcp-impl.md) | Proposed Server improvements from the VCP lessons: source analysis, implementation slices, compatibility constraints, regression coverage, and rollout criteria |
+| [v1.5 ClearView implementation plan](design/README.md) | v1.4 compatibility, delivery phases and release gates for Server, Matrix, Lens and MCP. [Decision register](design/README.md#decision-register) · [Open items](design/README.md#open-items) · [Qualification environments](design/README.md#qualification-environments) |
+| [Competitive alignment](design/competitive-alignment.md) | Proposed comparison with the comparable analyst platform, Server/Matrix evidence, integration ownership and the superseded Matrix submodule decision |
+| [Indexing alignment](design/indexing-alignment.md) | Proposed AIRK/Server indexing comparison, existing ClearView work, and prioritized speed and accuracy improvements with acceptance gates |
 | [history/](history/README.md) | Dated pull-request history, editable diagrams, and separately labeled open follow-up work |
 
 ## API reference
@@ -49,13 +54,14 @@ and API references when applying them to a new deployment.
 
 | Document | What it is |
 |---|---|
+| [guides/server-1.5.md](guides/server-1.5.md) | Unreleased 1.5.0: changes since 1.4.0, migrations 0043–0088, backup before upgrade and rollback by backup restore |
 | [guides/server-1.4.md](guides/server-1.4.md) | Unreleased 1.4.0: Haiku 5.5, Governance Platform changes, upgrade, testing, CI and release/deployment checklist |
 | [guides/collection-vocabularies.md](guides/collection-vocabularies.md) | Versioned vocabulary generation, scoped search, collection queries, publication governance, checked answers, original-file authorization and upgrade/rollback |
 | [guides/getting-started.md](guides/getting-started.md) | From the published Docker image to a persistent corpus application: authenticated writes, shapes, runbooks, ingestion, index approval and evidence retrieval, with optional model completion |
 | [guides/managing-key-and-secrets.md](guides/managing-key-and-secrets.md) | Supported AI providers, environment and Docker file secrets, provider verification, rotation and revocation, PostgreSQL passwords, API tokens and capability signing keys |
 | [guides/datastore.md](guides/datastore.md) | Complete Datastore configuration, Docker storage setup, artifact builds and verification, promotion, serving rollout, fleet gates, testing, rollback and links to the existing references |
 | [guides/measuring-performance.md](guides/measuring-performance.md) | Metrics and persisted performance records, repeatable benchmarks, large ingest/index workloads, retrieval and AI query scaling, bottleneck diagnosis and engineering opportunities |
-| [guides/frozen-evaluation.md](guides/frozen-evaluation.md) | Frozen manifests, immutable outcomes and grading receipts, scripted offline pilot and non-blocking latency reports |
+| [guides/frozen-evaluation.md](guides/frozen-evaluation.md) | Frozen manifests, immutable outcomes and grading receipts, scripted offline pilot, non-blocking latency reports and the I3 retrieval-quality runner |
 | [guides/validation.md](guides/validation.md) | Selected validation profiles, truthful exits and source receipts, owned test resources, and JSON persistence feature qualification |
 | [guides/server-1.3.md](guides/server-1.3.md) | Server 1.3 changes since the 1.2.1 image, compatibility, migrations, activation/rollback and build/release checklist |
 | [guides/release-notes-1.3.0.md](guides/release-notes-1.3.0.md) | Detailed Server 1.3.0 release notes: all 42 PRs since 1.2.1, feature improvements, new APIs, upgrade actions and qualification limits |
@@ -66,8 +72,11 @@ and API references when applying them to a new deployment.
 | [guides/retrieval-sizing.md](guides/retrieval-sizing.md) | Sizing the search over those documents (2026-08-30): why the engine defaults are a compatibility floor and not a recommendation, the topK / candidateN / contextCharBudget / maxTokens arithmetic to do before writing a `retrieval:` block, which of history-revolution's knobs are corpus-specific and must not be copied, and why a capable model's refusal is a retrieval measurement rather than a prompt bug |
 | [guides/source-stores.md](guides/source-stores.md) | Where document bytes live: Azure Blob / S3 / GCS / file / pg / mem, per-backend setup and credentials |
 | [guides/ollama.md](guides/ollama.md) | Local Ollama chat and embeddings, Docker Desktop setup, model routing, credential-free endpoints and integration checks |
+| [guides/inference-endpoints.md](guides/inference-endpoints.md) | **ClearView IR-0 to IR-4**: semantic indexing and reranking through a self-hosted inference endpoint such as Munarium Lens: probe, bind, queued semantic build, shadow comparison, enrollment, outage policy, rollback, budgets and the wire protocol Server speaks |
 | [tokenbudgets.md](tokenbudgets.md) | **Token budgets (2026-09-02)**: the eight per-call `max_tokens` ceilings, their built-ins, the `MUNARIUM_MAX_TOKENS_*` environment, runbook precedence, and `GET`/`POST /v1/max-tokens` (whole-object replace, no partial update) with the client calls |
-| [guides/document-intelligence.md](guides/document-intelligence.md) | The paid OCR escalation: why it is off by default, and how to turn it on deliberately |
+| [guides/document-intelligence.md](guides/document-intelligence.md) | The paid OCR escalation: why it is off by default, and how to turn it on deliberately; also the opt-in isolated PDF extraction profile |
+| [design/artifact-damage.md](design/artifact-damage.md) | Proposed verifier identities, storage pins and durable damage findings; local isolation, fleet blocks, the release fence and verified repair clearance (R10, ART1, ART2) |
+| [design/pdf-isolation-measurements.md](design/pdf-isolation-measurements.md) | Isolated PDF extraction measurements and the [frozen B4 production defaults](design/pdf-isolation-measurements.md#production-limits-frozen-on-21-november-2026) |
 | [guides/evidence-hierarchy.md](guides/evidence-hierarchy.md) | Research profiles, evidence layers and typed assertions (S-3.x, 2026-08-28): how a turn reads documents, a governed Matrix table and pinned ledger facts in declared trust order; what each kind of evidence may be used for; and why a turn naming no profile is byte-identical to the one that ran before |
 | [guides/platform-features.md](guides/platform-features.md) | The platform walkthrough: uid, capability tokens, collections, runbook v2, sessions, reports |
 | [guides/monetary-accounting.md](guides/monetary-accounting.md) | Optional P14 monetary reports: immutable tariffs, durable attempts, coverage and reconciliation |
@@ -81,8 +90,12 @@ and API references when applying them to a new deployment.
 | [ops/retention-inventory.md](ops/retention-inventory.md) | Declared retention by schema and artifact, removal modes, derived content and tested limits |
 | [ops/source-retention.md](ops/source-retention.md) | Explicit source denial, bounded original cleanup, holds and restore replay |
 | [ops/command-recovery.md](ops/command-recovery.md) | Guarded command activation, unresolved outcomes and compatible rollback |
+| [ops/mcp.md](ops/mcp.md) | The opt-in MCP endpoint (ClearView): enabling it, authority, generation policy, operation keys, console and rollback |
+| [ops/mcp-client-qualification.md](ops/mcp-client-qualification.md) | Procedure for the pending real-client MCP transcripts (A3-T2, A3-T3) |
 | [ops/clustering.md](ops/clustering.md) | Running N instances on one PostgreSQL (2026-08-17): shared-vs-per-instance inventory, pool math, rolling restarts, orphaned-run diagnosis, partition-overflow recovery |
 | [ops/deployment-runbook.md](ops/deployment-runbook.md) | Deploying with what ships: gate → build and push the image → install or upgrade the Helm chart (or the example AKS module) → verify the rollout, not the hostname → roll back → backups |
+| [ops/artifact-damage.md](ops/artifact-damage.md) | Opt-in durable artifact damage: enabling it, reading a fleet block, preauthorizing a repair workflow and rolling back safely |
+| [ops/admission.md](ops/admission.md) | Admission by work class: the per-plane ceiling, the opt-in control reserve and heavy bound, the route allowlist and the admission metrics |
 | [ops/troubleshooting.md](ops/troubleshooting.md) | Symptom → check → fix: startup exit codes, error slugs, deployed-environment classics, and the look-at-this-first order |
 | [ops/backup-restore.md](ops/backup-restore.md) | What a database restore covers and does not, and the point-in-time restore procedure for a managed PostgreSQL or a CNPG cell — drill it in your own environment before you need it |
 

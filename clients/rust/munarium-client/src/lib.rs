@@ -49,11 +49,11 @@ mod wire_compat;
 pub use error::{MunariumError, Result};
 pub use planes::{
     chunks_from_bytes, chunks_from_vec, put_source_bytes, AuditQuery, AuthoringPlane, ChunkSource,
-    ClaimOutcome, CommandsPlane, ContextQuery, EvidencePlane, EvidenceRowsQuery, FactsQuery,
-    FindingsQuery, IdemKey, IngestPlane, MetaPlane, ProvidersPlane, QueryPlane, ReportsPlane,
-    RetrievalPlane, RunbooksPlane, ServerVersionInfo, SessionsPlane, SourceMeta, TokenListQuery,
-    TokensPlane, TurnStream, TurnStreamEvent, UsageQuery, ValidateOptions,
-    BULK_MAX_FILES_PER_CHUNK,
+    ClaimOutcome, CommandsPlane, ContextQuery, CoveredTurnStream, CoveredTurnStreamEvent,
+    EvidencePlane, EvidenceRowsQuery, FactsQuery, FindingsQuery, IdemKey, IngestPlane, MetaPlane,
+    ProvidersPlane, QueryPlane, ReportsPlane, RetrievalPlane, RunbooksPlane, ServerVersionInfo,
+    SessionsPlane, SourceMeta, TokenListQuery, TokensPlane, TurnStream, TurnStreamEvent,
+    UsageQuery, ValidateOptions, BULK_MAX_FILES_PER_CHUNK,
 };
 
 /// Re-exported wire models — the server's own JSON-casing truth.
@@ -63,7 +63,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// The server version this client tracks (lockstep with the repo workspace).
-pub const TARGET_SERVER_VERSION: &str = "1.4.0";
+pub const TARGET_SERVER_VERSION: &str = "1.5.0";
 
 /// Connection + behavior options, shared by both transports.
 #[derive(Debug, Clone)]

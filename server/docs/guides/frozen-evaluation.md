@@ -205,6 +205,64 @@ of broad task diversity. Correctness, stale/conflicting evidence, abstention,
 current-access failures and citation failures are reported separately. Known
 model usage is zero because no model is called; model-answer quality is unqualified.
 
+### Ledger diagnostic
+
+Use `--ledger-diagnostic` with `freeze --phase pilot` to exercise the expanded
+fictional histories on a disposable local Server. The runner creates a uniquely
+named container from the pinned pgvector image and selects a free loopback port.
+Store the manifest and records in a dedicated results directory outside the child
+Server's working directory.
+
+```powershell
+py scripts/p13_live.py freeze --phase pilot --ledger-diagnostic --per-family 1 --samples 5 --starts 3 --repetitions 3 --binary server/target/release/munarium-server.exe --directory server/scratch/p13-ledger-results
+py scripts/p13_live.py run --manifest <printed-manifest-path> --binary server/target/release/munarium-server.exe --run-id ledger-001 --directory server/scratch/p13-ledger-results
+py scripts/frozen_eval.py verify server/scratch/p13-ledger-results
+py scripts/p13_report.py server/scratch/p13-ledger-results
+```
+
+Each history starts with an accepted claim, records a conflicting proposal as
+disputed, then appends an authorized correction. Native checks compare a read
+before the correction with the replayed slice, read the original claim by ID,
+check the fact slices and persisted findings at sequences 1, 2 and 3, and
+compare the attributed actors in the audit trail. A separate
+tenant must be refused the original claim. The runner publishes new bytes at
+the same source path, then checks the active and pinned index identities,
+source hashes and bytes. For the revocation histories, the same scoped caller
+must lose access to the previously readable pin after clearance changes.
+
+All five arms share the scoped access probe. The conventional and governed
+arms use the same pinned retrieval inputs. The conventional arm applies its
+existing time, supersession and conflict policy. The governed arm selects
+evidence using the Server's ledger slice.
+
+The runner injects five faults into copies of successful observations. It
+overwrites the original claim, drops the disputed fact, returns the active
+index identity for a pinned read, substitutes active source bytes under the old
+pin, and turns a revocation refusal into a disclosure. Each injection must
+trigger its named native check. An observed invariant failure or missed control
+exits 1. An interrupted or incomplete diagnostic exits 3. An unexpected
+successful read after revocation records only the status and disclosure count.
+
+Only event documents at the declared fictional paths and the latency corpus
+are uploaded. The answer key stays in the client-side manifest, outside
+uploads, mounts and collection prefixes. Result and input manifest paths are
+checked before starting the Server. The diagnostic reports exact agreement
+with the scripted answer separately from citation coverage, search status,
+latency and provider cost. Native checks exercise the declared Server
+invariants. The deterministic answers and lexical grading cover this fictional
+population only. Executed attempts invoke no provider and have zero model
+usage and cost. Unexecuted attempts retain unknown usage and cost.
+
+The diagnostic uses the existing version 1 envelope with the
+`p13-ledger-diagnostic-v1` campaign identifier. The report reader recomputes
+the diagnostic section when the runner and fixture source hashes match. It
+checks report structure and record identities for archived source revisions.
+Qualification requires a new D6 decision for the expanded
+population. Local live qualification 001 remains a D6 rejection.
+[Archived qualification](../../conformance/results/README.md#local-live-qualification-001)
+
+### Recorded qualification
+
 After reviewing the pilot and choosing its immutable raw result as the baseline:
 
 ```powershell
@@ -247,3 +305,124 @@ The [recorded local qualification](../../conformance/results/README.md#local-liv
 completed with a rejected usefulness claim and all three paths within their frozen
 local latency budgets. Keep that measured rejection; it is not permission to weaken
 the conventional baseline or lower D6 retrospectively.
+
+## I3 retrieval-quality runner
+
+[I3](../design/airk-analysis.md#i3) asks one fixed serving profile to meet each
+corpus family's predeclared retrieval-quality and latency thresholds, with
+documentation and source code evaluated separately against four arms: the v1.4
+hash baseline, the embedder alone, the reranker alone and both stages combined.
+The standard-library runner [i3_eval.py](../../../scripts/i3_eval.py) implements
+the freeze, run and verify steps. It reuses this page's record helpers (canonical
+hashing, exclusive creation, nearest-rank latency reports) but writes its own
+record kinds (`i3_manifest`, `i3_raw`, `i3_receipt`, `i3_verdict`). Keep them in
+their own directory, not in the public P13 index.
+
+**Freeze.** `freeze` writes a manifest named by its canonical hash before
+anything runs. It pins the runner, fixture and Server build-input hashes, the
+release binary's SHA-256, the PostgreSQL image digest and, per family, the tracked
+corpus files with their hashes. It also pins the query set and file-level graded
+judgments, the arms, the k values, the serving profile, the thresholds and the
+purpose. The profile covers the embedding and rerank models and Lens bundle pins,
+the Server-owned instructions, chunking, `top_k`, rerank `max_candidates`, the
+deadline, batch and attempt limits, the Lens build and settings, and the hardware
+identity. Its hash is the profile identity that both family receipts must share.
+Thresholds are optional at freeze. Without them the manifest records
+`thresholds_status: none_declared`, and every family receipt is `incomplete` with
+`no_thresholds_declared`, never `passed`. A thresholds file declares one block per
+family: `k`, `min_recall`, `min_ndcg`, `max_p95_ms`, `max_failures`,
+`max_unauthorized_disclosures` (which must be 0) and an optional
+`min_ndcg_gain_over_hash`. The candidate arm is embedding-only. A qualification
+manifest needs a held-out fixture and freezes the approved block for each family
+at k 10 with recall ≥ 0.90, nDCG ≥ 0.85, nDCG gain ≥ 0.03 over the hash arm,
+zero failures, and zero unauthorized disclosures. It records CPU p95 limits of
+5 s for embedding-only reads and 45 s for each reranked arm. GPU latency remains
+a receipt limitation.
+
+**Answer keys stay out of the corpus.** Corpus files come from `git ls-files`
+filtered by the fixture's globs, so ignored local files can never be selected.
+The fixture, the runner, its tests and this guide are refused as corpus inputs at
+freeze, at manifest validation and again in the upload plan. The pilot fixture
+[i3_pilot_fixture.json](../../../scripts/i3_pilot_fixture.json) holds 36
+documentation and 34 source-code queries (conceptual, exact-identifier and
+paraphrase). It was authored against this repository and is not held out.
+
+**Run.** `run` checks the manifest, the source and binary hashes, the corpus
+bytes and the hardware before creating anything. It then checks the running
+endpoint's readiness: served model names, bundle manifest digests, backend and
+input-token limit. It starts a uniquely named `--rm` PostgreSQL container on a
+random loopback port and a child release Server with `MUNARIUM_INFERENCE=enabled`
+and the builder enabled, and strips every inherited `MUNARIUM_*` setting. It
+ingests each family into its own collection and a small restricted collection
+(access level 1) of marked copies, and builds the hash indexes through a runbook.
+It applies and probes an `openai-compatible` configuration pointing at the
+endpoint the operator started. Each arm is configured through the real binding
+API, in the order hash, reranker, embedder, combined. The reranker arm is a
+rerank-only binding over the active hash index. The embedder arm runs a queued
+`semantic` build with the shape's `max_chars` and enrolls. The combined arm
+rebinds the same semantic space, keeps the built index and enrolls. Every
+inference arm is rolled back before the next. The reranker arm therefore runs
+before any semantic index exists. The unpinned hash arm measures the v1.4 hash
+configuration on the candidate. A separate pass pins that hash version before
+any inference arm starts. After the final rollback, the runner compares
+restored active reads with those exact pinned reads. Each query records the ranked hits,
+client round-trip latency, failures with a fixed problem code and the
+`execution.stages` receipts. A receipt that does not show exactly the arm's
+stages applied counts as a failure. An arm that cannot be configured is recorded
+as `unavailable` with its reason.
+
+**Authorization outcomes.** Every hit returned to the level-0 reader is checked
+for the restricted prefix and marker. For each authorization query the level-0
+reader must be refused on the restricted collection (403 or 404). A level-1 reader
+must retrieve the restricted copies, a positive control that keeps the negative
+check from being vacuous. Any disclosure or an unrefused read fails the family
+whatever the thresholds say. A missing or failed control leaves it incomplete.
+
+**Receipts and verdict.** Recall@k and graded nDCG@k (gain `2^grade - 1`) are
+computed at file level over the distinct files in the returned hits. They are
+averaged over the planned queries with failed or unexecuted queries scored zero,
+and over successful queries separately. p95 is nearest-rank over successful
+queries. Each family receipt is `passed`, `failed` or `incomplete` (I3-T2): a
+missed threshold fails it; a missing arm, unexecuted query, run error or
+incomplete authorization evidence leaves it incomplete; failure takes precedence.
+The verdict record applies I3-T1. It is `supported` only for a `qualification`
+manifest whose two family receipts both passed for the same profile identity.
+A single family, a pooled receipt or mismatched profiles cannot claim both, and a
+pilot or diagnostic manifest never qualifies. Exits follow P02: 0, 1 and 3.
+`verify DIRECTORY` recomputes every receipt and verdict from the manifest and raw
+record and rejects any mismatch.
+
+```powershell
+$env:CARGO_TARGET_DIR = "<target-dir>"
+cargo build --manifest-path server/Cargo.toml --release -p munarium-server
+# Start Lens (qwen3,fetch) with both bundles on a loopback port first.
+py scripts/i3_eval.py freeze --binary <target-dir>/release/munarium-server.exe `
+  --output server/scratch/i3-pilot --purpose pilot `
+  --lens-binary <lens-binary> --lens-source-commit <lens-commit> `
+  --lens-setting LENS_MAX_INPUT_TOKENS=1024 --lens-setting LENS_QUEUE_TIMEOUT_MS=60000
+py scripts/i3_eval.py run --manifest <printed-manifest-path> `
+  --binary <target-dir>/release/munarium-server.exe `
+  --lens-url http://127.0.0.1:<lens-port> --lens-binary <lens-binary>
+py scripts/i3_eval.py verify server/scratch/i3-pilot
+py -m unittest discover -s scripts -p "test_*.py"
+```
+
+The output directory must be ignored by Git (the runner checks it). Pilot raw
+records stay there; publish only a sanitized record after review.
+
+**Limitations.** The pilot uses this repository's own documentation and Server
+sources with judgments written by the runner's author: the queries are not
+held out, the judgments are file-level and unreviewed, and the restricted
+collection is a small set of marked copies. Latency is the client round trip on
+one shared workstation with Lens on the same host, sequential queries and warm
+caches. It is not a capacity measurement. Reranking reorders only the
+`min(top_k, max_candidates)` returned hits (Server reranks the served head), so
+the reranker arm cannot change recall at `k = top_k`. Lens on a laptop CPU scores
+one sequence at a time, which bounds `max_candidates` well below the Server
+default. The rollback replay records per-query differences separately from the
+I3 quality verdict. PostgreSQL uses the exact hash-vector leg for pinned and
+restored reads. On the ordinary active hash path, HNSW can traverse another
+version's rows in the collection partition before filtering. Measure that hash
+arm before the semantic build. A qualifying run needs
+`purpose: qualification`, frozen thresholds, held-out queries and a reviewed
+commit of the manifest before execution.

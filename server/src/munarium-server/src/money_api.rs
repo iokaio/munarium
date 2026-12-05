@@ -35,11 +35,114 @@ struct Observer {
     provider: String,
     model: String,
     estimate: u64,
+    /// ClearView A8/A9: the MCP call this completion serves and the attempt
+    /// bound, when it runs under an MCP tool dispatch. `None` for native
+    /// traffic and for embeddings, which this changes nothing for.
+    mcp: Option<(
+        Arc<crate::mcp_generation::CallContext>,
+        u64,
+        crate::replica_fleet::McpPolicyIdentity,
+    )>,
+    mcp_attempts:
+        tokio::sync::Mutex<std::collections::HashMap<String, crate::mcp_generation::Attempt>>,
+    pool: Option<sqlx::PgPool>,
+    metrics: Arc<crate::metrics::Metrics>,
 }
 
 #[async_trait::async_trait]
 impl AttemptObserver for Observer {
     async fn begin(&self, route: &str) -> Result<String> {
+        // MCP allowances first (A8/A9): a refusal here sends nothing and
+        // reserves nothing, natively or for MCP. Each HTTP attempt, retries
+        // included, is its own reservation.
+        let mcp_attempt = match &self.mcp {
+            Some((ctx, bound, fleet)) => {
+                use crate::mcp_generation::{accounting, not_authorized};
+                if ctx.paid_enabled && ctx.policy.is_ok() {
+                    let pool = self
+                        .pool
+                        .as_ref()
+                        .ok_or_else(|| accounting("no durable store"))?;
+                    if !fleet.agrees(pool).await.map_err(accounting)? {
+                        return Err(not_authorized(
+                            "the MCP generation policy is not confirmed across live Server replicas",
+                        ));
+                    }
+                }
+                Some(
+                    crate::mcp_generation::admit_attempt(
+                        self.pool.as_ref(),
+                        ctx,
+                        &self.config,
+                        &self.model,
+                        *bound,
+                    )
+                    .await?,
+                )
+            }
+            None => None,
+        };
+        let id = match self.begin_native(route).await {
+            Ok(id) => id,
+            Err(e) => {
+                if let Some(a) = &mcp_attempt {
+                    crate::mcp_generation::release(self.pool.as_ref(), a).await;
+                }
+                return Err(e);
+            }
+        };
+        if let Some(a) = mcp_attempt {
+            self.mcp_attempts.lock().await.insert(id.clone(), a);
+        }
+        Ok(id)
+    }
+    async fn finish(&self, attempt: &str, usage: MoneyUsage) -> Result<()> {
+        let mcp_attempt = self.mcp_attempts.lock().await.remove(attempt);
+        if let (Some((ctx, _, _)), Some(a)) = (&self.mcp, mcp_attempt) {
+            // Settle once against reliable usage: both counts reported and no
+            // unknown categories. Anything else keeps the full reservation.
+            let observed = match (usage.input, usage.output) {
+                (Some(i), Some(o)) if !usage.unknown_categories => i.checked_add(o),
+                _ => None,
+            };
+            match crate::mcp_generation::settle(self.pool.as_ref(), &a, observed).await {
+                Ok((_, excess)) if excess > 0 => self.metrics.inc_by(
+                    "munarium_mcp_generation_excess_tokens_total",
+                    String::new(),
+                    excess,
+                ),
+                Ok(_) => {}
+                Err(e) => {
+                    ctx.settlement_failed
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    tracing::warn!(error = %e, "MCP attempt settle failed; the reservation stands");
+                }
+            }
+        }
+        self.finish_native(attempt, usage).await
+    }
+}
+
+impl Observer {
+    /// Every MCP attempt that began but was never finished: the provider
+    /// answered with an error, the transport failed, or a retry replaced it.
+    /// The request may have reached the provider, so each one keeps its full
+    /// bound as `uncertain` (the same charge `reserved` already counted, so
+    /// nothing is charged twice) and its receipt reads honestly.
+    async fn settle_unfinished(&self) {
+        if self.mcp.is_none() {
+            return;
+        }
+        let unfinished: Vec<_> = self.mcp_attempts.lock().await.drain().collect();
+        for (_, attempt) in unfinished {
+            if let Err(e) = crate::mcp_generation::settle(self.pool.as_ref(), &attempt, None).await
+            {
+                tracing::warn!(error = %e, "MCP attempt not marked uncertain; it stays reserved");
+            }
+        }
+    }
+
+    async fn begin_native(&self, route: &str) -> Result<String> {
         // This runs before EACH HTTP send, including retries. A cancelled or
         // failed attempt stays held; the janitor settles its estimate, never
         // refunds possibly executed work. The reserved scope cannot be a tier.
@@ -104,7 +207,7 @@ impl AttemptObserver for Observer {
             }
         }
     }
-    async fn finish(&self, attempt: &str, usage: MoneyUsage) -> Result<()> {
+    async fn finish_native(&self, attempt: &str, usage: MoneyUsage) -> Result<()> {
         if let Some(r) = self.reservations.lock().await.remove(attempt) {
             let evidence = UsageEvidence {
                 input_tokens: usage.input,
@@ -170,16 +273,28 @@ pub(crate) async fn capture<T>(
     entry: &crate::providers_api::ProviderEntry,
     model: &str,
     estimate: u64,
+    mcp_bound: Option<u64>,
     work: impl std::future::Future<Output = T>,
 ) -> (T, bool) {
-    let limit = entry.doc.spec.budgets.daily_total_tokens;
-    if state.pg_pool().is_none() && limit.is_none() {
+    // The serving share of the daily cap: the whole cap unless a shadow
+    // allocation (ClearView I2) is set aside from it.
+    let limit = entry.doc.spec.budgets.serving_daily_limit();
+    let mcp = mcp_bound.and_then(|bound| {
+        crate::mcp_generation::current().map(|ctx| {
+            (
+                ctx,
+                bound,
+                crate::replica_fleet::McpPolicyIdentity::from_state(state),
+            )
+        })
+    });
+    if state.pg_pool().is_none() && limit.is_none() && mcp.is_none() {
         return (work.await, true);
     }
     // For opt-in admission, tell the logical tier ledger when no attempt was
     // permitted at all. Legacy configurations retain their settlement rules.
     let admitted = Arc::new(std::sync::atomic::AtomicBool::new(limit.is_none()));
-    let observer = Observer {
+    let observer = Arc::new(Observer {
         store: state.pg_pool().map(|pool| MoneyStore(pool.clone())),
         budgets: state.budgets().clone(),
         config: entry.doc.metadata.name.clone(),
@@ -191,16 +306,20 @@ pub(crate) async fn capture<T>(
         provider: entry.doc.spec.provider.clone(),
         model: model.into(),
         estimate,
-    };
+        mcp,
+        mcp_attempts: Default::default(),
+        pool: state.pg_pool().cloned(),
+        metrics: state.metrics.clone(),
+    });
     let result = CONTEXT
         .scope(
-            Context::new(
-                Arc::new(observer),
-                entry.doc.spec.openrouter_provider.clone(),
-            ),
+            Context::new(observer.clone(), entry.doc.spec.openrouter_provider.clone()),
             work,
         )
         .await;
+    // A successful attempt was finished inside the provider; whatever is
+    // left began and never finished.
+    observer.settle_unfinished().await;
     (result, admitted.load(std::sync::atomic::Ordering::SeqCst))
 }
 

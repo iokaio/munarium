@@ -166,6 +166,22 @@ impl ServerApiClient {
     pub async fn get_collection(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("GetCollection", "GET", "/v1/collections/{id}", "application/json", request).await
     }
+    /// GET /v1/collections/{id}/inference
+    pub async fn get_inference(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetInference", "GET", "/v1/collections/{id}/inference", "application/json", request).await
+    }
+    /// PUT /v1/collections/{id}/inference
+    pub async fn put_inference(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("PutInference", "PUT", "/v1/collections/{id}/inference", "application/json", request).await
+    }
+    /// POST /v1/collections/{id}/inference/enroll
+    pub async fn enroll_inference(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("EnrollInference", "POST", "/v1/collections/{id}/inference/enroll", "application/json", request).await
+    }
+    /// POST /v1/collections/{id}/inference/rollback
+    pub async fn rollback_inference(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("RollbackInference", "POST", "/v1/collections/{id}/inference/rollback", "application/json", request).await
+    }
     /// GET /v1/command-recovery
     pub async fn command_recovery_policy(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("CommandRecoveryPolicy", "GET", "/v1/command-recovery", "application/json", request).await
@@ -249,6 +265,18 @@ impl ServerApiClient {
     /// POST /v1/index-build-jobs/{job_id}/cancel
     pub async fn cancel_job(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("CancelJob", "POST", "/v1/index-build-jobs/{job_id}/cancel", "application/json", request).await
+    }
+    /// GET /v1/index-build-jobs/{job_id}/events
+    pub async fn list_job_events(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListJobEvents", "GET", "/v1/index-build-jobs/{job_id}/events", "application/json", request).await
+    }
+    /// GET /v1/index-build-jobs/{job_id}/progress
+    pub async fn get_job_progress(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetJobProgress", "GET", "/v1/index-build-jobs/{job_id}/progress", "application/json", request).await
+    }
+    /// GET /v1/index-build-jobs/{job_id}/versions
+    pub async fn list_job_versions(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListJobVersions", "GET", "/v1/index-build-jobs/{job_id}/versions", "application/json", request).await
     }
     /// GET /v1/indexes/{shape_ref}
     pub async fn get_index(&self, request: ApiRequest) -> Result<ApiResponse> {
@@ -342,6 +370,10 @@ impl ServerApiClient {
     pub async fn provider_health(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ProviderHealth", "GET", "/v1/providers/{name}/health", "application/json", request).await
     }
+    /// POST /v1/providers/{name}/inference-probe
+    pub async fn probe_provider(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ProbeProvider", "POST", "/v1/providers/{name}/inference-probe", "application/json", request).await
+    }
     /// GET /v1/reports/audit
     pub async fn audit(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("Audit", "GET", "/v1/reports/audit", "application/json", request).await
@@ -377,6 +409,10 @@ impl ServerApiClient {
     /// GET /v1/reports/runbooks
     pub async fn runbook_report(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("RunbookReport", "GET", "/v1/reports/runbooks", "application/json", request).await
+    }
+    /// GET /v1/reports/scale
+    pub async fn scale_report(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ScaleReport", "GET", "/v1/reports/scale", "application/json", request).await
     }
     /// GET /v1/reports/sessions
     pub async fn sessions_report(&self, request: ApiRequest) -> Result<ApiResponse> {

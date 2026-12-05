@@ -126,6 +126,18 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn get_collection(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/collections/{id}", "application/json").await
     }
+    async fn get_inference(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/collections/{id}/inference", "application/json").await
+    }
+    async fn put_inference(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "PUT", "/v1/collections/{id}/inference", "application/json").await
+    }
+    async fn enroll_inference(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/collections/{id}/inference/enroll", "application/json").await
+    }
+    async fn rollback_inference(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/collections/{id}/inference/rollback", "application/json").await
+    }
     async fn command_recovery_policy(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/command-recovery", "application/json").await
     }
@@ -188,6 +200,15 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     }
     async fn cancel_job(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/index-build-jobs/{job_id}/cancel", "application/json").await
+    }
+    async fn list_job_events(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/index-build-jobs/{job_id}/events", "application/json").await
+    }
+    async fn get_job_progress(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/index-build-jobs/{job_id}/progress", "application/json").await
+    }
+    async fn list_job_versions(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/index-build-jobs/{job_id}/versions", "application/json").await
     }
     async fn get_index(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/indexes/{shape_ref}", "application/json").await
@@ -258,6 +279,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn provider_health(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/providers/{name}/health", "application/json").await
     }
+    async fn probe_provider(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/providers/{name}/inference-probe", "application/json").await
+    }
     async fn audit(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/reports/audit", "application/json").await
     }
@@ -284,6 +308,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     }
     async fn runbook_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/reports/runbooks", "application/json").await
+    }
+    async fn scale_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/scale", "application/json").await
     }
     async fn sessions_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/reports/sessions", "application/json").await

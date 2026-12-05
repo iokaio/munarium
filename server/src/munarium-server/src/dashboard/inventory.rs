@@ -7,14 +7,15 @@
 //! twins do and are mgmt-role by construction.
 
 use super::{
-    action, admin_auth, csrf_field, csrf_ok, error_panel, html_table, json_block, kv, link, notice,
-    opt, pre, render, severity_badge, short, stale_form, store_note, window_of, CsrfOnlyForm,
+    action, admin_auth, complete_result, csrf_field, csrf_ok, error_panel, html_table, json_block,
+    kv, link, notice, opt, pill, pre, render, render_with_actions, severity_badge, short,
+    stale_form, store_note, window_of, CsrfOnlyForm, Tone,
 };
 use crate::charts::{self, esc};
 use crate::reports_api;
 use crate::state::AppState;
 use axum::extract::{Form, Path, Query, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use munarium_api_types as dto;
 use std::sync::Arc;
@@ -27,12 +28,44 @@ fn list_or_dash(items: &[String]) -> String {
     }
 }
 
+/// A console list URL with its query parameters percent-encoded; empty
+/// values are left out. The result is a URL, not HTML — callers escape it.
+fn list_href(path: &str, params: &[(&str, Option<&str>)]) -> String {
+    let qs: Vec<String> = params
+        .iter()
+        .filter_map(|(k, v)| {
+            v.filter(|v| !v.is_empty())
+                .map(|v| format!("{k}={}", urlencode(v)))
+        })
+        .collect();
+    if qs.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{}", qs.join("&"))
+    }
+}
+
+/// The bound under every paginated list (ClearView U8): how many rows this
+/// page shows of how many match, a link back to the newest page when this
+/// is not it, and an "older" link when more rows exist.
+fn pager(shown: usize, total: i64, newest: Option<String>, older: Option<String>) -> String {
+    let newest = newest
+        .map(|h| format!(r#" · <a href="{}">← newest</a>"#, esc(&h)))
+        .unwrap_or_default();
+    let older = older
+        .map(|h| format!(r#" · <a href="{}">older →</a>"#, esc(&h)))
+        .unwrap_or_default();
+    format!(
+        r#"<p class="legend pager">showing {shown} of {total}, newest first{newest}{older}</p>"#
+    )
+}
+
 // ---------------------------------------------------------------------------
 // providers
 // ---------------------------------------------------------------------------
 
 pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -125,19 +158,154 @@ pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: Heade
 // collections
 // ---------------------------------------------------------------------------
 
-fn collection_row(c: &dto::CollectionDto) -> Vec<String> {
+// ---------------------------------------------------------------------------
+// collection facts (ClearView U6)
+// ---------------------------------------------------------------------------
+
+/// The independent operational facts of one collection, each rendered on
+/// its own (ClearView U6). One badge cannot carry them: an active
+/// collection can have no active index version, an active version can be
+/// served by either engine, the serving artifact can be resident on one
+/// replica and not another, and a build can run in any of those states.
+pub(super) struct CollectionFacts {
+    /// Whether the collection itself is active or retired.
+    pub status: String,
+    /// Whether an active index version exists, and which.
+    pub active_index: String,
+    /// Which engine the rollout selector routes this collection to.
+    pub engine: String,
+    /// Whether the active version's serving artifact is in this replica's
+    /// local cache.
+    pub residency: String,
+    /// Build jobs for the collection, running and queued, each labeled.
+    pub builds: String,
+}
+
+/// Whether this replica's local (L1) cache holds an artifact. Process state,
+/// read without I/O; `Err` says why this replica does not track residency.
+fn resident_here(
+    state: &AppState,
+    tenant: &str,
+    version: &str,
+    artifact: &str,
+) -> Result<bool, String> {
+    let Some(parts) = state.datastore_parts() else {
+        return Err(format!(
+            "not tracked: this replica runs {} mode with no datastore cache",
+            state.retrieval_mode_str()
+        ));
+    };
+    Ok(parts
+        .cache
+        .resident(&munarium_datastore::ArtifactCacheKey::new(
+            crate::datastore_builds::tenant_path_hash(tenant),
+            version,
+            artifact,
+        ))
+        .is_some())
+}
+
+fn unavailable(reason: &str) -> String {
+    format!(
+        r#"{} <span class="muted">{}</span>"#,
+        pill("unavailable", Tone::Neutral),
+        esc(reason)
+    )
+}
+
+/// Render the facts. `ops` is the table-backed read (or why it failed);
+/// `resident` answers residency for (version, artifact) on this replica.
+pub(super) fn collection_facts(
+    c: &dto::CollectionDto,
+    ops: Result<&reports_api::CollectionOps, &str>,
+    resident: &dyn Fn(&str, &str) -> Result<bool, String>,
+) -> CollectionFacts {
+    let status = pill(
+        &c.status,
+        if c.status == "active" {
+            Tone::Good
+        } else {
+            Tone::Warn
+        },
+    );
+    let active_index = match (&c.active_index, &ops) {
+        (Some(_), Ok(o)) if o.active_version.is_none() => format!(
+            "{} named, but no active version row exists",
+            pill("missing", Tone::Bad)
+        ),
+        (Some(id), _) => format!(
+            r#"{} <code>{}</code>"#,
+            pill("exists", Tone::Good),
+            esc(&short(id, 16))
+        ),
+        (None, _) => format!(
+            "{} searches find nothing until a cutover",
+            pill("none", Tone::Warn)
+        ),
+    };
+    let (engine, residency, builds) = match ops {
+        Err(reason) => (
+            unavailable(reason),
+            unavailable(reason),
+            unavailable(reason),
+        ),
+        Ok(o) => {
+            let datastore = o.serving_engine.as_deref() == Some("datastore");
+            let engine = match &o.serving_engine {
+                None => format!(
+                    r#"{} <span class="muted">default: no rollout row</span>"#,
+                    pill("postgres", Tone::Neutral)
+                ),
+                Some(e) => pill(e, Tone::Neutral),
+            };
+            let residency = match (&o.active_version, &o.serving_artifact) {
+                (None, _) => r#"<span class="muted">no active version</span>"#.to_string(),
+                (Some(_), None) => {
+                    r#"<span class="muted">no serving artifact bound</span>"#.to_string()
+                }
+                (Some(v), Some(a)) => match resident(v, a) {
+                    Ok(true) => pill("resident", Tone::Good),
+                    Ok(false) => pill(
+                        "not resident",
+                        if datastore { Tone::Warn } else { Tone::Neutral },
+                    ),
+                    Err(why) => format!(r#"<span class="muted">{}</span>"#, esc(&why)),
+                },
+            };
+            let builds = format!(
+                "{} running · {} queued",
+                if o.builds_running > 0 {
+                    pill(&o.builds_running.to_string(), Tone::Warn)
+                } else {
+                    "0".to_string()
+                },
+                o.builds_pending
+            );
+            (engine, residency, builds)
+        }
+    };
+    CollectionFacts {
+        status,
+        active_index,
+        engine,
+        residency,
+        builds,
+    }
+}
+
+fn collection_row(c: &dto::CollectionDto, f: CollectionFacts) -> Vec<String> {
     vec![
         link(&format!("/admin/collections/{}", c.id), &c.name),
         format!("<code>{}</code>", esc(&c.id)),
         link(&format!("/admin/shapes/{}", c.shape_ref), &c.shape_ref),
         c.access_level.to_string(),
         list_or_dash(&c.compartments),
-        esc(&c.status),
         c.source_count.to_string(),
-        c.active_index
-            .as_deref()
-            .map(|i| format!("<code>{}</code>", esc(&short(i, 16))))
-            .unwrap_or_else(|| "none".into()),
+        f.status,
+        f.active_index,
+        f.engine,
+        f.residency,
+        f.builds,
         esc(&c.created_at),
     ]
 }
@@ -148,9 +316,12 @@ const COLLECTION_HEADERS: &[&str] = &[
     "shape",
     "level",
     "compartments",
-    "status",
-    "sources",
-    "active index",
+    "bound sources",
+    "collection status",
+    "active index version",
+    "serving engine",
+    "serving artifact on this replica",
+    "build jobs",
     "created",
 ];
 
@@ -158,16 +329,39 @@ pub(super) async fn collections(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
     let tenant = admin.tenant.tenant_id.as_str();
+    let ops = reports_api::op_collection_ops(&state, tenant, None)
+        .await
+        .map_err(|e| e.to_string());
+    let resident = |v: &str, a: &str| resident_here(&state, tenant, v, a);
     let table = match crate::collections_api::op_list_collections(&state, tenant).await {
-        Ok(list) => html_table(
-            COLLECTION_HEADERS,
-            &list.iter().map(collection_row).collect::<Vec<_>>(),
-        ),
+        Ok(list) => {
+            let rows: Vec<Vec<String>> = list
+                .iter()
+                .map(|c| {
+                    let o = match &ops {
+                        Ok(all) => all
+                            .iter()
+                            .find(|o| o.collection_id == c.id)
+                            .ok_or("no operational row for this collection"),
+                        Err(e) => Err(e.as_str()),
+                    };
+                    collection_row(c, collection_facts(c, o, &resident))
+                })
+                .collect();
+            let note = match &ops {
+                Err(e) if !rows.is_empty() => format!(
+                    r#"<div class="notice">serving engine, residency and build jobs unavailable: {}</div>"#,
+                    esc(e)
+                ),
+                _ => String::new(),
+            };
+            format!("{}{note}", html_table(COLLECTION_HEADERS, &rows))
+        }
         Err(e) => store_note(&e),
     };
     let bulk = match crate::ingest_api::op_recent_bulk_uploads(&state, tenant, 20).await {
@@ -176,10 +370,10 @@ pub(super) async fn collections(
                 "bulk session",
                 "label",
                 "status",
-                "declared",
-                "stored",
-                "failed",
-                "pending",
+                "files declared",
+                "files stored",
+                "files failed",
+                "files pending",
                 "opened by",
                 "opened",
                 "expires",
@@ -209,6 +403,7 @@ pub(super) async fn collections(
     let body = format!(
         r#"<h2>collections</h2><div class="card">{table}</div>
 <div class="legend">level = the access level a capability token must dominate; compartments = the need-to-know tags it must carry (all of them). Physical index data is never deleted by any API — retirement is soft.</div>
+<div class="legend">Each operational fact is its own column: whether the collection is active, whether an active index version exists, which engine serves it, whether the serving artifact is in this replica's cache (replicas differ), and its build jobs.</div>
 <h2>recent bulk upload sessions</h2><div class="card">{bulk}</div>"#
     );
     render(&admin, "collections", "Collections", &body)
@@ -219,7 +414,7 @@ pub(super) async fn collection(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -280,10 +475,23 @@ pub(super) async fn collection(
         }
         Err(e) => store_note(&e),
     };
+    let ops = reports_api::op_collection_ops(&state, tenant, Some(&c.id))
+        .await
+        .map_err(|e| e.to_string());
+    let facts = collection_facts(
+        &c,
+        match &ops {
+            Ok(rows) => rows.first().ok_or("no operational row for this collection"),
+            Err(e) => Err(e.as_str()),
+        },
+        &|v: &str, a: &str| resident_here(&state, tenant, v, a),
+    );
     let body = format!(
         r#"<div class="card">{}</div>
+<h2>operational state</h2><div class="card">{}</div>
 <h2>index versions</h2><div class="card">{indexes}</div>
-<h2>runbooks reaching this collection</h2><div class="card">{runbooks}</div>"#,
+<h2>runbooks reaching this collection</h2><div class="card">{runbooks}</div>
+{}"#,
         kv(&[
             ("collection", format!("<code>{}</code>", esc(&c.id))),
             ("name", esc(&c.name)),
@@ -293,18 +501,30 @@ pub(super) async fn collection(
             ),
             ("access level", c.access_level.to_string()),
             ("compartments", list_or_dash(&c.compartments)),
-            ("status", esc(&c.status)),
             ("description", opt(&c.description)),
             ("bound sources", c.source_count.to_string()),
-            (
-                "active index",
-                c.active_index
-                    .as_deref()
-                    .map(|i| format!("<code>{}</code>", esc(i)))
-                    .unwrap_or_else(|| "none — searches find nothing until a cutover".into()),
-            ),
             ("created", esc(&c.created_at)),
-        ])
+        ]),
+        kv(&[
+            ("collection status", facts.status),
+            ("active index version", facts.active_index),
+            ("serving engine", facts.engine),
+            (
+                "serving artifact on this replica",
+                format!(
+                    r#"{} <span class="muted">(instance <code>{}</code>)</span>"#,
+                    facts.residency,
+                    esc(&admin.instance)
+                ),
+            ),
+            ("build jobs", facts.builds),
+        ]),
+        complete_result(
+            &format!("GET /v1/collections/{}", super::path_segment(&c.id)),
+            None,
+            "no mmctl command reads a collection; use the API request",
+            serde_json::to_value(&c).ok().as_ref(),
+        ),
     );
     render(
         &admin,
@@ -324,6 +544,12 @@ pub struct SessionsParams {
     window: Option<String>,
     #[serde(default)]
     state: Option<String>,
+    /// Keyset cursor from a previous page's "older" link (U8).
+    #[serde(default)]
+    before: Option<String>,
+    /// Page size; text so `limit=` cannot 422.
+    #[serde(default)]
+    limit: Option<String>,
 }
 
 pub(super) async fn sessions(
@@ -331,7 +557,7 @@ pub(super) async fn sessions(
     Query(q): Query<SessionsParams>,
     headers: HeaderMap,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -415,9 +641,30 @@ pub(super) async fn sessions(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let table =
-        match crate::sessions_api::op_recent_sessions(&state, tenant, state_filter, 50).await {
-            Ok(rows) => html_table(
+    let limit = reports_api::console_page_limit(q.limit.as_deref());
+    let limit_s = limit.to_string();
+    let href = |before: Option<&str>| {
+        list_href(
+            "/admin/sessions",
+            &[
+                ("state", state_filter),
+                ("window", Some(window)),
+                ("limit", Some(limit_s.as_str())),
+                ("before", before),
+            ],
+        )
+    };
+    let table = match crate::sessions_api::op_sessions_page(
+        &state,
+        tenant,
+        state_filter,
+        q.before.as_deref(),
+        limit,
+    )
+    .await
+    {
+        Ok(page) => {
+            let table = html_table(
                 &[
                     "session",
                     "uid",
@@ -429,7 +676,8 @@ pub(super) async fn sessions(
                     "created",
                     "last turn",
                 ],
-                &rows
+                &page
+                    .rows
                     .iter()
                     .map(|s| {
                         vec![
@@ -448,9 +696,16 @@ pub(super) async fn sessions(
                         ]
                     })
                     .collect::<Vec<_>>(),
-            ),
-            Err(e) => store_note(&e),
-        };
+            );
+            let newest = q.before.as_ref().map(|_| href(None));
+            let older = page.next_before.as_deref().map(|nb| href(Some(nb)));
+            format!(
+                "{table}{}",
+                pager(page.rows.len(), page.total, newest, older)
+            )
+        }
+        Err(e) => store_note(&e),
+    };
     let body = format!(
         r#"<h2>session activity</h2>{chart}
 <h2>recent sessions</h2><div class="legend">state: {picker}</div><div class="card">{table}</div>"#
@@ -463,7 +718,7 @@ pub(super) async fn session(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -523,7 +778,7 @@ pub(super) async fn session(
         turns = "<div class=\"empty\">no turns yet</div>".into();
     }
     let body = format!(
-        r#"<div class="card">{}</div><h2>turns</h2>{turns}"#,
+        r#"<div class="card">{}</div><h2>turns</h2>{turns}{}"#,
         kv(&[
             ("session", format!("<code>{}</code>", esc(&s.session_id))),
             ("uid", esc(&s.uid)),
@@ -539,7 +794,13 @@ pub(super) async fn session(
             ("compartments (snapshot)", list_or_dash(&s.compartments)),
             ("created", esc(&s.created_at)),
             ("turns", s.turns.len().to_string()),
-        ])
+        ]),
+        complete_result(
+            &format!("GET /v1/sessions/{}", super::path_segment(&s.session_id)),
+            None,
+            "no mmctl command reads a session; use the API request",
+            serde_json::to_value(&s).ok().as_ref(),
+        ),
     );
     render(
         &admin,
@@ -560,24 +821,51 @@ pub struct TokensParams {
     /// Present = include expired and revoked tokens.
     #[serde(default)]
     all: Option<String>,
+    /// Keyset cursor from a previous page's "older" link (U8).
+    #[serde(default)]
+    before: Option<String>,
+    /// Page size; text so `limit=` cannot 422.
+    #[serde(default)]
+    limit: Option<String>,
 }
 
 fn issue_form(admin: &super::AdminCtx) -> String {
     action(
         admin,
         format!(
-            r#"<form class="action" method="post" action="/admin/tokens/issue">{}
+            r#"<form class="action stack" method="post" action="/admin/tokens/issue">{}
 <label>uid <input type="text" name="uid" required placeholder="alice"></label>
-<label>access level <input type="number" name="access_level" value="0" min="0" style="width:70px"></label>
+<label>access level <input type="number" name="access_level" value="0" min="0"></label>
 <label>compartments <input type="text" name="compartments" placeholder="finance,legal"></label>
-<label><input type="checkbox" name="scope_query" value="1" checked> query</label>
-<label><input type="checkbox" name="scope_ingest" value="1"> ingest</label>
+<fieldset><legend>scopes</legend>
+<label class="check"><input type="checkbox" name="scope_query" value="1" checked> query</label>
+<label class="check"><input type="checkbox" name="scope_ingest" value="1"> ingest</label>
+</fieldset>
 <label>runbooks <input type="text" name="runbook_refs" placeholder="name allowlist, comma-separated"></label>
-<label>ttl s <input type="number" name="ttl_secs" min="1" style="width:90px" placeholder="default"></label>
+<label>ttl (seconds) <input type="number" name="ttl_secs" min="1" placeholder="default"></label>
 <button type="submit">issue token</button></form>"#,
             csrf_field(admin)
         ),
     )
+}
+
+/// The issue form as an operator sees it, for the stylesheet test.
+#[cfg(test)]
+pub(super) fn issue_form_for_test() -> String {
+    let admin = super::AdminCtx {
+        tenant: crate::state::TenantCtx {
+            tenant_id: "t".into(),
+            role: "mgmt".into(),
+            disabled_mode: false,
+        },
+        view_only: false,
+        csrf: "c".into(),
+        binding: "b".into(),
+        session: None,
+        instance: "i".into(),
+        store: "memory",
+    };
+    issue_form(&admin)
 }
 
 pub(super) async fn tokens(
@@ -585,15 +873,38 @@ pub(super) async fn tokens(
     Query(q): Query<TokensParams>,
     headers: HeaderMap,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
     let tenant = admin.tenant.tenant_id.as_str();
     let uid = q.uid.as_deref().filter(|u| !u.is_empty());
     let active_only = q.all.is_none();
-    let list = match reports_api::op_list_tokens(&state, tenant, uid, active_only).await {
-        Ok(rows) => html_table(
+    let limit = reports_api::console_page_limit(q.limit.as_deref());
+    let limit_s = limit.to_string();
+    let href = |before: Option<&str>| {
+        list_href(
+            "/admin/tokens",
+            &[
+                ("uid", uid),
+                ("all", (!active_only).then_some("1")),
+                ("limit", Some(limit_s.as_str())),
+                ("before", before),
+            ],
+        )
+    };
+    let list = match reports_api::op_tokens_page(
+        &state,
+        tenant,
+        uid,
+        active_only,
+        q.before.as_deref(),
+        limit,
+    )
+    .await
+    {
+        Ok(page) => {
+            let table = html_table(
             &[
                 "jti",
                 "uid",
@@ -607,16 +918,19 @@ pub(super) async fn tokens(
                 "revoked",
                 "action",
             ],
-            &rows
+            &page
+                .rows
                 .iter()
                 .map(|t| {
                     let revoke = if t.revoked_at.is_none() {
                         action(
                             &admin,
+                            // A read: the review page states what would
+                            // change; only its typed confirmation acts (U4).
                             format!(
-                                r#"<form class="action" method="post" action="/admin/tokens/{}/revoke">{}<button type="submit" class="danger">revoke</button></form>"#,
+                                r#"<form class="action" method="get" action="{}/revoke"><button type="submit" class="danger" aria-label="review revoking token {}">revoke…</button></form>"#,
+                                esc(&token_path(&t.jti)),
                                 esc(&t.jti),
-                                csrf_field(&admin)
                             ),
                         )
                     } else {
@@ -640,7 +954,14 @@ pub(super) async fn tokens(
                     ]
                 })
                 .collect::<Vec<_>>(),
-        ),
+            );
+            let newest = q.before.as_ref().map(|_| href(None));
+            let older = page.next_before.as_deref().map(|nb| href(Some(nb)));
+            format!(
+                "{table}{}",
+                pager(page.rows.len(), page.total, newest, older)
+            )
+        }
         Err(e) => store_note(&e),
     };
     let filter = format!(
@@ -653,14 +974,34 @@ pub(super) async fn tokens(
     } else {
         "Revocation is recorded but NOT enforced at verify time (MUNARIUM_TOKEN_REVOCATION_CHECK is off): a revoked token keeps working until it expires."
     };
+    // One task per view (U8): the list is the page; issuing is its own page.
+    let issue = action(
+        &admin,
+        r#"<a class="button" href="/admin/tokens/issue">issue a token</a>"#.into(),
+    );
     let body = format!(
-        r#"<h2>issue a capability token</h2><div class="card">{}</div>
+        r#"<h2>issued tokens</h2><div class="legend">{filter}</div><div class="card">{list}</div>
+<div class="notice">{enforcement}</div>"#
+    );
+    render_with_actions(&admin, "tokens", "Tokens", &issue, &body)
+}
+
+/// `GET /admin/tokens/issue` — the issue form on its own page (U8).
+pub(super) async fn token_issue_page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let admin = match admin_auth(&state, &headers).await {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let body = format!(
+        r#"<div class="card">{}</div>
 <div class="legend">Minted for the API-management layer's end user: least-privilege claims, short ttl, audited by jti — the token material shows once and is never stored.</div>
-<h2>issued tokens</h2><div class="legend">{filter}</div><div class="card">{list}</div>
-<div class="notice">{enforcement}</div>"#,
+<p><a href="/admin/tokens">← back to tokens</a></p>"#,
         issue_form(&admin)
     );
-    render(&admin, "tokens", "Tokens", &body)
+    render(&admin, "tokens", "Issue a capability token", &body)
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -704,7 +1045,7 @@ pub(super) async fn token_issue(
     headers: HeaderMap,
     Form(form): Form<IssueForm>,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -760,13 +1101,157 @@ pub(super) async fn token_issue(
     }
 }
 
+// ---------------------------------------------------------------------------
+// token revocation: review, then typed confirmation (ClearView U4)
+// ---------------------------------------------------------------------------
+
+/// The action name the revocation plan is bound to.
+const REVOKE_ACTION: &str = "token.revoke";
+
+/// A digest of the token row the review showed — the "current revision" a
+/// confirmation is bound to. Tokens are immutable apart from `revoked_at`,
+/// but every field is included so any change at all reads as stale.
+fn token_revision(t: &dto::TokenInfoDto) -> String {
+    use sha2::Digest as _;
+    let v = serde_json::json!([
+        t.jti,
+        t.uid,
+        t.access_level,
+        t.compartments,
+        t.scopes,
+        t.runbook_refs,
+        t.issued_by,
+        t.issued_at,
+        t.expires_at,
+        t.revoked_at,
+    ]);
+    hex::encode(sha2::Sha256::digest(v.to_string().as_bytes()))
+}
+
+fn revocation_consequence(state: &AppState) -> &'static str {
+    if state.config.token_revocation_check {
+        "Revocation is enforced at verify time (MUNARIUM_TOKEN_REVOCATION_CHECK=true): every request that presents this token is refused from the moment it is revoked."
+    } else {
+        "Revocation is recorded but NOT enforced at verify time (MUNARIUM_TOKEN_REVOCATION_CHECK is off): a revoked token keeps working until it expires."
+    }
+}
+
+fn token_path(jti: &str) -> String {
+    format!("/admin/tokens/{}", urlencode(jti))
+}
+
+/// The review page: what will change, the consequence, and — only when
+/// there is something to revoke — the typed-confirmation form carrying the
+/// plan. `problem` is a refusal from a previous confirmation attempt.
+fn revoke_review(
+    state: &AppState,
+    admin: &super::AdminCtx,
+    t: &dto::TokenInfoDto,
+    problem: Option<&str>,
+) -> String {
+    let problem = problem
+        .map(|p| format!(r#"<div class="notice">{}</div>"#, esc(p)))
+        .unwrap_or_default();
+    let details = kv(&[
+        ("jti", format!("<code>{}</code>", esc(&t.jti))),
+        ("uid", esc(&t.uid)),
+        ("access level", t.access_level.to_string()),
+        ("compartments", list_or_dash(&t.compartments)),
+        ("scopes", list_or_dash(&t.scopes)),
+        (
+            "runbooks",
+            t.runbook_refs
+                .as_ref()
+                .map(|r| list_or_dash(r))
+                .unwrap_or_else(|| "any".into()),
+        ),
+        ("issued by", esc(&t.issued_by)),
+        ("issued", esc(&t.issued_at)),
+        ("expires", esc(&t.expires_at)),
+        ("revoked", opt(&t.revoked_at)),
+    ]);
+    let confirm = match &t.revoked_at {
+        // An empty plan: nothing would change, so nothing is offered.
+        Some(at) => format!(
+            r#"<div class="notice">This token was already revoked at {}. There is nothing to confirm.</div>"#,
+            esc(at)
+        ),
+        None => action(
+            admin,
+            format!(
+                r#"<form class="action confirm" method="post" action="{}/revoke/confirm">{}<input type="hidden" name="plan" value="{}">
+<label>type the token's jti to confirm <input type="text" name="confirm" autocomplete="off" spellcheck="false" required></label>
+<button type="submit" class="danger">revoke this token</button></form>"#,
+                esc(&token_path(&t.jti)),
+                csrf_field(admin),
+                esc(&super::action_plan(
+                    admin,
+                    REVOKE_ACTION,
+                    &t.jti,
+                    &token_revision(t)
+                )),
+            ),
+        ),
+    };
+    format!(
+        r#"{problem}<div class="card">{details}</div>
+<div class="notice">Revoking adds this jti to the deny-list. {}</div>
+{confirm}
+<p><a href="/admin/tokens">← back to tokens (nothing changes)</a></p>"#,
+        revocation_consequence(state)
+    )
+}
+
+fn review_title(jti: &str) -> String {
+    format!("Revoke token {}", short(jti, 24))
+}
+
+async fn render_review(
+    state: &AppState,
+    admin: &super::AdminCtx,
+    jti: &str,
+    status: StatusCode,
+    problem: Option<&str>,
+) -> Response {
+    match reports_api::op_get_token(state, &admin.tenant.tenant_id, jti).await {
+        Ok(t) => (
+            status,
+            render(
+                admin,
+                "tokens",
+                &review_title(jti),
+                &revoke_review(state, admin, &t, problem),
+            ),
+        )
+            .into_response(),
+        Err(e) => error_panel(admin, "tokens", &review_title(jti), &e),
+    }
+}
+
+/// `GET /admin/tokens/{jti}/revoke` — the review. Reads only.
+pub(super) async fn token_revoke_review(
+    State(state): State<Arc<AppState>>,
+    Path(jti): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let admin = match admin_auth(&state, &headers).await {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    render_review(&state, &admin, &jti, StatusCode::OK, None).await
+}
+
+/// `POST /admin/tokens/{jti}/revoke` — the v1.4 action URL. It now returns
+/// the review instead of revoking, so a bookmarked or mis-clicked button
+/// cannot revoke without the typed confirmation. It keeps the v1.4 checks:
+/// view-only refusal and the CSRF token.
 pub(super) async fn token_revoke(
     State(state): State<Arc<AppState>>,
     Path(jti): Path<String>,
     headers: HeaderMap,
     Form(form): Form<CsrfOnlyForm>,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -781,8 +1266,95 @@ pub(super) async fn token_revoke(
     if !csrf_ok(&admin, &form._csrf) {
         return stale_form(&admin, "tokens", "Tokens");
     }
-    match reports_api::op_revoke_token(&state, &admin.tenant.tenant_id, jti).await {
-        Ok(_) => Redirect::to("/admin/tokens").into_response(),
+    render_review(&state, &admin, &jti, StatusCode::OK, None).await
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ConfirmForm {
+    #[serde(default)]
+    _csrf: String,
+    #[serde(default)]
+    plan: String,
+    /// The identifier the operator typed.
+    #[serde(default)]
+    confirm: String,
+}
+
+/// `POST /admin/tokens/{jti}/revoke/confirm` — the only console route that
+/// revokes. Every check is repeated here, at submission: the mgmt role
+/// (`admin_auth`), view-only refusal, the CSRF token, the typed identifier,
+/// the target's existence and state, and the plan's binding to this
+/// operator, tenant, action, target and revision. The write itself is
+/// conditional on the token still being unrevoked, so a duplicate or racing
+/// confirmation acts at most once.
+pub(super) async fn token_revoke_confirm(
+    State(state): State<Arc<AppState>>,
+    Path(jti): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<ConfirmForm>,
+) -> Response {
+    let admin = match admin_auth(&state, &headers).await {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if admin.view_only {
+        return notice(
+            &admin,
+            "tokens",
+            "Tokens",
+            "view-only passthrough — revoke on the server's own /admin",
+        );
+    }
+    if !csrf_ok(&admin, &form._csrf) {
+        return stale_form(&admin, "tokens", "Tokens");
+    }
+    if form.confirm.trim() != jti {
+        return render_review(
+            &state,
+            &admin,
+            &jti,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("The identifier you typed does not match this token's jti. Nothing was revoked."),
+        )
+        .await;
+    }
+    let title = review_title(&jti);
+    let t = match reports_api::op_get_token(&state, &admin.tenant.tenant_id, &jti).await {
+        Ok(t) => t,
+        Err(e) => return error_panel(&admin, "tokens", &title, &e),
+    };
+    let conflict = |msg: String| {
+        (
+            StatusCode::CONFLICT,
+            render(
+                &admin,
+                "tokens",
+                &title,
+                &format!(
+                    r#"<div class="notice">{}</div><p><a href="{}/revoke">review the token again</a> · <a href="/admin/tokens">back to tokens</a></p>"#,
+                    esc(&msg),
+                    esc(&token_path(&jti))
+                ),
+            ),
+        )
+            .into_response()
+    };
+    if let Some(at) = &t.revoked_at {
+        return conflict(format!(
+            "This token was already revoked at {at}. Nothing changed."
+        ));
+    }
+    if !super::plan_ok(&admin, REVOKE_ACTION, &jti, &token_revision(&t), &form.plan) {
+        return conflict(
+            "This confirmation no longer matches the token, operator or server it was reviewed against (the token changed, another credential is submitting it, or the server restarted). Nothing was revoked; review it again."
+                .into(),
+        );
+    }
+    match reports_api::op_revoke_token_if_unrevoked(&state, &admin.tenant.tenant_id, &jti).await {
+        Ok(true) => Redirect::to("/admin/tokens").into_response(),
+        Ok(false) => {
+            conflict("This token was revoked by another request first. Nothing changed.".into())
+        }
         Err(e) => notice(&admin, "tokens", "Tokens", &e.to_string()),
     }
 }
@@ -818,7 +1390,7 @@ pub(super) async fn audit(
     Query(q): Query<AuditParams>,
     headers: HeaderMap,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -929,8 +1501,9 @@ pub(super) async fn audit(
     render(&admin, "audit", "Audit trail", &body)
 }
 
-/// Minimal percent-encoding for query values we build ourselves.
-fn urlencode(s: &str) -> String {
+/// Minimal percent-encoding for query values and path segments we build
+/// ourselves.
+pub(super) fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
@@ -955,6 +1528,12 @@ pub struct FindingsParams {
     /// findings). Anything else is ignored, not queried.
     #[serde(default)]
     rule: Option<String>,
+    /// Keyset cursor from a previous page's "older" link (U8).
+    #[serde(default)]
+    before: Option<String>,
+    /// Page size; text so `limit=` cannot 422.
+    #[serde(default)]
+    limit: Option<String>,
 }
 
 pub(super) async fn findings(
@@ -962,7 +1541,7 @@ pub(super) async fn findings(
     Query(q): Query<FindingsParams>,
     headers: HeaderMap,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1004,15 +1583,36 @@ pub(super) async fn findings(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let table =
-        match reports_api::op_recent_findings(&state, &admin.tenant.tenant_id, severity, rule, 200)
-            .await
-        {
-            Ok(rows) => html_table(
+    let limit = reports_api::console_page_limit(q.limit.as_deref());
+    let limit_s = limit.to_string();
+    let href = |before: Option<&str>| {
+        list_href(
+            "/admin/findings",
+            &[
+                ("severity", severity),
+                ("rule", rule),
+                ("limit", Some(limit_s.as_str())),
+                ("before", before),
+            ],
+        )
+    };
+    let table = match reports_api::op_findings_page(
+        &state,
+        &admin.tenant.tenant_id,
+        severity,
+        rule,
+        q.before.as_deref(),
+        limit,
+    )
+    .await
+    {
+        Ok(page) => {
+            let table = html_table(
                 &[
                     "recorded", "severity", "rule", "version", "seq", "scope", "message",
                 ],
-                &rows
+                &page
+                    .rows
                     .iter()
                     .map(|f| {
                         vec![
@@ -1026,12 +1626,19 @@ pub(super) async fn findings(
                         ]
                     })
                     .collect::<Vec<_>>(),
-            ),
-            Err(e) => store_note(&e),
-        };
+            );
+            let newest = q.before.as_ref().map(|_| href(None));
+            let older = page.next_before.as_deref().map(|nb| href(Some(nb)));
+            format!(
+                "{table}{}",
+                pager(page.rows.len(), page.total, newest, older)
+            )
+        }
+        Err(e) => store_note(&e),
+    };
     let body = format!(
         r#"<div class="legend">severity: {picker} &nbsp;·&nbsp; rule: {rule_picker}</div><div class="card">{table}</div>
-<div class="notice">Persisted findings across every lineage, newest first (200 max). A <strong>block</strong> is a refused write; a <strong>warn</strong> disputed a claim without refusing it. <code>gate.</code> findings come from the kernel gates at write time; <code>matrix.</code> findings are filed by Munarium Matrix's reconciliation (warn/info only — they never block). Per-version detail: <code>GET /v1/versions/{{id}}/findings?rule_prefix=</code>.</div>"#
+<div class="notice">Persisted findings across every lineage, newest first, one bounded page at a time. A <strong>block</strong> is a refused write; a <strong>warn</strong> disputed a claim without refusing it. <code>gate.</code> findings come from the kernel gates at write time; <code>matrix.</code> findings are filed by Munarium Matrix's reconciliation (warn/info only — they never block). Per-version detail: <code>GET /v1/versions/{{id}}/findings?rule_prefix=</code>.</div>"#
     );
     render(&admin, "findings", "Gate findings", &body)
 }
@@ -1059,7 +1666,7 @@ pub(super) fn matrix_admin_href(config: &crate::config::Config) -> Option<String
 /// still returns 200, so the answers get thinner while every dashboard stays
 /// green.
 pub(super) async fn matrix(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -1205,4 +1812,128 @@ pub(super) async fn matrix(State(state): State<Arc<AppState>>, headers: HeaderMa
 <div class="notice">The circuit breaker is <strong>per instance</strong>, not per tenant, so this reading is about this replica and carries no tenant label anywhere — a shared breaker reported per tenant would let one tenant's scrape reveal another's traffic. A layer flagged red refuses on at least half its turns: those turns still return 200, so the answers are thinner than the runbook claims while nothing else goes red. Machine-readable: <code>GET /v1/reports/matrix</code> and <code>GET /v1/reports/evidence</code>.</div>"#
     );
     render(&admin, "matrix", "Matrix", &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collection(status: &str, active: Option<&str>) -> dto::CollectionDto {
+        dto::CollectionDto {
+            id: "col-1".into(),
+            name: "contracts".into(),
+            shape_ref: "s@1".into(),
+            access_level: 0,
+            compartments: Vec::new(),
+            status: status.into(),
+            description: None,
+            created_at: "2026-01-01".into(),
+            source_count: 3,
+            active_index: active.map(String::from),
+        }
+    }
+
+    fn ops(
+        version: Option<&str>,
+        engine: Option<&str>,
+        artifact: Option<&str>,
+    ) -> reports_api::CollectionOps {
+        reports_api::CollectionOps {
+            collection_id: "col-1".into(),
+            active_version: version.map(String::from),
+            serving_engine: engine.map(String::from),
+            serving_artifact: artifact.map(String::from),
+            builds_running: 1,
+            builds_pending: 2,
+        }
+    }
+
+    fn never(_: &str, _: &str) -> Result<bool, String> {
+        panic!("residency must not be asked without a serving artifact")
+    }
+
+    /// U6: every fact is its own value. Active with no index version, an
+    /// engine from the selector (or the PostgreSQL default), residency on
+    /// this replica, and labeled build counts never merge into one badge.
+    #[test]
+    fn collection_facts_keep_each_fact_separate() {
+        // Active, no index version yet, PostgreSQL by default, a build.
+        let o = ops(None, None, None);
+        let f = collection_facts(&collection("active", None), Ok(&o), &never);
+        assert_eq!(f.status, r#"<span class="badge good">active</span>"#);
+        assert!(
+            f.active_index.contains(">none</span>"),
+            "{}",
+            f.active_index
+        );
+        assert!(f.engine.contains(">postgres</span>"), "{}", f.engine);
+        assert!(f.engine.contains("no rollout row"), "{}", f.engine);
+        assert!(f.residency.contains("no active version"), "{}", f.residency);
+        assert_eq!(
+            f.builds,
+            r#"<span class="badge warn">1</span> running · 2 queued"#
+        );
+
+        // Retired, yet its active version exists and the datastore serves
+        // it, resident here: four facts, four values.
+        let o = ops(Some("iv-1"), Some("datastore"), Some("art-1"));
+        let here = |v: &str, a: &str| Ok(v == "iv-1" && a == "art-1");
+        let f = collection_facts(&collection("retired", Some("iv-1")), Ok(&o), &here);
+        assert_eq!(f.status, r#"<span class="badge warn">retired</span>"#);
+        assert!(f.active_index.contains(">exists</span> <code>iv-1</code>"));
+        assert_eq!(f.engine, r#"<span class="badge">datastore</span>"#);
+        assert_eq!(f.residency, r#"<span class="badge good">resident</span>"#);
+        // Not resident on a datastore-served scope is a warning; on a
+        // PostgreSQL-served one it is a plain fact.
+        let away = |_: &str, _: &str| Ok(false);
+        let f = collection_facts(&collection("active", Some("iv-1")), Ok(&o), &away);
+        assert_eq!(
+            f.residency,
+            r#"<span class="badge warn">not resident</span>"#
+        );
+        let o = ops(Some("iv-1"), Some("postgres"), Some("art-1"));
+        let f = collection_facts(&collection("active", Some("iv-1")), Ok(&o), &away);
+        assert_eq!(f.residency, r#"<span class="badge">not resident</span>"#);
+        // A replica that does not track residency says so.
+        let untracked = |_: &str, _: &str| Err("not tracked: postgres mode".to_string());
+        let f = collection_facts(&collection("active", Some("iv-1")), Ok(&o), &untracked);
+        assert!(
+            f.residency.contains("not tracked: postgres mode"),
+            "{}",
+            f.residency
+        );
+        // Bound to nothing.
+        let o = ops(Some("iv-1"), None, None);
+        let f = collection_facts(&collection("active", Some("iv-1")), Ok(&o), &never);
+        assert!(f.residency.contains("no serving artifact bound"));
+        // The collection names a version no row backs.
+        let o = ops(None, None, None);
+        let f = collection_facts(&collection("active", Some("iv-9")), Ok(&o), &never);
+        assert!(
+            f.active_index.contains(">missing</span>"),
+            "{}",
+            f.active_index
+        );
+    }
+
+    /// A failed operational read is unavailable in every derived column —
+    /// never "postgres", "0 running" or "none".
+    #[test]
+    fn a_failed_operational_read_is_unavailable_not_a_default() {
+        let f = collection_facts(
+            &collection("active", Some("iv-1")),
+            Err("needs the postgres store <x>"),
+            &never,
+        );
+        for v in [&f.engine, &f.residency, &f.builds] {
+            assert!(v.contains(">unavailable</span>"), "{v}");
+            assert!(v.contains("needs the postgres store &lt;x&gt;"), "{v}");
+            assert!(
+                !v.contains("postgres</span>") && !v.contains("0 running"),
+                "{v}"
+            );
+        }
+        // The DTO-backed facts are still shown.
+        assert!(f.active_index.contains(">exists</span>"));
+    }
 }

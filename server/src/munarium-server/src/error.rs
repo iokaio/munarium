@@ -19,6 +19,58 @@ use munarium_core::KernelError;
 use tonic_types::{ErrorDetails, StatusExt};
 
 const BASE: &str = "https://munarium.ioka.io/problems";
+
+/// ClearView R11: typed retry guidance, keyed by problem slug
+/// and carried identically as the REST `retryable`/`retry_action` members and
+/// the gRPC `ErrorInfo` metadata keys of the same names.
+///
+/// - `repeat` (`retryable: true`): the server rejected the request before
+///   any handler ran, so the identical request may be repeated after any
+///   `Retry-After`. Only load shedding proves that.
+/// - `retry_later`: the condition is transient, but this response does not
+///   prove the request had no effect. Repeat only a safe read or a request
+///   under a documented idempotency key; otherwise decide again later.
+/// - `reread`: read current state and make a new decision; never replay.
+/// - `inspect_outcome`: the outcome is unknown. Inspect the recorded outcome
+///   before authorizing anything new; never replay automatically.
+///
+/// Every other slug carries no guidance, and an absent or unrecognized action
+/// authorizes no automated replay. `retryable` is never `true` without
+/// `repeat`.
+pub(crate) fn retry_hint(slug: &str) -> Option<(bool, &'static str)> {
+    match slug {
+        "overloaded" => Some((true, "repeat")),
+        "rate-limited"
+        | "extraction-deferred"
+        | "daily-cap-reached"
+        | "run-locked"
+        | "datastore-unavailable"
+        | "inference-stage-unavailable"
+        | "mcp-audit-unavailable"
+        | "mcp-allowance-exhausted"
+        | "mcp-accounting-unavailable" => Some((false, "retry_later")),
+        "head-conflict" | "inference-not-qualified" => Some((false, "reread")),
+        "command-unresolved" => Some((false, "inspect_outcome")),
+        _ => None,
+    }
+}
+
+/// Add the R11 members to a REST problem.
+fn with_retry_hint(slug: &str, mut problem: Problem) -> Problem {
+    if let Some((retryable, action)) = retry_hint(slug) {
+        problem.retryable = Some(retryable);
+        problem.retry_action = Some(action.to_string());
+    }
+    problem
+}
+
+/// Add the R11 keys to gRPC `ErrorInfo` metadata.
+fn insert_retry_hint(slug: &str, metadata: &mut std::collections::HashMap<String, String>) {
+    if let Some((retryable, action)) = retry_hint(slug) {
+        metadata.insert("retryable".into(), retryable.to_string());
+        metadata.insert("retry_action".into(), action.to_string());
+    }
+}
 /// The ErrorInfo domain for every munarium-emitted gRPC error detail.
 const ERROR_DOMAIN: &str = "mmp.ioka.io";
 
@@ -313,6 +365,25 @@ impl CustomError {
         }
     }
 
+    /// 424 under an explicit ClearView C1 availability policy: the answer
+    /// requires evidence from a member collection that could not be searched
+    /// (`require`, or no member completed under `report`). Same slug as a
+    /// required hierarchy layer, because the caller's recovery is the same.
+    /// The collection is one the session can see; a hidden collection is
+    /// never searched, so it can never be named here.
+    pub fn required_collection_unavailable(collection: &str, reason: &str) -> Self {
+        Self {
+            slug: "required-evidence-unavailable",
+            status: StatusCode::FAILED_DEPENDENCY,
+            code: tonic::Code::FailedPrecondition,
+            title: "required evidence unavailable",
+            detail: format!(
+                "collection '{collection}' was unavailable ({reason}) and this read \
+                 requires its evidence; refusing rather than answering from a partial read"
+            ),
+        }
+    }
+
     /// 400: the turn named a research profile the pinned runbook does not
     /// declare. Fails closed — silently falling back to the document path
     /// would answer a different question than the caller asked.
@@ -323,6 +394,68 @@ impl CustomError {
             code: tonic::Code::InvalidArgument,
             title: "unknown research profile",
             detail: format!("this session's runbook declares no research profile '{profile}'"),
+        }
+    }
+
+    /// MCP (A6): the durable admission record was not confirmed, so the
+    /// tool did not run. Content-free on purpose.
+    pub fn mcp_audit_unavailable() -> Self {
+        Self {
+            slug: "mcp-audit-unavailable",
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: tonic::Code::Unavailable,
+            title: "MCP audit admission unavailable",
+            detail: "the durable audit admission for this tool call was not confirmed, so the \
+                     tool did not run; a keyed call may be recovered with the same key"
+                .into(),
+        }
+    }
+
+    /// MCP: the tool or argument form is not offered to this caller on this
+    /// deployment (paid tools disabled, recovery-only mode).
+    pub fn mcp_tool_unavailable(detail: &str) -> Self {
+        Self {
+            slug: "mcp-tool-unavailable",
+            status: StatusCode::FORBIDDEN,
+            code: tonic::Code::PermissionDenied,
+            title: "MCP tool form unavailable",
+            detail: detail.into(),
+        }
+    }
+
+    /// MCP §5.3: the operation key was already used for different arguments.
+    pub fn mcp_operation_conflict() -> Self {
+        Self {
+            slug: "mcp-operation-conflict",
+            status: StatusCode::CONFLICT,
+            code: tonic::Code::FailedPrecondition,
+            title: "operation key reused with different arguments",
+            detail: "this operation key already identifies a call with different arguments; \
+                     recover it with the key alone, or choose a new key for new work"
+                .into(),
+        }
+    }
+
+    /// MCP §5.3: the operation key cannot admit new work (expired, beyond the
+    /// validity window, or too short for the work deadline).
+    pub fn mcp_operation_key_invalid(detail: &str) -> Self {
+        Self {
+            slug: "mcp-operation-key-invalid",
+            status: StatusCode::BAD_REQUEST,
+            code: tonic::Code::InvalidArgument,
+            title: "operation key cannot admit work",
+            detail: detail.into(),
+        }
+    }
+
+    /// MCP: a tool result over `MUNARIUM_MCP_RESULT_MAX_BYTES`.
+    pub fn mcp_result_too_large(detail: String) -> Self {
+        Self {
+            slug: "result-too-large",
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            code: tonic::Code::ResourceExhausted,
+            title: "result too large",
+            detail,
         }
     }
 
@@ -342,29 +475,32 @@ impl CustomError {
     pub fn to_problem(&self) -> (StatusCode, Problem) {
         (
             self.status,
-            Problem {
-                problem_type: format!("{BASE}/{}", self.slug),
-                title: self.title.to_string(),
-                status: self.status.as_u16(),
-                detail: Some(self.detail.clone()),
-                gate_findings: None,
-                policy_citation: None,
-                expected: None,
-                actual: None,
-                shape_ref: None,
-                kind: None,
-                id: None,
-            },
+            with_retry_hint(
+                self.slug,
+                Problem {
+                    problem_type: format!("{BASE}/{}", self.slug),
+                    title: self.title.to_string(),
+                    status: self.status.as_u16(),
+                    detail: Some(self.detail.clone()),
+                    gate_findings: None,
+                    policy_citation: None,
+                    expected: None,
+                    actual: None,
+                    shape_ref: None,
+                    kind: None,
+                    id: None,
+                    retryable: None,
+                    retry_action: None,
+                },
+            ),
         )
     }
 
     pub fn to_status(&self) -> tonic::Status {
         let mut details = ErrorDetails::new();
-        details.set_error_info(
-            self.slug,
-            ERROR_DOMAIN,
-            std::collections::HashMap::<String, String>::new(),
-        );
+        let mut metadata = std::collections::HashMap::<String, String>::new();
+        insert_retry_hint(self.slug, &mut metadata);
+        details.set_error_info(self.slug, ERROR_DOMAIN, metadata);
         tonic::Status::with_error_details(self.code, self.detail.clone(), details)
     }
 }
@@ -394,6 +530,36 @@ fn command_unresolved(e: &KernelError) -> Option<CustomError> {
     })
 }
 
+/// The MCP generation sentinels (ClearView A2/A8, `mcp_generation`): raised
+/// only under an MCP tool dispatch, promoted here like `daily-cap`.
+fn mcp_generation_error(e: &KernelError) -> Option<CustomError> {
+    use crate::mcp_generation::{ACCOUNTING_PREFIX, ALLOWANCE_PREFIX, NOT_AUTHORIZED_PREFIX};
+    match e {
+        KernelError::Forbidden(m) => Some(CustomError {
+            slug: "mcp-generation-not-authorized",
+            status: StatusCode::FORBIDDEN,
+            code: tonic::Code::PermissionDenied,
+            title: "MCP generation is not authorized",
+            detail: m.strip_prefix(NOT_AUTHORIZED_PREFIX)?.into(),
+        }),
+        KernelError::RateLimited(m) => Some(CustomError {
+            slug: "mcp-allowance-exhausted",
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: tonic::Code::ResourceExhausted,
+            title: "MCP token allowance exhausted",
+            detail: m.strip_prefix(ALLOWANCE_PREFIX)?.into(),
+        }),
+        KernelError::Storage(m) => Some(CustomError {
+            slug: "mcp-accounting-unavailable",
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: tonic::Code::Unavailable,
+            title: "MCP generation accounting unavailable",
+            detail: m.strip_prefix(ACCOUNTING_PREFIX)?.into(),
+        }),
+        _ => None,
+    }
+}
+
 fn source_denied(e: &KernelError) -> Option<CustomError> {
     let KernelError::InvalidInput(message) = e else {
         return None;
@@ -405,6 +571,35 @@ fn source_denied(e: &KernelError) -> Option<CustomError> {
         title: "source content is unavailable",
         detail: message
             .strip_prefix(munarium_store_pg::source_retention::DENIED_PREFIX)?
+            .into(),
+    })
+}
+
+/// ClearView I1: a governed read refused because a required inference stage
+/// could not run (`munarium_core::inference::refusal`).
+fn inference_refusal(e: &KernelError) -> Option<CustomError> {
+    Some(CustomError {
+        slug: "inference-stage-unavailable",
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        code: tonic::Code::Unavailable,
+        title: "a required inference stage is unavailable",
+        detail: munarium_core::inference::refusal_detail(e)?.into(),
+    })
+}
+
+/// ClearView IR-4: an inference management operation whose precondition
+/// (probe, budget, built index, state) is not met.
+fn inference_not_qualified(e: &KernelError) -> Option<CustomError> {
+    let KernelError::InvalidInput(message) = e else {
+        return None;
+    };
+    Some(CustomError {
+        slug: "inference-not-qualified",
+        status: StatusCode::CONFLICT,
+        code: tonic::Code::FailedPrecondition,
+        title: "inference precondition not met",
+        detail: message
+            .strip_prefix(crate::inference::NOT_QUALIFIED_PREFIX)?
             .into(),
     })
 }
@@ -477,14 +672,37 @@ pub fn slug(e: &KernelError) -> &'static str {
         KernelError::Unauthenticated(_) => "unauthenticated",
         KernelError::Forbidden(_) => "forbidden",
         KernelError::RateLimited(_) => "rate-limited",
+        KernelError::ExtractionDeferred(_) => "extraction-deferred",
         KernelError::Storage(_) => "storage-error",
         KernelError::DatastoreUnavailable(_) => "datastore-unavailable",
+        KernelError::ArtifactBlocked(_) => "artifact-blocked",
         KernelError::Provider(_) => "provider-error",
     }
 }
 
+/// The slug `to_problem` gives `e`, in the same order of precedence, without
+/// building the problem (or logging a storage error's text). The console
+/// names it and links it to the registry (ClearView U11).
+pub(crate) fn problem_slug(e: &KernelError) -> &'static str {
+    mcp_generation_error(e)
+        .or_else(|| command_unresolved(e))
+        .or_else(|| inference_refusal(e))
+        .or_else(|| inference_not_qualified(e))
+        .or_else(|| source_denied(e))
+        .map(|c| c.slug)
+        .or_else(|| run_locked_detail(e).map(|_| "run-locked"))
+        .or_else(|| daily_cap_detail(e).map(|_| "daily-cap-reached"))
+        .unwrap_or_else(|| slug(e))
+}
+
 pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
+    if let Some(error) = mcp_generation_error(e) {
+        return error.to_problem();
+    }
     if let Some(error) = command_unresolved(e) {
+        return error.to_problem();
+    }
+    if let Some(error) = inference_refusal(e).or_else(|| inference_not_qualified(e)) {
         return error.to_problem();
     }
     if let Some(error) = source_denied(e) {
@@ -525,6 +743,9 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
         KernelError::Unauthenticated(_) => (StatusCode::UNAUTHORIZED, "unauthenticated"),
         KernelError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
         KernelError::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate limited"),
+        KernelError::ExtractionDeferred(_) => {
+            (StatusCode::TOO_MANY_REQUESTS, "extraction deferred")
+        }
         KernelError::Storage(_) => (StatusCode::INTERNAL_SERVER_ERROR, "storage error"),
         // 503, not 500: the scope is temporarily unservable and retrying can
         // help (a warming replica, a re-verified artifact) -- and rollback to
@@ -533,6 +754,10 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
         KernelError::DatastoreUnavailable(_) => {
             (StatusCode::SERVICE_UNAVAILABLE, "datastore unavailable")
         }
+        // 409, not 503: the artifact's state, a fleet block, refuses the
+        // operation, and waiting does not change it. Only a verified ART2
+        // repair clears the block, so the slug carries no R11 retry hint.
+        KernelError::ArtifactBlocked(_) => (StatusCode::CONFLICT, "artifact blocked"),
         KernelError::Provider(_) => (StatusCode::BAD_GATEWAY, "provider error"),
     };
     // A storage error's text is the driver's — table, column and constraint
@@ -558,6 +783,8 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
         shape_ref: None,
         kind: None,
         id: None,
+        retryable: None,
+        retry_action: None,
     };
     match e {
         KernelError::HeadConflict { expected, actual } => {
@@ -576,7 +803,7 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
         }
         _ => {}
     }
-    (status, problem)
+    (status, with_retry_hint(slug(e), problem))
 }
 
 impl IntoResponse for ApiError {
@@ -631,11 +858,17 @@ impl std::fmt::Display for ApiError {
 }
 
 pub fn to_status(e: &KernelError) -> tonic::Status {
+    if let Some(error) = mcp_generation_error(e) {
+        return error.to_status();
+    }
     if let Some(error) = source_denied(e) {
         return error.to_status();
     }
     use tonic::Code;
     if let Some(error) = command_unresolved(e) {
+        return error.to_status();
+    }
+    if let Some(error) = inference_refusal(e).or_else(|| inference_not_qualified(e)) {
         return error.to_status();
     }
     if let Some(detail) = run_locked_detail(e) {
@@ -660,13 +893,13 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
     }
     let code = match e {
         KernelError::HeadConflict { .. } => Code::Aborted,
-        KernelError::PolicyRejection { .. } | KernelError::ShapeViolation { .. } => {
-            Code::FailedPrecondition
-        }
+        KernelError::PolicyRejection { .. }
+        | KernelError::ShapeViolation { .. }
+        | KernelError::ArtifactBlocked(_) => Code::FailedPrecondition,
         KernelError::IdempotencyMismatch | KernelError::InvalidInput(_) => Code::InvalidArgument,
         KernelError::Unauthenticated(_) => Code::Unauthenticated,
         KernelError::Forbidden(_) => Code::PermissionDenied,
-        KernelError::RateLimited(_) => Code::ResourceExhausted,
+        KernelError::RateLimited(_) | KernelError::ExtractionDeferred(_) => Code::ResourceExhausted,
         KernelError::NotFound { .. } => Code::NotFound,
         KernelError::Storage(_) => Code::Internal,
         KernelError::DatastoreUnavailable(_) => Code::Unavailable,
@@ -719,6 +952,7 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
         _ => {}
     }
 
+    insert_retry_hint(slug(e), &mut metadata);
     let mut details = ErrorDetails::new();
     details.set_error_info(slug(e), ERROR_DOMAIN, metadata);
     tonic::Status::with_error_details(code, e.to_string(), details)
@@ -774,4 +1008,45 @@ mod tests {
             .and_utc();
         assert_eq!(seconds_to_next_utc_midnight(last), 43_200);
     }
+
+    /// The console's slug is the one the API returns for the same error,
+    /// including the promoted slugs a sentinel prefix selects.
+    #[test]
+    fn problem_slug_matches_the_problem_type() {
+        use crate::mcp_generation::{ACCOUNTING_PREFIX, ALLOWANCE_PREFIX, NOT_AUTHORIZED_PREFIX};
+        let cases = [
+            KernelError::NotFound {
+                kind: "run",
+                id: "x".into(),
+            },
+            KernelError::InvalidInput("bad".into()),
+            KernelError::Storage("driver text".into()),
+            KernelError::Forbidden("no".into()),
+            KernelError::RateLimited("slow".into()),
+            KernelError::InvalidInput(format!("{RUN_LOCKED_PREFIX}run-1")),
+            KernelError::InvalidInput(format!("{COMMAND_UNRESOLVED_PREFIX}cmd")),
+            KernelError::InvalidInput(format!(
+                "{}gone",
+                munarium_store_pg::source_retention::DENIED_PREFIX
+            )),
+            KernelError::InvalidInput(format!("{}probe", crate::inference::NOT_QUALIFIED_PREFIX)),
+            KernelError::RateLimited(format!("{DAILY_CAP_PREFIX}cap")),
+            KernelError::Forbidden(format!("{NOT_AUTHORIZED_PREFIX}x")),
+            KernelError::RateLimited(format!("{ALLOWANCE_PREFIX}x")),
+            KernelError::Storage(format!("{ACCOUNTING_PREFIX}x")),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for e in &cases {
+            let (_, problem) = to_problem(e);
+            let api = problem.problem_type.rsplit('/').next().unwrap().to_string();
+            assert_eq!(problem_slug(e), api, "{e:?}");
+            seen.insert(api);
+        }
+        // Each case reached a different slug: every promotion was taken.
+        assert_eq!(seen.len(), cases.len(), "{seen:?}");
+    }
 }
+
+#[cfg(test)]
+#[path = "clearview_r11_tests.rs"]
+mod clearview_r11_tests;

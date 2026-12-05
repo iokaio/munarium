@@ -15,6 +15,10 @@
 //! pdfium, poppler, mupdf and tesseract are not tradeoffs to weigh — they
 //! cannot link at all.
 
+// No `unsafe` code, on any platform (maintainer decision, 20 November 2026):
+// production runs on Linux, whose limits go through the `rlimit` crate's safe
+// wrapper, and Windows builds are for development and testing only.
+#![forbid(unsafe_code)]
 // Production code returns typed errors instead of panicking; tests are exempt.
 // The policy, its two exemptions and the per-site record are in
 // server/docs/panic-boundaries.md (P15/R32).
@@ -33,14 +37,25 @@
 use munarium_core::{KernelError, Result};
 
 mod docx;
+pub mod isolated;
+mod located;
 #[cfg(feature = "ocr")]
 mod ocr;
 mod pdf;
+mod workbook;
 
 pub use docx::DocxExtractor;
+pub use isolated::{
+    DeferredPolicy, IsolatedPdfExtractor, IsolatedPdfLimits, IsolatedPdfPolicy, IsolatedRun,
+    RunReport,
+};
+pub use located::{CellSpan, CellValueKind, Coordinates, Located};
 #[cfg(feature = "ocr")]
 pub use ocr::{OcrExtractor, OcrModels, DEFAULT_MAX_PAGES};
 pub use pdf::PdfTextExtractor;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Bump when any extractor changes its output for the same bytes. It joins
 /// the index identity, so a change here correctly invalidates and rebuilds.
@@ -49,13 +64,14 @@ pub const EXTRACTOR_SET_VERSION: &str = "extract@1";
 /// How the text was obtained. Recorded on the source row because an OCR'd
 /// document and a text-layer document are not equivalent evidence, and
 /// anything reasoning over citations deserves to know which it got.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ExtractionMethod {
     /// Bytes were already text (markdown, plain text, CSV…).
     Text,
     Docx,
     PdfTextLayer,
     Ocr,
+    Table,
 }
 
 impl ExtractionMethod {
@@ -65,6 +81,7 @@ impl ExtractionMethod {
             ExtractionMethod::Docx => "docx",
             ExtractionMethod::PdfTextLayer => "pdf-text",
             ExtractionMethod::Ocr => "ocr",
+            ExtractionMethod::Table => "table",
         }
     }
 }
@@ -89,6 +106,66 @@ impl ExtractionStatus {
     }
 }
 
+/// Which budget of the isolated PDF profile a document exceeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Budget {
+    /// The document is larger than the child's memory budget can hold.
+    Input,
+    /// The child ran out of its OS-enforced memory limit.
+    Memory,
+    /// The child used its OS-enforced CPU time.
+    Cpu,
+    /// The child did not finish before the wall-clock deadline.
+    WallClock,
+    /// The extracted text was larger than the output cap.
+    Output,
+}
+
+impl Budget {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Budget::Input => "input",
+            Budget::Memory => "memory",
+            Budget::Cpu => "cpu",
+            Budget::WallClock => "wall_clock",
+            Budget::Output => "output",
+        }
+    }
+}
+
+/// Why a non-`ok` result has no text, when the extractor can say more than
+/// its status. Only the opt-in isolated PDF profile sets this; every v1.4
+/// extractor leaves it `None`, so v1.4 status values and escalation are
+/// unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureClass {
+    /// The parser rejected the document, or crashed on it.
+    ParserFailed,
+    /// The document exceeded a budget of the isolated profile.
+    OverBudget(Budget),
+    /// Admission did not grant an extraction slot within the queue wait.
+    /// The document was never parsed.
+    Deferred,
+    /// The caller went away (a cancelled or dropped build) before the
+    /// extraction finished. The child was killed and reaped.
+    Cancelled,
+    /// The isolated child could not be started, limited or understood.
+    /// This is a fault of the deployment, not of the document.
+    IsolationFailed,
+}
+
+impl FailureClass {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            FailureClass::ParserFailed => "parser_failed",
+            FailureClass::OverBudget(_) => "over_budget",
+            FailureClass::Deferred => "deferred",
+            FailureClass::Cancelled => "cancelled",
+            FailureClass::IsolationFailed => "isolation_failed",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Extracted {
     pub text: String,
@@ -99,6 +176,8 @@ pub struct Extracted {
     pub pages: Vec<PageSpan>,
     /// Set when the source was recognized but yielded nothing usable.
     pub note: Option<String>,
+    /// Set only by the opt-in isolated PDF profile. See [`FailureClass`].
+    pub failure: Option<FailureClass>,
 }
 
 impl Extracted {
@@ -116,6 +195,7 @@ impl Extracted {
             method,
             pages,
             note: None,
+            failure: None,
         }
     }
 
@@ -129,12 +209,123 @@ impl Extracted {
             method,
             pages: Vec::new(),
             note: Some(note.into()),
+            failure: None,
+        }
+    }
+
+    /// A failed extraction with a class. Used by the isolated PDF profile.
+    pub fn failed(
+        method: ExtractionMethod,
+        failure: FailureClass,
+        note: impl Into<String>,
+    ) -> Self {
+        Self {
+            text: String::new(),
+            status: ExtractionStatus::Failed,
+            method,
+            pages: Vec::new(),
+            note: Some(note.into()),
+            failure: Some(failure),
+        }
+    }
+
+    /// The value recorded in `sources.extraction_status`. Without a failure
+    /// class this is exactly the v1.4 status (`ok`, `empty`, `failed`). The
+    /// isolated profile adds `over_budget`, `deferred` and `cancelled`, so a
+    /// document refused by a budget or never admitted is not mistaken for one
+    /// the parser rejected.
+    pub fn status_label(&self) -> &'static str {
+        match self.failure {
+            None | Some(FailureClass::ParserFailed) | Some(FailureClass::IsolationFailed) => {
+                self.status.as_str()
+            }
+            Some(FailureClass::OverBudget(_)) => "over_budget",
+            Some(FailureClass::Deferred) => "deferred",
+            Some(FailureClass::Cancelled) => "cancelled",
+        }
+    }
+
+    /// Whether this local result may be escalated to a paid document
+    /// intelligence provider. The provider must still be configured and must
+    /// accept the media type, and its own size budget still applies.
+    ///
+    /// Without a failure class this is the v1.4 rule unchanged: anything but
+    /// `ok` is eligible. A parser failure is eligible under that same rule,
+    /// because v1.4 already escalates a PDF local extraction could not read.
+    /// An over-budget refusal is eligible only when `policy` enables it (off
+    /// by default): a document past the budget is the one most likely to be
+    /// expensive to analyze. Deferred, cancelled and isolation-failed results
+    /// are never eligible: the document was not read, so escalating would
+    /// turn local congestion or a broken deployment into paid calls.
+    pub fn escalation_eligible(&self, policy: &IsolatedPdfPolicy) -> bool {
+        if self.status == ExtractionStatus::Ok {
+            return false;
+        }
+        match self.failure {
+            None | Some(FailureClass::ParserFailed) => true,
+            Some(FailureClass::OverBudget(_)) => policy.escalate_over_budget,
+            Some(FailureClass::Deferred)
+            | Some(FailureClass::Cancelled)
+            | Some(FailureClass::IsolationFailed) => false,
         }
     }
 }
 
+/// A cancellation flag shared between an async caller and the blocking
+/// extraction it started. Dropping the guard from [`Cancellation::guard`]
+/// cancels, so a dropped build future stops its child process.
+///
+/// A [`child`](Cancellation::child) also observes its parent: a queued build
+/// holds one parent for the whole build, cancelled by the job's stop signal,
+/// and each source's extraction gets a child that its own drop guard
+/// cancels without cancelling the build.
+#[derive(Debug, Clone, Default)]
+pub struct Cancellation {
+    flag: Arc<AtomicBool>,
+    parent: Option<Box<Cancellation>>,
+}
+
+impl Cancellation {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+    }
+
+    /// Cancelled itself, or through any ancestor.
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst) || self.parent.as_ref().is_some_and(|p| p.is_cancelled())
+    }
+
+    /// A new cancellation that is cancelled whenever `self` is. Cancelling
+    /// the child leaves `self` untouched.
+    pub fn child(&self) -> Self {
+        Self {
+            flag: Arc::default(),
+            parent: Some(Box::new(self.clone())),
+        }
+    }
+
+    /// A guard that cancels when dropped.
+    pub fn guard(&self) -> CancelOnDrop {
+        CancelOnDrop(self.clone())
+    }
+}
+
+/// Cancels its [`Cancellation`] when dropped.
+#[derive(Debug)]
+pub struct CancelOnDrop(Cancellation);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// One page (PDF) or logical block (DOCX) within the extracted text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PageSpan {
     /// 1-based.
     pub number: usize,
@@ -148,6 +339,30 @@ pub trait TextExtractor: Send + Sync {
     fn media_types(&self) -> &[&str];
     fn extract(&self, bytes: &[u8]) -> Result<Extracted>;
     fn id(&self) -> &'static str;
+
+    /// The identity this extractor contributes to the extractor-set version.
+    /// Defaults to `id()`; an extractor whose settings change its indexed
+    /// output includes those settings here.
+    fn identity(&self) -> String {
+        self.id().to_string()
+    }
+
+    /// Complete identity for governed reuse. Override when the legacy identity
+    /// omits effective settings.
+    fn reuse_identity(&self) -> String {
+        self.identity()
+    }
+
+    /// Extract, stopping early when `cancel` is set. In-process extractors
+    /// cannot be preempted and ignore it.
+    fn extract_cancellable(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
+        let _ = cancel;
+        self.extract(bytes)
+    }
+
+    fn extract_located(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
+        self.extract_cancellable(bytes, cancel)
+    }
 }
 
 /// Media types treated as already-text: decoded UTF-8 (lossy), no handler.
@@ -163,6 +378,11 @@ const TEXT_MEDIA_EXACT: &[&str] = &[
 /// Dispatches a source to the right extractor.
 pub struct ExtractorRegistry {
     extractors: Vec<Box<dyn TextExtractor>>,
+    workbook_worker: Option<IsolatedPdfExtractor>,
+    /// How builds treat the isolated profile's refusals. The default unless
+    /// [`ExtractorRegistry::with_isolated_policy`] sets it; it acts only on
+    /// failure classes the isolated profile produces.
+    isolated_policy: IsolatedPdfPolicy,
 }
 
 impl Default for ExtractorRegistry {
@@ -176,6 +396,18 @@ impl ExtractorRegistry {
     pub fn new() -> Self {
         Self {
             extractors: vec![Box::new(DocxExtractor), Box::new(PdfTextExtractor)],
+            workbook_worker: None,
+            isolated_policy: IsolatedPdfPolicy::default(),
+        }
+    }
+
+    /// A registry holding exactly these extractors, for callers and tests
+    /// that need a different set than `new()`.
+    pub fn with_extractors(extractors: Vec<Box<dyn TextExtractor>>) -> Self {
+        Self {
+            extractors,
+            workbook_worker: None,
+            isolated_policy: IsolatedPdfPolicy::default(),
         }
     }
 
@@ -183,26 +415,79 @@ impl ExtractorRegistry {
         self.extractors.push(extractor);
     }
 
-    /// Every extractor id, sorted — joins the index identity so an extractor
-    /// change forces a rebuild rather than serving stale chunks.
+    /// The opt-in isolated PDF profile: replaces the in-process
+    /// `pdf-text@1` with `pdf-text-isolated@1{...}`, which changes the set
+    /// identity, so an index built this way never matches a v1.4 index.
+    pub fn with_isolated_pdf(mut self, extractor: IsolatedPdfExtractor) -> Self {
+        self.extractors
+            .retain(|e| !e.media_types().contains(&pdf::PDF_MEDIA));
+        if isolated::workbook_isolation_supported() {
+            self.workbook_worker = Some(extractor.clone());
+        }
+        self.extractors.push(Box::new(extractor));
+        self
+    }
+
+    /// Set how builds treat the isolated profile's refusals. Not part of
+    /// [`ExtractorRegistry::version`]; see [`IsolatedPdfPolicy`].
+    pub fn with_isolated_policy(mut self, policy: IsolatedPdfPolicy) -> Self {
+        self.isolated_policy = policy;
+        self
+    }
+
+    pub fn isolated_policy(&self) -> IsolatedPdfPolicy {
+        self.isolated_policy
+    }
+
+    /// Every extractor identity, sorted — joins the index identity so an
+    /// extractor change forces a rebuild rather than serving stale chunks.
     pub fn version(&self) -> String {
-        let mut ids: Vec<&str> = self.extractors.iter().map(|e| e.id()).collect();
+        let mut ids: Vec<String> = self.extractors.iter().map(|e| e.identity()).collect();
         ids.sort_unstable();
         format!("{EXTRACTOR_SET_VERSION}[{}]", ids.join(","))
+    }
+
+    /// Unlike the historical identity, this descriptor preserves dispatch order.
+    pub fn reuse_extractors(&self) -> Vec<(&[&str], String)> {
+        self.extractors
+            .iter()
+            .map(|extractor| (extractor.media_types(), extractor.reuse_identity()))
+            .collect()
+    }
+
+    /// The workbook worker is a separate dispatch path from the PDF registry entry.
+    pub fn reuse_workbook_worker(&self) -> Option<String> {
+        self.workbook_worker
+            .as_ref()
+            .map(TextExtractor::reuse_identity)
     }
 
     /// Extract, never panicking and never failing the caller: a bad document
     /// is recorded as `failed` and the build moves on, mirroring the
     /// batch-ingest rule that one bad file never fails the batch.
     pub fn extract(&self, media_type: &str, bytes: &[u8]) -> Extracted {
-        let media = media_type
-            .split(';')
-            .next()
-            .unwrap_or(media_type)
-            .trim()
-            .to_ascii_lowercase();
+        self.extract_cancellable(media_type, bytes, &Cancellation::new())
+    }
 
-        if is_text_media(&media) {
+    /// [`ExtractorRegistry::extract`], stopping an isolated extraction when
+    /// `cancel` is set.
+    pub fn extract_cancellable(
+        &self,
+        media_type: &str,
+        bytes: &[u8],
+        cancel: &Cancellation,
+    ) -> Extracted {
+        self.extract_profile(&normalized_media(media_type), bytes, cancel, false)
+    }
+
+    fn extract_profile(
+        &self,
+        media: &str,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        located: bool,
+    ) -> Extracted {
+        if is_text_media(media) {
             return Extracted::ok(
                 String::from_utf8_lossy(bytes).into_owned(),
                 ExtractionMethod::Text,
@@ -211,8 +496,13 @@ impl ExtractorRegistry {
         }
 
         for extractor in &self.extractors {
-            if extractor.media_types().iter().any(|m| *m == media) {
-                return match extractor.extract(bytes) {
+            if extractor.media_types().contains(&media) {
+                let result = if located {
+                    extractor.extract_located(bytes, cancel)
+                } else {
+                    extractor.extract_cancellable(bytes, cancel)
+                };
+                return match result {
                     Ok(extracted) => extracted,
                     Err(e) => Extracted {
                         text: String::new(),
@@ -220,6 +510,7 @@ impl ExtractorRegistry {
                         method: ExtractionMethod::Text,
                         pages: Vec::new(),
                         note: Some(format!("{} failed: {e}", extractor.id())),
+                        failure: None,
                     },
                 };
             }
@@ -241,6 +532,15 @@ impl ExtractorRegistry {
     }
 }
 
+fn normalized_media(media_type: &str) -> String {
+    media_type
+        .split(';')
+        .next()
+        .unwrap_or(media_type)
+        .trim()
+        .to_ascii_lowercase()
+}
+
 fn is_text_media(media: &str) -> bool {
     TEXT_MEDIA_PREFIXES.iter().any(|p| media.starts_with(p)) || TEXT_MEDIA_EXACT.contains(&media)
 }
@@ -258,6 +558,24 @@ pub(crate) fn extract_err(what: &str, e: impl std::fmt::Display) -> KernelError 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_cancellation_follows_its_parent_but_not_the_reverse() {
+        let build = Cancellation::new();
+        let source = build.child();
+        let guard = source.guard();
+        drop(guard);
+        assert!(source.is_cancelled());
+        assert!(
+            !build.is_cancelled(),
+            "a source's drop guard spares the build"
+        );
+        let next = build.child();
+        let grandchild = next.child();
+        assert!(!next.is_cancelled() && !grandchild.is_cancelled());
+        build.cancel();
+        assert!(next.is_cancelled() && grandchild.is_cancelled());
+    }
 
     #[test]
     fn text_media_passes_through_unchanged() {
@@ -302,6 +620,157 @@ mod tests {
         );
         assert_eq!(out.status, ExtractionStatus::Failed);
         assert!(out.note.is_some());
+    }
+
+    #[test]
+    fn the_v14_identity_is_unchanged() {
+        // B4-T1: with the isolated profile off, v1.4 rebuilds keep this exact
+        // identity. Changing it invalidates every existing index.
+        assert_eq!(
+            ExtractorRegistry::new().version(),
+            "extract@1[docx@1,pdf-text@1]"
+        );
+    }
+
+    #[test]
+    fn v14_results_carry_no_failure_class_and_keep_v14_labels_and_escalation() {
+        let r = ExtractorRegistry::new();
+        let failed = r.extract(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            b"definitely not a zip",
+        );
+        assert_eq!(failed.failure, None);
+        assert_eq!(failed.status_label(), "failed");
+        let empty = Extracted::empty(ExtractionMethod::PdfTextLayer, "scan");
+        assert_eq!(empty.status_label(), "empty");
+        let ok = r.extract("text/plain", b"hello");
+        assert_eq!(ok.status_label(), "ok");
+        // The isolated policy acts only on isolated failure classes, so no
+        // setting changes a v1.4 result's escalation.
+        for policy in every_policy() {
+            assert!(failed.escalation_eligible(&policy));
+            assert!(empty.escalation_eligible(&policy));
+            assert!(!ok.escalation_eligible(&policy));
+        }
+    }
+
+    #[test]
+    fn failure_classes_have_distinct_labels_and_escalation_rules() {
+        let m = ExtractionMethod::PdfTextLayer;
+        let parser = Extracted::failed(m, FailureClass::ParserFailed, "bad");
+        let over = Extracted::failed(m, FailureClass::OverBudget(Budget::Memory), "big");
+        let deferred = Extracted::failed(m, FailureClass::Deferred, "busy");
+        let cancelled = Extracted::failed(m, FailureClass::Cancelled, "gone");
+        let broken = Extracted::failed(m, FailureClass::IsolationFailed, "no child");
+        assert_eq!(parser.status_label(), "failed");
+        assert_eq!(over.status_label(), "over_budget");
+        assert_eq!(deferred.status_label(), "deferred");
+        assert_eq!(cancelled.status_label(), "cancelled");
+        assert_eq!(broken.status_label(), "failed");
+        // Today's rule escalates any unreadable PDF; keep that for a parser
+        // failure under every policy, and never escalate work that was not
+        // attempted.
+        for policy in every_policy() {
+            assert!(parser.escalation_eligible(&policy));
+            assert!(!deferred.escalation_eligible(&policy));
+            assert!(!cancelled.escalation_eligible(&policy));
+            assert!(!broken.escalation_eligible(&policy));
+        }
+        // Maintainer decision (20 November 2026): an over-budget refusal
+        // does not escalate by default, and does when the setting enables it.
+        let default = IsolatedPdfPolicy::default();
+        assert!(!default.escalate_over_budget);
+        assert_eq!(default.deferred, DeferredPolicy::Skip);
+        assert!(!over.escalation_eligible(&default));
+        for budget in [
+            Budget::Input,
+            Budget::Memory,
+            Budget::Cpu,
+            Budget::WallClock,
+            Budget::Output,
+        ] {
+            let over = Extracted::failed(m, FailureClass::OverBudget(budget), "bound");
+            assert!(!over.escalation_eligible(&default), "{budget:?}");
+            let enabled = IsolatedPdfPolicy {
+                escalate_over_budget: true,
+                ..default
+            };
+            assert!(over.escalation_eligible(&enabled), "{budget:?}");
+        }
+    }
+
+    fn every_policy() -> [IsolatedPdfPolicy; 4] {
+        [
+            (false, DeferredPolicy::Skip),
+            (true, DeferredPolicy::Skip),
+            (false, DeferredPolicy::Fail),
+            (true, DeferredPolicy::Fail),
+        ]
+        .map(|(escalate_over_budget, deferred)| IsolatedPdfPolicy {
+            escalate_over_budget,
+            deferred,
+        })
+    }
+
+    #[test]
+    fn the_isolated_policy_defaults_and_is_not_part_of_the_identity() {
+        let r = ExtractorRegistry::new();
+        assert_eq!(r.isolated_policy(), IsolatedPdfPolicy::default());
+        let policy = IsolatedPdfPolicy {
+            escalate_over_budget: true,
+            deferred: DeferredPolicy::Fail,
+        };
+        let set = ExtractorRegistry::new().with_isolated_policy(policy);
+        assert_eq!(set.isolated_policy(), policy);
+        assert_eq!(set.version(), r.version());
+    }
+
+    #[test]
+    fn the_isolated_profile_replaces_pdf_text_and_changes_the_identity() {
+        let isolated =
+            IsolatedPdfExtractor::new("munarium-server".into(), IsolatedPdfLimits::DEFAULT_PROFILE)
+                .expect("valid limits");
+        let r = ExtractorRegistry::new().with_isolated_pdf(isolated);
+        let v = r.version();
+        assert_ne!(v, ExtractorRegistry::new().version());
+        assert!(
+            v.starts_with("extract@1[docx@1,pdf-text-isolated@1{"),
+            "{v}"
+        );
+        assert!(!v.contains("pdf-text@1"), "{v}");
+        assert_eq!(r.extractors.len(), 2);
+    }
+
+    #[test]
+    fn reuse_workbook_identity_tracks_dispatch_independently_of_the_pdf_entry() {
+        let isolated =
+            IsolatedPdfExtractor::new("munarium-server".into(), IsolatedPdfLimits::DEFAULT_PROFILE)
+                .expect("valid limits");
+        let identity = isolated.reuse_identity();
+        let mut registry = ExtractorRegistry::with_extractors(vec![Box::new(isolated.clone())]);
+        let legacy = registry.version();
+        let pdf = [(&["application/pdf"][..], identity.clone())];
+        assert_eq!(registry.reuse_extractors(), pdf);
+        assert_eq!(registry.reuse_workbook_worker(), None);
+        // Populate the dispatch slot directly to test identity without starting
+        // a workbook worker or requiring OS isolation on the test host.
+        registry.workbook_worker = Some(isolated);
+        assert_eq!(
+            registry.reuse_workbook_worker().as_deref(),
+            Some(identity.as_str())
+        );
+        assert_eq!(registry.reuse_extractors(), pdf);
+        assert_eq!(registry.version(), legacy);
+    }
+
+    #[test]
+    fn cancel_on_drop_cancels() {
+        let c = Cancellation::new();
+        {
+            let _g = c.guard();
+            assert!(!c.is_cancelled());
+        }
+        assert!(c.is_cancelled());
     }
 
     #[test]

@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "1.4.0"
+    "version": "1.5.0"
   },
   "paths": {
     "/healthai": {
@@ -1661,6 +1661,204 @@
         }
       }
     },
+    "/v1/collections/{id}/inference": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "GET /v1/collections/{id}/inference",
+        "operationId": "get_inference",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "collection id or name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "binding, stage readiness and today's usage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionInferenceDto"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "PUT /v1/collections/{id}/inference",
+        "operationId": "put_inference",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "collection id or name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InferenceBindingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the binding after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionInferenceDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "head-conflict on a stale expected_revision, or inference-not-qualified"
+          }
+        }
+      }
+    },
+    "/v1/collections/{id}/inference/enroll": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "POST /v1/collections/{id}/inference/enroll",
+        "operationId": "enroll_inference",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "collection id or name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InferenceRevisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "enrolled: the semantic index is active and the stages serve",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionInferenceDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "head-conflict, or inference-not-qualified with the unmet condition"
+          }
+        }
+      }
+    },
+    "/v1/collections/{id}/inference/rollback": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "collections"
+        ],
+        "summary": "POST /v1/collections/{id}/inference/rollback",
+        "operationId": "rollback_inference",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "collection id or name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InferenceRevisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "rolled back: the prior approved index is active; no endpoint is called",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionInferenceDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "head-conflict, or inference-not-qualified when not enrolled"
+          }
+        }
+      }
+    },
     "/v1/command-recovery": {
       "parameters": [
         {
@@ -2546,6 +2744,9 @@
           },
           "404": {
             "description": "no such index version"
+          },
+          "409": {
+            "description": "artifact-blocked: the build's result is a fleet-blocked artifact (MUNARIUM_ARTIFACT_DAMAGE_MODE=enforce); nothing was published, and only a verified repair clears it"
           }
         }
       }
@@ -2745,6 +2946,204 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/index-build-jobs/{job_id}/events": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "index-artifacts"
+        ],
+        "summary": "GET /v1/index-build-jobs/{job_id}/events",
+        "operationId": "list_job_events",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Build job id.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 200 (default 50).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 200,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "one page of the job's recorded transitions, oldest first; `gap` marks pruned history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IndexBuildJobEventsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a malformed job id, cursor or limit, a cursor issued for another tenant or job, or the memory store"
+          },
+          "404": {
+            "description": "no such job"
+          }
+        }
+      }
+    },
+    "/v1/index-build-jobs/{job_id}/progress": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "index-artifacts"
+        ],
+        "summary": "GET /v1/index-build-jobs/{job_id}/progress",
+        "operationId": "get_job_progress",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Build job id.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the job's fenced progress for its current claim",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IndexBuildJobProgressDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a malformed job id, or the memory store"
+          },
+          "404": {
+            "description": "no such job"
+          }
+        }
+      }
+    },
+    "/v1/index-build-jobs/{job_id}/versions": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "index-artifacts"
+        ],
+        "summary": "GET /v1/index-build-jobs/{job_id}/versions",
+        "operationId": "list_job_versions",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Build job id.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 200 (default 50).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 200,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "one page of the job's per-version outcomes; `history` says whether an empty page means nothing or unknown",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IndexBuildJobVersionsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "a malformed job id, cursor or limit, or the memory store"
+          },
+          "404": {
+            "description": "no such job"
           }
         }
       }
@@ -3712,6 +4111,52 @@
         }
       }
     },
+    "/v1/providers/{name}/inference-probe": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "POST /v1/providers/{name}/inference-probe",
+        "operationId": "probe_provider",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "an openai-compatible provider configuration",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the recorded probe; `passed` false is a recorded failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InferenceProbeResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "inference-not-qualified: inference is disabled on this deployment"
+          }
+        }
+      }
+    },
     "/v1/reports/audit": {
       "parameters": [
         {
@@ -4158,6 +4603,38 @@
         }
       }
     },
+    "/v1/reports/scale": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "GET /v1/reports/scale — this replica's identity, pools and admission,\nand the caller's tenant's build-job backlog (SCALE-3).",
+        "operationId": "scale_report",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScaleReport"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/reports/sessions": {
       "parameters": [
         {
@@ -4232,7 +4709,7 @@
           {
             "name": "plane",
             "in": "query",
-            "description": "rest | grpc (default both)",
+            "description": "rest | grpc | mcp (default all)",
             "required": false,
             "schema": {
               "type": "string"
@@ -4941,7 +5418,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SearchResponse"
+                  "$ref": "#/components/schemas/DisclosedSearchResponse"
                 }
               }
             }
@@ -5090,7 +5567,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TurnResponse"
+                  "$ref": "#/components/schemas/CoveredTurnResponse"
                 }
               }
             }
@@ -6466,6 +6943,36 @@
         },
         "additionalProperties": false
       },
+      "AdmissionPoolUsage": {
+        "type": "object",
+        "description": "One admission pool on one plane (R7/B3, `docs/ops/admission.md`).",
+        "required": [
+          "plane",
+          "pool",
+          "capacity",
+          "in_use"
+        ],
+        "properties": {
+          "capacity": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "in_use": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "plane": {
+            "type": "string",
+            "description": "`rest` or `grpc`."
+          },
+          "pool": {
+            "type": "string",
+            "description": "`ordinary`, or `reserve` / `heavy` when configured."
+          }
+        }
+      },
       "AnchorDto": {
         "type": "object",
         "required": [
@@ -7244,6 +7751,65 @@
           }
         }
       },
+      "BuildQueueBacklog": {
+        "type": "object",
+        "description": "Open durable build jobs, as read from `index_build_jobs`.",
+        "required": [
+          "pending",
+          "running"
+        ],
+        "properties": {
+          "oldest_pending_age_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Seconds since the oldest pending job was enqueued; null when nothing\nis pending."
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Jobs waiting for a builder (`state = 'pending'`)."
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Jobs claimed by a builder (`state = 'running'`), including any whose\nlease has lapsed and that a builder may reclaim."
+          }
+        }
+      },
+      "BuildQueueReport": {
+        "type": "object",
+        "description": "The caller's tenant's build backlog, or why it could not be read.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "backlog": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BuildQueueBacklog",
+                "description": "The counts, present only when `status` is `observed`."
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A short reason when `status` is `unavailable`."
+          },
+          "status": {
+            "type": "string",
+            "description": "`observed`; `unavailable` when the read failed or timed out (the\ncounts are then null, never 0); `not_applicable` on the memory store,\nwhich has no durable job queue."
+          }
+        }
+      },
       "BulkChunkRequest": {
         "type": "object",
         "description": "One chunk of files for an open session. The envelope and limits match\n`POST /v1/ingest/batch` (at most 500 files, base64 content).",
@@ -7736,6 +8302,14 @@
           "correction"
         ]
       },
+      "CollectionAvailabilityDto": {
+        "type": "string",
+        "description": "Availability policy for a multi-collection read (ClearView C1).",
+        "enum": [
+          "report",
+          "require"
+        ]
+      },
       "CollectionDto": {
         "type": "object",
         "required": [
@@ -7894,6 +8468,182 @@
           }
         }
       },
+      "CollectionInferenceDto": {
+        "type": "object",
+        "description": "`GET /v1/collections/{id}/inference` and every binding change's response.",
+        "required": [
+          "collection_id",
+          "state",
+          "revision",
+          "stages",
+          "usage"
+        ],
+        "properties": {
+          "active_index_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The collection's active index now."
+          },
+          "collection_id": {
+            "type": "string"
+          },
+          "embedding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceEmbeddingSettings"
+              }
+            ]
+          },
+          "placement": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InferencePlacementRequirement",
+                "description": "The binding's placement requirement (ClearView SC2). Absent when no\nplacement applies, as in Phase 6."
+              }
+            ]
+          },
+          "prior_index_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The prior approved index rollback restores."
+          },
+          "provider_config": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rerank": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceRerankSettings"
+              }
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "0 when unbound.",
+            "minimum": 0
+          },
+          "semantic_chunks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Chunks and vectors of that index: complete when equal.",
+            "minimum": 0
+          },
+          "semantic_index_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The built semantic index, if any."
+          },
+          "semantic_vectors": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "shadow": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceShadowSettings"
+              }
+            ]
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InferenceStageStatusDto"
+            }
+          },
+          "state": {
+            "type": "string",
+            "description": "`unbound` | `bound` | `enrolled` | `rolled_back`."
+          },
+          "timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "usage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InferenceUsageDto"
+            }
+          }
+        }
+      },
+      "CollectionOutcomeDto": {
+        "type": "object",
+        "description": "One member of a multi-collection read, within the caller's visible scope\n(ClearView C1). A collection the session cannot see never\nappears: no outcome, name, count or diagnostic.",
+        "required": [
+          "collection",
+          "stage",
+          "outcome"
+        ],
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "hits": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hits this member returned before the merge; absent when unavailable.",
+            "minimum": 0
+          },
+          "layer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The research-profile layer that read this member, when a profile ran."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`complete` (searched, with hits), `empty` (searched, no hits: a\nsuccessful empty outcome) or `unavailable` (not searched)."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Content-free reason for `unavailable`: `no_active_index`,\n`engine_unavailable` or `search_failed`."
+          },
+          "stage": {
+            "type": "string",
+            "description": "Where the member's outcome was decided: `search` (the deep search) or\n`probe` (the runbook's collection-selection probe: a member the probe\ndid not select contributes its probe pool; a member whose probe failed\nis unavailable at this stage)."
+          }
+        }
+      },
       "CollectionQuery": {
         "type": "object",
         "required": [
@@ -7935,6 +8685,17 @@
             "properties": {
               "effective_on": {
                 "type": "string"
+              },
+              "execution": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ReadExecutionDto",
+                    "description": "ClearView IR-3: the enrolled members' inference stage receipts, each\nnaming its collection id. Present only when an enrolled collection\nwas searched, so a query of unenrolled collections is unchanged."
+                  }
+                ]
               },
               "governance_revisions": {
                 "type": "object",
@@ -8280,6 +9041,40 @@
           }
         }
       },
+      "CoveredTurnResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TurnResponse"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "coverage": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TurnCoverageDto"
+                  }
+                ]
+              },
+              "execution": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ReadExecutionDto",
+                    "description": "ClearView IR-3: the enrolled members' inference stage receipts.\nPresent only when a searched member is enrolled."
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The turn response on REST, SSE `done` and the native bridge: the v1.4\n[`TurnResponse`] members, plus `coverage` only when the request selected a\n`collection_availability` policy (ClearView C1). Without\none the bytes are exactly the v1.4 response's. Deserialized from JSON\ntext, like [`DisclosedSearchResponse`]."
+      },
       "CreateCollectionRequest": {
         "type": "object",
         "description": "Create-or-update a compartmentalized data collection. There is no delete\nAPI anywhere — collections retire softly; physical deletion is the DBA\nrunbook (docs/ops/index-deletion-runbook.md).",
@@ -8385,6 +9180,42 @@
           }
         }
       },
+      "DbPoolUsage": {
+        "type": "object",
+        "description": "The SQL connection pool of this process (PostgreSQL store only).",
+        "required": [
+          "max_connections",
+          "open",
+          "idle",
+          "in_use"
+        ],
+        "properties": {
+          "idle": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Open connections not checked out.",
+            "minimum": 0
+          },
+          "in_use": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Open connections checked out by work in progress.",
+            "minimum": 0
+          },
+          "max_connections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`MUNARIUM_DB_MAX_CONNS`: the most connections this process opens.",
+            "minimum": 0
+          },
+          "open": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Connections open now.",
+            "minimum": 0
+          }
+        }
+      },
       "DigestDto": {
         "type": "object",
         "required": [
@@ -8433,6 +9264,29 @@
             }
           }
         }
+      },
+      "DisclosedSearchResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SearchResponse"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "execution": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SearchExecutionDto"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "`POST /v1/search` response: the v1.4 [`SearchResponse`] members, plus\n`execution` only when it was requested. Without it the bytes are exactly\nthe v1.4 response's.\n\nDeserialization reads JSON text (as every exact-number member here does)\nand is implemented by hand: `#[serde(flatten)]` buffers members, which the\nexact-JSON readers of the base response cannot consume."
       },
       "DocumentFindingsDto": {
         "type": "object",
@@ -9611,7 +10465,15 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "A failed job's safe, human-readable message. Display text, not a\nkey: it changed in v1.5 (ClearView C2), and a failure without\n`error_code` reads as a generic build-failure message."
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The stable failure code of a classified failure, from the build-job\nfailure codes in the error registry (v1.5, ClearView C2). Absent for\nan unclassified or historical failure and for every other state."
           },
           "index_version_id": {
             "type": [
@@ -9644,6 +10506,85 @@
           }
         }
       },
+      "IndexBuildJobEventDto": {
+        "type": "object",
+        "description": "One recorded transition of a build job (ClearView R9).",
+        "required": [
+          "seq",
+          "kind",
+          "to_state",
+          "generation",
+          "recorded_at"
+        ],
+        "properties": {
+          "claimed_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from_state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`enqueued` | `claimed` | `state` | `progress`."
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recorded_at": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "1, 2, 3, ... for this job, in commit order."
+          },
+          "to_state": {
+            "type": "string"
+          }
+        }
+      },
+      "IndexBuildJobEventsResponse": {
+        "type": "object",
+        "description": "One page of a build job's events (ClearView R9).",
+        "required": [
+          "job_id",
+          "events",
+          "gap",
+          "next_cursor"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IndexBuildJobEventDto"
+            }
+          },
+          "gap": {
+            "type": "boolean",
+            "description": "True when events after the cursor were pruned by the per-tenant\nretention bound, or predate the event history, including when none\nsurvive. The job's own state and outcome are unaffected."
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "next_cursor": {
+            "type": "string",
+            "description": "Pass as `cursor` to continue, or to poll for newer events. Bound to\nthis tenant and job."
+          }
+        }
+      },
       "IndexBuildJobListResponse": {
         "type": "object",
         "required": [
@@ -9655,6 +10596,58 @@
             "items": {
               "$ref": "#/components/schemas/IndexBuildJobDto"
             }
+          }
+        }
+      },
+      "IndexBuildJobProgressDto": {
+        "type": "object",
+        "description": "A build job's progress as its current claim last recorded it\n(ClearView R9).",
+        "required": [
+          "job_id",
+          "state",
+          "generation"
+        ],
+        "properties": {
+          "generation": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The claim generation the progress belongs to (`attempts`). A new\nclaim starts with no progress."
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "last_advance_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the phase last changed or the count last grew."
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`extracting` | `versions` | `sealing` | `publishing` | `uploading`.\nAbsent before the holder reaches its first boundary, and for a job\nrun by a builder that records no progress."
+          },
+          "state": {
+            "type": "string"
+          },
+          "units_done": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sources for a direct build, versions for a backfill; never decreases\nwithin a claim."
+          },
+          "units_total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Absent when unknown; never reported as zero to mean unknown."
           }
         }
       },
@@ -9708,6 +10701,132 @@
           }
         }
       },
+      "IndexBuildJobVersionDto": {
+        "type": "object",
+        "description": "What one build job did to one index version, from its durable records\n(ClearView R6). Every member describes this job only.",
+        "required": [
+          "index_version_id",
+          "logical_version",
+          "attempts",
+          "manifest",
+          "staged_bound"
+        ],
+        "properties": {
+          "artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The artifact the intent names."
+          },
+          "attempt_generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "attempt_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The newest linked attempt, its claim generation and its state."
+          },
+          "attempt_state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Artifact attempts this job linked to the version."
+          },
+          "catalog": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "That artifact's catalog state (`sealed`, `verified`, `failed`,\n`retired`), when it was catalogued."
+          },
+          "committed_generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The claim generation that committed the logical version."
+          },
+          "disposition": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`reused`: a verified artifact for the plan already existed.\n`deferred`: another attempt held the plan. Reported separately from\nanything this job published."
+          },
+          "index_version_id": {
+            "type": "string"
+          },
+          "logical_version": {
+            "type": "string",
+            "description": "`committed`: this job committed the PostgreSQL logical version.\n`not_committed`: it did not (a mirror of an existing version, or a\ndirect build stopped before its commit)."
+          },
+          "manifest": {
+            "type": "string",
+            "description": "`none`: no publication intent was committed, so this job published no\nmanifest for the version. `unknown`: an intent is committed and\nunresolved; until the worker or the reconciler confirms the object,\nwhether the manifest reached storage is unknown. `published`,\n`converged` or `failed`: the recorded resolution of that intent."
+          },
+          "selected_ordinal": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Position in the set the job selected before starting its first\nversion. Absent for a version the job did not select (a direct build\nlearns its version id only when it commits)."
+          },
+          "staged_bound": {
+            "type": "boolean",
+            "description": "Whether the version's `staged` slot binds that artifact. Never\n`serving`: a build job does not activate an index."
+          }
+        }
+      },
+      "IndexBuildJobVersionsResponse": {
+        "type": "object",
+        "description": "One page of a build job's per-version outcomes (ClearView R6).",
+        "required": [
+          "job_id",
+          "state",
+          "history",
+          "versions"
+        ],
+        "properties": {
+          "history": {
+            "type": "string",
+            "description": "`recorded`: every claim of this job kept per-version history, so the\npages list everything it touched (an empty page means nothing).\n`partial`: some claims were made by a builder that kept none.\n`unavailable`: no claim kept history (a v1.4 job); an empty page\nmeans unknown, not nothing."
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` for the next page; absent on the last page."
+          },
+          "state": {
+            "type": "string",
+            "description": "The job's own state, unchanged by recovery."
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IndexBuildJobVersionDto"
+            }
+          }
+        }
+      },
       "IndexStatusResponse": {
         "type": "object",
         "required": [
@@ -9735,6 +10854,359 @@
           },
           "shape_ref": {
             "type": "string"
+          }
+        }
+      },
+      "InferenceBindingRequest": {
+        "type": "object",
+        "description": "`PUT /v1/collections/{id}/inference` request.",
+        "required": [
+          "expected_revision",
+          "provider_config"
+        ],
+        "properties": {
+          "embedding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceEmbeddingSettings"
+              }
+            ]
+          },
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The binding revision this change replaces; 0 creates the binding.",
+            "minimum": 0
+          },
+          "placement": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InferencePlacementRequirement",
+                "description": "The collection's placement requirement (ClearView SC2).\nOmitted keeps the binding's current requirement, or on\na first binding records the configuration's declared placement; with\nno declaration either, no placement check applies (Phase 6)."
+              }
+            ]
+          },
+          "provider_config": {
+            "type": "string",
+            "description": "An `openai-compatible` provider configuration of this tenant, with\n`budgets.dailyTotalTokens` set. Its budget pays for the collection."
+          },
+          "rerank": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceRerankSettings"
+              }
+            ]
+          },
+          "shadow": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InferenceShadowSettings"
+              }
+            ]
+          },
+          "timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "One deadline for a read's stages (default 5,000; 100 to 60,000).",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "InferenceEmbeddingSettings": {
+        "type": "object",
+        "description": "The embedding stage of a binding.",
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "A model listed in the configuration's `models.embed`."
+          },
+          "passage_instruction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Prefixed to every passage before embedding. Part of the index identity."
+          },
+          "policy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`require` (the default when omitted) | `prefer`."
+          },
+          "query_instruction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Prefixed to every query before embedding, exactly as given: the full\nliteral prefix, labels and separators included. Part of the index\nidentity."
+          }
+        },
+        "additionalProperties": false
+      },
+      "InferencePlacementRequirement": {
+        "type": "object",
+        "description": "Where a collection's inference content may be processed (ClearView SC2).\nChecked against the bound configuration's declared\n`inference.placement` before any content is sent, on serving, shadow,\nbuild and retry paths alike.",
+        "required": [
+          "isolation"
+        ],
+        "properties": {
+          "isolation": {
+            "type": "string",
+            "description": "`dedicated`: only an endpoint declared dedicated to this tenant.\n`shared`: a dedicated endpoint, or a shared one whose declaration\nexplicitly lists this tenant."
+          },
+          "processing": {
+            "type": "object",
+            "description": "Processing rules the endpoint must declare with exactly these values\n(for example `location`, `retention`). An undeclared rule is\nincompatible.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "InferenceProbeCheckDto": {
+        "type": "object",
+        "description": "One check of a conformance probe.",
+        "required": [
+          "check",
+          "passed"
+        ],
+        "properties": {
+          "check": {
+            "type": "string",
+            "description": "`discovery` | `embedding` | `reranking`."
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A fixed reason code when the check failed."
+          }
+        }
+      },
+      "InferenceProbeResponse": {
+        "type": "object",
+        "description": "`POST /v1/providers/{name}/inference-probe` response.",
+        "required": [
+          "probe_id",
+          "provider_config",
+          "passed",
+          "endpoint_fingerprint",
+          "checks"
+        ],
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InferenceProbeCheckDto"
+            }
+          },
+          "embed_dimensions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "embed_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "endpoint_fingerprint": {
+            "type": "string",
+            "description": "16 hex digits of the resolved base URL; never the address."
+          },
+          "passed": {
+            "type": "boolean",
+            "description": "True only when every check passed. A probe is valid until the\nconfiguration's text changes."
+          },
+          "probe_id": {
+            "type": "string"
+          },
+          "provider_config": {
+            "type": "string"
+          },
+          "rerank_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "InferenceRerankSettings": {
+        "type": "object",
+        "description": "The reranking stage of a binding.",
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "instruction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The task instruction for an instruction-aware reranker (hub ADR 0029:\nServer applies it, the endpoint applies none). When set, Server sends\nthe rerank `query` as `<Instruct>: {instruction}\\n<Query>: {query}`,\nthe Qwen3-Reranker card format; when omitted the query is sent\nunchanged. Part of the reranking stage identity. 1 to 1,024\ncharacters, no control characters. Absent from responses when unset."
+          },
+          "max_candidates": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Head candidates scored per read (default 20, at most 100).",
+            "minimum": 0
+          },
+          "max_document_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A candidate passage over this many bytes refuses the stage (default\n8,192). Server never truncates.",
+            "minimum": 0
+          },
+          "model": {
+            "type": "string",
+            "description": "A model listed in the configuration's `models.rerank`."
+          },
+          "policy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`require` (the default when omitted) | `prefer`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "InferenceRevisionRequest": {
+        "type": "object",
+        "description": "`POST .../inference/enroll` and `.../inference/rollback` request.",
+        "required": [
+          "expected_revision"
+        ],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "InferenceShadowSettings": {
+        "type": "object",
+        "description": "Explicitly authorized shadow comparisons. Both require the\nconfiguration's `budgets.shadowDailyTokens` allocation.",
+        "properties": {
+          "rerank": {
+            "type": "boolean",
+            "description": "Rerank served single-collection reads in shadow while reranking is\nnot serving."
+          },
+          "semantic_index": {
+            "type": "boolean",
+            "description": "Search the built, not yet enrolled semantic index in shadow."
+          }
+        },
+        "additionalProperties": false
+      },
+      "InferenceStageStatusDto": {
+        "type": "object",
+        "description": "One configured stage's readiness, without calling the endpoint.",
+        "required": [
+          "stage",
+          "model",
+          "policy",
+          "state"
+        ],
+        "properties": {
+          "identity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The stage identity: the semantic space id (embedding), or the\nreranking model name, followed by `#instruct-` and a digest of the\nrerank instruction when one is configured."
+          },
+          "model": {
+            "type": "string"
+          },
+          "policy": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stage": {
+            "type": "string",
+            "description": "`embedding` | `reranking`."
+          },
+          "state": {
+            "type": "string",
+            "description": "`ready` | `disabled` | `unconfigured` | `probe_failed`."
+          }
+        }
+      },
+      "InferenceUsageDto": {
+        "type": "object",
+        "description": "Endpoint usage attributed to one collection, by purpose, for the current\nUTC day. `missing_usage` counts attempts charged at their estimate\nbecause the endpoint reported no usage.",
+        "required": [
+          "purpose",
+          "attempts",
+          "accounted_units",
+          "missing_usage"
+        ],
+        "properties": {
+          "accounted_units": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "missing_usage": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "purpose": {
+            "type": "string",
+            "description": "`serving` | `shadow` | `build` | `probe`."
           }
         }
       },
@@ -10062,6 +11534,62 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "LiveReplica": {
+        "type": "object",
+        "description": "One live replica, as its heartbeat reports it.",
+        "required": [
+          "replica_id",
+          "instance_id",
+          "version",
+          "plane",
+          "replica_count",
+          "capabilities",
+          "seconds_since_heartbeat"
+        ],
+        "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`console-sessions` when the replica will serve revocable console\nsessions under an enabled fleet mode."
+          },
+          "instance_id": {
+            "type": "string",
+            "description": "`MUNARIUM_INSTANCE_ID`, else the host name."
+          },
+          "mcp_generation_policy_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the trusted MCP generation policy bytes loaded at startup."
+          },
+          "plane": {
+            "type": "string",
+            "description": "`MUNARIUM_DEPLOYMENT_PLANE` (`rest` by default, `builder` for a\nseparate builder group)."
+          },
+          "replica_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The `MUNARIUM_REPLICA_COUNT` this replica runs with.",
+            "minimum": 0
+          },
+          "replica_id": {
+            "type": "string",
+            "description": "Random per-process identity."
+          },
+          "seconds_since_heartbeat": {
+            "type": "number",
+            "format": "double",
+            "description": "Seconds since its last heartbeat, by the database clock."
+          },
+          "version": {
+            "type": "string",
+            "description": "Server build version."
           }
         }
       },
@@ -10868,6 +12396,20 @@
               "null"
             ]
           },
+          "retry_action": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ClearView R11: `repeat`, `retry_later`, `reread` or\n`inspect_outcome`. Absent or unrecognized authorizes no automated replay."
+          },
+          "retryable": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "ClearView R11: `true` only when the server has evidence\nthe request was rejected before execution, so the identical request may\nbe repeated (after any `Retry-After`). Absent: no guidance."
+          },
           "shape_ref": {
             "type": [
               "string",
@@ -11441,6 +12983,28 @@
         },
         "additionalProperties": false
       },
+      "ReadExecutionDto": {
+        "type": "object",
+        "description": "The inference stages of a multi-collection read (ClearView IR-3): one\nreceipt per enrolled member and configured stage, each naming its\ncollection. Present only when a member of the read is enrolled, so a read\nof unenrolled collections serializes exactly as before.\n\nReranking on such a read is group reranking (design 8.6): members whose\nstages share the reranker, the payer and processing binding, the outage\npolicy and the caps are scored by one call and reordered only within the\nfused positions they held.",
+        "required": [
+          "version",
+          "stages"
+        ],
+        "properties": {
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchStageDto"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Disclosure format version; currently 1.",
+            "minimum": 0
+          }
+        }
+      },
       "RecordCountsRequest": {
         "type": "object",
         "required": [
@@ -11587,6 +13151,53 @@
           },
           "runbook_ref": {
             "type": "string"
+          }
+        }
+      },
+      "ReplicaMembership": {
+        "type": "object",
+        "description": "Live Server processes sharing this replica's database and deployment\nenvironment, from their heartbeats.",
+        "required": [
+          "status",
+          "environment_id",
+          "replicas"
+        ],
+        "properties": {
+          "environment_id": {
+            "type": "string",
+            "description": "`MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`: the scope of the heartbeats."
+          },
+          "exceeds_configured": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when more replicas are live than `replica_count` allows: the\nprovider limits are then divided too few ways. Null when unavailable."
+          },
+          "mcp_generation_policy_mismatch": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when the answering replica and a live heartbeat disagree on the\nMCP generation policy. Null when membership is unavailable."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A short reason when `status` is `unavailable`."
+          },
+          "replicas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveReplica"
+            },
+            "description": "The live replicas, ordered by instance id. Empty when unavailable."
+          },
+          "status": {
+            "type": "string",
+            "description": "`observed`, or `unavailable` when the heartbeat read failed or timed\nout (the count is then null, never 0)."
           }
         }
       },
@@ -12023,6 +13634,74 @@
         },
         "additionalProperties": false
       },
+      "ScaleReport": {
+        "type": "object",
+        "description": "GET /v1/reports/scale.",
+        "required": [
+          "instance_id",
+          "version",
+          "replica_count",
+          "builder_enabled",
+          "admission",
+          "build_queue",
+          "replica_membership"
+        ],
+        "properties": {
+          "admission": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdmissionPoolUsage"
+            },
+            "description": "Per plane and pool; `MUNARIUM_MAX_CONCURRENCY` with the optional\ncontrol reserve and heavy bound."
+          },
+          "build_queue": {
+            "$ref": "#/components/schemas/BuildQueueReport",
+            "description": "The caller's tenant only. `/metrics` carries the all-tenant backlog."
+          },
+          "builder_enabled": {
+            "type": "boolean",
+            "description": "Whether this process runs the durable build-job loop\n(`MUNARIUM_DATASTORE_BUILDER=enabled`)."
+          },
+          "db_pool": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbPoolUsage",
+                "description": "Null on the memory store."
+              }
+            ]
+          },
+          "instance_id": {
+            "type": "string",
+            "description": "The replica that answered: `MUNARIUM_INSTANCE_ID`, else the host name."
+          },
+          "observed_replicas": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Live Server processes (unexpired heartbeats) sharing the database and\ndeployment environment. Null when the heartbeat read failed: unknown,\nnever 0. v1.4 processes write no heartbeat and are not counted.",
+            "minimum": 0
+          },
+          "replica_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`MUNARIUM_REPLICA_COUNT` this process runs with: the divisor of each\nprovider RPM/TPM limit. 1 is also the default when it is unset.",
+            "minimum": 0
+          },
+          "replica_membership": {
+            "$ref": "#/components/schemas/ReplicaMembership",
+            "description": "The live replicas and the warning when they exceed `replica_count`."
+          },
+          "version": {
+            "type": "string",
+            "description": "Server version of this process."
+          }
+        }
+      },
       "SealEvidenceRequest": {
         "type": "object",
         "description": "`POST /v1/evidence` — seal an artifact.\n\nTwo forms in one route, distinguished by whether `bytes_base64` is present:\n\n- **inline** (bytes present, at or under the 1 MiB cap): manifest and bytes\n  arrive together and commit atomically in one round-trip. This is the\n  common case — a query result backing one answer — and keeping it to a\n  single call is why the mode-B seal path does not cost a turn two\n  round-trips.\n- **grant** (bytes absent): the server registers the manifest, assigns an\n  id, and returns a short-lived single-use grant to `PUT` the bytes. For\n  sync-run counts and observation batches, which are large.\n\nThe manifest is the vendored contract's `EvidenceManifest`\n(`contract/matrix/evidence-manifest.schema.json`), carried verbatim.",
@@ -12071,6 +13750,46 @@
           "state": {
             "type": "string",
             "description": "`pending` after a grant is issued, `committed` after inline sealing or\na completed grant flow. Only `committed` resolves."
+          }
+        }
+      },
+      "SearchExecutionDto": {
+        "type": "object",
+        "description": "How one search actually executed (ClearView R1). Returned\nonly when the request sets `disclose_execution: true`.\n\nThe envelope says what the index was; this says how the query ran. A\nmember that is `null` was not measured by the serving engine: unknown,\nnever zero or `false`, even on an empty result.",
+        "required": [
+          "version",
+          "engine",
+          "lexical_domain",
+          "legs"
+        ],
+        "properties": {
+          "engine": {
+            "type": "string",
+            "description": "The engine that served the hits: `postgresql` | `datastore`."
+          },
+          "legs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchLegDto"
+            },
+            "description": "The legs the engine ran, lexical first. A leg that did not run is absent."
+          },
+          "lexical_domain": {
+            "type": "string",
+            "description": "That engine's lexical score domain. Scores from different domains are\nnot comparable."
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchStageDto"
+            },
+            "description": "ClearView IR-0: the configured inference stages of an\nenrolled collection and what each did. Absent for every unenrolled\nread, so an R1 disclosure of a v1.4 collection is unchanged. An\nenrolled collection's response always carries `execution` with this\nmember, whether or not disclosure was requested."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Disclosure format version; currently 1.",
+            "minimum": 0
           }
         }
       },
@@ -12147,9 +13866,54 @@
           }
         }
       },
+      "SearchLegDto": {
+        "type": "object",
+        "description": "One retrieval leg's observations (ClearView R1).",
+        "required": [
+          "leg"
+        ],
+        "properties": {
+          "candidate_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The per-leg candidate pool requested from the engine.",
+            "minimum": 0
+          },
+          "exhausted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the engine exhausted the eligible set; `null` = unknown."
+          },
+          "fetched": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Candidates the engine returned before fusion; `null` = not measured.",
+            "minimum": 0
+          },
+          "leg": {
+            "type": "string",
+            "description": "`lexical` | `vector`."
+          }
+        }
+      },
       "SearchRequest": {
         "type": "object",
         "properties": {
+          "disclose_execution": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "ClearView R1: `true` adds an `execution` object to the\nresponse. Omitted or `false` returns exactly the v1.4 response."
+          },
           "filter": {
             "type": [
               "object",
@@ -12202,6 +13966,78 @@
             "items": {
               "$ref": "#/components/schemas/SearchHitDto"
             }
+          }
+        }
+      },
+      "SearchStageDto": {
+        "type": "object",
+        "description": "One inference stage's receipt on one enrolled read (ClearView IR-0/I1).\nContent-free: no query, passage or endpoint detail.",
+        "required": [
+          "stage",
+          "policy",
+          "policy_revision",
+          "applied",
+          "state"
+        ],
+        "properties": {
+          "applied": {
+            "type": "boolean",
+            "description": "True only when the stage's output shaped the served result."
+          },
+          "collection": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The collection this receipt is for. Present only on a\nmulti-collection read (a session turn or `POST /v1.2/query`), whose\n`execution.stages` holds one receipt per enrolled member and stage;\nabsent on a single-collection search."
+          },
+          "fallback": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The disclosed fallback that served instead, under `prefer` only:\n`lexical_only` | `fused_order`."
+          },
+          "identity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The stage identity: the semantic space id, or the reranking model."
+          },
+          "policy": {
+            "type": "string",
+            "description": "The effective policy: `require` (the default) | `prefer`."
+          },
+          "policy_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The collection binding revision that set the policy.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A content-free reason code when the stage did not apply."
+          },
+          "scored": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Candidates the reranker scored.",
+            "minimum": 0
+          },
+          "stage": {
+            "type": "string",
+            "description": "`embedding` | `reranking`."
+          },
+          "state": {
+            "type": "string",
+            "description": "`ready` when it ran; otherwise `not_applicable`, `disabled`,\n`unconfigured`, `probe_failed`, `unavailable` or `budget_exhausted`."
           }
         }
       },
@@ -12652,7 +14488,7 @@
               "string",
               "null"
             ],
-            "description": "rest | grpc when the query filtered by plane."
+            "description": "rest | grpc | mcp when the query filtered by plane."
           },
           "window": {
             "type": "string",
@@ -12784,6 +14620,39 @@
           }
         }
       },
+      "TurnCoverageDto": {
+        "type": "object",
+        "description": "What a multi-collection read covered, and which claims it cannot support\n(ClearView C1). Present only when the turn selected an\navailability policy.",
+        "required": [
+          "policy",
+          "complete",
+          "members",
+          "withheld_claims"
+        ],
+        "properties": {
+          "complete": {
+            "type": "boolean",
+            "description": "True when every visible member completed (with or without hits).\nDocument hits still never prove exhaustive coverage; see\n`hierarchy.completeness_available` for evidence that can."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionOutcomeDto"
+            },
+            "description": "Visible members in read order."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/CollectionAvailabilityDto"
+          },
+          "withheld_claims": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Claims withheld because they depend on an unavailable member:\n`absence` and `exhaustive_coverage` across this read's scope. Empty\nwhen `complete`."
+          }
+        }
+      },
       "TurnHitDto": {
         "type": "object",
         "required": [
@@ -12842,6 +14711,20 @@
                 "type": "integer",
                 "format": "int32",
                 "minimum": 0
+              },
+              "outcome": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "`complete` | `empty` | `unavailable`, only when the turn selected a\n`collection_availability` policy (ClearView C1)."
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Content-free reason for `unavailable`."
               },
               "skipped": {
                 "type": "boolean",
@@ -12949,6 +14832,20 @@
                 "type": "integer",
                 "format": "int32",
                 "minimum": 0
+              },
+              "outcome": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "`complete` | `empty` | `unavailable`, only when the turn selected a\n`collection_availability` policy (ClearView C1)."
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Content-free reason for `unavailable`."
               },
               "skipped": {
                 "type": "boolean",
@@ -13298,6 +15195,17 @@
           "query"
         ],
         "properties": {
+          "collection_availability": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CollectionAvailabilityDto",
+                "description": "ClearView C1: how this multi-collection read treats a\nmember collection that cannot be searched. Omitted keeps v1.4 behavior:\na member with no active index is listed in `skipped`, and any other\nmember failure fails the whole turn. `report` returns the verified,\nauthorized results of the other members with a `coverage` object;\n`require` refuses the turn when any member is unavailable."
+              }
+            ]
+          },
           "complete": {
             "type": [
               "boolean",

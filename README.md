@@ -13,13 +13,28 @@ Matrix is developed and released independently from its
 | **[server/](server/)** | The governed-memory service: an append-only fact ledger with governance in the write path, hybrid retrieval carrying a provenance envelope on every answer, declarative runbooks, and bring-your-own-key model providers. REST and gRPC, both speaking the Munarium Memory Protocol. | [server/README.md](server/README.md) |
 | **[clients/](clients/)** | The official Server client libraries — Rust, Python, .NET and Java — proven against the Server by the same conformance scenarios. | [clients/README.md](clients/README.md) |
 
+The Server depends on Matrix only through the versioned wire contract and its consumer
+pin, never through a crate or path dependency, and builds and tests from a clean clone
+of this repository alone. Changes to Matrix are made, reviewed and released in its own
+repository; this repository then moves its contract pin.
+
 Use **Server** for document search, grounded chat and a governed fact ledger. Add
 **Matrix** when answers also need records from PostgreSQL, MySQL, SQL Server or
 immutable file exports. The separate [Munarium Demo](https://github.com/iokaio/munarium-demo)
 provides six working applications and bundled datasets for evaluation.
 
+The Server and client sources on this branch are **1.5.0**, pending publication;
+see the [1.5 release and upgrade guide](server/docs/guides/server-1.5.md).
+Inference is opt-in and defaults to disabled. [Munarium Lens](https://github.com/iokaio/munarium-lens), the
+self-hosted embedding and reranking endpoint for that option, is coming: it is
+developed in its own repository, is not yet released and is not required for
+Server 1.5. Matrix **1.5.0** is published
+separately as `docker.io/iokaio/munarium-matrix:1.5.0` and `:latest` for
+AMD64 and ARM64. The signed image index digest is
+`sha256:e779be9f447b1b0bb4e4947e045a03651df89ca3151b7a5d9339100c80607fc7`.
+
 **Published versions:** Server **1.4.0** and all four Server client libraries
-**1.4.0**. Matrix and its clients publish on their own cadence from
+**1.4.0**. Matrix 1.5.0 is versioned in step with Server 1.5.0 and released from
 [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix).
 Server 1.2 adds configurable collection vocabularies, checked
 narrative answers and the [complete API on REST/gRPC](clients/docs/guides/server-1.2.md).
@@ -275,7 +290,7 @@ policy, and a stable `MUNARIUM_*` configuration contract. Matrix maintains its a
 policy in its [standalone repository](https://github.com/iokaio/munarium-matrix). Commercial support is separate; the open-source license
 does not provide a support service. Current limitations and release changes are in
 [server/CHANGELOG.md](server/CHANGELOG.md), [clients/CHANGELOG.md](clients/CHANGELOG.md), and the
-[Matrix changelog](https://github.com/iokaio/munarium-matrix/blob/main/CHANGELOG.md).
+[Matrix changelog](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/CHANGELOG.md).
 
 ## Licensing
 

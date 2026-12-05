@@ -88,4 +88,9 @@ pub trait DocumentIntelligence: Send + Sync {
 
     /// Stable id for logs, metrics, and the extraction record.
     fn id(&self) -> &'static str;
+
+    /// Non-secret recipe identity, including settings that determine the output.
+    fn recipe_identity(&self) -> String {
+        self.id().into()
+    }
 }

@@ -3,8 +3,9 @@
 Server preserves soft removal and historical evidence. Excluding a source from
 current retrieval does not erase its original bytes, immutable citations, copied
 answers, audit records, exports or backups. Explicit [source retention](source-retention.md)
-now adds durable denial and optional cleanup of PostgreSQL original bytes. It
-does not establish all-copy erasure or a retention deadline.
+adds durable denial and optional cleanup of PostgreSQL original bytes and
+linked extraction cache entries. Backups and other independent copies follow
+their own retention policies.
 
 The machine-readable [inventory](../../retention/inventory.json) identifies every
 table and column declared by Server migrations, including JSON payloads, and
@@ -39,8 +40,10 @@ points: adding another key to an existing JSON document does not add a SQL colum
 | Surface | Ownership and retained content | Current cleanup/read implications |
 |---|---|---|
 | Sources and `source_blobs` | Tenant source owner and every bound collection; original bytes, logical paths, hashes and extraction metadata | Shared sources survive collection/runbook removal. Backend versions and backups are independent copies |
-| Collection and legacy chunks | Collection/shape owner; text, tsvector, embeddings, GIN/HNSW indexes, numeric/lexical summaries and chunk provenance | `retireOld` can reclaim selected inactive PostgreSQL chunk data while retaining manifests. It does not erase datastore copies or source bytes |
+| `extraction_cache` and `extraction_cache_sources` | Tenant and collection owners. Verified content and descriptor digests, extracted text, coordinates and source links | PostgreSQL source-blob at-rest policy applies. Hits check source and collection denial. Deny-and-erase deletes linked entries in the original cleanup transaction, including earlier revisions. Eligible revisions can add about 17 MiB per entry, plus database overhead, with no total size limit. Operators can prune stale entries and their links while retaining originals and pinned artifacts. Automatic eviction is follow-up work. [Prune the extraction cache](../guides/datastore.md#prune-the-extraction-cache) |
+| Collection and legacy chunks | Collection/shape owner; text, tsvector, embeddings, GIN/HNSW indexes, numeric/lexical summaries, chunk provenance and semantic index vectors (`semantic_chunk_vectors`) | `retireOld` can reclaim selected inactive PostgreSQL chunk data and semantic vectors while retaining manifests; it keeps the semantic and prior approved index an inference binding names. It does not erase datastore copies or source bytes |
 | Manifests, catalog and build jobs | Tenant/scope and datastore operator; source sets/paths, build settings, probe queries, attribution, bindings and strict execution references | Active-pointer changes select current search. Catalog history, pending/retried jobs and retained originals can still support historical reads or rebuilds |
+| Exact-span source outcomes (`index_source_outcomes`) | Tenant index owner. The pinned source path and hash, extraction status and method, extracted-text digest, span digest and coverage counts survive re-ingest | The rows follow the index version's lifetime. Retirement can remove chunk data while retaining the outcome. Coverage reads apply current source-denial and scope checks. |
 | Datastore components and archives | Tenant/scope and object-store operator; immutable records, lexical indexes, embeddings, filters, range maps and sidecars | Historical citation text deliberately survives original-source changes. `ArtifactStore` has no delete operation |
 | L0, L1 and build staging | Process/node operator; open/mapped shards, hydrated files, quarantine/residue and build intermediates | Handle/size eviction and failed-attempt cleanup are local resource policies. They do not establish content erasure across nodes or L2 |
 | Vocabulary | Tenant/collection owner; authored/generated terms, generation inputs and revision stamps; provider copies of samples | Regeneration replaces current vocabulary JSON. Query clients receive revision stamps for cache invalidation; old backups/client/provider copies remain |
@@ -48,7 +51,7 @@ points: adding another key to an existing JSON document does not add a SQL colum
 | Sessions and interactions | Tenant audit owner and session uid; query, hit text, completion, provenance, hierarchy decisions, capped request/response JSON | Session close/expiry and runbook removal preserve history. A request-body cap is not an erasure guarantee; scope checks do not recall delivered content |
 | Ledger and projections | Tenant lineage owner; claims, values, evidence, anchors, promises, digests, gate findings and governance metadata | History is intentionally append-only. Deleting a projection would not remove the events from which it can be rebuilt |
 | Sealed evidence | Sealing tenant and evidence operator; result bytes, manifest, grants and access audit | Byte purge retains the metadata row and reports `evidence-expired`; manifests/answers/audit copies remain. Access audit does not contain sealed rows |
-| Definitions, drafts and control records | Tenant configuration owner or deployment operator; full YAML, interview documents, policies, accounting/usage evidence, identities and diagnostics | Draft/runbook removal is soft; configuration replacement, idempotency TTL and operational snapshot updates each have narrower purposes than source erasure |
+| Definitions, drafts and control records | Tenant configuration owner or deployment operator; full YAML, interview documents, policies, accounting/usage evidence, identities and diagnostics, and the [inference](../guides/inference-endpoints.md) probes, bindings and their history, attempt attribution, stage events and shadow measures (no query or passage content) | Draft/runbook removal is soft; configuration replacement, idempotency TTL and operational snapshot updates each have narrower purposes than source erasure |
 | Exports, providers and logs | Recipient/provider/log-sink operator; downloaded originals/evidence, bundles, reports, prompts, completions and diagnostics | Server cannot recall delivered bytes. Destination retention, holds and deletion evidence require their own policy |
 | Backups and replicas | Database/object-storage operator; SQL dumps/base backups/WAL, object versions and snapshots | A database restore excludes external source/evidence/artifact bytes. Replication is availability, not backup or erasure |
 

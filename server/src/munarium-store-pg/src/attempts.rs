@@ -28,6 +28,7 @@ use sqlx::{PgPool, Row};
 
 use munarium_core::{KernelError, Result};
 
+use crate::jobs::{lock_generation, JobFence};
 use crate::storage_err;
 
 /// Why a build is running.
@@ -444,6 +445,426 @@ impl BuildAttempts {
     }
 }
 
+// --- ClearView R4: job-fenced attempts and publication intents --------------
+
+/// The job claim an artifact attempt was acquired under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptJobLink {
+    pub attempt_id: String,
+    pub index_version_id: String,
+    pub job_id: String,
+    pub job_generation: i32,
+}
+
+/// Where a publication intent stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntentState {
+    /// Decided while the generation was current; not yet resolved.
+    Pending,
+    /// The manifest at the recorded key verified against the recorded digest.
+    Published,
+    /// An identical verified artifact was already catalogued.
+    Converged,
+    /// Publication did not complete, or the key held conflicting bytes.
+    Failed,
+}
+
+impl IntentState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Published => "published",
+            Self::Converged => "converged",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        Ok(match s {
+            "pending" => Self::Pending,
+            "published" => Self::Published,
+            "converged" => Self::Converged,
+            "failed" => Self::Failed,
+            other => {
+                return Err(KernelError::InvalidInput(format!(
+                    "unknown publication intent state {other:?}"
+                )))
+            }
+        })
+    }
+}
+
+/// One generation's decision to publish one immutable manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicationIntent {
+    pub attempt_id: String,
+    pub index_version_id: String,
+    pub job_id: String,
+    pub job_generation: i32,
+    pub artifact_id: String,
+    /// The canonical manifest's full object key.
+    pub manifest_key: String,
+    /// The sha256 of the manifest bytes, hex.
+    pub manifest_sha256: String,
+    pub state: IntentState,
+    pub outcome_detail: Option<String>,
+}
+
+impl PublicationIntent {
+    /// The fence this intent was committed under, held by `node_id`. Used to
+    /// ask whether the generation is still current; it never re-authorizes.
+    pub fn fence(&self, tenant_id: &str, node_id: &str) -> JobFence {
+        JobFence {
+            tenant_id: tenant_id.to_string(),
+            job_id: self.job_id.clone(),
+            node_id: node_id.to_string(),
+            generation: self.job_generation,
+        }
+    }
+}
+
+impl BuildAttempts {
+    /// Durably link a freshly claimed attempt to the job claim it runs under,
+    /// before anything is published. `Ok(false)` when the claim's generation
+    /// has been retired: nothing is written and the attempt must not publish.
+    pub async fn link_job(
+        &self,
+        fence: &JobFence,
+        attempt_id: &str,
+        index_version_id: &str,
+    ) -> Result<bool> {
+        fence.require_tenant(&self.tenant_id)?;
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        if !lock_generation(&mut tx, fence).await? {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO index_build_attempt_jobs
+                 (tenant_id, attempt_id, index_version_id, job_id, job_generation)
+             VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(&self.tenant_id)
+        .bind(attempt_id)
+        .bind(index_version_id)
+        .bind(&fence.job_id)
+        .bind(fence.generation)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
+        Ok(true)
+    }
+
+    /// Retain the versions a queued build selected, before it starts the
+    /// first one (ClearView R6). Fenced like every other job write: `Ok(false)`
+    /// when the claim's generation has been retired, and nothing is written.
+    /// Idempotent; a version already selected by this job keeps its ordinal.
+    pub async fn record_job_versions(
+        &self,
+        fence: &JobFence,
+        index_version_ids: &[&str],
+    ) -> Result<bool> {
+        fence.require_tenant(&self.tenant_id)?;
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        if !lock_generation(&mut tx, fence).await? {
+            return Ok(false);
+        }
+        for (ordinal, version) in index_version_ids.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO index_build_job_versions
+                     (tenant_id, job_id, index_version_id, ordinal, job_generation)
+                 VALUES ($1,$2,$3,$4,$5)
+                 ON CONFLICT (tenant_id, job_id, index_version_id) DO NOTHING",
+            )
+            .bind(&self.tenant_id)
+            .bind(&fence.job_id)
+            .bind(version)
+            .bind(i32::try_from(ordinal).unwrap_or(i32::MAX))
+            .bind(fence.generation)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        }
+        tx.commit().await.map_err(storage_err)?;
+        Ok(true)
+    }
+
+    /// Record what a queued build found for a version without publishing:
+    /// `reused` (a verified artifact for the plan already existed) or
+    /// `deferred` (another attempt held the plan). Fenced; `Ok(false)` when
+    /// the generation has been retired.
+    pub async fn record_version_disposition(
+        &self,
+        fence: &JobFence,
+        index_version_id: &str,
+        disposition: &str,
+    ) -> Result<bool> {
+        if !matches!(disposition, "reused" | "deferred") {
+            return Err(KernelError::InvalidInput(format!(
+                "unknown build-job version disposition {disposition:?}"
+            )));
+        }
+        fence.require_tenant(&self.tenant_id)?;
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        if !lock_generation(&mut tx, fence).await? {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO index_build_job_versions
+                 (tenant_id, job_id, index_version_id, ordinal, job_generation, disposition)
+             VALUES ($1,$2,$3,0,$4,$5)
+             ON CONFLICT (tenant_id, job_id, index_version_id)
+             DO UPDATE SET disposition = EXCLUDED.disposition, updated_at = now()",
+        )
+        .bind(&self.tenant_id)
+        .bind(&fence.job_id)
+        .bind(index_version_id)
+        .bind(fence.generation)
+        .bind(disposition)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
+        Ok(true)
+    }
+
+    /// Record the claim's progress (see
+    /// [`BuildJobs::record_progress`](crate::jobs::BuildJobs::record_progress)).
+    /// `Ok(false)` when the claim is no longer current.
+    pub async fn record_job_progress(
+        &self,
+        fence: &JobFence,
+        phase: crate::jobs::ProgressPhase,
+        units_done: Option<u64>,
+        units_total: Option<u64>,
+    ) -> Result<bool> {
+        fence.require_tenant(&self.tenant_id)?;
+        crate::jobs::BuildJobs::new(self.pool.clone())
+            .record_progress(fence, phase, units_done, units_total)
+            .await
+    }
+
+    /// `None` while the fence's claim is current, otherwise why it is not.
+    /// Read without the row lock (see
+    /// [`BuildJobs::stop_reason`](crate::jobs::BuildJobs::stop_reason)).
+    pub async fn job_claim_stop_reason(
+        &self,
+        fence: &JobFence,
+    ) -> Result<Option<crate::jobs::StopReason>> {
+        fence.require_tenant(&self.tenant_id)?;
+        crate::jobs::BuildJobs::new(self.pool.clone())
+            .stop_reason(fence)
+            .await
+    }
+
+    /// The job claim an attempt was acquired under. `None` is an unfenced
+    /// attempt: a synchronous build, or one started by a v1.4 builder.
+    pub async fn job_link(&self, attempt_id: &str) -> Result<Option<AttemptJobLink>> {
+        let row = sqlx::query(
+            "SELECT attempt_id, index_version_id, job_id, job_generation
+               FROM index_build_attempt_jobs
+              WHERE tenant_id = $1 AND attempt_id = $2",
+        )
+        .bind(&self.tenant_id)
+        .bind(attempt_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(row.map(|r| AttemptJobLink {
+            attempt_id: r.get("attempt_id"),
+            index_version_id: r.get("index_version_id"),
+            job_id: r.get("job_id"),
+            job_generation: r.get("job_generation"),
+        }))
+    }
+
+    /// Whether an EARLIER generation of `fence`'s own job still holds this
+    /// plan: a `running` or `sealed` attempt on it, with a live lease, linked
+    /// to the same job under a lower generation.
+    ///
+    /// A newer generation that finds such an attempt must not record the
+    /// version `deferred` and finish: that attempt can no longer bind (its
+    /// generation is retired), so the job would end with nothing bound and,
+    /// once the attempt's owner is gone, nothing published. The caller waits
+    /// instead, until the attempt publishes (and the current generation binds
+    /// the verified artifact), fails, or its lease lapses (and the current
+    /// generation builds). An attempt of another job, or an unlinked one,
+    /// is not reported: deferring to it is unchanged.
+    pub async fn earlier_generation_holds_plan(
+        &self,
+        fence: &JobFence,
+        index_version_id: &str,
+        artifact_plan_sha256: &str,
+    ) -> Result<bool> {
+        fence.require_tenant(&self.tenant_id)?;
+        sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1
+                   FROM index_build_attempts a
+                   JOIN index_build_attempt_jobs l
+                     ON l.tenant_id = a.tenant_id AND l.attempt_id = a.attempt_id
+                  WHERE a.tenant_id = $1 AND a.index_version_id = $2
+                    AND a.artifact_plan_sha256 = $3
+                    AND a.state IN ('running', 'sealed')
+                    AND a.lease_expires_at > now()
+                    AND l.job_id = $4 AND l.job_generation < $5)",
+        )
+        .bind(&self.tenant_id)
+        .bind(index_version_id)
+        .bind(artifact_plan_sha256)
+        .bind(&fence.job_id)
+        .bind(fence.generation)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(storage_err)
+    }
+
+    /// Commit the decision to publish one immutable manifest, while the
+    /// fence's generation is current.
+    ///
+    /// Taken under the job row's lock, so it serializes with every
+    /// retirement of the generation. `Ok(false)` when the generation has been
+    /// retired: no intent exists and the caller must not catalog or upload
+    /// anything. Idempotent for the same attempt, key and digest; a different
+    /// key or digest for an attempt that already has an intent is refused.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn commit_publication_intent(
+        &self,
+        fence: &JobFence,
+        attempt_id: &str,
+        index_version_id: &str,
+        artifact_id: &str,
+        manifest_key: &str,
+        manifest_sha256: &str,
+    ) -> Result<bool> {
+        fence.require_tenant(&self.tenant_id)?;
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        if !lock_generation(&mut tx, fence).await? {
+            return Ok(false);
+        }
+        let linked: Option<String> = sqlx::query_scalar(
+            "SELECT index_version_id FROM index_build_attempt_jobs
+              WHERE tenant_id = $1 AND attempt_id = $2
+                AND job_id = $3 AND job_generation = $4",
+        )
+        .bind(&self.tenant_id)
+        .bind(attempt_id)
+        .bind(&fence.job_id)
+        .bind(fence.generation)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(storage_err)?;
+        if linked.as_deref() != Some(index_version_id) {
+            return Err(KernelError::InvalidInput(format!(
+                "attempt {attempt_id} is not linked to this job claim and version; it cannot \
+                 record a publication intent"
+            )));
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO index_build_publication_intents
+                 (tenant_id, attempt_id, index_version_id, job_id, job_generation,
+                  artifact_id, manifest_key, manifest_sha256)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+             ON CONFLICT (tenant_id, attempt_id) DO NOTHING
+             RETURNING attempt_id",
+        )
+        .bind(&self.tenant_id)
+        .bind(attempt_id)
+        .bind(index_version_id)
+        .bind(&fence.job_id)
+        .bind(fence.generation)
+        .bind(artifact_id)
+        .bind(manifest_key)
+        .bind(manifest_sha256)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(storage_err)?;
+        if inserted.is_none() {
+            let same: Option<bool> = sqlx::query_scalar(
+                "SELECT artifact_id = $3 AND manifest_key = $4 AND manifest_sha256 = $5
+                   FROM index_build_publication_intents
+                  WHERE tenant_id = $1 AND attempt_id = $2",
+            )
+            .bind(&self.tenant_id)
+            .bind(attempt_id)
+            .bind(artifact_id)
+            .bind(manifest_key)
+            .bind(manifest_sha256)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+            if same != Some(true) {
+                return Err(KernelError::InvalidInput(format!(
+                    "attempt {attempt_id} already recorded a different publication intent; an \
+                     intent is immutable"
+                )));
+            }
+        }
+        tx.commit().await.map_err(storage_err)?;
+        Ok(true)
+    }
+
+    pub async fn publication_intent(&self, attempt_id: &str) -> Result<Option<PublicationIntent>> {
+        let row = sqlx::query(
+            "SELECT attempt_id, index_version_id, job_id, job_generation, artifact_id,
+                    manifest_key, manifest_sha256, state, outcome_detail
+               FROM index_build_publication_intents
+              WHERE tenant_id = $1 AND attempt_id = $2",
+        )
+        .bind(&self.tenant_id)
+        .bind(attempt_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        row.map(|r| {
+            Ok(PublicationIntent {
+                attempt_id: r.get("attempt_id"),
+                index_version_id: r.get("index_version_id"),
+                job_id: r.get("job_id"),
+                job_generation: r.get("job_generation"),
+                artifact_id: r.get("artifact_id"),
+                manifest_key: r.get("manifest_key"),
+                manifest_sha256: r.get("manifest_sha256"),
+                state: IntentState::parse(r.get::<String, _>("state").as_str())?,
+                outcome_detail: r.get("outcome_detail"),
+            })
+        })
+        .transpose()
+    }
+
+    /// Record what finishing an intent observed. Only a `pending` intent
+    /// moves, and needs no job lock: recording the outcome of the exact
+    /// publication already authorized grants nothing new. `Ok(false)` when
+    /// there is no pending intent for the attempt.
+    pub async fn resolve_publication_intent(
+        &self,
+        attempt_id: &str,
+        to: IntentState,
+        detail: Option<&str>,
+    ) -> Result<bool> {
+        if to == IntentState::Pending {
+            return Err(KernelError::InvalidInput(
+                "a publication intent cannot be resolved back to pending".into(),
+            ));
+        }
+        // Bounded, like an attempt's failure detail.
+        let detail: Option<String> = detail.map(|d| d.chars().take(500).collect());
+        let done = sqlx::query(
+            "UPDATE index_build_publication_intents
+                SET state = $3, outcome_detail = $4, resolved_at = now()
+              WHERE tenant_id = $1 AND attempt_id = $2 AND state = 'pending'",
+        )
+        .bind(&self.tenant_id)
+        .bind(attempt_id)
+        .bind(to.as_str())
+        .bind(detail)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        Ok(done.rows_affected() == 1)
+    }
+}
+
 /// Tenants with a `sealed` attempt owned by this node.
 ///
 /// The one query in this module that is NOT tenant-scoped, and it is
@@ -469,6 +890,42 @@ pub async fn tenants_with_sealed_attempts(
     .await
     .map_err(storage_err)?;
     Ok(rows.into_iter().map(|(t,)| t).collect())
+}
+
+/// Authorize removing a bounded stage after the sweeper has acquired its
+/// filesystem lock. Attempt ids are generated UUIDs. Refuse an ambiguous id
+/// because staging uses that id without a tenant path.
+pub async fn retire_orphaned_direct_stage(
+    pool: &PgPool,
+    attempt_id: &str,
+    node_id: &str,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "WITH matches AS (
+             SELECT tenant_id, mode, state FROM index_build_attempts
+              WHERE attempt_id = $1 LIMIT 2
+         ), stage AS (
+             SELECT tenant_id, state FROM matches
+              WHERE mode = 'direct' AND (SELECT count(*) FROM matches) = 1
+         ), expired AS (
+             UPDATE index_build_attempts AS a
+                SET state = 'expired', finished_at = now(),
+                    failure_code = COALESCE(a.failure_code, 'lease_expired')
+               FROM stage
+              WHERE a.tenant_id = stage.tenant_id AND a.attempt_id = $1
+                AND a.owner_node_id = $2 AND a.state = 'running'
+                AND a.lease_expires_at <= now()
+             RETURNING a.attempt_id
+         )
+         SELECT EXISTS (SELECT 1 FROM expired)
+             OR EXISTS (SELECT 1 FROM stage
+                         WHERE state IN ('succeeded','converged','failed','cancelled','expired'))",
+    )
+    .bind(attempt_id)
+    .bind(node_id)
+    .fetch_one(pool)
+    .await
+    .map_err(storage_err)
 }
 
 /// What the reconciler decided about a `sealed`-but-unpublished attempt.

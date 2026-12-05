@@ -3,9 +3,22 @@
 //! MUNARIUM_TEST_DATABASE_URL is unset — same contract as the pg-store tests.
 //! Connecting exercises migrations 0010–0011 on the shared database.
 
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use munarium_core::sources::{SourceKey, SourceStore};
+use munarium_core::{KernelError, Result};
+use munarium_extract::{
+    DeferredPolicy, Extracted, ExtractionMethod, ExtractorRegistry, FailureClass,
+    IsolatedPdfPolicy, TextExtractor,
+};
+use munarium_retrieval_pg::index_build_metrics::{
+    IndexBuildKind, IndexBuildMetrics, IndexBuildObserver, IndexBuildOutcome, IndexBuildPhase,
+    SourceOutcomes,
+};
 use munarium_retrieval_pg::{
     merge_hits, select_collection_indices, CollectionSearchResult, ContentDemotionRule,
-    PgRetrieval, QueryExpansionRule, SearchParams,
+    PgRetrieval, PgSourceStore, QueryExpansionRule, SearchParams,
 };
 use munarium_store_pg::PgStore;
 
@@ -26,6 +39,352 @@ fn fresh_tenant(prefix: &str) -> String {
 async fn retrieval_for(url: &str, tenant: &str) -> PgRetrieval {
     let store = PgStore::connect(url, tenant).await.expect("connect");
     PgRetrieval::new(store.pool().clone(), tenant)
+}
+
+#[derive(Default)]
+struct BuildReports(Mutex<Vec<IndexBuildMetrics>>);
+
+impl IndexBuildObserver for BuildReports {
+    fn index_build_finished(&self, metrics: &IndexBuildMetrics) {
+        self.0.lock().unwrap().push(metrics.clone());
+    }
+}
+
+impl BuildReports {
+    fn take(&self) -> IndexBuildMetrics {
+        let mut reports = self.0.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        let report = reports.pop().unwrap();
+        assert_eq!(
+            report
+                .phase_durations()
+                .map(|(_, time)| time)
+                .sum::<Duration>(),
+            report.total,
+            "exclusive phases must cover the entire attempt"
+        );
+        report
+    }
+}
+
+struct TimedTestExtractor;
+
+impl TextExtractor for TimedTestExtractor {
+    fn media_types(&self) -> &[&str] {
+        &["application/pdf"]
+    }
+
+    fn extract(&self, bytes: &[u8]) -> Result<Extracted> {
+        std::thread::sleep(Duration::from_millis(20));
+        let method = ExtractionMethod::PdfTextLayer;
+        Ok(match bytes {
+            b"defer" => Extracted::failed(method, FailureClass::Deferred, "test deferral"),
+            b"broken" => Extracted::failed(method, FailureClass::ParserFailed, "test failure"),
+            _ => Extracted::empty(method, "test empty scan"),
+        })
+    }
+
+    fn id(&self) -> &'static str {
+        "test-timed-pdf@1"
+    }
+}
+
+async fn build_for_metrics(r: &PgRetrieval, kind: IndexBuildKind, collection: &str) -> Result<()> {
+    match kind {
+        IndexBuildKind::Collection => r.build_collection_index(collection, 32, 1, true).await?,
+        IndexBuildKind::Shape => r.build_index("ix0@1", 32, 1, true).await?,
+        _ => panic!("this fixture covers collection and shape builds"),
+    };
+    Ok(())
+}
+
+#[tokio::test]
+async fn index_build_metrics_measure_both_paths_and_reconcile_coverage() {
+    let Some(url) = test_url() else { return };
+    let tenant = fresh_tenant("ix0-coverage");
+    let reports = Arc::new(BuildReports::default());
+    let registry = || ExtractorRegistry::with_extractors(vec![Box::new(TimedTestExtractor)]);
+    let r = retrieval_for(&url, &tenant)
+        .await
+        .with_index_build_observer(reports.clone())
+        .with_extractors(Arc::new(registry()));
+    let col = r
+        .ensure_collection("docs", "ix0@1", 0, &[], None)
+        .await
+        .unwrap();
+    // This source spans more than one collection INSERT batch.
+    let text = "fictional records and paragraph boundaries\n\n".repeat(210);
+    let (sid, _, _) = r
+        .put_source(
+            "",
+            "text/plain",
+            "record.txt",
+            Some("ix0@1"),
+            text.as_bytes(),
+        )
+        .await
+        .unwrap();
+    r.bind_source(&col.id, &sid, None).await.unwrap();
+    let kinds = [IndexBuildKind::Collection, IndexBuildKind::Shape];
+
+    for kind in kinds {
+        build_for_metrics(&r, kind, &col.id).await.unwrap();
+        let report = reports.take();
+        assert_eq!(report.outcome, IndexBuildOutcome::Completed);
+        assert_eq!(report.kind, kind);
+        assert_eq!(
+            report.sources,
+            SourceOutcomes {
+                intended: 1,
+                indexed: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            report.committed_chunks,
+            munarium_retrieval_pg::chunk_text(&text, 32).len() as u64
+        );
+        assert_eq!(report.source_bytes, text.len() as u64);
+        for (phase, duration) in report.phase_durations() {
+            assert_eq!(
+                duration.is_zero(),
+                phase == IndexBuildPhase::Maintenance && kind == IndexBuildKind::Shape,
+                "{kind:?} {phase:?}"
+            );
+        }
+
+        build_for_metrics(&r, kind, &col.id).await.unwrap();
+        let report = reports.take();
+        assert_eq!(report.outcome, IndexBuildOutcome::AlreadyBuilt);
+        assert_eq!(
+            report.sources,
+            SourceOutcomes {
+                intended: 1,
+                reused: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!((report.source_bytes, report.committed_chunks), (0, 0));
+    }
+
+    for (path, bytes) in [
+        ("empty.pdf", b"scan".as_slice()),
+        ("bad.pdf", b"broken".as_slice()),
+    ] {
+        let (sid, _, _) = r
+            .put_source("", "application/pdf", path, Some("ix0@1"), bytes)
+            .await
+            .unwrap();
+        r.bind_source(&col.id, &sid, None).await.unwrap();
+    }
+    for kind in kinds {
+        build_for_metrics(&r, kind, &col.id).await.unwrap();
+        let report = reports.take();
+        assert_eq!(report.outcome, IndexBuildOutcome::Partial);
+        assert_eq!(
+            report.sources,
+            SourceOutcomes {
+                intended: 3,
+                indexed: 1,
+                empty: 1,
+                failed: 1,
+                ..Default::default()
+            }
+        );
+        assert!(report.phases[IndexBuildPhase::Extract as usize] >= Duration::from_millis(40));
+    }
+
+    let (sid, _, _) = r
+        .put_source("", "application/pdf", "defer.pdf", Some("ix0@1"), b"defer")
+        .await
+        .unwrap();
+    r.bind_source(&col.id, &sid, None).await.unwrap();
+    let fail_policy = IsolatedPdfPolicy {
+        deferred: DeferredPolicy::Fail,
+        ..Default::default()
+    };
+    let fail = r
+        .clone()
+        .with_extractors(Arc::new(registry().with_isolated_policy(fail_policy)));
+    for kind in kinds {
+        build_for_metrics(&r, kind, &col.id).await.unwrap();
+        let report = reports.take();
+        assert_eq!(report.outcome, IndexBuildOutcome::Deferred);
+        assert_eq!(
+            report.sources,
+            SourceOutcomes {
+                intended: 4,
+                indexed: 1,
+                empty: 1,
+                failed: 1,
+                deferred: 1,
+                ..Default::default()
+            }
+        );
+
+        assert!(matches!(
+            build_for_metrics(&fail, kind, &col.id).await,
+            Err(KernelError::ExtractionDeferred(_))
+        ));
+        let report = reports.take();
+        let s = report.sources;
+        assert_eq!(report.outcome, IndexBuildOutcome::Deferred);
+        assert_eq!(
+            (s.intended, s.deferred, s.indexed, report.committed_chunks),
+            (4, 1, 0, 0)
+        );
+        assert_eq!(
+            s.intended,
+            s.deferred + s.empty + s.failed + s.uncommitted + s.not_attempted
+        );
+    }
+
+    // A different tenant knows the same shape name and collection id, but
+    // cannot enumerate or build over any of the owning tenant's sources.
+    let other = PgRetrieval::new(r.pool().clone(), &fresh_tenant("ix0-other"))
+        .with_index_build_observer(reports.clone());
+    for kind in kinds {
+        build_for_metrics(&other, kind, &col.id).await.unwrap_err();
+        let report = reports.take();
+        assert_eq!(report.outcome, IndexBuildOutcome::Failed);
+        assert_eq!(report.sources, SourceOutcomes::default());
+    }
+
+    munarium_store_pg::source_retention::change(r.pool(), &tenant, "record.txt", "deny")
+        .await
+        .unwrap();
+    for kind in kinds {
+        assert!(matches!(build_for_metrics(&r, kind, &col.id).await,
+            Err(KernelError::InvalidInput(detail)) if detail.starts_with(munarium_store_pg::source_retention::DENIED_PREFIX)));
+        let report = reports.take();
+        assert_eq!(report.outcome, IndexBuildOutcome::Failed);
+        assert_eq!(report.sources, SourceOutcomes::default());
+        assert_eq!(
+            report.phases[IndexBuildPhase::Fetch as usize],
+            Duration::ZERO
+        );
+    }
+}
+
+struct InterruptedSourceStore {
+    pg: PgSourceStore,
+    path: String,
+    entered: tokio::sync::Notify,
+    hang: bool,
+}
+
+#[async_trait::async_trait]
+impl SourceStore for InterruptedSourceStore {
+    async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String> {
+        self.pg.put(key, media_type, bytes).await
+    }
+
+    async fn get(&self, key: &SourceKey) -> Result<Vec<u8>> {
+        if key.path != self.path {
+            return self.pg.get(key).await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        self.entered.notify_one();
+        if self.hang {
+            std::future::pending().await
+        } else {
+            Err(KernelError::Storage("test source read failure".into()))
+        }
+    }
+
+    async fn exists(&self, key: &SourceKey) -> Result<bool> {
+        self.pg.exists(key).await
+    }
+
+    async fn delete(&self, key: &SourceKey) -> Result<()> {
+        self.pg.delete(key).await
+    }
+
+    fn backend_id(&self) -> &'static str {
+        self.pg.backend_id()
+    }
+}
+
+#[tokio::test]
+async fn index_build_metrics_count_uncommitted_and_unattempted_sources_on_stop() {
+    let Some(url) = test_url() else { return };
+    let tenant = fresh_tenant("ix0-interrupt");
+    let r = retrieval_for(&url, &tenant).await;
+    let col = r
+        .ensure_collection("docs", "ix0@1", 0, &[], None)
+        .await
+        .unwrap();
+    let mut order = Vec::new();
+    for path in ["first.txt", "second.txt", "third.txt"] {
+        let (sid, _, _) = r
+            .put_source(
+                "",
+                "text/plain",
+                path,
+                Some("ix0@1"),
+                b"one fictional record",
+            )
+            .await
+            .unwrap();
+        r.bind_source(&col.id, &sid, None).await.unwrap();
+        order.push((sid, path));
+    }
+    order.sort();
+    let reports = Arc::new(BuildReports::default());
+    for kind in [IndexBuildKind::Collection, IndexBuildKind::Shape] {
+        for hang in [false, true] {
+            let sources = Arc::new(InterruptedSourceStore {
+                pg: PgSourceStore::new(r.pool().clone()),
+                path: order[1].1.into(),
+                entered: Default::default(),
+                hang,
+            });
+            let interrupted =
+                PgRetrieval::with_source_store(r.pool().clone(), &tenant, sources.clone())
+                    .with_index_build_observer(reports.clone());
+            if hang {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    tokio::select! {
+                        result = build_for_metrics(&interrupted, kind, &col.id) => panic!("returned before cancellation: {result:?}"),
+                        () = sources.entered.notified() => {},
+                    }
+                }).await.unwrap();
+            } else {
+                assert!(
+                    matches!(build_for_metrics(&interrupted, kind, &col.id).await, Err(KernelError::Storage(detail)) if detail == "test source read failure")
+                );
+            }
+            let report = reports.take();
+            assert_eq!(
+                report.outcome,
+                if hang {
+                    IndexBuildOutcome::Cancelled
+                } else {
+                    IndexBuildOutcome::Failed
+                }
+            );
+            assert_eq!(
+                report.sources,
+                SourceOutcomes {
+                    intended: 3,
+                    uncommitted: 1,
+                    not_attempted: 1,
+                    cancelled: u64::from(hang),
+                    failed: u64::from(!hang),
+                    ..Default::default()
+                }
+            );
+            assert_eq!(report.committed_chunks, 0);
+            assert!(report.phases[IndexBuildPhase::Fetch as usize] >= Duration::from_millis(20));
+            let versions: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM index_versions WHERE tenant_id=$1")
+                    .bind(&tenant)
+                    .fetch_one(r.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(versions, 0);
+        }
+    }
 }
 
 /// Two collections, disjoint sources: each gets its own partition, its own
@@ -869,7 +1228,7 @@ async fn docx_sources_are_extracted_before_indexing() {
         let mut buf = Vec::new();
         {
             let mut zw = zip::ZipWriter::new(Cursor::new(&mut buf));
-            let opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let opts = zip::write::SimpleFileOptions::default();
             zw.start_file("word/document.xml", opts).expect("start");
             zw.write_all(
                 br#"<w:document xmlns:w="x"><w:body>
@@ -1446,8 +1805,20 @@ async fn sparse_generation_exact_oracle_and_hnsw_recall() {
                 .any(|line| line.contains("Index Scan") && line.contains("embedding")),
             "expected HNSW: {plan:?}"
         );
-        let approximate = ann
+        let replay = ann
             .search_collection_prepared(&col.id, &prepared, Some(version))
+            .await
+            .unwrap();
+        assert_eq!(
+            replay.hits.iter().map(|h| &h.chunk_id).collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>(),
+            "a pin uses exact candidates even when the planner favors HNSW"
+        );
+        ann.activate_collection_index(&col.id, version)
+            .await
+            .unwrap();
+        let approximate = ann
+            .search_collection_prepared(&col.id, &prepared, None)
             .await
             .unwrap();
         assert_eq!(&approximate.envelope.index_version, version);
@@ -1474,4 +1845,83 @@ async fn sparse_generation_exact_oracle_and_hnsw_recall() {
     }
     exact.pool().close().await;
     ann.pool().close().await;
+}
+
+/// Answers like the isolated PDF profile (R3/B4) would, keyed on the bytes,
+/// so the build path can be checked without a child process.
+struct IsolatedLike;
+
+impl munarium_extract::TextExtractor for IsolatedLike {
+    fn media_types(&self) -> &[&str] {
+        &["application/pdf"]
+    }
+    fn id(&self) -> &'static str {
+        "isolated-like@1"
+    }
+    fn extract(&self, bytes: &[u8]) -> munarium_core::Result<munarium_extract::Extracted> {
+        use munarium_extract::{Budget, Extracted, ExtractionMethod, FailureClass};
+        let m = ExtractionMethod::PdfTextLayer;
+        Ok(match bytes {
+            b"big" => Extracted::failed(m, FailureClass::OverBudget(Budget::Memory), "big"),
+            b"busy" => Extracted::failed(m, FailureClass::Deferred, "busy"),
+            _ => Extracted::failed(m, FailureClass::ParserFailed, "bad"),
+        })
+    }
+}
+
+/// The isolated profile's outcomes reach `sources.extraction_status`
+/// distinctly, a deferred document never reaches the paid provider, and an
+/// over-budget one does not by default.
+#[tokio::test]
+async fn isolated_outcomes_are_recorded_distinctly_and_deferral_never_escalates() {
+    let Some(url) = test_url() else { return };
+    let tenant = fresh_tenant("isolated");
+    let store = PgStore::connect(&url, &tenant).await.expect("connect");
+    let stub = std::sync::Arc::new(StubDocIntel::default()); // finds nothing
+    let registry =
+        munarium_extract::ExtractorRegistry::with_extractors(vec![Box::new(IsolatedLike)]);
+    let r = PgRetrieval::new(store.pool().clone(), &tenant)
+        .with_extractors(std::sync::Arc::new(registry))
+        .with_doc_intel(Some(stub.clone()));
+    assert_eq!(r.extractor_version(), "extract@1[isolated-like@1]");
+
+    let col = r
+        .ensure_collection("isolated", "shape@1", 0, &[], None)
+        .await
+        .expect("collection");
+    let mut ids = Vec::new();
+    for (path, bytes) in [
+        ("a/big.pdf", &b"big"[..]),
+        ("a/busy.pdf", b"busy"),
+        ("a/bad.pdf", b"bad"),
+    ] {
+        let (id, _, _) = r
+            .put_source("", "application/pdf", path, None, bytes)
+            .await
+            .expect("put");
+        r.bind_source(&col.id, &id, None).await.expect("bind");
+        ids.push(id);
+    }
+    r.build_collection_index(&col.id, 2000, 1, true)
+        .await
+        .expect("a refused document does not fail the build");
+
+    let mut statuses = Vec::new();
+    for id in &ids {
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT extraction_status FROM sources WHERE tenant_id = $1 AND source_id = $2",
+        )
+        .bind(&tenant)
+        .bind(id)
+        .fetch_one(r.pool())
+        .await
+        .expect("row");
+        statuses.push(status.unwrap_or_default());
+    }
+    assert_eq!(statuses, ["over_budget", "deferred", "failed"]);
+    assert_eq!(
+        stub.calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a parser failure escalates under the v1.4 rule; over-budget does not by default          (maintainer decision, 20 November 2026) and deferral never does"
+    );
 }

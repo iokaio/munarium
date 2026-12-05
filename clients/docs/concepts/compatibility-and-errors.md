@@ -6,10 +6,11 @@ authoritative, machine-readable answer, and this page is the short prose explana
 
 ## Compatibility
 
-The current source Server target is **1.4.0**, with declared minor versions
-**1.4 and 1.3** for release qualification. Published packages retain their
-historical metadata; see the [1.4 release guide](../../../server/docs/guides/server-1.4.md).
-All four Server client source packages are **1.4.0 (unreleased)**. Matrix client
+The current source Server target is **1.5.0**, with declared minor versions
+**1.5 and 1.4** for release qualification. Published packages retain their
+historical metadata; published 1.4.0 keeps its 1.4/1.3 range. See the
+[1.4 release guide](../../../server/docs/guides/server-1.4.md) for the published release.
+All four Server client source packages are **1.5.0 (unreleased)**. Matrix client
 compatibility is maintained in its separate repository. See [installation and publication](../../README.md#installation-and-publication)
 for available registry versions and package links. The complete `ServerApiClient`
 includes operations introduced in Server 1.2 and collection-query and
@@ -52,6 +53,17 @@ attached to it — the stale-head values on a head conflict, the gate findings o
 rejection, and so on. It's short enough to read end to end, and several of the concept pages in
 this set link into specific rows of it (evidence's five refusal types, the token mismatch and
 override-not-allowed errors, and the rest).
+
+### Rust client 1.5 migration
+
+Cargo considers 1.5 compatible with a 1.4 version requirement. When updating,
+add a wildcard arm to exhaustive `MunariumError` matches and `..` to
+patterns that listed every field of `HeadConflict`, `Overloaded`,
+`RateLimited`, `RunLocked` or `Unexpected`. When constructing those variants
+in application code, initialize `retryable` and `retry_action` to `None`
+unless you have a Server response carrying those hints. Use
+`err.retryable()` and `err.retry_action()` to read the optional guidance
+without depending on the variant. A Server without guidance leaves both absent.
 
 ## Why one registry instead of per-language error types
 

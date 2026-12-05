@@ -25,7 +25,13 @@
 // per recorded dimension — both clippy defaults trade away the wrong thing here.
 #![allow(clippy::result_large_err, clippy::too_many_arguments)]
 
+mod admission;
+#[cfg(test)]
+mod admission_tests;
 mod answers_api;
+mod artifact_damage;
+#[cfg(test)]
+mod artifact_damage_tests;
 mod authoring_api;
 mod budget_api;
 mod charts;
@@ -33,6 +39,7 @@ mod chronology_api;
 mod collections_api;
 mod command_recovery;
 mod config;
+mod console_sessions;
 #[cfg(test)]
 mod crash_recovery;
 mod dashboard;
@@ -55,11 +62,18 @@ mod grpc;
 mod grpc_api;
 mod grpc_data;
 mod grpc_platform;
+mod inference;
+#[cfg(test)]
+mod inference_tests;
 mod ingest_api;
 mod interactions;
 #[cfg(test)]
 mod json_persistence_tests;
 mod max_tokens_api;
+mod mcp;
+mod mcp_generation;
+mod mcp_store;
+mod mcp_tools;
 mod metrics;
 mod middleware;
 mod models;
@@ -75,9 +89,11 @@ mod platform_records;
 mod platform_tls;
 mod providers_api;
 mod query_api;
+mod replica_fleet;
 mod reports_api;
 mod rest;
 mod runbooks_api;
+mod scale_diagnostics;
 mod search_v12;
 mod service;
 mod sessions_api;
@@ -98,8 +114,30 @@ use config::Config;
 use munarium_proto::mmp::v1 as pb;
 use state::AppState;
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // The isolated PDF extraction child (R3/B4) is this same binary under a
+    // private role argument. It dispatches before anything else runs: no
+    // runtime, no logging, no configuration, and nothing read from the
+    // (deliberately empty) environment.
+    let mut args = std::env::args_os();
+    if args.nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(
+            munarium_extract::isolated::CHILD_ROLE_ARG,
+        ))
+    {
+        let rest: Vec<std::ffi::OsString> = args.collect();
+        std::process::exit(munarium_extract::isolated::run_child(&rest));
+    }
+
+    // What `#[tokio::main]` built, with a startup error instead of a panic.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| startup_failure(format!("tokio runtime: {e}")));
+    runtime.block_on(serve());
+}
+
+async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("openapi") {
         match serde_json::to_string_pretty(&openapi::doc()) {
             Ok(json) => println!("{json}"),
@@ -132,7 +170,54 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    // Validated with the rest of the configuration, before anything binds;
+    // AppState reads it again when it builds the extractor registry.
+    if let Err(e) = config::pdf_extraction_from_env() {
+        eprintln!("config error: {e}");
+        std::process::exit(2);
+    }
+    // The console login (ClearView U10). `legacy` is the v1.4 default; the
+    // switch is an explicit operator decision (docs/design/console-sessions.md).
+    match console_sessions::ConsoleSessionSettings::from_env() {
+        Ok(s) if s.sessions() => tracing::info!(
+            idle_secs = s.idle_secs,
+            max_secs = s.max_secs,
+            secure_cookie = s.secure_cookie,
+            "console sessions enabled (MUNARIUM_CONSOLE_SESSIONS=enabled)"
+        ),
+        Ok(_) => {}
+        Err(e) => {
+            eprintln!("config error: {e}");
+            std::process::exit(2);
+        }
+    }
+    // The MCP endpoint (ClearView A1-A9). Off unless MUNARIUM_MCP=enabled;
+    // every MCP setting is validated either way, and an enabled endpoint is
+    // checked against the rest of the configuration before anything binds.
+    match mcp::McpSettings::from_env().and_then(|s| s.check_compatible(&config).map(|_| s)) {
+        Ok(s) if s.enabled => tracing::info!(
+            paid_tools = s.paid_tools,
+            execution = ?s.execution,
+            policies = s.generation.len(),
+            "MCP endpoint enabled (MUNARIUM_MCP=enabled): POST /mcp on the REST listener"
+        ),
+        Ok(_) => {}
+        Err(e) => {
+            eprintln!("config error: {e}");
+            std::process::exit(2);
+        }
+    }
     tracing::info!(?config.store, http = %config.http_addr, grpc = ?config.grpc_addr, instance = %config.instance_id, "starting");
+
+    if std::env::args().nth(1).as_deref() == Some("artifact-damage") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(artifact_damage::run(&config, &args).await);
+    }
+
+    if std::env::args().nth(1).as_deref() == Some("console-fleet") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(replica_fleet::run(&config, &args).await);
+    }
 
     if std::env::args().nth(1).as_deref() == Some("platform-enroll") {
         let settings = config.platform.as_ref().unwrap_or_else(|| {
@@ -174,7 +259,26 @@ async fn main() {
         None => None,
     };
 
-    let state = match AppState::new(config.clone()).await {
+    // Admission by work class (R7/B3). Validated with the other settings,
+    // before any listener binds: a reserve that leaves no ordinary slot is a
+    // config error, not a server that sheds everything.
+    let admission = match admission::AdmissionConfig::from_env(config.max_concurrency) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("config error: {e}");
+            std::process::exit(2);
+        }
+    };
+    if admission != admission::AdmissionConfig::legacy(config.max_concurrency) {
+        tracing::info!(
+            ceiling = admission.ceiling,
+            control_reserve = admission.control_reserve,
+            heavy_limit = admission.heavy_limit,
+            "admission by work class enabled (per plane)"
+        );
+    }
+
+    let state = match AppState::new_with_admission(config.clone(), admission).await {
         Ok(s) => s,
         Err(e) => {
             eprintln!("startup error: {e}");
@@ -199,6 +303,10 @@ async fn main() {
     }
     let mut tasks = tokio::task::JoinSet::new();
     tokio::spawn(vocabulary_api::worker(state.clone()));
+    // The replica heartbeat (ClearView SCALE-3 and LOGIN1): written now and
+    // every 15 s, so the scale report and the console cutover see this
+    // process. Never fatal.
+    replica_fleet::spawn_heartbeat(&state);
 
     // Drain visibility: the moment a shutdown signal fires, both planes'
     // /readyz flip to 503 "draining" so load balancers stop routing here
@@ -359,7 +467,25 @@ async fn main() {
     }
 
     let grace = std::time::Duration::from_secs(state.config.shutdown_grace_secs);
-    if supervision::supervise(tasks, shutdown, &state.draining, grace).await {
+    // SCALE-2: the builder loop, where enabled, stops claiming on the same
+    // signal and finishes or releases its claim within the same grace window,
+    // while the planes drain. A builder still working at the deadline is
+    // aborted and its claim lapses as after a crash.
+    let builder = {
+        let state = state.clone();
+        let shutdown = shutdown.clone();
+        async move {
+            if datastore_jobs::has_builder(&state) {
+                shutdown.wait().await;
+                datastore_jobs::drain_builder(&state, grace).await;
+            }
+        }
+    };
+    let (failed, ()) = tokio::join!(
+        supervision::supervise(tasks, shutdown, &state.draining, grace),
+        builder
+    );
+    if failed {
         std::process::exit(1);
     }
 }

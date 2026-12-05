@@ -545,6 +545,30 @@ _(no fields)_
 | 3 | top_k | uint32 | default 10 |
 | 4 | filter_json | string | shape-defined metadata filters |
 | 5 | index_version | string | empty = active index |
+| 6 | disclose_execution | bool | ClearView R1: true adds `execution` to the response. False (the proto3 default, and every older client) = the v1.4 response. |
+
+### message SearchLegExecution
+
+One retrieval leg's observations. An unset optional field was not measured
+by the serving engine: unknown, never zero or false.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | leg | string | lexical \| vector |
+| 2 | candidate_limit | optional uint64 | per-leg pool requested |
+| 3 | fetched | optional uint64 | candidates returned before fusion |
+| 4 | exhausted | optional bool | eligible set exhausted |
+
+### message SearchExecution
+
+How one search actually executed (ClearView R1).
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | version | uint32 | disclosure format; currently 1 |
+| 2 | engine | string | postgresql \| datastore |
+| 3 | lexical_domain | string | scores across domains are not comparable |
+| 4 | legs | repeated SearchLegExecution | legs that ran, lexical first |
 
 ### message SearchHit
 
@@ -566,6 +590,7 @@ _(no fields)_
 |---|---|---|---|
 | 1 | hits | repeated SearchHit |  |
 | 2 | envelope | ProvenanceEnvelope |  |
+| 3 | execution | SearchExecution | Present only when the request set disclose_execution. |
 
 ### message GetIndexVersionRequest
 
@@ -1073,6 +1098,7 @@ models.allowOverrides policy. Empty strings mean "not set".
 | 4 | complete | bool | run the runbook's completion step |
 | 5 | model_override | SessionModelOverride |  |
 | 6 | research_profile | string | Run this turn through a named research profile (an evidence hierarchy). Empty = the legacy single-layer document path, byte-identical. |
+| 7 | collection_availability | string | ClearView C1: "report" \| "require". Empty = v1.4: a member with no active index is listed in `skipped` and any other member failure fails the turn. Any other value is INVALID_ARGUMENT. |
 
 ### message TurnHit
 
@@ -1131,6 +1157,32 @@ completion.verification.
 | 6 | envelopes | repeated CollectionEnvelope |  |
 | 7 | completion | TurnCompletion | absent when no completion ran |
 | 8 | hierarchy | EvidenceHierarchyDecision | Present only when a research profile ran. |
+| 9 | coverage | TurnCoverage | Present only when the request selected collection_availability. |
+
+### message CollectionOutcome
+
+One visible member of a multi-collection read (ClearView C1).
+A collection the session cannot see never appears.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | collection | string |  |
+| 2 | layer | string | research-profile layer; empty = none |
+| 3 | stage | string | search \| probe |
+| 4 | outcome | string | complete \| empty \| unavailable |
+| 5 | hits | optional uint32 | unset when unavailable |
+| 6 | reason | string | no_active_index \| engine_unavailable \| search_failed; empty otherwise |
+
+### message TurnCoverage
+
+What a multi-collection read covered (ClearView C1).
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | policy | string | report \| require |
+| 2 | complete | bool | every visible member completed |
+| 3 | members | repeated CollectionOutcome |  |
+| 4 | withheld_claims | repeated string | Claims withheld because they depend on an unavailable member: absence \| exhaustive_coverage. Empty when complete. |
 
 ### message LayerOutcome
 
@@ -1246,6 +1298,10 @@ no evidence rows appear here.
 | CreateCollection | ServerApiRequest | ServerApiResponse | POST /v1/collections |
 | ActivateCollectionIndex | ServerApiRequest | ServerApiResponse | POST /v1/collections/{collection_id}/activate-index |
 | GetCollection | ServerApiRequest | ServerApiResponse | GET /v1/collections/{id} |
+| GetInference | ServerApiRequest | ServerApiResponse | GET /v1/collections/{id}/inference |
+| PutInference | ServerApiRequest | ServerApiResponse | PUT /v1/collections/{id}/inference |
+| EnrollInference | ServerApiRequest | ServerApiResponse | POST /v1/collections/{id}/inference/enroll |
+| RollbackInference | ServerApiRequest | ServerApiResponse | POST /v1/collections/{id}/inference/rollback |
 | CommandRecoveryPolicy | ServerApiRequest | ServerApiResponse | GET /v1/command-recovery |
 | EnableCommandRecovery | ServerApiRequest | ServerApiResponse | POST /v1/command-recovery |
 | CommandRecoveryReceipt | ServerApiRequest | ServerApiResponse | GET /v1/command-recovery/receipt |
@@ -1267,6 +1323,9 @@ no evidence rows appear here.
 | EnqueueJob | ServerApiRequest | ServerApiResponse | POST /v1/index-build-jobs |
 | GetJob | ServerApiRequest | ServerApiResponse | GET /v1/index-build-jobs/{job_id} |
 | CancelJob | ServerApiRequest | ServerApiResponse | POST /v1/index-build-jobs/{job_id}/cancel |
+| ListJobEvents | ServerApiRequest | ServerApiResponse | GET /v1/index-build-jobs/{job_id}/events |
+| GetJobProgress | ServerApiRequest | ServerApiResponse | GET /v1/index-build-jobs/{job_id}/progress |
+| ListJobVersions | ServerApiRequest | ServerApiResponse | GET /v1/index-build-jobs/{job_id}/versions |
 | GetIndex | ServerApiRequest | ServerApiResponse | GET /v1/indexes/{shape_ref} |
 | BuildIndex | ServerApiRequest | ServerApiResponse | POST /v1/indexes/{shape_ref}/build |
 | IngestFile | ServerApiRequest | ServerApiResponse | POST /v1/ingest |
@@ -1290,6 +1349,7 @@ no evidence rows appear here.
 | ProviderDiagnostics | ServerApiRequest | ServerApiResponse | GET /v1/providers/{name}/diagnostics |
 | ProviderEmbed | ServerApiRequest | ServerApiResponse | POST /v1/providers/{name}/embed |
 | ProviderHealth | ServerApiRequest | ServerApiResponse | GET /v1/providers/{name}/health |
+| ProbeProvider | ServerApiRequest | ServerApiResponse | POST /v1/providers/{name}/inference-probe |
 | Audit | ServerApiRequest | ServerApiResponse | GET /v1/reports/audit |
 | BudgetUsageReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/budget-usage |
 | Budgets | ServerApiRequest | ServerApiResponse | GET /v1/reports/budgets |
@@ -1299,6 +1359,7 @@ no evidence rows appear here.
 | MatrixReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/matrix |
 | MonetaryReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/money |
 | RunbookReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/runbooks |
+| ScaleReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/scale |
 | SessionsReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/sessions |
 | Timeseries | ServerApiRequest | ServerApiResponse | GET /v1/reports/timeseries |
 | Usage | ServerApiRequest | ServerApiResponse | GET /v1/reports/usage |

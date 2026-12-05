@@ -22,6 +22,7 @@
 use munarium_core::Result;
 use munarium_retrieval_pg::required::{RequiredReason, RequiredVersionsPolicy};
 use munarium_retrieval_pg::PgRetrieval;
+use munarium_store_pg::jobs::ProgressPhase;
 
 use crate::mirror::{
     mirror_index, mirror_plan, reconstructed_spec, MirrorContext, MirrorOutcome, MirrorTarget,
@@ -95,8 +96,32 @@ pub async fn backfill_collection(
         .required_versions(collection_id, policy, pin_horizon_secs)
         .await?;
 
+    // ClearView R6: a queued backfill retains the set it selected BEFORE it
+    // starts the first version, so a cancelled backfill can report which
+    // selected versions it never reached.
+    if let Some(fence) = &ctx.job_fence {
+        let ids: Vec<&str> = required
+            .iter()
+            .map(|v| v.index_version_id.as_str())
+            .collect();
+        if !ctx.attempts.record_job_versions(fence, &ids).await? {
+            return Err(fence.stale());
+        }
+    }
+
+    let total = required.len() as u64;
     let mut versions = Vec::with_capacity(required.len());
     for v in required {
+        // ClearView R6: a safe boundary between versions. A stop here ends
+        // the whole backfill; the per-version failures below are kept in the
+        // report, but a cancelled or superseded claim is not a version
+        // failure to record and move past.
+        ctx.checkpoint(
+            ProgressPhase::Versions,
+            Some(versions.len() as u64),
+            Some(total),
+        )
+        .await?;
         let target = MirrorTarget::Collection { collection_id };
         let result = backfill_one(ctx, pg, target, &v.index_version_id)
             .await
@@ -108,11 +133,23 @@ pub async fn backfill_collection(
         });
     }
 
-    Ok(BackfillReport {
+    let report = BackfillReport {
         scope_id: collection_id.to_string(),
         policy: policy.as_str(),
         versions,
-    })
+    };
+    // The boundary above runs only BEFORE each version, so a stop that landed
+    // inside the last one would otherwise reach the caller as an ordinary
+    // incomplete report, and a queued backfill stopped for a drain would be
+    // recorded `succeeded` with that version never retried. A stopped build
+    // that is not complete ends with the fence's stale error instead, like a
+    // stop at any other boundary: a drained claim is then released for
+    // another builder, and a cancelled or superseded one records nothing. A
+    // backfill that completed every version before the stop keeps its result.
+    if !report.is_complete() {
+        ctx.stop_if_signalled()?;
+    }
+    Ok(report)
 }
 
 /// Mirror one version, reconstructing its spec and plan from what it recorded.
@@ -162,6 +199,17 @@ pub async fn backfill_one(
             .unwrap_or("unknown"),
     );
     let plan = mirror_plan(facts.embedded);
+    // ClearView R6: a queued rebuild selects its one version; inside a
+    // backfill the set is already recorded and this is a no-op.
+    if let Some(fence) = &ctx.job_fence {
+        if !ctx
+            .attempts
+            .record_job_versions(fence, &[index_version_id])
+            .await?
+        {
+            return Err(fence.stale());
+        }
+    }
     mirror_index(ctx, pg, target, index_version_id, &spec, &plan).await
 }
 

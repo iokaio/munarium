@@ -541,6 +541,58 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def get_inference(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/collections/{id}/inference"""
+        return self._call(
+            "GetInference",
+            "GET",
+            "/v1/collections/{id}/inference",
+            "application/json",
+            request,
+        )
+
+    def put_inference(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """PUT /v1/collections/{id}/inference"""
+        return self._call(
+            "PutInference",
+            "PUT",
+            "/v1/collections/{id}/inference",
+            "application/json",
+            request,
+        )
+
+    def enroll_inference(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/collections/{id}/inference/enroll"""
+        return self._call(
+            "EnrollInference",
+            "POST",
+            "/v1/collections/{id}/inference/enroll",
+            "application/json",
+            request,
+        )
+
+    def rollback_inference(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/collections/{id}/inference/rollback"""
+        return self._call(
+            "RollbackInference",
+            "POST",
+            "/v1/collections/{id}/inference/rollback",
+            "application/json",
+            request,
+        )
+
     def command_recovery_policy(
         self,
         request: ApiRequest | None = None,
@@ -810,6 +862,45 @@ class ServerApiClient(BaseServerApi):
             "CancelJob",
             "POST",
             "/v1/index-build-jobs/{job_id}/cancel",
+            "application/json",
+            request,
+        )
+
+    def list_job_events(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/index-build-jobs/{job_id}/events"""
+        return self._call(
+            "ListJobEvents",
+            "GET",
+            "/v1/index-build-jobs/{job_id}/events",
+            "application/json",
+            request,
+        )
+
+    def get_job_progress(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/index-build-jobs/{job_id}/progress"""
+        return self._call(
+            "GetJobProgress",
+            "GET",
+            "/v1/index-build-jobs/{job_id}/progress",
+            "application/json",
+            request,
+        )
+
+    def list_job_versions(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/index-build-jobs/{job_id}/versions"""
+        return self._call(
+            "ListJobVersions",
+            "GET",
+            "/v1/index-build-jobs/{job_id}/versions",
             "application/json",
             request,
         )
@@ -1113,6 +1204,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def probe_provider(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/providers/{name}/inference-probe"""
+        return self._call(
+            "ProbeProvider",
+            "POST",
+            "/v1/providers/{name}/inference-probe",
+            "application/json",
+            request,
+        )
+
     def audit(
         self,
         request: ApiRequest | None = None,
@@ -1226,6 +1330,19 @@ class ServerApiClient(BaseServerApi):
             "RunbookReport",
             "GET",
             "/v1/reports/runbooks",
+            "application/json",
+            request,
+        )
+
+    def scale_report(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reports/scale"""
+        return self._call(
+            "ScaleReport",
+            "GET",
+            "/v1/reports/scale",
             "application/json",
             request,
         )
@@ -2350,6 +2467,58 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             request,
         )
 
+    async def get_inference(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/collections/{id}/inference"""
+        return await self._call(
+            "GetInference",
+            "GET",
+            "/v1/collections/{id}/inference",
+            "application/json",
+            request,
+        )
+
+    async def put_inference(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """PUT /v1/collections/{id}/inference"""
+        return await self._call(
+            "PutInference",
+            "PUT",
+            "/v1/collections/{id}/inference",
+            "application/json",
+            request,
+        )
+
+    async def enroll_inference(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/collections/{id}/inference/enroll"""
+        return await self._call(
+            "EnrollInference",
+            "POST",
+            "/v1/collections/{id}/inference/enroll",
+            "application/json",
+            request,
+        )
+
+    async def rollback_inference(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/collections/{id}/inference/rollback"""
+        return await self._call(
+            "RollbackInference",
+            "POST",
+            "/v1/collections/{id}/inference/rollback",
+            "application/json",
+            request,
+        )
+
     async def command_recovery_policy(
         self,
         request: ApiRequest | None = None,
@@ -2619,6 +2788,45 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "CancelJob",
             "POST",
             "/v1/index-build-jobs/{job_id}/cancel",
+            "application/json",
+            request,
+        )
+
+    async def list_job_events(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/index-build-jobs/{job_id}/events"""
+        return await self._call(
+            "ListJobEvents",
+            "GET",
+            "/v1/index-build-jobs/{job_id}/events",
+            "application/json",
+            request,
+        )
+
+    async def get_job_progress(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/index-build-jobs/{job_id}/progress"""
+        return await self._call(
+            "GetJobProgress",
+            "GET",
+            "/v1/index-build-jobs/{job_id}/progress",
+            "application/json",
+            request,
+        )
+
+    async def list_job_versions(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/index-build-jobs/{job_id}/versions"""
+        return await self._call(
+            "ListJobVersions",
+            "GET",
+            "/v1/index-build-jobs/{job_id}/versions",
             "application/json",
             request,
         )
@@ -2922,6 +3130,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             request,
         )
 
+    async def probe_provider(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/providers/{name}/inference-probe"""
+        return await self._call(
+            "ProbeProvider",
+            "POST",
+            "/v1/providers/{name}/inference-probe",
+            "application/json",
+            request,
+        )
+
     async def audit(
         self,
         request: ApiRequest | None = None,
@@ -3035,6 +3256,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "RunbookReport",
             "GET",
             "/v1/reports/runbooks",
+            "application/json",
+            request,
+        )
+
+    async def scale_report(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reports/scale"""
+        return await self._call(
+            "ScaleReport",
+            "GET",
+            "/v1/reports/scale",
             "application/json",
             request,
         )

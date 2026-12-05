@@ -112,6 +112,9 @@ async fn measure_postgres_versus_datastore_query_latency() {
         vector_policy: munarium_retrieval::mirror::VectorPolicy {
             approx_threshold: None,
         },
+        job_fence: None,
+        job_signal: None,
+        publication_damage: None,
     };
     let build_started = Instant::now();
     let _artifact_id = match munarium_retrieval::backfill::backfill_one(
@@ -163,6 +166,7 @@ async fn measure_postgres_versus_datastore_query_latency() {
         reader: ReaderCapabilities::v1(),
         limits: Limits::default(),
         isolation_domain: "t0000".into(),
+        damage: None,
     };
 
     let queries = [

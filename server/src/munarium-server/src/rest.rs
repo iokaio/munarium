@@ -142,6 +142,34 @@ pub(crate) async fn data_plane_access(
     Ok(access)
 }
 
+/// `data_plane_access` for an entry point any one of several scopes opens
+/// (the evidence read handlers: `evidence` or the read-only `evidence_read`).
+/// The refusal names the first scope listed, so a v1.4 caller reads the same
+/// detail it always did.
+pub(crate) async fn data_plane_access_any(
+    state: &AppState,
+    headers: &HeaderMap,
+    uid: &str,
+    any_of: &[&str],
+) -> ApiResult<munarium_access::AccessCtx> {
+    let principal = state
+        .authenticate_principal(bearer(headers))
+        .map_err(promote_auth_error)?;
+    let access = principal.access_ctx(uid)?;
+    if !any_of.iter().any(|s| access.has_scope(s)) {
+        return Err(ApiError::Custom(crate::error::CustomError::scope_missing(
+            any_of.first().copied().unwrap_or_default(),
+        )));
+    }
+    if !access.jti.is_empty() {
+        state
+            .check_revocation(&access.tenant_id, &access.jti)
+            .await
+            .map_err(promote_auth_error)?;
+    }
+    Ok(access)
+}
+
 /// content_hash values are content addresses (hex sha-256). Rejecting
 /// non-hex input keeps junk out of ledger subjects and makes byte-prefix
 /// slicing safe (no multi-byte char boundaries).
@@ -1140,11 +1168,8 @@ async fn build_index(
     ctx.require_rw()?;
     state.ensure_shapes_loaded(&ctx.tenant_id).await?;
     let retrieval = state.retrieval_for(&ctx.tenant_id)?;
-    let max_chars = state
-        .shapes
-        .get(&ctx.tenant_id, &shape_ref)
-        .and_then(|s| s.doc.spec.chunking.as_ref().map(|c| c.max_chars))
-        .unwrap_or(2000);
+    let (retrieval, max_chars) =
+        crate::runbooks_api::shape_build_recipe(&state, &ctx.tenant_id, &shape_ref, retrieval);
     // the envelope's event watermark: the named lineage's head at build time
     let watermark = match &q.version_id {
         Some(v) => store.head(v).await?,
@@ -1175,15 +1200,67 @@ async fn get_index(
     Ok(Json(iv.convert()))
 }
 
+/// Attach the R1 execution disclosure only when the caller asked for it, so an
+/// omitted or `false` request serializes exactly the v1.4 response.
+pub(crate) fn disclose(
+    result: munarium_core::retrieval::SearchResult,
+    execution: munarium_retrieval::SearchExecution,
+    requested: Option<bool>,
+) -> dto::DisclosedSearchResponse {
+    dto::DisclosedSearchResponse {
+        result: result.convert(),
+        // An enrolled collection's stage receipts are always returned: its
+        // read is not a v1.4 read, and a fallback must be disclosed.
+        execution: (requested.unwrap_or(false) || !execution.stages.is_empty())
+            .then(|| execution_dto(&execution)),
+    }
+}
+
+pub(crate) fn execution_dto(e: &munarium_retrieval::SearchExecution) -> dto::SearchExecutionDto {
+    dto::SearchExecutionDto {
+        version: 1,
+        engine: e.engine.to_string(),
+        lexical_domain: e.lexical_domain.to_string(),
+        legs: e
+            .legs
+            .iter()
+            .map(|l| dto::SearchLegDto {
+                leg: l.leg.to_string(),
+                candidate_limit: l.candidate_limit,
+                fetched: l.fetched,
+                exhausted: l.exhausted,
+            })
+            .collect(),
+        stages: e.stages.iter().map(stage_dto).collect(),
+    }
+}
+
+/// One stage receipt on the wire. `collection` is set only on a
+/// multi-collection read's receipts.
+pub(crate) fn stage_dto(s: &munarium_retrieval::inference::StageReceipt) -> dto::SearchStageDto {
+    dto::SearchStageDto {
+        stage: s.stage.as_str().to_string(),
+        policy: s.policy.as_str().to_string(),
+        policy_revision: s.policy_revision,
+        applied: s.applied,
+        state: s.state.to_string(),
+        reason: s.reason.map(str::to_string),
+        fallback: s.fallback.map(str::to_string),
+        identity: s.identity.clone(),
+        scored: s.scored,
+        collection: s.collection.clone(),
+    }
+}
+
 #[utoipa::path(post, path = "/v1/search",
     request_body = dto::SearchRequest,
-    responses((status = 200, body = dto::SearchResponse)), tag = "retrieval")]
+    responses((status = 200, body = dto::DisclosedSearchResponse)), tag = "retrieval")]
 async fn hybrid_search(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     uid: Option<axum::Extension<crate::middleware::Uid>>,
     ProblemJson(req): ProblemJson<dto::SearchRequest>,
-) -> ApiResult<Json<dto::SearchResponse>> {
+) -> ApiResult<Json<dto::DisclosedSearchResponse>> {
     // the one implemented filter is {"collections": ["<name-or-id>"]} —
     // route the search to that collection's partitioned index. One collection
     // per search so the single ProvenanceEnvelope stays truthful; merged
@@ -1219,7 +1296,7 @@ async fn hybrid_search(
             .unwrap_or_else(|| "anonymous".to_string());
         let access =
             data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY).await?;
-        let retrieval = state.retrieval_for(&access.tenant_id)?;
+        let retrieval = state.retrieval_for(&access.tenant_id)?.with_caller(&uid);
         let info = match retrieval.collection_by_id(name).await {
             Ok(info) => info,
             Err(KernelError::NotFound { .. }) => retrieval.collection_by_name(name).await?,
@@ -1239,20 +1316,18 @@ async fn hybrid_search(
                 .await?,
             ..Default::default()
         };
-        let result = retrieval
-            .search_collection(
-                &info.id,
-                req.query.as_deref().unwrap_or_default(),
-                params,
-                req.index_version.as_deref(),
-            )
+        // The same prepared query and dispatch `search_collection` uses; the
+        // disclosed variant only keeps the observations.
+        let prepared = retrieval.prepare_query(req.query.as_deref().unwrap_or_default(), &params);
+        let (result, execution) = retrieval
+            .search_collection_disclosed(&info.id, &prepared, req.index_version.as_deref())
             .await?;
-        return Ok(Json(result.convert()));
+        return Ok(Json(disclose(result, execution, req.disclose_execution)));
     }
     let ctx = auth_ctx(&state, &headers)?;
     let retrieval = state.retrieval_for(&ctx.tenant_id)?;
-    let result = retrieval
-        .hybrid_search(munarium_core::retrieval::HybridQuery {
+    let (result, execution) = retrieval
+        .hybrid_search_disclosed(munarium_core::retrieval::HybridQuery {
             query: req.query.unwrap_or_default(),
             shape_ref: req.shape_ref.unwrap_or_default(),
             top_k: req.top_k.map(|k| k as usize).unwrap_or(10),
@@ -1260,7 +1335,7 @@ async fn hybrid_search(
             index_version: req.index_version,
         })
         .await?;
-    Ok(Json(result.convert()))
+    Ok(Json(disclose(result, execution, req.disclose_execution)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1347,8 +1422,20 @@ port-forward with a strict CSP and zero external assets.</p>
     ))
 }
 
+/// The REST router. With `MUNARIUM_MCP=enabled` it also carries `POST /mcp`
+/// (crate::mcp); with the switch unset (the default) no `/mcp` route exists.
 pub fn router(state: Arc<AppState>) -> Router {
-    Router::new()
+    build_router(state, true)
+}
+
+/// The native router without `/mcp`: the MCP endpoint's in-process
+/// dispatch target, so a tool can never reach the endpoint itself.
+pub fn router_without_mcp(state: Arc<AppState>) -> Router {
+    build_router(state, false)
+}
+
+fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
+    let routes = Router::new()
         .route(
             "/v1/platform/{tenant}/activation",
             post(crate::platform_activation::platform_activation)
@@ -1485,6 +1572,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/v1/providers/{name}/embed",
             post(crate::providers_api::provider_embed),
+        )
+        .route(
+            "/v1/providers/{name}/inference-probe",
+            post(crate::inference::probe_provider),
         )
         .route(
             "/v1/runbooks",
@@ -1686,6 +1777,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(crate::reports_api::sessions_report),
         )
         .route(
+            "/v1/reports/scale",
+            get(crate::scale_diagnostics::scale_report),
+        )
+        .route(
             "/v1/collections",
             post(crate::collections_api::create_collection)
                 .get(crate::collections_api::list_collections),
@@ -1693,6 +1788,18 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/v1/collections/{id}",
             get(crate::collections_api::get_collection),
+        )
+        .route(
+            "/v1/collections/{id}/inference",
+            get(crate::inference::get_inference).put(crate::inference::put_inference),
+        )
+        .route(
+            "/v1/collections/{id}/inference/enroll",
+            post(crate::inference::enroll_inference),
+        )
+        .route(
+            "/v1/collections/{id}/inference/rollback",
+            post(crate::inference::rollback_inference),
         )
         // The derived-index tier. Reporting and operating
         // on artifacts; none of these changes which version is ACTIVE, and a
@@ -1739,6 +1846,20 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/v1/index-build-jobs/{job_id}/cancel",
             post(crate::datastore_jobs::cancel_job),
         )
+        // ClearView R9: fenced progress and the bounded event history.
+        .route(
+            "/v1/index-build-jobs/{job_id}/progress",
+            get(crate::datastore_jobs::get_job_progress),
+        )
+        .route(
+            "/v1/index-build-jobs/{job_id}/events",
+            get(crate::datastore_jobs::list_job_events),
+        )
+        // ClearView R6: a job's durable per-version outcomes.
+        .route(
+            "/v1/index-build-jobs/{job_id}/versions",
+            get(crate::datastore_jobs::list_job_versions),
+        )
         // The rollout selector: which engine serves a scope, and the
         // operator's one-call rollback to PostgreSQL.
         .route(
@@ -1752,7 +1873,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         // /admin operator console — dashboards + control-plane viewers and
         // actions (mgmt-auth HTML; outside /v1 and outside the OpenAPI
         // contract, like /docs).
-        .merge(crate::dashboard::routes())
+        .merge(crate::dashboard::routes());
+    // ClearView MCP: registered only when the operator enabled it.
+    let routes = if with_mcp && state.mcp.settings.enabled {
+        crate::mcp::mount(routes, state.clone())
+    } else {
+        routes
+    };
+    routes
         // uid contract + interaction capture over every /v1 route (meta
         // routes pass through untouched inside the middleware).
         .layer(axum::middleware::from_fn_with_state(
@@ -1765,3 +1893,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         ))
         .with_state(state)
 }
+
+#[cfg(test)]
+#[path = "clearview_r1_tests.rs"]
+mod clearview_r1_tests;

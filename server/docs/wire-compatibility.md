@@ -26,6 +26,9 @@ UTF-8 JSON bytes, not `google.protobuf.Struct` floating-point numbers.
 | `top_k`, limits/fact limits, `max_tokens`, token budgets, embedding `dimensions`, ranks, ordinals, retries, disclosed conflicts, runbook versions | Mostly REST/protobuf `u32`; some REST `usize` or `u64` | Per-operation limits apply before allocation; the [token budget table](tokenbudgets.md) defines the eight configured ceilings. PostgreSQL chunk/approval ordinals are nonnegative `INTEGER` (maximum 2147483647). Typed embedding dimensions use `uint32`, while the REST DTO uses `u64`. |
 | Access/minimum access levels; interaction status/latency; artifact format version/file count/attempts | REST `i32`; relevant typed fields `int32` | Signed 32-bit carrier, with endpoint-specific valid values. These are not general unsigned counters. |
 | Artifact bytes, evidence row windows, generation and expected/staged/serving generations | REST `i64`; native bridge | Signed 64-bit database fields, with domain checks for valid generations/window bounds. |
+| Build-job history (ClearView R6/R9): per-version `attempts`, progress `units_done` / `units_total`, event `seq`; `generation`, `selected_ordinal`, `committed_generation`, `attempt_generation` | REST `i64` / `i32`; native bridge only | Nonnegative `BIGINT` / `INTEGER` columns. New members on new read-only routes; absent `units_total` means unknown, never zero. No typed protobuf message or field is added. |
+| ClearView R1/C1: search `execution.version`, leg `candidate_limit` and `fetched`; turn `coverage.members[].hits` | REST `u32`/`u64`; typed `uint32`/`optional uint64`/`optional uint32` with presence | Computed per request, never persisted. `null`/unset means not measured or not searched, never zero. |
+| ClearView IR/I1/I2: search `execution.stages[].policy_revision` and `scored`; inference `revision`, `expected_revision`, `timeout_ms`, `max_candidates`, `max_document_bytes`, `embed_dimensions`, `semantic_chunks`, `semantic_vectors`, usage `attempts`, `accounted_units`, `missing_usage` | REST `u64` | Binding revisions and limits are persisted as PostgreSQL `BIGINT`/`INTEGER` within their documented ranges; counts are computed per request. REST-first: no typed gRPC field. |
 | Evidence `from`, optional total; recorded/skipped duplicate/rule counts | REST `usize` | Architecture-sized local carrier, exact integer JSON. Evidence `from` is also bounded by signed-64 audit storage; window defaults and caps remain operation-specific. |
 | Context estimated/budget tokens, health latency/failure counts, turn elapsed milliseconds, authoring finding totals, datastore chunk count, build `max_chars`, token `ttl_secs` | REST `u64` / `usize`; relevant typed fields `uint64` | In-memory/computed quantities are not all persisted `BIGINT`s. Token TTL retains its 24-hour clamp. Existing admission and resource caps remain in effect. |
 
@@ -114,3 +117,122 @@ automatic; no re-vendoring is needed for tests or conversion implementation fixe
 
 Validation results and exact regression commands are recorded with
 [P11 in the implementation plan](lessons-from-vcp-impl.md#11-wire-compatibility).
+
+## ClearView release status
+
+By maintainer decision of 20 November 2026, the ClearView wire additions are
+release ready for Server 1.5: R1 execution disclosure, C1 coverage, R11 retry
+hints, C2 `error_code`, the inference stage receipts and routes, and the MCP
+endpoint. They are no longer experimental. Hub decision records (ADRs)
+0020–0028, which hold their shared semantics, were accepted as written on
+20 November 2026. Opt-in and default-off behavior is unchanged: each addition
+below still returns the v1.4 bytes unless a caller or operator selects it.
+Export through the contract publisher and re-vendoring remain separate steps.
+
+## ClearView phase 2: explain a retrieval result
+
+Additions in Server 1.5. Each is opt-in or an
+optional member; nothing new is persisted, and no existing DTO type, member,
+protobuf tag or default changes.
+
+### R1: search execution disclosure
+
+- `SearchRequest.disclose_execution` (REST) and
+  `HybridSearchRequest.disclose_execution = 6` (typed gRPC) request an
+  `execution` object. Omitted or `false` returns the v1.4 response.
+- The REST response is `DisclosedSearchResponse`, which flattens the unchanged
+  `SearchResponse` and adds `execution` only when requested, so the bytes of a
+  response without it are exactly v1.4's. Server tests compare those bytes.
+- Typed gRPC adds `HybridSearchResponse.execution = 3` (a message, so it has
+  presence) and `SearchLegExecution` proto3 `optional` fields: an unmeasured
+  count or exhaustion state is unset, never zero. REST serializes it as `null`.
+
+### C1: explicit partial multi-collection reads
+
+The shared semantics are hub ADR 0021 (accepted 20 November 2026). Its open
+choices are taken as follows:
+
+| ADR 0021 open choice | Choice in this implementation |
+|---|---|
+| Wire spelling of the policy selector | `collection_availability` on the turn request: REST/SSE enum string, typed gRPC `string` tag 7 where `""` is v1.4. Unknown values are `invalid-input` on both. |
+| Per-member outcome and reason fields | `coverage` (`policy`, `complete`, `members[]`, `withheld_claims`) on `CoveredTurnResponse`, which flattens the unchanged v1.4 `TurnResponse`; typed gRPC `TurnResponse.coverage` tag 9. Outcomes `complete`, `empty`, `unavailable`; stages `search`, `probe`; reasons `no_active_index`, `engine_unavailable`, `search_failed`. |
+| Whether `require` is offered natively | Offered, explicit only. It refuses with the existing `required-evidence-unavailable` slug before query expansion or completion spends. |
+| A shared deadline across members | Not introduced. Members keep the request's existing bounds. |
+
+- Without a policy the turn response, the SSE sequence and the typed response
+  are unchanged; a response without `coverage` serializes byte for byte as v1.4.
+- SSE `probe` and `retrieval` stages gain optional `outcome`/`reason` members
+  only under an explicit policy. No stage is added or renamed.
+- A turn's `coverage` is returned, not written to the transcript, so
+  `GET /v1/sessions/{id}` is unchanged.
+
+### R11: retry guidance
+
+Problems may carry `retryable`/`retry_action` for the slugs listed in
+[retry guidance](api/errors.md#retry-guidance), and gRPC adds the same keys to
+existing `ErrorInfo` metadata. Other problems serialize exactly as before.
+
+## ClearView phase 6: optional inference stages
+
+Additions in Server 1.5 (IR-0 to IR-4, I1, I2). A collection that is not
+enrolled, and every deployment that never enables and binds the endpoint,
+produces exactly the v1.4 wire bytes and index ids (COMPAT-T4).
+
+- **Search.** `SearchExecutionDto.stages` (`SearchStageDto[]`) is serialized
+  only when non-empty, so an R1 disclosure of an unenrolled collection is
+  unchanged. A read of an enrolled collection always carries `execution`
+  with `stages`, whether or not `disclose_execution` was set: its response is
+  not a v1.4 response, and an I1 fallback must be disclosed. Typed gRPC
+  `HybridSearch` has no collection filter, so it never reads an enrolled
+  collection and gains no field.
+- **Multi-collection reads (IR-3).** `CoveredTurnResponse` (REST, SSE
+  `done`, native bridge) and the `/v1.2/query` response gain an optional
+  `execution` member (`ReadExecutionDto`: `version`, `stages`), serialized
+  only when a searched member is enrolled, so a read of unenrolled
+  collections is byte-identical. Its receipts carry an optional
+  `collection` member, which `SearchStageDto` serializes only when set: a
+  single-collection receipt is unchanged. Typed gRPC `TurnResponse` gains no
+  field (REST-first); `/v1.2/query` over `ServerApiService` carries the JSON
+  member as is.
+- **Provider configuration.** `spec.provider: openai-compatible`,
+  `spec.models.rerank`, `spec.inference` (`embedDimensions`, `maxBatch`,
+  `maxRequestBytes`, `maxAttempts`, `allowTestBackend`) and
+  `spec.budgets.shadowDailyTokens` are optional and omitted when unset, so an
+  existing configuration serializes unchanged. `rerank`, `inference` and
+  `shadowDailyTokens` are refused on other kinds. `ProviderId` gains
+  `openai_compatible`.
+- **Build jobs.** `IndexBuildJobRequest.kind` accepts `semantic`; existing
+  kinds are unchanged.
+- **New operations.** `POST /v1/providers/{name}/inference-probe`,
+  `GET/PUT /v1/collections/{id}/inference`,
+  `POST /v1/collections/{id}/inference/enroll` and
+  `POST /v1/collections/{id}/inference/rollback`, with the DTOs in
+  `munarium_api_types::inference`. They are added to the generated full-API
+  operation catalog (`ServerApiService` and the four SDK families).
+- **Problems.** `inference-stage-unavailable` (503) and
+  `inference-not-qualified` (409) are new slugs with retry guidance; no
+  existing slug changes.
+
+| ADR 0023 open choice | Choice in this implementation |
+|---|---|
+| Shadow quota and its allocation | `budgets.shadowDailyTokens` on the bound configuration is carved out of `dailyTotalTokens`: shadow attempts reserve only from it (ledger scope `shadow`), serving, build and probe attempts only from the remainder (scope `all`). Absent authorizes no shadow work. |
+| Wire spelling of the stage policy | `policy: "require" \| "prefer"` per stage on the binding; omitted is `require`. |
+| Refusal types | `inference-stage-unavailable` for a refused read; `inference-not-qualified` for management preconditions. |
+| Stage receipt | `execution.stages[]`: `stage`, `policy`, `policy_revision`, `applied`, `state`, `reason`, `fallback`, `identity`, `scored`, and `collection` on a multi-collection read. |
+
+### SDK status
+
+The generated full-API operation catalog is unchanged (no operation is added),
+and the native bridge carries the new JSON members without regeneration. The
+hand-written typed facades do not expose the new members yet; REST callers can
+read them from raw JSON.
+
+- R1: Python's committed `retrieval_pb2` stubs are regenerated. The new
+  request field breaks exhaustive `prost` literals of `HybridSearchRequest`
+  without `..Default::default()`. The official Rust client's gRPC transport
+  sets the field explicitly to its v1.4 value (`8f81f7f`), because its facade
+  does not return `execution` yet.
+- C1: Python's committed `session_pb2` stubs are regenerated. The new
+  request field breaks exhaustive `prost` literals of `TurnRequest` in the same
+  way. The official Rust client sets it explicitly to `""`, the v1.4 value
+  (`8f81f7f`).

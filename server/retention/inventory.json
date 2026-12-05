@@ -707,39 +707,39 @@
     },
     "source_retention": {
       "retrieval_exclusion": {
-        "read": "Permanent stable-path denial gates supported source reads, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
-        "cleanup": "Only explicitly requested PostgreSQL source_blobs originals are deleted, with completion in the same transaction. Other derived copies remain under their own policies. Pending failures are retried; no deadline or all-copy claim.",
+        "read": "Permanent stable-path denial gates supported source reads, extraction cache hits, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
+        "cleanup": "Explicit PostgreSQL original cleanup deletes source_blobs and linked extraction cache entries in the same transaction as completion. Cache eviction only removes extraction entries and source links. Other derived copies follow their own policies. Pending failures are retried; no deadline or all-copy claim.",
         "holds": "Source-original holds and multiple collection bindings block pending cleanup. Hold and cleanup share a path lock; evidence retention remains separate.",
         "restore": "Export every journal page independently; isolate restored instances and replay holds then denials and required cleanup before serving. Missing authoritative journal means restore is unqualified.",
-        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. No actual backup or all-copy erasure qualification."
+        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. IX-2 PostgreSQL tests cover hit refusal after snapshot and cache erasure across revisions. No actual backup or all-copy erasure qualification."
       },
       "access_revocation": {
-        "read": "Permanent stable-path denial gates supported source reads, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
-        "cleanup": "Only explicitly requested PostgreSQL source_blobs originals are deleted, with completion in the same transaction. Other derived copies remain under their own policies. Pending failures are retried; no deadline or all-copy claim.",
+        "read": "Permanent stable-path denial gates supported source reads, extraction cache hits, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
+        "cleanup": "Explicit PostgreSQL original cleanup deletes source_blobs and linked extraction cache entries in the same transaction as completion. Cache eviction only removes extraction entries and source links. Other derived copies follow their own policies. Pending failures are retried; no deadline or all-copy claim.",
         "holds": "Source-original holds and multiple collection bindings block pending cleanup. Hold and cleanup share a path lock; evidence retention remains separate.",
         "restore": "Export every journal page independently; isolate restored instances and replay holds then denials and required cleanup before serving. Missing authoritative journal means restore is unqualified.",
-        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. No actual backup or all-copy erasure qualification."
+        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. IX-2 PostgreSQL tests cover hit refusal after snapshot and cache erasure across revisions. No actual backup or all-copy erasure qualification."
       },
       "logical_removal": {
-        "read": "Permanent stable-path denial gates supported source reads, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
-        "cleanup": "Only explicitly requested PostgreSQL source_blobs originals are deleted, with completion in the same transaction. Other derived copies remain under their own policies. Pending failures are retried; no deadline or all-copy claim.",
+        "read": "Permanent stable-path denial gates supported source reads, extraction cache hits, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
+        "cleanup": "Explicit PostgreSQL original cleanup deletes source_blobs and linked extraction cache entries in the same transaction as completion. Cache eviction only removes extraction entries and source links. Other derived copies follow their own policies. Pending failures are retried; no deadline or all-copy claim.",
         "holds": "Source-original holds and multiple collection bindings block pending cleanup. Hold and cleanup share a path lock; evidence retention remains separate.",
         "restore": "Export every journal page independently; isolate restored instances and replay holds then denials and required cleanup before serving. Missing authoritative journal means restore is unqualified.",
-        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. No actual backup or all-copy erasure qualification."
+        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. IX-2 PostgreSQL tests cover hit refusal after snapshot and cache erasure across revisions. No actual backup or all-copy erasure qualification."
       },
       "physical_erasure": {
-        "read": "Permanent stable-path denial gates supported source reads, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
-        "cleanup": "Only explicitly requested PostgreSQL source_blobs originals are deleted, with completion in the same transaction. Other derived copies remain under their own policies. Pending failures are retried; no deadline or all-copy claim.",
+        "read": "Permanent stable-path denial gates supported source reads, extraction cache hits, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
+        "cleanup": "Explicit PostgreSQL original cleanup deletes source_blobs and linked extraction cache entries in the same transaction as completion. Cache eviction only removes extraction entries and source links. Other derived copies follow their own policies. Pending failures are retried; no deadline or all-copy claim.",
         "holds": "Source-original holds and multiple collection bindings block pending cleanup. Hold and cleanup share a path lock; evidence retention remains separate.",
         "restore": "Export every journal page independently; isolate restored instances and replay holds then denials and required cleanup before serving. Missing authoritative journal means restore is unqualified.",
-        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. No actual backup or all-copy erasure qualification."
+        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. IX-2 PostgreSQL tests cover hit refusal after snapshot and cache erasure across revisions. No actual backup or all-copy erasure qualification."
       },
       "protected_retention": {
-        "read": "Permanent stable-path denial gates supported source reads, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
-        "cleanup": "Only explicitly requested PostgreSQL source_blobs originals are deleted, with completion in the same transaction. Other derived copies remain under their own policies. Pending failures are retried; no deadline or all-copy claim.",
+        "read": "Permanent stable-path denial gates supported source reads, extraction cache hits, bound scopes, historical pins, vocabulary, new answers and public session copies; independent management audit copies remain protected retention.",
+        "cleanup": "Explicit PostgreSQL original cleanup deletes source_blobs and linked extraction cache entries in the same transaction as completion. Cache eviction only removes extraction entries and source links. Other derived copies follow their own policies. Pending failures are retried; no deadline or all-copy claim.",
         "holds": "Source-original holds and multiple collection bindings block pending cleanup. Hold and cleanup share a path lock; evidence retention remains separate.",
         "restore": "Export every journal page independently; isolate restored instances and replay holds then denials and required cleanup before serving. Missing authoritative journal means restore is unqualified.",
-        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. No actual backup or all-copy erasure qualification."
+        "coverage": "source_retention storage tests: holds/shared ownership, delete failure rollback, retry, hold race, application restart, controlled restored-state replay. source_denial mirror test: warm/cold/retired pins and rebuild denial. Server retention authority/session/provider fixture. IX-2 PostgreSQL tests cover hit refusal after snapshot and cache erasure across revisions. No actual backup or all-copy erasure qualification."
       }
     },
     "platform_custody": {
@@ -777,6 +777,117 @@
         "holds": "No platform regulatory retention duration or legal-hold API.",
         "restore": "The independent checkpoint records deployment, tenant, epoch, minimum head, retirement and revision plus pending transition intent. Preserve it separately from database restores; it does not independently fence the decision-ledger head.",
         "coverage": "Authority and platform store fixtures cover their stated atomicity, immutability and replay invariants; they do not establish regulatory retention or recovery of every external copy."
+      }
+    },
+    "console_sessions": {
+      "retrieval_exclusion": {
+        "read": "Holds no corpus content; collection exclusion does not apply.",
+        "cleanup": "No physical deletion implied.",
+        "holds": "No hold API; a hold grants no console authority.",
+        "restore": "A restored row can only be honoured if it is unrevoked and unexpired; revoke restored sessions before serving.",
+        "coverage": "Gap: no universal exclusion fixture across all surfaces."
+      },
+      "access_revocation": {
+        "read": "Sign-out and console revocation set revoked_at; every replica sharing the database refuses the handle from its next request. Each request re-resolves the bound static credential, so a removed or re-roled token ends its sessions. A session is honoured only while its environment's console fleet mode is enabled at the epoch it was issued under; console-fleet disable increments the epoch, so a re-enabled fleet refuses every earlier handle.",
+        "cleanup": "Revocation and expiry do not delete the row before pruning.",
+        "holds": "Retention/hold grants no authority.",
+        "restore": "An older backup can predate a revocation; run munarium-server console-fleet disable after restore (or revoke all console sessions) before serving (docs/design/console-sessions.md#rollback).",
+        "coverage": "Router tests and PostgreSQL two-replica tests cover sign-out, revocation, idle/absolute expiry, forged handles and credential rotation."
+      },
+      "logical_removal": {
+        "read": "Revoked, signed-out and expired rows are never live again; the console lists them until pruning.",
+        "cleanup": "Lifecycle state changes do not imply deletion.",
+        "holds": "No new hold mechanism.",
+        "restore": "Older backups can resurrect live rows; revoke them before serving.",
+        "coverage": "Gap: no general logical-removal/restore conformance suite."
+      },
+      "physical_erasure": {
+        "read": "No per-session erasure API.",
+        "cleanup": "A console sign-in deletes rows seven days past expires_at; with sessions off (legacy) nothing prunes, and an operator may delete rows directly.",
+        "holds": "No per-row hold.",
+        "restore": "No durable erasure journal/replay contract; restored state cannot claim general erasure compliance.",
+        "coverage": "Gap: no all-copy erasure, partial-failure or backup-restore closure fixture."
+      },
+      "protected_retention": {
+        "read": "Retained for console audit (who signed in, from which replica, when it ended) under the mgmt role of the same tenant.",
+        "cleanup": "No retention beyond seven days after absolute expiry.",
+        "holds": "Evidence holds are separate; no legal-hold API here.",
+        "restore": "Preserve revocations; never restore a row as live.",
+        "coverage": "History fixtures prove their stated invariants, not general retention deadlines."
+      }
+    },
+    "mcp": {
+      "retrieval_exclusion": {
+        "read": "Holds no corpus content: tool names, identifiers, status, token counts and digests only; collection exclusion does not apply.",
+        "cleanup": "No physical deletion implied.",
+        "holds": "No hold API; a retained row grants no MCP or native authority.",
+        "restore": "Restored rows grant nothing; a restored operation key can only return a receipt after current authority is rechecked.",
+        "coverage": "Gap: no universal exclusion fixture across all surfaces."
+      },
+      "access_revocation": {
+        "read": "Every MCP request re-verifies the token (revocation with MUNARIUM_TOKEN_REVOCATION_CHECK=true); receipts recheck current resource authority and retention before revealing anything, and absent and inaccessible keys look the same.",
+        "cleanup": "Revocation does not erase audit, receipt or accounting rows.",
+        "holds": "Retention/hold grants no authority.",
+        "restore": "Reconcile the token deny-list before serving a restore.",
+        "coverage": "mcp_tests.rs covers renewal, narrowed authority, other-uid isolation and revoked tokens."
+      },
+      "logical_removal": {
+        "read": "Keyed operations move pending -> completed/refused/withheld, or read unknown past their deadline; nothing is soft-deleted.",
+        "cleanup": "Lifecycle state changes do not imply deletion.",
+        "holds": "No new hold mechanism.",
+        "restore": "An older backup can roll keys back to pending; they read unknown after their deadline and are never replayed.",
+        "coverage": "Gap: no general logical-removal/restore conformance suite."
+      },
+      "physical_erasure": {
+        "read": "No per-row erasure API.",
+        "cleanup": "mcp_operations rows are deleted one day after their immutable expiry by a janitor that runs only while MUNARIUM_MCP=enabled, which records each deleted key's identity in mcp_operation_tombstones in the same statement; mcp_operation_tombstones, mcp_invocations, mcp_token_attempts, their scopes and mcp_bound_violations are never pruned by the server, and an operator may delete them directly.",
+        "holds": "No per-row hold.",
+        "restore": "No durable erasure journal/replay contract; restored state cannot claim general erasure compliance.",
+        "coverage": "Gap: no all-copy erasure, partial-failure or backup-restore closure fixture."
+      },
+      "protected_retention": {
+        "read": "Retained as the A6 durable audit of agent tool calls and the A8/A9 token accounting under the mgmt role of the same tenant (console /admin/mcp).",
+        "cleanup": "Operation keys are kept at least through their expiry, across restarts; audit and accounting have no server deadline.",
+        "holds": "Evidence holds are separate; no legal-hold API here.",
+        "restore": "Preserve reservations against their original UTC day; never restore an unknown outcome as completed.",
+        "coverage": "History fixtures prove their stated invariants, not general retention deadlines."
+      }
+    },
+    "replica_fleet": {
+      "retrieval_exclusion": {
+        "read": "Holds no corpus content; collection exclusion does not apply.",
+        "cleanup": "No physical deletion implied.",
+        "holds": "No hold API; a hold grants no console or fleet authority.",
+        "restore": "A restored heartbeat is ignored once its expires_at passes; a restored fleet mode must be checked with console-fleet status before serving.",
+        "coverage": "Gap: no universal exclusion fixture across all surfaces."
+      },
+      "access_revocation": {
+        "read": "Heartbeats grant nothing. The fleet mode only narrows console logins: a replica serves sessions only when its own setting allows them and the mode is enabled; console-fleet disable increments the epoch so earlier session handles are refused.",
+        "cleanup": "Changing the mode does not delete session rows.",
+        "holds": "Retention/hold grants no authority.",
+        "restore": "An older backup can restore an enabled mode at an earlier epoch; run console-fleet disable after restore to end every restored session handle (docs/design/console-sessions.md#rollback).",
+        "coverage": "PostgreSQL multi-replica tests cover heartbeat expiry and pruning, the cutover preflight refusals, the epoch bump and refusal of earlier-epoch handles."
+      },
+      "logical_removal": {
+        "read": "Expired heartbeats are ignored by every reader; the fleet mode row is overwritten in place on each change.",
+        "cleanup": "Lifecycle state changes do not imply deletion.",
+        "holds": "No new hold mechanism.",
+        "restore": "Older backups can resurrect a fleet mode; check it before serving.",
+        "coverage": "Gap: no general logical-removal/restore conformance suite."
+      },
+      "physical_erasure": {
+        "read": "No erasure API.",
+        "cleanup": "Each heartbeat deletes its environment's expired heartbeat rows; a stopped fleet's last rows remain until another replica in that environment beats, and an operator may delete them directly. The fleet mode row (one per environment) is never deleted by the Server.",
+        "holds": "No per-row hold.",
+        "restore": "No durable erasure journal/replay contract; restored state cannot claim general erasure compliance.",
+        "coverage": "Gap: no all-copy erasure, partial-failure or backup-restore closure fixture."
+      },
+      "protected_retention": {
+        "read": "Retained for fleet operations (which replicas are live, which console login the fleet serves, who changed it) under the mgmt scale report, the console Health page and the database credential.",
+        "cleanup": "Heartbeats are retained only until expiry plus the next heartbeat; the fleet mode only while the environment exists.",
+        "holds": "Evidence holds are separate; no legal-hold API here.",
+        "restore": "Preserve the epoch; never restore a lower epoch over a higher one.",
+        "coverage": "History fixtures prove their stated invariants, not general retention deadlines."
       }
     }
   },
@@ -1066,6 +1177,39 @@
         "src/munarium-store-pg/migrations/0006_retrieval.sql"
       ]
     },
+    "extraction_cache": {
+      "columns": {
+        "tenant_id": "text",
+        "collection_id": "text",
+        "content_sha256": "bytea",
+        "descriptor_sha256": "bytea",
+        "text_bytes": "bytea",
+        "coordinates": "bytea"
+      },
+      "content": "Rebuildable extraction text and bounded coordinates encoded as bytes. Keyed by tenant, collection, verified source digest and extraction descriptor.",
+      "json_content": {},
+      "owner": "Tenant and collection owners. Database operator applies the PostgreSQL source-blob at-rest policy.",
+      "policy": "source_retention",
+      "origins": [
+        "src/munarium-store-pg/migrations/0090_extraction_cache.sql"
+      ]
+    },
+    "extraction_cache_sources": {
+      "columns": {
+        "tenant_id": "text",
+        "source_id": "text",
+        "collection_id": "text",
+        "content_sha256": "bytea",
+        "descriptor_sha256": "bytea"
+      },
+      "content": "Stable source identity links to extraction cache entries admitted or used across source revisions. Eviction deletes these links with the entry.",
+      "json_content": {},
+      "owner": "Tenant and collection owners. Source original cleanup uses these links to erase cached derivatives.",
+      "policy": "source_retention",
+      "origins": [
+        "src/munarium-store-pg/migrations/0090_extraction_cache.sql"
+      ]
+    },
     "index_versions": {
       "columns": {
         "tenant_id": "text",
@@ -1081,7 +1225,7 @@
       },
       "content": "Manifest holds source set/build/provenance data; current pointer differs from immutable history.",
       "json_content": {
-        "manifest": "Source identities, build settings and provenance; extensible nested structure."
+        "manifest": "Source identities, build settings and provenance, including location_coverage_sources for exact-span indexes; extensible nested structure."
       },
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "catalog",
@@ -1133,14 +1277,16 @@
         "tenant_id": "text",
         "name": "text",
         "yaml": "text",
-        "created_at": "timestamptz"
+        "created_at": "timestamptz",
+        "text_changed_at": "timestamptz"
       },
-      "content": "Complete YAML including routing/budgets and credentialRef names, never intended secret values.",
+      "content": "Complete YAML including routing/budgets and credentialRef names, never intended secret values, and when the text last changed (inference probe validity).",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "retained",
       "origins": [
-        "src/munarium-store-pg/migrations/0008_providers.sql"
+        "src/munarium-store-pg/migrations/0008_providers.sql",
+        "src/munarium-store-pg/migrations/0084_provider_config_changes.sql"
       ]
     },
     "runbooks": {
@@ -1845,9 +1991,15 @@
         "error": "text",
         "requested_by": "text",
         "created_at": "timestamptz",
-        "updated_at": "timestamptz"
+        "updated_at": "timestamptz",
+        "progress_phase": "text",
+        "progress_units_done": "bigint",
+        "progress_units_total": "bigint",
+        "progress_advanced_at": "timestamptz",
+        "event_seq": "bigint",
+        "error_code": "text"
       },
-      "content": "Durable target, params/result/error, requester and attempt history; retries can rebuild retained content.",
+      "content": "Durable target, params/result/error, requester and attempt history; retries can rebuild retained content. Fenced progress (closed phase, counts, last-advance time) and a per-job event counter. A stable failure code from the registered vocabulary for classified failures; no free text.",
       "json_content": {
         "params": "Bounded caller build parameters in extensible map.",
         "result": "Artifact references/outcome/diagnostics; future fields require review."
@@ -1855,7 +2007,65 @@
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "catalog",
       "origins": [
-        "src/munarium-store-pg/migrations/0027_index_build_jobs.sql"
+        "src/munarium-store-pg/migrations/0027_index_build_jobs.sql",
+        "src/munarium-store-pg/migrations/0046_build_job_progress_events.sql",
+        "src/munarium-store-pg/migrations/0047_build_job_error_codes.sql"
+      ]
+    },
+    "index_version_job_commits": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "job_id": "text",
+        "job_generation": "int",
+        "committed_at": "timestamptz"
+      },
+      "content": "Job and claim generation that committed a queued direct build's logical version; identifiers only.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0043_build_publication_fencing.sql"
+      ]
+    },
+    "index_build_attempt_jobs": {
+      "columns": {
+        "tenant_id": "text",
+        "attempt_id": "text",
+        "index_version_id": "text",
+        "job_id": "text",
+        "job_generation": "int",
+        "linked_at": "timestamptz"
+      },
+      "content": "Link from a queued build's artifact attempt to its job claim generation; identifiers only.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0043_build_publication_fencing.sql"
+      ]
+    },
+    "index_build_publication_intents": {
+      "columns": {
+        "tenant_id": "text",
+        "attempt_id": "text",
+        "index_version_id": "text",
+        "job_id": "text",
+        "job_generation": "int",
+        "artifact_id": "text",
+        "manifest_key": "text",
+        "manifest_sha256": "text",
+        "state": "text",
+        "outcome_detail": "text",
+        "created_at": "timestamptz",
+        "resolved_at": "timestamptz"
+      },
+      "content": "One generation's authorized manifest key and digest, its state and bounded outcome diagnostics; the key embeds the tenant path hash and artifact identities, never source text.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0043_build_publication_fencing.sql"
       ]
     },
     "token_budget_reservations": {
@@ -1931,12 +2141,36 @@
       },
       "content": "Original source_path and immutable page/section/parser metadata may preserve document labels.",
       "json_content": {
-        "metadata": "SourceLocation/extraction page/section/parser labels; source_path stored separately."
+        "metadata": "Extraction method and optional location with profile, byte and scalar offsets, line and page coordinates, and cell details including user-authored sheet names; source_path stored separately."
       },
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "chunks",
       "origins": [
         "src/munarium-store-pg/migrations/0032_chunk_provenance.sql"
+      ]
+    },
+    "index_source_outcomes": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "source_id": "text",
+        "source_hash": "text",
+        "source_path": "text",
+        "extraction_status": "text",
+        "extraction_method": "text",
+        "extracted_text_sha256": "bytea",
+        "partial": "boolean",
+        "chunk_count": "bigint",
+        "located_count": "bigint",
+        "span_sha256": "bytea",
+        "extraction_gap": "text"
+      },
+      "content": "Pinned source identity and path, extraction status, method and bounded gap reason, text and span digests, and coverage counts. Outcomes stay with the version across source replacement and chunk retirement.",
+      "json_content": {},
+      "owner": "Tenant index owner and database operator. Current scope and source denial govern coverage reads.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0089_index_source_outcomes.sql"
       ]
     },
     "vocabulary_settings": {
@@ -2154,6 +2388,648 @@
       "origins": [
         "src/munarium-store-pg/migrations/0042_platform_records.sql",
         "src/munarium-server/src/platform_records.rs"
+      ]
+    },
+    "index_build_job_runs": {
+      "columns": {
+        "tenant_id": "text",
+        "job_id": "text",
+        "job_generation": "int",
+        "node_id": "text",
+        "claimed_at": "timestamptz"
+      },
+      "content": "Which claim generations of a build job a fenced builder made, and the claiming node name already exposed as claimed_by; identifiers only.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0044_build_job_outcomes.sql"
+      ]
+    },
+    "index_build_job_versions": {
+      "columns": {
+        "tenant_id": "text",
+        "job_id": "text",
+        "index_version_id": "text",
+        "ordinal": "int",
+        "job_generation": "int",
+        "disposition": "text",
+        "selected_at": "timestamptz",
+        "updated_at": "timestamptz"
+      },
+      "content": "Index versions a queued backfill or rebuild selected, with a closed disposition (reused or deferred); identifiers only.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0044_build_job_outcomes.sql"
+      ]
+    },
+    "index_build_tenant_turns": {
+      "columns": {
+        "tenant_id": "text",
+        "last_served_seq": "bigint",
+        "last_served_at": "timestamptz"
+      },
+      "content": "Per-tenant fair-claiming position (a sequence number and time of the last fair claim); identifiers only.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0045_build_job_tenant_turns.sql"
+      ]
+    },
+    "index_build_job_events": {
+      "columns": {
+        "tenant_id": "text",
+        "event_id": "bigint",
+        "job_id": "text",
+        "job_event_seq": "bigint",
+        "kind": "text",
+        "from_state": "text",
+        "to_state": "text",
+        "job_generation": "int",
+        "node_id": "text",
+        "progress_phase": "text",
+        "recorded_at": "timestamptz"
+      },
+      "content": "Trigger-written build-job transitions (closed kinds, states and phases, the holder node name already exposed as claimed_by); identifiers only. Bounded per tenant to the newest events_per_tenant rows (provisional default 1024, not yet measured; ClearView B2), pruned in the writing transaction; since 0086 a prune skips rows a concurrent prune holds, and the next event prunes any it left.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0046_build_job_progress_events.sql",
+        "src/munarium-store-pg/migrations/0086_build_job_event_prune_skip_locked.sql"
+      ]
+    },
+    "index_build_job_event_retention": {
+      "columns": {
+        "singleton": "boolean",
+        "events_per_tenant": "int",
+        "updated_at": "timestamptz"
+      },
+      "content": "One configuration row: the per-tenant build-job event retention count.",
+      "json_content": {},
+      "owner": "Database operator; set from MUNARIUM_DATASTORE_JOB_EVENTS_PER_TENANT on builders.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0046_build_job_progress_events.sql"
+      ]
+    },
+    "artifact_integrity_pins": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "artifact_id": "text",
+        "generation": "bigint",
+        "state": "text",
+        "active_incident_id": "text",
+        "created_at": "timestamptz",
+        "updated_at": "timestamptz"
+      },
+      "content": "Per-artifact integrity generation, observed/blocked/cleared state and active incident id; no corpus or query text.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0060_artifact_damage.sql"
+      ]
+    },
+    "artifact_integrity_candidates": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "artifact_id": "text",
+        "object_key": "text",
+        "expected_sha256": "text",
+        "storage_generation": "text",
+        "pin_generation": "bigint",
+        "verifier_id": "text",
+        "verifier_run_id": "text",
+        "fetch_id": "text",
+        "fetched_at": "timestamptz",
+        "observed_sha256": "text",
+        "recorded_at": "timestamptz"
+      },
+      "content": "First unconfirmed authoritative mismatch per pinned object: object key, expected and observed digests, verifier/run/fetch ids and fetch time.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0060_artifact_damage.sql"
+      ]
+    },
+    "artifact_integrity_incidents": {
+      "columns": {
+        "tenant_id": "text",
+        "incident_id": "text",
+        "index_version_id": "text",
+        "artifact_id": "text",
+        "object_key": "text",
+        "expected_sha256": "text",
+        "storage_generation": "text",
+        "state": "text",
+        "blocked_generation": "bigint",
+        "first_verifier_id": "text",
+        "first_run_id": "text",
+        "first_fetch_id": "text",
+        "first_fetched_at": "timestamptz",
+        "first_observed_sha256": "text",
+        "second_verifier_id": "text",
+        "second_run_id": "text",
+        "second_fetch_id": "text",
+        "second_fetched_at": "timestamptz",
+        "second_observed_sha256": "text",
+        "blocked_at": "timestamptz",
+        "cleared_generation": "bigint",
+        "cleared_at": "timestamptz",
+        "clearing_attempt_id": "text",
+        "clearing_workflow_id": "text",
+        "clear_first_verifier_id": "text",
+        "clear_first_run_id": "text",
+        "clear_first_fetch_id": "text",
+        "clear_first_fetched_at": "timestamptz",
+        "clear_first_observed_sha256": "text",
+        "clear_second_verifier_id": "text",
+        "clear_second_run_id": "text",
+        "clear_second_fetch_id": "text",
+        "clear_second_fetched_at": "timestamptz",
+        "clear_second_observed_sha256": "text",
+        "block_assurance": "text",
+        "clear_assurance": "text"
+      },
+      "content": "Fleet artifact blocks with both confirming verifier observations and, once cleared, both repair verifications, attempt id and workflow id, and the assurance level (independent or single_replica) of the block and the clearance.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0060_artifact_damage.sql",
+        "src/munarium-store-pg/migrations/0082_artifact_damage_assurance.sql"
+      ]
+    },
+    "artifact_repair_attempts": {
+      "columns": {
+        "tenant_id": "text",
+        "attempt_id": "text",
+        "incident_id": "text",
+        "index_version_id": "text",
+        "artifact_id": "text",
+        "workflow_id": "text",
+        "authorized_by": "text",
+        "reason": "text",
+        "state": "text",
+        "authorized_at": "timestamptz",
+        "first_match_verifier_id": "text",
+        "first_match_run_id": "text",
+        "first_match_fetch_id": "text",
+        "first_match_fetched_at": "timestamptz",
+        "first_match_observed_sha256": "text",
+        "first_match_storage_generation": "text",
+        "finished_at": "timestamptz",
+        "finish_reason": "text"
+      },
+      "content": "Preauthorized repair workflows scoped to one incident: workflow id, authorizing actor, bounded reason, state and first fresh match.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0060_artifact_damage.sql"
+      ]
+    },
+    "artifact_integrity_observations": {
+      "columns": {
+        "tenant_id": "text",
+        "observation_id": "text",
+        "index_version_id": "text",
+        "artifact_id": "text",
+        "kind": "text",
+        "object_key": "text",
+        "expected_sha256": "text",
+        "storage_generation": "text",
+        "outcome": "text",
+        "observed_sha256": "text",
+        "verifier_id": "text",
+        "verifier_run_id": "text",
+        "fetch_id": "text",
+        "fetched_at": "timestamptz",
+        "pin_generation": "bigint",
+        "incident_id": "text",
+        "repair_attempt_id": "text",
+        "decision": "text",
+        "detail": "text",
+        "recorded_at": "timestamptz"
+      },
+      "content": "Bounded per-tenant history (1,024 rows) of local isolations and authoritative digest observations with the ledger decision and bounded diagnostics; full history refuses new rows rather than evicting.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0060_artifact_damage.sql"
+      ]
+    },
+    "artifact_verifier_keys": {
+      "columns": {
+        "fingerprint": "text",
+        "public_key": "text",
+        "label": "text",
+        "enrolled_by": "text",
+        "enrolled_at": "timestamptz",
+        "revoked_at": "timestamptz",
+        "revoked_by": "text",
+        "revoke_reason": "text"
+      },
+      "content": "Enrolled artifact damage verifier public keys: fingerprint, public key, operator label, enrolling and revoking actor, times and revocation reason. Public material only; no private keys.",
+      "json_content": {},
+      "owner": "Deployment/environment operator; enrollment and revocation run with the deployment database credential.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0083_artifact_verifier_keys.sql"
+      ]
+    },
+    "console_sessions": {
+      "columns": {
+        "handle_digest": "text",
+        "session_id": "text",
+        "tenant_id": "text",
+        "role": "text",
+        "credential_digest": "text",
+        "binding_secret": "text",
+        "created_by": "text",
+        "created_at": "timestamptz",
+        "last_seen_at": "timestamptz",
+        "idle_secs": "bigint",
+        "expires_at": "timestamptz",
+        "revoked_at": "timestamptz",
+        "revoked_reason": "text",
+        "fleet_environment": "text",
+        "fleet_epoch": "bigint"
+      },
+      "content": "Console sign-in records: digest of the opaque handle (never the handle), public session id, tenant and role, a session-salted digest of the static credential (never the token), a server-side CSRF/plan binding secret, the signing-in replica, times, recorded idle/absolute expiry and revocation reason, and the deployment environment and console fleet epoch the session was issued under.",
+      "json_content": {},
+      "owner": "Tenant console operators (mgmt role) and the database operator, who controls retained copies and the fleet-wide rollback revocation.",
+      "policy": "console_sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0050_console_sessions.sql",
+        "src/munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql",
+        "src/munarium-server/src/console_sessions.rs"
+      ]
+    },
+    "inference_probes": {
+      "columns": {
+        "tenant_id": "text",
+        "probe_id": "text",
+        "provider_config": "text",
+        "config_hash": "text",
+        "endpoint_fingerprint": "text",
+        "embed_model": "text",
+        "rerank_model": "text",
+        "embed_dimensions": "integer",
+        "passed": "boolean",
+        "checks": "jsonb",
+        "probed_by": "text",
+        "probed_at": "timestamptz"
+      },
+      "content": "Conformance probe results: configuration name and text hash, endpoint fingerprint (never the address), model names, dimension, outcome, fixed check names and reason codes, the probing principal and time. No credential, input or reply.",
+      "json_content": {
+        "checks": "Array of {check, passed, reason} with fixed check names and fixed reason codes."
+      },
+      "owner": "Tenant inference operators (mgmt role) for the collection; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0080_inference_stages.sql",
+        "src/munarium-server/src/inference.rs"
+      ]
+    },
+    "collection_inference_bindings": {
+      "columns": {
+        "tenant_id": "text",
+        "collection_id": "text",
+        "revision": "bigint",
+        "state": "text",
+        "provider_config": "text",
+        "embedding": "jsonb",
+        "rerank": "jsonb",
+        "shadow": "jsonb",
+        "timeout_ms": "integer",
+        "semantic_index_id": "text",
+        "prior_index_id": "text",
+        "updated_by": "text",
+        "updated_at": "timestamptz",
+        "placement": "jsonb"
+      },
+      "content": "Current inference binding per collection: state, revision, bound configuration name, stage settings (model names, query/passage/rerank instructions, caps, policies), shadow switches, the semantic and prior approved index ids, the placement requirement, last actor and time.",
+      "json_content": {
+        "embedding": "{model, query_instruction, passage_instruction, policy}; instructions are operator-authored text.",
+        "rerank": "{model, max_candidates, max_document_bytes, policy, instruction}; the optional instruction is operator-authored text.",
+        "shadow": "{rerank, semantic_index} booleans.",
+        "placement": "SC2 placement requirement {isolation, processing}: dedicated or shared, and operator-chosen processing attribute names and values (for example location, retention). NULL means no placement check (Phase 6)."
+      },
+      "owner": "Tenant inference operators (mgmt role) for the collection; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0080_inference_stages.sql",
+        "src/munarium-store-pg/migrations/0081_inference_placement.sql",
+        "src/munarium-server/src/inference.rs"
+      ]
+    },
+    "collection_inference_binding_history": {
+      "columns": {
+        "tenant_id": "text",
+        "collection_id": "text",
+        "revision": "bigint",
+        "action": "text",
+        "state": "text",
+        "binding": "jsonb",
+        "actor": "text",
+        "recorded_at": "timestamptz"
+      },
+      "content": "Append-only history of every binding change: revision, action (bind, semantic_index_built, enroll, rollback), resulting state, a snapshot of the binding settings and the actor.",
+      "json_content": {
+        "binding": "Snapshot of provider_config, embedding, rerank, shadow, timeout_ms, semantic_index_id and prior_index_id as in collection_inference_bindings, plus placement when the binding has a placement requirement (SC2)."
+      },
+      "owner": "Tenant inference operators (mgmt role) for the collection; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0080_inference_stages.sql",
+        "src/munarium-server/src/inference.rs"
+      ]
+    },
+    "semantic_chunk_vectors": {
+      "columns": {
+        "tenant_id": "text",
+        "collection_id": "text",
+        "index_version_id": "text",
+        "chunk_id": "text",
+        "embedding": "vector(1024)"
+      },
+      "content": "One semantic embedding per chunk of a semantic index version, derived from the chunk text (with the passage instruction) by the bound endpoint.",
+      "json_content": {},
+      "owner": "Collection owner, like the chunks the vectors are derived from; the database operator controls retained copies.",
+      "policy": "chunks",
+      "origins": [
+        "src/munarium-store-pg/migrations/0080_inference_stages.sql",
+        "src/munarium-retrieval-pg/src/semantic.rs"
+      ]
+    },
+    "inference_attempts": {
+      "columns": {
+        "tenant_id": "text",
+        "attempt_id": "text",
+        "purpose": "text",
+        "stage": "text",
+        "provider_config": "text",
+        "model": "text",
+        "caller": "text",
+        "collection_ids": "text[]",
+        "job_id": "text",
+        "reservation_id": "text",
+        "estimate_units": "bigint",
+        "accounted_units": "bigint",
+        "usage_source": "text",
+        "outcome": "text",
+        "reason": "text",
+        "started_at": "timestamptz",
+        "finished_at": "timestamptz"
+      },
+      "content": "One row per physical inference endpoint attempt: purpose, stage, configuration and model, initiating caller, collections served, build job, budget reservation, estimated and accounted tokens, usage source, outcome, fixed reason code and times. No input or reply content.",
+      "json_content": {},
+      "owner": "Tenant budget owner and audit owner; the initiating caller is recorded for attribution.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0080_inference_stages.sql",
+        "src/munarium-server/src/inference.rs"
+      ]
+    },
+    "inference_stage_events": {
+      "columns": {
+        "tenant_id": "text",
+        "event_id": "text",
+        "collection_id": "text",
+        "stage": "text",
+        "policy": "text",
+        "policy_revision": "bigint",
+        "outcome": "text",
+        "state": "text",
+        "reason": "text",
+        "caller": "text",
+        "recorded_at": "timestamptz"
+      },
+      "content": "Enrolled reads whose stage did not apply: stage, policy and revision, fallback or refusal, state, fixed reason code, caller and time. No query or passage content.",
+      "json_content": {},
+      "owner": "Tenant inference operators (mgmt role) for the collection; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0080_inference_stages.sql",
+        "src/munarium-retrieval/src/inference.rs",
+        "src/munarium-server/src/inference.rs"
+      ]
+    },
+    "inference_shadow_comparisons": {
+      "columns": {
+        "tenant_id": "text",
+        "comparison_id": "text",
+        "collection_id": "text",
+        "kind": "text",
+        "query_fingerprint": "text",
+        "served_index_id": "text",
+        "candidate_index_id": "text",
+        "outcome": "text",
+        "reason": "text",
+        "k": "integer",
+        "overlap_at_k": "integer",
+        "top1_agrees": "boolean",
+        "moved_positions": "integer",
+        "caller": "text",
+        "recorded_at": "timestamptz"
+      },
+      "content": "Shadow comparison measures: kind, a truncated SHA-256 fingerprint of the query (never the query), served and candidate index ids, outcome, reason code, k, overlap, top-1 agreement, moved positions, caller and time.",
+      "json_content": {},
+      "owner": "Tenant inference operators (mgmt role) for the collection; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0080_inference_stages.sql",
+        "src/munarium-retrieval/src/inference.rs",
+        "src/munarium-server/src/inference.rs"
+      ]
+    },
+    "mcp_invocations": {
+      "columns": {
+        "invocation_id": "text",
+        "tenant_id": "text",
+        "uid": "text",
+        "token_jti": "text",
+        "request_id": "text",
+        "tool": "text",
+        "protocol_version": "text",
+        "form": "text",
+        "original_invocation_id": "text",
+        "instance_id": "text",
+        "admitted_at": "timestamptz",
+        "dispatched_at": "timestamptz",
+        "outcome": "text",
+        "outcome_status": "integer",
+        "outcome_at": "timestamptz"
+      },
+      "content": "The A6 durable admission of each MCP tool call: server invocation id, fixed tool name, tenant, uid, token id, request id, protocol revision, form, admitting replica, admission/dispatch/outcome times, outcome and status, and the original invocation a duplicate or recovery read links to. Never credentials, arguments, retrieved text or evidence.",
+      "json_content": {},
+      "owner": "Tenant operators (mgmt role) and the database operator, who controls retained copies.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0070_mcp_endpoint.sql",
+        "src/munarium-server/src/mcp_store.rs"
+      ]
+    },
+    "mcp_operations": {
+      "columns": {
+        "tenant_id": "text",
+        "uid": "text",
+        "tool": "text",
+        "key_id": "text",
+        "expires_at": "timestamptz",
+        "args_digest": "text",
+        "invocation_id": "text",
+        "state": "text",
+        "deadline_at": "timestamptz",
+        "resources": "jsonb",
+        "http_status": "integer",
+        "problem_type": "text",
+        "session_id": "text",
+        "turn_ordinal": "integer",
+        "result_bytes": "bigint",
+        "result_too_large": "boolean",
+        "created_at": "timestamptz",
+        "outcome_at": "timestamptz"
+      },
+      "content": "Caller-known MCP operation keys bound to tenant, uid and tool: immutable expiry, SHA-256 of the canonical arguments, the original invocation id, state, work deadline and a bounded receipt (status, problem type, session id, turn ordinal, result size). Never request bodies, transcripts, answers or evidence.",
+      "json_content": {
+        "resources": "The resource identifiers a receipt's authority recheck needs: a session id, a runbook name or collection names/ids the call named."
+      },
+      "owner": "The calling user's tenant; the database operator controls retained copies.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0070_mcp_endpoint.sql",
+        "src/munarium-server/src/mcp_store.rs"
+      ]
+    },
+    "mcp_operation_tombstones": {
+      "columns": {
+        "tenant_id": "text",
+        "uid": "text",
+        "tool": "text",
+        "key_id": "text",
+        "expires_at": "timestamptz",
+        "pruned_at": "timestamptz"
+      },
+      "content": "Minimal identity of each MCP operation key the janitor pruned: tenant, uid, tool, the caller-chosen random key id, its immutable expiry and the prune time. It stops a pruned key from being claimed again with a new expiry. Never arguments, receipts, bodies or results.",
+      "json_content": {},
+      "owner": "The calling user's tenant; the database operator controls retained copies.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0085_mcp_operation_tombstones.sql",
+        "src/munarium-server/src/mcp_store.rs"
+      ]
+    },
+    "mcp_token_attempts": {
+      "columns": {
+        "attempt_id": "text",
+        "invocation_id": "text",
+        "tenant_id": "text",
+        "payer": "text",
+        "day": "date",
+        "provider_config": "text",
+        "model": "text",
+        "request_ceiling": "bigint",
+        "bound_units": "bigint",
+        "settled_units": "bigint",
+        "state": "text",
+        "created_at": "timestamptz",
+        "settled_at": "timestamptz"
+      },
+      "content": "One row per physical MCP generation attempt reserved under the A8/A9 allowances: the invocation it serves, the budget owner charged, the UTC day, provider configuration name and model, the request ceiling, the reservation bound and settled usage. No prompt or completion text.",
+      "json_content": {},
+      "owner": "Tenant operators and the named budget owner; the database operator controls retained copies.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0070_mcp_endpoint.sql",
+        "src/munarium-server/src/mcp_generation.rs"
+      ]
+    },
+    "mcp_token_attempt_scopes": {
+      "columns": {
+        "attempt_id": "text",
+        "tenant_id": "text",
+        "scope_kind": "text",
+        "scope_id": "text",
+        "day": "date"
+      },
+      "content": "The collection and index scopes each MCP generation attempt was charged to, for the UTC-day allowances. Identifiers only.",
+      "json_content": {},
+      "owner": "Tenant operators; the database operator controls retained copies.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0070_mcp_endpoint.sql",
+        "src/munarium-server/src/mcp_generation.rs"
+      ]
+    },
+    "mcp_bound_violations": {
+      "columns": {
+        "attempt_id": "text",
+        "tenant_id": "text",
+        "provider_config": "text",
+        "model": "text",
+        "bound_units": "bigint",
+        "observed_units": "bigint",
+        "recorded_at": "timestamptz",
+        "cleared_at": "timestamptz"
+      },
+      "content": "MCP generation overage evidence: the reserved estimate and actual token usage, plus a historical clearance timestamp on legacy records. No prompt or completion text.",
+      "json_content": {},
+      "owner": "Tenant operators and the database operator.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0070_mcp_endpoint.sql",
+        "src/munarium-server/src/mcp_generation.rs"
+      ]
+    },
+    "server_replica_heartbeats": {
+      "columns": {
+        "environment_id": "text",
+        "replica_id": "text",
+        "instance_id": "text",
+        "version": "text",
+        "plane": "text",
+        "replica_count": "int",
+        "capabilities": "text[]",
+        "mcp_generation_policy_sha256": "text",
+        "started_at": "timestamptz",
+        "last_seen_at": "timestamptz",
+        "expires_at": "timestamptz"
+      },
+      "content": "Process metadata only: deployment environment, replica and instance ids, build version, deployment plane, configured replica count, capability names, optional MCP generation policy digest and heartbeat times. No policy contents, credentials or corpus content.",
+      "json_content": {},
+      "owner": "Deployment/environment operator.",
+      "policy": "replica_fleet",
+      "origins": [
+        "src/munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql",
+        "src/munarium-store-pg/migrations/0088_mcp_generation_policy_digest.sql",
+        "src/munarium-server/src/replica_fleet.rs"
+      ]
+    },
+    "console_fleet_mode": {
+      "columns": {
+        "environment_id": "text",
+        "mode": "text",
+        "epoch": "bigint",
+        "changed_at": "timestamptz",
+        "changed_by": "text"
+      },
+      "content": "One row per deployment environment: the console login mode (legacy or enabled), the fleet epoch, and when and by which operator-supplied actor label it was last changed. No credential.",
+      "json_content": {},
+      "owner": "Database operator, who changes it with munarium-server console-fleet.",
+      "policy": "replica_fleet",
+      "origins": [
+        "src/munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql",
+        "src/munarium-server/src/replica_fleet.rs"
       ]
     }
   },

@@ -12,7 +12,7 @@ Paths use the existing 1–1024-byte source validation; `evidence/` is reserved.
 | Action | Effect |
 |---|---|
 | `deny` | Permanently deny this path, including replacement content at the same identity |
-| `deny-and-erase-pg-original` | Deny and durably enqueue deletion of the PostgreSQL original bytes; requires an existing source whose recorded backend is `pg` |
+| `deny-and-erase-pg-original` | Deny and durably enqueue deletion of the PostgreSQL original bytes and linked extraction cache entries. Requires an existing source whose recorded backend is `pg` |
 | `hold` | Preserve the original against this cleanup process; may precede source upload or denial |
 | `release-hold` | Release that hold; does not release denial or recreate erased bytes |
 
@@ -57,15 +57,17 @@ operator responsibility, not an automatic cascade. Failed transactions remain
 pending and are retried; `storage-error` identifies a failed sweep without
 publishing database error text.
 
-Deleting `source_blobs` bytes and marking `completed` share one transaction and
-the same path lock used by holds. A hold that wins the race protects the bytes;
+Deleting `source_blobs` bytes and linked extraction cache entries and marking
+`completed` share one transaction and the same path lock used by holds and
+cache access. A hold that wins the race protects the bytes;
 a hold after deletion is refused. A failed delete commits neither completion
 nor byte removal. Startup/restart rediscovers pending jobs. The sweep interval
 is not an erasure deadline: holds, shared owners, failures and backlog can delay
 completion indefinitely.
 
-`completed` means **only the PostgreSQL original bytes are gone**. Catalog
-metadata, PostgreSQL chunks/embeddings, immutable datastore artifacts and caches,
+`completed` covers **PostgreSQL original bytes and linked extraction cache
+entries**, including entries used by earlier source revisions. Catalog
+metadata, PostgreSQL chunks/embeddings, immutable datastore artifacts and their serving caches,
 vocabulary generations, session/audit history, ledger/evidence, logs, exports,
 provider copies, replicas and backups remain under their own inventory policies.
 Trusted management audit views may retain historical session/interaction content;

@@ -561,17 +561,32 @@ pub struct FindingRow {
     pub recorded_at: String,
 }
 
-/// The tenant's most recent gate findings across every lineage — the
-/// cross-version view the per-version `GET /v1/versions/{id}/findings` read
-/// cannot give. Newest first; `severity` filters to one of info|warn|block.
+/// The tenant's gate findings across every lineage — the cross-version view
+/// the per-version `GET /v1/versions/{id}/findings` read cannot give.
+/// Newest first; `severity` filters to one of info|warn|block. Paginated
+/// for the console (ClearView U8): `gate_findings` has no unique key, so
+/// the cursor is `(recorded_at, rows already shown at that recorded_at)`
+/// over a total order of every displayed column — rows identical in all of
+/// them are indistinguishable on the page, so skipping any of them is
+/// exact. A page returns the filter's total too.
 #[allow(clippy::type_complexity)]
-pub async fn op_recent_findings(
+pub async fn op_findings_page(
     state: &AppState,
     tenant: &str,
     severity: Option<&str>,
     rule_prefix: Option<&str>,
+    before: Option<&str>,
     limit: i64,
-) -> Result<Vec<FindingRow>> {
+) -> Result<ListPage<FindingRow>> {
+    let cursor = parse_keyset(before)?;
+    let skip: i64 = match &cursor {
+        Some((_, k)) => k.parse::<i64>().ok().filter(|n| *n >= 0).ok_or_else(|| {
+            KernelError::InvalidInput(
+                "before: pass the cursor from a previous page's \"older\" link".into(),
+            )
+        })?,
+        None => 0,
+    };
     // The prefix is a plain string prefix, escaped for LIKE so an underscore
     // in a rule id matches itself. Kept as a literal `||` concatenation so
     // the planner can use the index on rule_id when one exists.
@@ -580,24 +595,71 @@ pub async fn op_recent_findings(
             .replace('%', "\\%")
             .replace('_', "\\_")
     });
-    let rows: Vec<(String, i64, String, String, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT version_id, seq, rule_id, severity, message, scope_path, recorded_at::text
+    let pool = pool(state)?;
+    let rows: Vec<(
+        String,
+        i64,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+    )> = sqlx::query_as(&format!(
+        "SELECT version_id, seq, rule_id, severity, message, scope_path, recorded_at::text,
+                to_char(recorded_at AT TIME ZONE 'UTC', {CURSOR_TS_SQL})
            FROM gate_findings
           WHERE tenant_id = $1 AND ($2::text IS NULL OR severity = $2)
             AND ($4::text IS NULL OR rule_id LIKE $4 || '%')
-          ORDER BY recorded_at DESC, seq DESC LIMIT $3",
+            AND ($5::timestamptz IS NULL OR recorded_at <= $5)
+          ORDER BY recorded_at DESC, seq DESC, version_id DESC, rule_id DESC,
+                   severity DESC, scope_path DESC NULLS LAST, message DESC
+          LIMIT $3 OFFSET $6"
+    ))
+    .bind(tenant)
+    .bind(severity)
+    .bind(limit + 1)
+    .bind(&prefix)
+    .bind(cursor.as_ref().map(|c| c.0))
+    .bind(skip)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let (total,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM gate_findings
+          WHERE tenant_id = $1 AND ($2::text IS NULL OR severity = $2)
+            AND ($3::text IS NULL OR rule_id LIKE $3 || '%')",
     )
     .bind(tenant)
     .bind(severity)
-    .bind(limit)
-    .bind(prefix)
-    .fetch_all(pool(state)?)
+    .bind(&prefix)
+    .fetch_one(pool)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(version_id, seq, rule_id, severity, message, scope_path, recorded_at)| FindingRow {
+    // The tiebreaker for each row is how many rows at its timestamp have
+    // been shown up to and including it (on this page and, when the page
+    // started inside the same timestamp, the pages before it).
+    let mut out = Vec::with_capacity(rows.len());
+    let mut run_ts: Option<String> = None;
+    let mut run_len: i64 = 0;
+    for (version_id, seq, rule_id, severity, message, scope_path, recorded_at, ts) in rows {
+        if run_ts.as_deref() == Some(ts.as_str()) {
+            run_len += 1;
+        } else {
+            let continues_cursor = cursor.as_ref().is_some_and(|(c, _)| {
+                chrono::DateTime::parse_from_rfc3339(&ts)
+                    .map(|t| t.with_timezone(&chrono::Utc) == *c)
+                    .unwrap_or(false)
+            });
+            run_len = if continues_cursor && run_ts.is_none() {
+                skip + 1
+            } else {
+                1
+            };
+            run_ts = Some(ts.clone());
+        }
+        out.push((
+            FindingRow {
                 version_id,
                 seq,
                 rule_id,
@@ -606,8 +668,11 @@ pub async fn op_recent_findings(
                 scope_path,
                 recorded_at,
             },
-        )
-        .collect())
+            ts,
+            run_len.to_string(),
+        ));
+    }
+    Ok(keyset_page(out, limit, total))
 }
 
 /// The control-plane inventory on the /admin overview (2026-08-27): one
@@ -619,6 +684,8 @@ pub struct ControlPlaneCounts {
     pub runbooks_active: i64,
     pub runbooks_total: i64,
     pub collections_active: i64,
+    /// Every collection, whatever its status (the overview's empty test).
+    pub collections_total: i64,
     pub sessions_open: i64,
     pub tokens_active: i64,
     pub runs_awaiting_approval: i64,
@@ -627,7 +694,7 @@ pub struct ControlPlaneCounts {
 }
 
 pub async fn op_control_plane_counts(state: &AppState, tenant: &str) -> Result<ControlPlaneCounts> {
-    let row: (i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+    let row: (i64, i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM runbooks WHERE tenant_id = $1 AND status = 'active'),
                 (SELECT count(*) FROM runbooks WHERE tenant_id = $1),
                 (SELECT count(*) FROM collections WHERE tenant_id = $1 AND status = 'active'),
@@ -638,7 +705,8 @@ pub async fn op_control_plane_counts(state: &AppState, tenant: &str) -> Result<C
                 (SELECT count(*) FROM runbook_runs WHERE tenant_id = $1 AND state = 'running'),
                 (SELECT count(*) FROM gate_findings
                   WHERE tenant_id = $1 AND severity = 'block'
-                    AND recorded_at >= now() - interval '24 hours')",
+                    AND recorded_at >= now() - interval '24 hours'),
+                (SELECT count(*) FROM collections WHERE tenant_id = $1)",
     )
     .bind(tenant)
     .fetch_one(pool(state)?)
@@ -653,7 +721,125 @@ pub async fn op_control_plane_counts(state: &AppState, tenant: &str) -> Result<C
         runs_awaiting_approval: row.5,
         runs_running: row.6,
         findings_block_24h: row.7,
+        collections_total: row.8,
     })
+}
+
+/// The table-backed conditions on the overview's attention strip (ClearView
+/// U3), each an observed count for this tenant:
+/// - build jobs that ended `failed` in the last 24 hours, which includes an
+///   expired final claim failed by the builder (R4);
+/// - build attempts still marked `running` whose lease has expired, so no
+///   builder is renewing them;
+/// - guarded commands whose receipt is still `unresolved`: in progress, or
+///   an outcome that was lost and must be inspected before a new key.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AttentionCounts {
+    pub build_jobs_failed_24h: i64,
+    pub build_attempts_lapsed: i64,
+    pub commands_unresolved: i64,
+}
+
+pub async fn op_attention_counts(state: &AppState, tenant: &str) -> Result<AttentionCounts> {
+    let row: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM index_build_jobs
+                  WHERE tenant_id = $1 AND state = 'failed'
+                    AND updated_at >= now() - interval '24 hours'),
+                (SELECT count(*) FROM index_build_attempts
+                  WHERE tenant_id = $1 AND state = 'running' AND lease_expires_at <= now()),
+                (SELECT count(*) FROM command_receipts
+                  WHERE tenant_id = $1 AND state = 'unresolved')",
+    )
+    .bind(tenant)
+    .fetch_one(pool(state)?)
+    .await
+    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    Ok(AttentionCounts {
+        build_jobs_failed_24h: row.0,
+        build_attempts_lapsed: row.1,
+        commands_unresolved: row.2,
+    })
+}
+
+/// The operational facts of one collection that the console shows
+/// separately (ClearView U6), read in one round trip. Each is its own
+/// column, because none implies another: an active collection may have no
+/// active index version, an active version may be served by PostgreSQL or
+/// the datastore, and a build may run for either.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CollectionOps {
+    pub collection_id: String,
+    /// The active index version row, if one exists.
+    pub active_version: Option<String>,
+    /// The rollout selector's engine; `None` when the scope has no row, which
+    /// means PostgreSQL serves it.
+    pub serving_engine: Option<String>,
+    /// The artifact in the active version's `serving` binding, if bound.
+    pub serving_artifact: Option<String>,
+    /// Build jobs for this collection or one of its versions, by state.
+    pub builds_running: i64,
+    pub builds_pending: i64,
+}
+
+/// [`CollectionOps`] for every collection of the tenant, or for one.
+pub async fn op_collection_ops(
+    state: &AppState,
+    tenant: &str,
+    only: Option<&str>,
+) -> Result<Vec<CollectionOps>> {
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+        i64,
+    )> = sqlx::query_as(
+        "SELECT c.id, av.id, r.serving, b.artifact_id,
+                    (SELECT count(*) FROM index_build_jobs j
+                      WHERE j.tenant_id = $1 AND j.state = 'running'
+                        AND ((j.scope_kind = 'collection' AND j.scope_id = c.id)
+                             OR j.index_version_id IN (SELECT v.id FROM index_versions v
+                                                        WHERE v.tenant_id = $1
+                                                          AND v.collection_id = c.id))),
+                    (SELECT count(*) FROM index_build_jobs j
+                      WHERE j.tenant_id = $1 AND j.state = 'pending'
+                        AND ((j.scope_kind = 'collection' AND j.scope_id = c.id)
+                             OR j.index_version_id IN (SELECT v.id FROM index_versions v
+                                                        WHERE v.tenant_id = $1
+                                                          AND v.collection_id = c.id)))
+               FROM collections c
+               LEFT JOIN LATERAL (SELECT v.id FROM index_versions v
+                                   WHERE v.tenant_id = $1 AND v.collection_id = c.id
+                                     AND v.active
+                                   ORDER BY v.built_at DESC LIMIT 1) av ON true
+               LEFT JOIN retrieval_rollout r
+                      ON r.tenant_id = $1 AND r.scope_kind = 'collection' AND r.scope_id = c.id
+               LEFT JOIN index_artifact_bindings b
+                      ON b.tenant_id = $1 AND b.index_version_id = av.id AND b.slot = 'serving'
+              WHERE c.tenant_id = $1 AND ($2::text IS NULL OR c.id = $2)",
+    )
+    .bind(tenant)
+    .bind(only)
+    .fetch_all(pool(state)?)
+    .await
+    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(collection_id, active_version, serving_engine, serving_artifact, run, pend)| {
+                CollectionOps {
+                    collection_id,
+                    active_version,
+                    serving_engine,
+                    serving_artifact,
+                    builds_running: run,
+                    builds_pending: pend,
+                }
+            },
+        )
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -695,9 +881,9 @@ pub async fn op_timeseries(
 ) -> Result<dto::TimeseriesResponse> {
     let (window_secs, bucket_secs) = parse_window(window)?;
     if let Some(p) = plane {
-        if p != "rest" && p != "grpc" {
+        if p != "rest" && p != "grpc" && p != "mcp" {
             return Err(KernelError::InvalidInput(format!(
-                "plane must be rest|grpc, got '{p}'"
+                "plane must be rest|grpc|mcp, got '{p}'"
             )));
         }
     }
@@ -745,7 +931,7 @@ pub async fn op_timeseries(
 /// GET /v1/reports/timeseries — bucketed traffic/error/latency series.
 #[utoipa::path(get, path = "/v1/reports/timeseries",
     params(("window" = Option<String>, Query, description = "1h | 24h | 7d | 30d (default 24h)"),
-           ("plane" = Option<String>, Query, description = "rest | grpc (default both)")),
+           ("plane" = Option<String>, Query, description = "rest | grpc | mcp (default all)")),
     responses((status = 200, body = dto::TimeseriesResponse)), tag = "reports")]
 pub async fn timeseries(
     State(state): State<Arc<AppState>>,
@@ -1103,6 +1289,234 @@ pub async fn op_revoke_token(
         revoked: true,
         revocation_check_enabled: state.config.token_revocation_check,
     })
+}
+
+/// One issued token's audit row, for the console's revocation review
+/// (ClearView U4). Tenant-scoped; an unknown jti is NotFound.
+#[allow(clippy::type_complexity)]
+pub async fn op_get_token(
+    state: &AppState,
+    tenant: &str,
+    jti: &str,
+) -> std::result::Result<dto::TokenInfoDto, KernelError> {
+    let row: Option<(
+        String,
+        String,
+        i32,
+        Vec<String>,
+        Vec<String>,
+        Option<Vec<String>>,
+        String,
+        String,
+        String,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs,
+                issued_by, issued_at::text, expires_at::text, revoked_at::text
+           FROM access_tokens
+          WHERE tenant_id = $1 AND jti = $2",
+    )
+    .bind(tenant)
+    .bind(jti)
+    .fetch_optional(pool(state)?)
+    .await
+    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let (jti, uid, lvl, cmp, scopes, rb, issued_by, issued_at, expires_at, revoked_at) = row
+        .ok_or_else(|| KernelError::NotFound {
+            kind: "token",
+            id: jti.to_string(),
+        })?;
+    Ok(dto::TokenInfoDto {
+        jti,
+        uid,
+        access_level: lvl,
+        compartments: cmp,
+        scopes,
+        runbook_refs: rb,
+        issued_by,
+        issued_at,
+        expires_at,
+        revoked_at,
+    })
+}
+
+/// The console's confirmed revocation (ClearView U4): revokes only a token
+/// that is not revoked yet, and says whether THIS call revoked it. Two
+/// confirmations racing each other therefore act once; the loser reads
+/// `false` and reports that nothing changed. The `/v1` route keeps its own
+/// idempotent `op_revoke_token`.
+pub async fn op_revoke_token_if_unrevoked(
+    state: &AppState,
+    tenant: &str,
+    jti: &str,
+) -> std::result::Result<bool, KernelError> {
+    let updated = sqlx::query(
+        "UPDATE access_tokens SET revoked_at = now()
+          WHERE tenant_id = $1 AND jti = $2 AND revoked_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(jti)
+    .execute(pool(state)?)
+    .await
+    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    Ok(updated.rows_affected() == 1)
+}
+
+// ---------------------------------------------------------------------------
+// bounded console lists (ClearView U8)
+// ---------------------------------------------------------------------------
+
+/// One page of a console list: the rows, how many rows match the filter in
+/// total (the cursor aside), and the cursor for the next, older page when
+/// one exists.
+pub struct ListPage<T> {
+    pub rows: Vec<T>,
+    pub total: i64,
+    pub next_before: Option<String>,
+}
+
+/// The console's list page size: default 50, bounded to 1..=200. A blank or
+/// unparsable value is "not given", like the other console form fields.
+pub fn console_page_limit(raw: Option<&str>) -> i64 {
+    raw.and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(50)
+        .clamp(1, 200)
+}
+
+/// The sort timestamp of a console list row, rendered for its cursor: RFC
+/// 3339 in UTC at the column's full (microsecond) precision, so the cursor
+/// round-trips exactly.
+pub const CURSOR_TS_SQL: &str = r#"'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'"#;
+
+/// A console keyset cursor: `<RFC 3339 timestamp>~<tiebreaker>`. The
+/// tiebreaker is the row key (tokens, sessions) or, for findings, which
+/// have no unique key, how many rows at that exact timestamp were already
+/// shown.
+pub fn encode_keyset(ts: &str, key: &str) -> String {
+    format!("{ts}~{key}")
+}
+
+/// Parse a console keyset cursor; anything malformed is caller error (422),
+/// never a storage 500.
+pub fn parse_keyset(raw: Option<&str>) -> Result<Option<(chrono::DateTime<chrono::Utc>, String)>> {
+    let Some(raw) = raw.map(str::trim).filter(|r| !r.is_empty()) else {
+        return Ok(None);
+    };
+    let bad = || {
+        KernelError::InvalidInput(
+            "before: pass the cursor from a previous page's \"older\" link".into(),
+        )
+    };
+    let (ts, key) = raw.split_once('~').ok_or_else(bad)?;
+    if key.is_empty() {
+        return Err(bad());
+    }
+    let ts = chrono::DateTime::parse_from_rfc3339(ts)
+        .map_err(|_| bad())?
+        .with_timezone(&chrono::Utc);
+    Ok(Some((ts, key.to_string())))
+}
+
+/// Trim a `limit + 1` fetch to `limit` rows and derive the next cursor from
+/// the last row kept, only when a further row exists.
+pub fn keyset_page<T>(mut rows: Vec<(T, String, String)>, limit: i64, total: i64) -> ListPage<T> {
+    let more = rows.len() as i64 > limit;
+    rows.truncate(limit.max(0) as usize);
+    let next_before = if more {
+        rows.last().map(|(_, ts, key)| encode_keyset(ts, key))
+    } else {
+        None
+    };
+    ListPage {
+        rows: rows.into_iter().map(|(row, _, _)| row).collect(),
+        total,
+        next_before,
+    }
+}
+
+/// The issuance audit for the console's tokens list: newest first, keyset
+/// paginated on `(issued_at, jti)`, with the filter's total. The `/v1` list
+/// keeps `op_list_tokens` and its v1.4 shape.
+#[allow(clippy::type_complexity)]
+pub async fn op_tokens_page(
+    state: &AppState,
+    tenant: &str,
+    uid: Option<&str>,
+    active: bool,
+    before: Option<&str>,
+    limit: i64,
+) -> Result<ListPage<dto::TokenInfoDto>> {
+    let cursor = parse_keyset(before)?;
+    let pool = pool(state)?;
+    let rows: Vec<(
+        String,
+        String,
+        i32,
+        Vec<String>,
+        Vec<String>,
+        Option<Vec<String>>,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+    )> = sqlx::query_as(&format!(
+        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs,
+                issued_by, issued_at::text, expires_at::text, revoked_at::text,
+                to_char(issued_at AT TIME ZONE 'UTC', {CURSOR_TS_SQL})
+           FROM access_tokens
+          WHERE tenant_id = $1
+            AND ($2::text IS NULL OR uid = $2)
+            AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))
+            AND ($4::timestamptz IS NULL OR (issued_at, jti) < ($4, $5::text))
+          ORDER BY issued_at DESC, jti DESC LIMIT $6"
+    ))
+    .bind(tenant)
+    .bind(uid)
+    .bind(active)
+    .bind(cursor.as_ref().map(|c| c.0))
+    .bind(cursor.as_ref().map(|c| c.1.clone()))
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let (total,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM access_tokens
+          WHERE tenant_id = $1
+            AND ($2::text IS NULL OR uid = $2)
+            AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))",
+    )
+    .bind(tenant)
+    .bind(uid)
+    .bind(active)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let rows = rows
+        .into_iter()
+        .map(
+            |(jti, uid, lvl, cmp, scopes, rb, issued_by, issued_at, expires_at, revoked_at, ts)| {
+                let key = jti.clone();
+                (
+                    dto::TokenInfoDto {
+                        jti,
+                        uid,
+                        access_level: lvl,
+                        compartments: cmp,
+                        scopes,
+                        runbook_refs: rb,
+                        issued_by,
+                        issued_at,
+                        expires_at,
+                        revoked_at,
+                    },
+                    ts,
+                    key,
+                )
+            },
+        )
+        .collect();
+    Ok(keyset_page(rows, limit, total))
 }
 
 // ---------------------------------------------------------------------------

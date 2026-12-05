@@ -65,7 +65,8 @@ Rules the gates enforce that are easy to trip:
   database or HTTP-client layers.
 - **Server and Matrix stay independent.** Matrix has its own
   [repository](https://github.com/iokaio/munarium-matrix); the two talk over a wire contract, not a
-  crate edge.
+  crate edge. Server builds and tests from a clone without Matrix. Make Matrix changes in its
+  repository under its own contribution rules; the Server consumes them by moving its contract pin.
 - **The contract directories are not hand-edited.** `server/contract/matrix/` is a locked vendored
   copy; a change arrives as a re-cut, not an edit.
 

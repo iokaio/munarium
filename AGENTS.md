@@ -21,6 +21,31 @@ do not substitute remembered behavior or assumptions about another checkout.
 - `clients/`: Server language SDKs and conformance suites.
 - `docs/`: guides spanning components, including the runnable corpus example.
 - `scripts/`: repository hygiene and documentation checks.
+Matrix (source adapters, connectors, structured evidence and the Matrix wire contract
+publisher) is the separate repository `iokaio/munarium-matrix`. It is not part of this
+checkout. Server tools find a local Matrix checkout at `MUNARIUM_MATRIX_ROOT` or beside
+this repository as `munarium-matrix`.
+
+Consult Matrix before evaluating or changing connector coverage, structured evidence,
+materialization or reconciliation. Read it in a local `munarium-matrix` checkout or at
+the public repository, and report the revision you inspected. If neither is available,
+report Matrix coverage as unverified rather than inferring that a connector is absent.
+Matrix's own `AGENTS.md`, `CONTRIBUTING.md` and CI govern work in that repository;
+commit, push and merge it there. The publisher revision pinned in
+`server/src/munarium-core/src/matrix_pin.rs` moves only through `server/tools/matrix_pin.py`,
+together with Server CI's pinned checkout. Before merging a branch whose pin names an
+unmerged Matrix branch commit, move it to the merged Matrix commit (squash merges do
+not keep branch commits).
+
+When work spans this repository and Matrix, name every file so it resolves to the
+right repository. A relative path resolves against the reader's current checkout or
+page, so a Matrix path such as `docs/errors.md` written from here opens the wrong
+file or none. In reports, handoffs, terminal output and agent briefs, give another
+repository's files as absolute local paths or as `iokaio/munarium-matrix` paths with
+the revision. In PR descriptions, issues and comments, link files with full
+`https://github.com/<owner>/<repo>/blob/<ref>/<path>` URLs, because relative links
+there do not resolve to repository files. In committed Markdown, use relative links
+only within the same repository and pinned full URLs for the other one.
 
 ## Local tests before pull requests
 
@@ -171,7 +196,9 @@ Rules for these files:
 
 - Keep `munarium-core` independent of HTTP, web, database, and provider layers.
   Matrix lives in `iokaio/munarium-matrix`; the services use the wire contract rather
-  than a crate dependency.
+  than a crate or path dependency. The Server must build and test from a clean clone
+  without a Matrix checkout; checks that need the Matrix publisher resolve it from
+  their declared inputs.
 - Preserve tenant isolation, capability attenuation, access levels, compartments,
   per-user audit records, and declared query scopes across every affected path.
   Never bypass authorization to make a test or demonstration succeed.

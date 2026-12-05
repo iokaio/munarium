@@ -5,7 +5,8 @@
 //! deployed here" beside "how is it doing".
 
 use super::{
-    admin_auth, error_panel, kv, render, store_note, window_of, window_picker, WindowParam,
+    admin_auth, error_panel, kv, pill, render, store_note, window_of, window_picker, Tone,
+    WindowParam,
 };
 use crate::charts::{self, Series};
 use crate::config::AuthMode;
@@ -15,6 +16,229 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use std::sync::Arc;
+
+/// One count shown in an overview tile (ClearView U5).
+///
+/// A failed read is shown as `unavailable` with its reason in a notice
+/// below the tiles, never as 0. A successful read of nothing is still 0.
+struct TileCount {
+    value: String,
+    sub: String,
+    note: String,
+    /// The read succeeded (so `value` is a count, possibly 0).
+    ok: bool,
+}
+
+fn tile_count<E: std::fmt::Display>(what: &str, read: Result<usize, E>, sub: &str) -> TileCount {
+    match read {
+        Ok(n) => TileCount {
+            value: n.to_string(),
+            sub: sub.to_string(),
+            note: String::new(),
+            ok: true,
+        },
+        Err(e) => TileCount {
+            value: "unavailable".to_string(),
+            sub: "read failed; see the notice below".to_string(),
+            note: format!(
+                r#"<div class="notice">{} unavailable: {}</div>"#,
+                charts::esc(what),
+                charts::esc(&e.to_string())
+            ),
+            ok: false,
+        },
+    }
+}
+
+/// An empty deployment, for the overview's task-first landing (ClearView
+/// U11): every read succeeded, and the tenant has no runbook and no
+/// collection in any status, no open session, no run awaiting approval or
+/// running, and no block finding in 24 hours. Tokens, shapes and providers
+/// are configuration, not content, and do not count. A failed read is never
+/// empty: it shows the tiles with `unavailable` (U5).
+pub(super) fn is_empty_deployment(
+    counts: &munarium_core::Result<reports_api::ControlPlaneCounts>,
+    other_reads_ok: bool,
+) -> bool {
+    other_reads_ok
+        && counts.as_ref().is_ok_and(|c| {
+            c.runbooks_total == 0
+                && c.collections_total == 0
+                && c.sessions_open == 0
+                && c.runs_awaiting_approval == 0
+                && c.runs_running == 0
+                && c.findings_block_24h == 0
+        })
+}
+
+/// The landing shown in place of the inventory tiles when the deployment is
+/// empty: the three first tasks, each linked to its guide, and the
+/// configuration that does exist, so no count is hidden.
+pub(super) fn first_tasks(tokens: i64, shapes: &str, providers: &str) -> String {
+    let tasks: String = super::FIRST_TASKS
+        .iter()
+        .map(|t| {
+            format!(
+                "<li>{} · {}</li>",
+                super::link(&format!("{}{}", super::DOCS_BASE, t.doc), t.title),
+                charts::esc(t.does)
+            )
+        })
+        .collect();
+    format!(
+        r#"<div class="card"><p><strong>Nothing is deployed for this tenant yet:</strong> no runbook, collection, session, run or recent block finding. Start with one of these tasks; each link opens its guide.</p><ul>{tasks}</ul><p class="muted">Already configured: <a href="/admin/tokens">tokens active: {}</a> · <a href="/admin/runbooks">shapes: {}</a> · <a href="/admin/providers">providers: {}</a>.</p></div>"#,
+        charts::esc(&tokens.to_string()),
+        charts::esc(shapes),
+        charts::esc(providers),
+    )
+}
+
+/// One condition the overview's attention strip checks (ClearView U3):
+/// what the count counts, where the detail lives, how serious a non-zero
+/// count is, and the observed count — or why it could not be read.
+pub(super) struct Check {
+    pub what: &'static str,
+    pub href: String,
+    pub tone: Tone,
+    pub observed: Result<i64, String>,
+}
+
+impl Check {
+    fn new(what: &'static str, href: &str, tone: Tone, observed: Result<i64, String>) -> Self {
+        Check {
+            what,
+            href: href.to_string(),
+            tone,
+            observed,
+        }
+    }
+}
+
+/// The attention strip: only the abnormal, each with its count and a link
+/// to its page. A check whose read failed is listed as unavailable — never
+/// as zero, and never folded into "nothing needs attention".
+pub(super) fn attention_strip(checks: &[Check]) -> String {
+    let mut needs = Vec::new();
+    let mut unavailable = Vec::new();
+    for c in checks {
+        match &c.observed {
+            Ok(n) if *n > 0 => needs.push(format!(
+                r#"<li>{} <a href="{}">{}</a></li>"#,
+                pill(&n.to_string(), c.tone),
+                charts::esc(&c.href),
+                charts::esc(c.what)
+            )),
+            Ok(_) => {}
+            Err(reason) => unavailable.push(format!(
+                r#"<li>{} {}: {}</li>"#,
+                pill("unavailable", Tone::Neutral),
+                charts::esc(c.what),
+                charts::esc(reason)
+            )),
+        }
+    }
+    let read = checks.len() - unavailable.len();
+    let summary = match (needs.is_empty(), unavailable.is_empty()) {
+        (true, true) => format!(
+            r#"<p>{} Nothing observed needs attention: {read} of {} checks read, each zero.</p>"#,
+            pill("clear", Tone::Good),
+            checks.len()
+        ),
+        (true, false) => format!(
+            r#"<p>Nothing observed needs attention, but {} of {} checks could not be read, so this is not an all-clear.</p>"#,
+            unavailable.len(),
+            checks.len()
+        ),
+        (false, _) => String::new(),
+    };
+    let list = |items: &[String]| {
+        if items.is_empty() {
+            String::new()
+        } else {
+            format!("<ul>{}</ul>", items.concat())
+        }
+    };
+    format!(
+        r#"<section class="attention" aria-labelledby="attention-h"><h2 id="attention-h">needs attention</h2>{summary}{}{}</section>"#,
+        list(&needs),
+        list(&unavailable)
+    )
+}
+
+/// The checks the overview runs, in the order the strip lists them.
+async fn attention_checks(
+    state: &AppState,
+    tenant: &str,
+    counts: &munarium_core::Result<reports_api::ControlPlaneCounts>,
+    providers: &munarium_core::Result<Vec<munarium_api_types::ProviderModelsDto>>,
+) -> Vec<Check> {
+    let err = |e: &munarium_core::KernelError| e.to_string();
+    let attention = reports_api::op_attention_counts(state, tenant).await;
+    let table =
+        |f: fn(&reports_api::AttentionCounts) -> i64| attention.as_ref().map(f).map_err(err);
+    // Process state: whether THIS replica admits datastore traffic. Read
+    // without I/O, so it is always observed.
+    let readiness = state.datastore_readiness();
+    let unserved = if readiness.admits() {
+        0
+    } else {
+        readiness.blocking().len().max(1) as i64
+    };
+    vec![
+        Check::new(
+            "runs awaiting gate approval",
+            "/admin/runbooks",
+            Tone::Warn,
+            counts
+                .as_ref()
+                .map(|c| c.runs_awaiting_approval)
+                .map_err(err),
+        ),
+        Check::new(
+            "blocking gate findings in the last 24 hours",
+            "/admin/findings?severity=block",
+            Tone::Bad,
+            counts.as_ref().map(|c| c.findings_block_24h).map_err(err),
+        ),
+        Check::new(
+            "datastore scopes this replica cannot serve yet (it is not admitting datastore traffic)",
+            "/admin/storage",
+            Tone::Bad,
+            Ok(unserved),
+        ),
+        Check::new(
+            "applied provider configs whose credential does not resolve",
+            "/admin/providers",
+            Tone::Warn,
+            providers
+                .as_ref()
+                .map(|list| {
+                    list.iter()
+                        .filter(|p| p.source == "applied" && !p.credential_ok)
+                        .count() as i64
+                })
+                .map_err(err),
+        ),
+        Check::new(
+            "index build jobs failed in the last 24 hours",
+            "/admin/build-jobs",
+            Tone::Bad,
+            table(|a| a.build_jobs_failed_24h),
+        ),
+        Check::new(
+            "index build attempts still marked running after their lease expired",
+            "/admin/storage",
+            Tone::Warn,
+            table(|a| a.build_attempts_lapsed),
+        ),
+        Check::new(
+            "guarded commands with an unresolved outcome (in progress, or lost and to be inspected)",
+            &format!("{}ops/command-recovery.md", super::DOCS_BASE),
+            Tone::Warn,
+            table(|a| a.commands_unresolved),
+        ),
+    ]
+}
 
 /// A stat tile that links to the page holding the detail.
 fn tile_link(href: &str, label: &str, value: &str, sub: &str) -> String {
@@ -26,7 +250,7 @@ fn tile_link(href: &str, label: &str, value: &str, sub: &str) -> String {
 }
 
 pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -34,29 +258,35 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
 
     // Control-plane inventory: the registries render on both stores; the
     // table-backed counts degrade to a note on the memory store.
-    let shapes = crate::runbooks_api::op_list_shapes(&state, tenant)
-        .await
-        .map(|s| s.len())
-        .unwrap_or(0);
-    let providers = crate::providers_api::op_list_providers(&state, tenant)
-        .await
-        .map(|p| p.len())
-        .unwrap_or(0);
-    let inventory = match reports_api::op_control_plane_counts(&state, tenant).await {
+    let shapes = tile_count(
+        "shapes",
+        crate::runbooks_api::op_list_shapes(&state, tenant)
+            .await
+            .map(|s| s.len()),
+        "published",
+    );
+    let provider_list = crate::providers_api::op_list_providers(&state, tenant).await;
+    let providers = tile_count(
+        "providers",
+        provider_list.as_ref().map(|p| p.len()),
+        "applied + defaults",
+    );
+    let read_notes = format!("{}{}", shapes.note, providers.note);
+    let counts = reports_api::op_control_plane_counts(&state, tenant).await;
+    let attention =
+        attention_strip(&attention_checks(&state, tenant, &counts, &provider_list).await);
+    let empty = is_empty_deployment(&counts, shapes.ok && providers.ok);
+    let inventory = match counts {
+        Ok(c) if empty => first_tasks(c.tokens_active, &shapes.value, &providers.value),
         Ok(c) => format!(
-            r#"<div class="tiles">{}{}{}{}{}{}{}{}</div>"#,
+            r#"<div class="tiles">{}{}{}{}{}{}{}{}</div>{read_notes}"#,
             tile_link(
                 "/admin/runbooks",
                 "runbooks",
                 &c.runbooks_active.to_string(),
                 &format!("active of {} hosted", c.runbooks_total)
             ),
-            tile_link(
-                "/admin/runbooks",
-                "shapes",
-                &shapes.to_string(),
-                "published"
-            ),
+            tile_link("/admin/runbooks", "shapes", &shapes.value, &shapes.sub),
             tile_link(
                 "/admin/collections",
                 "collections",
@@ -84,8 +314,8 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
             tile_link(
                 "/admin/providers",
                 "providers",
-                &providers.to_string(),
-                "applied + defaults"
+                &providers.value,
+                &providers.sub
             ),
             tile_link(
                 "/admin/findings?severity=block",
@@ -95,18 +325,13 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
             ),
         ),
         Err(e) => format!(
-            r#"<div class="tiles">{}{}</div>{}"#,
-            tile_link(
-                "/admin/runbooks",
-                "shapes",
-                &shapes.to_string(),
-                "published"
-            ),
+            r#"<div class="tiles">{}{}</div>{read_notes}{}"#,
+            tile_link("/admin/runbooks", "shapes", &shapes.value, &shapes.sub),
             tile_link(
                 "/admin/providers",
                 "providers",
-                &providers.to_string(),
-                "applied + defaults"
+                &providers.value,
+                &providers.sub
             ),
             store_note(&e)
         ),
@@ -116,7 +341,7 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
         Ok(t) => t,
         Err(e) => {
             let body = format!(
-                "<h2>control plane</h2>{inventory}<h2>traffic</h2>{}",
+                "{attention}<h2>control plane</h2>{inventory}<h2>traffic</h2>{}",
                 store_note(&e)
             );
             return render(&admin, "overview", "Overview", &body);
@@ -134,10 +359,18 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
         .iter()
         .filter_map(|b| b.p95_latency_ms)
         .fold(0.0_f64, f64::max);
-    let sessions = reports_api::op_sessions_report(&state, tenant, "24h")
-        .await
-        .map(|s| s.buckets.iter().map(|b| b.sessions_opened).sum::<i64>())
-        .unwrap_or(0);
+    let sessions = tile_count(
+        "sessions opened",
+        reports_api::op_sessions_report(&state, tenant, "24h")
+            .await
+            .map(|s| {
+                s.buckets
+                    .iter()
+                    .map(|b| b.sessions_opened.max(0) as usize)
+                    .sum::<usize>()
+            }),
+        "",
+    );
     let depth = state
         .interactions_tx
         .max_capacity()
@@ -170,19 +403,20 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
         ],
     );
     let body = format!(
-        r#"<h2>control plane</h2>{inventory}
-<h2>traffic · 24h</h2><div class="tiles">{}{}{}{}{}</div>
+        r#"{attention}<h2>control plane</h2>{inventory}
+<h2>traffic · 24h</h2><div class="tiles">{}{}{}{}{}</div>{}
 <h2>requests (24h)</h2><div class="card">{spark}</div>
 <h2>latency (24h)</h2><div class="card">{lat}</div>"#,
         charts::tile("requests · 24h", &requests.to_string(), "all planes"),
         charts::tile("error rate · 24h", &err_rate, "status ≥ 400"),
         charts::tile("worst p95 · 24h", &format!("{p95:.0} ms"), "per bucket"),
-        charts::tile("sessions opened · 24h", &sessions.to_string(), ""),
+        charts::tile("sessions opened · 24h", &sessions.value, &sessions.sub),
         charts::tile(
             "audit queue depth",
             &depth.to_string(),
             "this instance; drops on saturation"
         ),
+        sessions.note,
     );
     render(&admin, "overview", "Overview", &body)
 }
@@ -192,7 +426,7 @@ pub(super) async fn traffic(
     Query(q): Query<WindowParam>,
     headers: HeaderMap,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -283,7 +517,7 @@ pub(super) async fn endpoints(
     Query(q): Query<WindowParam>,
     headers: HeaderMap,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -354,7 +588,7 @@ pub(super) async fn usage(
     Query(q): Query<WindowParam>,
     headers: HeaderMap,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -418,7 +652,7 @@ pub(super) async fn usage(
 }
 
 pub(super) async fn health(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let admin = match admin_auth(&state, &headers) {
+    let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -452,6 +686,8 @@ pub(super) async fn health(State(state): State<Arc<AppState>>, headers: HeaderMa
         }
     };
     let yes_no = |b: bool| if b { "yes" } else { "no" }.to_string();
+    // This replica's setting, the fleet mode and what it serves now (LOGIN1).
+    let console_login = crate::replica_fleet::describe_console_login(&state).await;
     let config = kv(&[
         ("instance id", charts::esc(&cfg.instance_id)),
         (
@@ -469,6 +705,7 @@ pub(super) async fn health(State(state): State<Arc<AppState>>, headers: HeaderMa
         ),
         ("token ttl (default)", format!("{} s", cfg.token_ttl_secs)),
         ("token revocation check", yes_no(cfg.token_revocation_check)),
+        ("console login", charts::esc(&console_login)),
         ("require uid", yes_no(cfg.require_uid)),
         ("store", store.into()),
         ("source bytes store", state.source_backend_id().into()),
@@ -506,8 +743,33 @@ pub(super) async fn health(State(state): State<Arc<AppState>>, headers: HeaderMa
         ),
         ("shutdown grace", format!("{} s", cfg.shutdown_grace_secs)),
     ]);
+    // Process counters: this replica, every tenant. They belong here and not
+    // on the tenant-scoped MCP page, which must not show other tenants'
+    // activity volumes.
+    let counter = |metric: &str, needle: &str| {
+        charts::esc(&state.metrics.counter_sum(metric, needle).to_string())
+    };
+    let mcp = kv(&[
+        (
+            "audit admission refusals",
+            counter("munarium_mcp_audit_refusals_total", ""),
+        ),
+        (
+            "load shed at MCP entry",
+            counter("munarium_mcp_requests_total", "shed"),
+        ),
+        (
+            "native interaction records dropped",
+            counter("munarium_interactions_dropped_total", ""),
+        ),
+    ]);
+    let scale = crate::scale_diagnostics::health_section(
+        &crate::scale_diagnostics::op_scale_report(&state, &admin.tenant.tenant_id).await,
+    );
     let body = format!(
         r#"<div class="tiles">{}{}{}{}{}{}</div>
+{scale}
+<h2>MCP and interaction records (this replica, all tenants, since start)</h2><div class="card">{mcp}</div>
 <h2>effective configuration</h2><div class="card">{config}</div>
 <div class="notice">Process state only — never calls the paid <a href="/healthai">/healthai</a> probe.
 Scrape target: <code>GET /metrics</code> on the ops plane (:9090). Secrets never render here: the database URL, static token values, and the token secret show only as present or absent.</div>"#,
@@ -523,4 +785,149 @@ Scrape target: <code>GET /metrics</code> on the ops plane (:9090). Secrets never
         ),
     );
     render(&admin, "health", "Health", &body)
+}
+
+#[cfg(test)]
+mod tests {
+    //! ClearView U5 against the Phase 1 console fixture's failed-read cases.
+    use super::*;
+    use munarium_core::KernelError;
+
+    const FIXTURE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/clearview-phase1/v14-console.json"
+    ));
+
+    #[test]
+    fn a_failed_read_is_unavailable_and_an_empty_read_is_zero() {
+        let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let cases = fixture["failed_reads"]["cases"].as_array().unwrap();
+        let mut checked = 0;
+        for c in cases {
+            match c["v15"].as_str().unwrap() {
+                "unavailable" => {
+                    let got = tile_count(
+                        c["tile"].as_str().unwrap(),
+                        Err(KernelError::Storage("pool timed out <x>".into())),
+                        "sub",
+                    );
+                    assert_eq!(got.value, "unavailable", "{}", c["case"]);
+                    assert_ne!(got.value, c["expected_v14_value"].as_str().unwrap());
+                    assert!(got.note.contains("unavailable"), "{}", got.note);
+                    assert!(
+                        got.note.contains("pool timed out &lt;x&gt;"),
+                        "{}",
+                        got.note
+                    );
+                    checked += 1;
+                }
+                v if v.starts_with("0 ") => {
+                    let got = tile_count("shapes", Ok::<_, KernelError>(0), "published");
+                    assert_eq!((got.value.as_str(), got.note.as_str()), ("0", ""));
+                    assert_eq!(got.sub, "published");
+                    checked += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(checked, 4, "fixture lost failed-read cases");
+    }
+
+    /// U11: the landing is shown only when every read succeeded and every
+    /// content count is zero; tokens, shapes and providers do not count.
+    #[test]
+    fn only_a_fully_read_empty_deployment_gets_the_landing() {
+        use reports_api::ControlPlaneCounts;
+        let zero = ControlPlaneCounts {
+            tokens_active: 3,
+            ..Default::default()
+        };
+        assert!(is_empty_deployment(&Ok(zero), true));
+        assert!(
+            !is_empty_deployment(&Ok(zero), false),
+            "a failed shapes/providers read"
+        );
+        assert!(!is_empty_deployment(
+            &Err(KernelError::Storage("down".into())),
+            true
+        ));
+        let nonzero: [fn(&mut ControlPlaneCounts); 6] = [
+            |c| c.runbooks_total = 1,
+            |c| c.collections_total = 1,
+            |c| c.sessions_open = 1,
+            |c| c.runs_awaiting_approval = 1,
+            |c| c.runs_running = 1,
+            |c| c.findings_block_24h = 1,
+        ];
+        for set in nonzero {
+            let mut c = zero;
+            set(&mut c);
+            assert!(!is_empty_deployment(&Ok(c), true), "{c:?}");
+        }
+        let html = first_tasks(3, "0", "2");
+        for t in super::super::FIRST_TASKS {
+            assert!(
+                html.contains(&format!(
+                    r#"<a href="{}{}">{}</a>"#,
+                    super::super::DOCS_BASE,
+                    t.doc,
+                    t.title
+                )),
+                "{html}"
+            );
+        }
+        assert!(html.contains("tokens active: 3"), "{html}");
+        assert!(html.contains("providers: 2"), "{html}");
+    }
+
+    fn check(what: &'static str, observed: Result<i64, String>) -> Check {
+        Check::new(what, "/admin/x?a=1&b=2", Tone::Warn, observed)
+    }
+
+    /// U3: zero is not listed, a count is listed with its label and link,
+    /// and a failed read is unavailable: never 0, never an all-clear.
+    #[test]
+    fn the_attention_strip_lists_only_the_abnormal_and_never_hides_a_failed_read() {
+        let clear = attention_strip(&[check("runs waiting", Ok(0)), check("findings", Ok(0))]);
+        assert!(
+            clear.contains("Nothing observed needs attention: 2 of 2 checks read"),
+            "{clear}"
+        );
+        assert!(
+            clear.contains(r#"<span class="badge good">clear</span>"#),
+            "{clear}"
+        );
+        assert!(!clear.contains("<li>"), "{clear}");
+
+        let needs = attention_strip(&[check("runs waiting", Ok(3)), check("findings", Ok(0))]);
+        assert!(
+            needs.contains(
+                r#"<li><span class="badge warn">3</span> <a href="/admin/x?a=1&amp;b=2">runs waiting</a></li>"#
+            ),
+            "{needs}"
+        );
+        assert!(
+            !needs.contains("findings"),
+            "a zero is not abnormal: {needs}"
+        );
+        assert!(!needs.contains("Nothing observed"), "{needs}");
+
+        let failed = attention_strip(&[
+            check("runs waiting", Ok(0)),
+            check("findings", Err("needs the postgres store <x>".into())),
+        ]);
+        assert!(
+            failed.contains("unavailable</span> findings: needs the postgres store &lt;x&gt;"),
+            "{failed}"
+        );
+        assert!(
+            failed.contains("1 of 2 checks could not be read, so this is not an all-clear"),
+            "{failed}"
+        );
+        assert!(!failed.contains("badge good"), "{failed}");
+        assert!(
+            !failed.contains(">0<"),
+            "a failed read never reads as zero: {failed}"
+        );
+    }
 }

@@ -18,6 +18,13 @@
 //! runbook refs are hostile input on an HTML surface.
 
 /// HTML/attribute escape for every user-derived string.
+///
+/// Also renders invisible and direction-changing characters as a visible
+/// `<U+XXXX>` marker (ClearView U9), so a value on an operator's screen
+/// reads the same as its bytes: a right-to-left override cannot make
+/// `invoice<U+202E>gpj.exe` look like an image, and two token uids that
+/// differ by a zero-width space look different. The marker is plain text,
+/// so the result stays safe in both element and attribute context.
 pub fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -27,10 +34,34 @@ pub fn esc(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
+            c if is_hidden(c) => out.push_str(&format!("&lt;U+{:04X}&gt;", c as u32)),
             _ => out.push(c),
         }
     }
     out
+}
+
+/// Characters that are invisible or change the display order of their
+/// neighbors. Tab, line feed and carriage return keep their v1.4 output.
+/// Zero-width joiner and non-joiner (U+200C, U+200D) are left alone: they
+/// are required by several scripts and by emoji sequences.
+fn is_hidden(c: char) -> bool {
+    matches!(c as u32,
+        // C0 controls except tab, line feed and carriage return; DEL; C1.
+        0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F | 0x7F..=0x9F
+        // Soft hyphen, combining grapheme joiner, Arabic letter mark,
+        // Mongolian vowel separator.
+        | 0xAD | 0x34F | 0x61C | 0x180E
+        // Zero-width space; left-to-right and right-to-left marks.
+        | 0x200B | 0x200E | 0x200F
+        // Line and paragraph separators; bidi embeddings and overrides.
+        | 0x2028..=0x202E
+        // Word joiner and invisible operators; bidi isolates.
+        | 0x2060..=0x2064 | 0x2066..=0x2069
+        // Byte order mark / zero-width no-break space.
+        | 0xFEFF
+        // Tag characters.
+        | 0xE0000..=0xE007F)
 }
 
 /// The design tokens, declared once per page. Light values on `:root`, dark
@@ -43,6 +74,8 @@ pub const STYLE: &str = r#"<style>
   --grid: #e1e0d9; --baseline: #c3c2b7; --ring: rgba(11,11,11,0.10);
   --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a;
   --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b;
+  --good-ink: #0a7a0a; --warning-ink: #8a5a00; --critical-ink: #b42323;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -51,6 +84,7 @@ pub const STYLE: &str = r#"<style>
     --ink: #ffffff; --ink-2: #c3c2b7; --muted: #898781;
     --grid: #2c2c2a; --baseline: #383835; --ring: rgba(255,255,255,0.10);
     --s1: #3987e5; --s2: #d95926; --s3: #199e70;
+    --good-ink: #4cc94c; --warning-ink: #f5c04a; --critical-ink: #ff7b7b;
   }
 }
 * { box-sizing: border-box; }
@@ -62,8 +96,27 @@ nav { display: flex; gap: 14px; flex-wrap: wrap; align-items: baseline;
       padding: 12px 20px; border-bottom: 1px solid var(--grid); background: var(--surface); }
 nav .brand { font-weight: 600; color: var(--ink); margin-right: 8px; }
 nav a.active { color: var(--ink); font-weight: 600; }
+nav.subnav { padding: 6px 20px 6px 36px; gap: 12px; font-size: 13px; }
+nav a[aria-current=page] { text-decoration: underline; text-underline-offset: 4px; }
 main { max-width: 1080px; margin: 0 auto; padding: 20px; }
 h1 { font-size: 19px; margin: 6px 0 14px; }
+header.pagehead { margin: 0 0 14px; }
+header.pagehead .headrow { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline;
+                           justify-content: space-between; }
+header.pagehead h1 { margin: 6px 0 4px; }
+header.pagehead .purpose { margin: 0 0 4px; color: var(--ink-2); }
+header.pagehead .actions { display: flex; gap: 8px; align-items: baseline; }
+section.attention { background: var(--surface); border: 1px solid var(--ring);
+                    border-left: 3px solid var(--s1); border-radius: 6px;
+                    padding: 4px 14px 8px; margin: 0 0 12px; }
+section.attention h2 { margin: 8px 0 4px; }
+section.attention ul { margin: 4px 0; padding-left: 18px; }
+section.attention li { margin: 3px 0; }
+header.pagehead .docs { margin: 0 0 4px; font-size: 12px; color: var(--ink-2); }
+header.pagehead .context { margin: 0; font-size: 12px; color: var(--muted); }
+a.button { display: inline-block; padding: 5px 12px; border-radius: 5px;
+           background: var(--s1); color: #fff; }
+a.button:hover { text-decoration: none; }
 h2 { font-size: 15px; margin: 22px 0 8px; color: var(--ink-2); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .tile { background: var(--surface); border: 1px solid var(--ring); border-radius: 8px; padding: 12px 14px; }
@@ -73,8 +126,8 @@ h2 { font-size: 15px; margin: 22px 0 8px; color: var(--ink-2); }
 .card { background: var(--surface); border: 1px solid var(--ring); border-radius: 8px;
         padding: 14px; margin: 12px 0; overflow-x: auto; }
 .legend { display: flex; gap: 16px; font-size: 12px; color: var(--ink-2); margin: 4px 0 8px; }
-.legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
-                  margin-right: 5px; vertical-align: baseline; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+          margin-right: 5px; vertical-align: baseline; }
 table.data { border-collapse: collapse; width: 100%; font-size: 13px; }
 table.data th { text-align: left; color: var(--muted); font-weight: 500;
                 border-bottom: 1px solid var(--baseline); padding: 4px 10px 4px 0; }
@@ -94,13 +147,18 @@ form.login button { padding: 8px 16px; border: 0; border-radius: 6px;
              background: var(--s1); color: #fff; cursor: pointer; }
 pre { background: var(--page); border: 1px solid var(--grid); border-radius: 6px;
       padding: 10px 12px; overflow-x: auto; font-size: 12px; line-height: 1.4; }
-code { font-size: 12px; }
+code, .id { font-family: var(--mono); font-size: 12px; }
 table.kv { border-collapse: collapse; font-size: 13px; }
 table.kv td { padding: 3px 14px 3px 0; vertical-align: top; border-bottom: 1px solid var(--grid); }
 table.kv td:first-child { color: var(--muted); white-space: nowrap; width: 200px; }
 .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px;
          background: var(--grid); color: var(--ink-2); margin-left: 6px; vertical-align: middle; }
 .badge.warn { background: var(--warning); color: #0b0b0b; }
+.badge.good { background: var(--good); color: #0b0b0b; }
+.badge.bad { background: var(--critical); color: #fff; }
+.ok { color: var(--good-ink); }
+.warn { color: var(--warning-ink); }
+.bad { color: var(--critical-ink); }
 form.action { display: inline-block; margin: 4px 10px 4px 0; vertical-align: middle; }
 form.action label { margin-right: 8px; font-size: 13px; color: var(--ink-2); }
 form.action input[type=text], form.action input[type=password], form.action input[type=number],
@@ -109,13 +167,43 @@ form.action select { padding: 5px 7px; border: 1px solid var(--baseline); border
 form.action button { padding: 5px 12px; border: 0; border-radius: 5px;
          background: var(--s1); color: #fff; cursor: pointer; }
 form.action button.danger { background: var(--critical); }
+form.action button.secondary, a.button.secondary { background: transparent; color: var(--s1);
+         border: 1px solid var(--baseline); }
+form.action button:disabled { opacity: 0.5; cursor: not-allowed; }
+.small { font-size: 12px; padding: 2px 8px; }
+form.action.stack { display: block; max-width: 520px; }
+form.action.stack label { display: block; margin: 0 0 10px; }
+form.action.stack label > input[type=text], form.action.stack label > input[type=number],
+form.action.stack label > input[type=password] { display: block; width: 100%; margin-top: 3px; }
+form.action.stack label.check { display: inline-block; margin-right: 14px; }
+form.action fieldset { border: 0; padding: 0; margin: 0 0 10px; }
+form.action fieldset legend { padding: 0; margin: 0 0 3px; font-size: 13px; color: var(--ink-2); }
+form.action input[aria-invalid=true] { border-color: var(--critical); }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible,
+summary:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+.skip { position: absolute; left: -9999px; top: 8px; }
+.skip:focus { left: 12px; background: var(--surface); color: var(--ink); padding: 6px 10px;
+              border: 1px solid var(--ring); border-radius: 5px; z-index: 10; }
 .viewonly { color: var(--muted); font-size: 12px; }
+.muted { color: var(--muted); }
+section.equiv { margin: 22px 0 0; }
+section.equiv dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px;
+                   margin: 0 0 8px; font-size: 13px; }
+section.equiv dt { color: var(--muted); }
+section.equiv dd { margin: 0; }
+code.cmd { user-select: all; -webkit-user-select: all; word-break: break-all;
+           background: var(--page); border: 1px solid var(--grid); border-radius: 4px;
+           padding: 1px 5px; }
+details.complete summary { color: var(--ink-2); cursor: pointer; }
+form.action.confirm { display: block; margin: 12px 0; }
+.pager { margin: 8px 0 0; }
 a.tilelink { color: inherit; display: block; }
 a.tilelink:hover { text-decoration: none; }
 a.tilelink:hover .tile { border-color: var(--s1); }
 h3 { font-size: 14px; margin: 16px 0 6px; }
 h4 { font-size: 13px; margin: 12px 0 4px; color: var(--ink-2); }
-.secret { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+.secret { font-family: var(--mono); word-break: break-all; }
+pre { font-family: var(--mono); }
 </style>"#;
 
 const W: f64 = 1000.0;
@@ -417,6 +505,48 @@ pub fn state_color(state: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ClearView U9 against the Phase 1 fixture: every `visible` case now
+    /// renders its hidden characters as markers, every `unchanged` negative
+    /// control keeps its exact v1.4 output, and no output contains a raw
+    /// hidden character.
+    #[test]
+    fn console_fixture_esc_output_matches_u9() {
+        const FIXTURE: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/clearview-phase1/v14-console.json"
+        ));
+        let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let cases = fixture["untrusted_text"]["cases"].as_array().unwrap();
+        assert!(cases.len() >= 12, "fixture lost cases");
+        for c in cases {
+            let input = c["input"].as_str().unwrap();
+            let got = esc(input);
+            assert_eq!(
+                got,
+                c["expected_v15_esc"].as_str().unwrap(),
+                "case {}",
+                c["case"]
+            );
+            match c["v15"].as_str().unwrap() {
+                "unchanged" => assert_eq!(got, c["expected_v14_esc"].as_str().unwrap()),
+                "visible" => assert_ne!(got, c["expected_v14_esc"].as_str().unwrap()),
+                other => panic!("unknown v15 expectation {other}"),
+            }
+            assert!(!got.chars().any(is_hidden), "case {}: {got:?}", c["case"]);
+        }
+    }
+
+    #[test]
+    fn esc_keeps_layout_whitespace_and_joiners() {
+        // Tab, newline and carriage return, plus ZWJ/ZWNJ used by scripts
+        // and emoji sequences, pass through unchanged.
+        for s in ["a\tb\nc\rd", "\u{200C}\u{200D}"] {
+            assert_eq!(esc(s), s);
+        }
+        // The marker is plain text, so the result is still attribute-safe.
+        assert_eq!(esc("\u{202E}\""), "&lt;U+202E&gt;&quot;");
+    }
 
     #[test]
     fn esc_neutralizes_hostile_strings() {

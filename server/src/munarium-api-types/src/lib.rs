@@ -92,6 +92,8 @@ pub mod budget_evidence {
 
 /// Optional monetary API wire shapes. Inline so the standalone contract crate
 /// carries the same schemas without a dependency on the domain or stores.
+pub mod inference;
+
 pub mod monetary {
     use super::*;
     use std::collections::BTreeMap;
@@ -365,6 +367,15 @@ pub struct Problem {
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// ClearView R11: `true` only when the server has evidence
+    /// the request was rejected before execution, so the identical request may
+    /// be repeated (after any `Retry-After`). Absent: no guidance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    /// ClearView R11: `repeat`, `retry_later`, `reread` or
+    /// `inspect_outcome`. Absent or unrecognized authorizes no automated replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_action: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -817,6 +828,10 @@ pub struct SearchRequest {
     #[schema(value_type = Option<Object>)]
     #[serde(deserialize_with = "json::optional")]
     pub filter: Option<serde_json::Value>,
+    /// ClearView R1: `true` adds an `execution` object to the
+    /// response. Omitted or `false` returns exactly the v1.4 response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disclose_execution: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -869,6 +884,115 @@ pub struct ProvenanceEnvelopeDto {
 pub struct SearchResponse {
     pub hits: Vec<SearchHitDto>,
     pub envelope: ProvenanceEnvelopeDto,
+}
+
+/// How one search actually executed (ClearView R1). Returned
+/// only when the request sets `disclose_execution: true`.
+///
+/// The envelope says what the index was; this says how the query ran. A
+/// member that is `null` was not measured by the serving engine: unknown,
+/// never zero or `false`, even on an empty result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SearchExecutionDto {
+    /// Disclosure format version; currently 1.
+    pub version: u32,
+    /// The engine that served the hits: `postgresql` | `datastore`.
+    pub engine: String,
+    /// That engine's lexical score domain. Scores from different domains are
+    /// not comparable.
+    pub lexical_domain: String,
+    /// The legs the engine ran, lexical first. A leg that did not run is absent.
+    pub legs: Vec<SearchLegDto>,
+    /// ClearView IR-0: the configured inference stages of an
+    /// enrolled collection and what each did. Absent for every unenrolled
+    /// read, so an R1 disclosure of a v1.4 collection is unchanged. An
+    /// enrolled collection's response always carries `execution` with this
+    /// member, whether or not disclosure was requested.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<SearchStageDto>,
+}
+
+/// One inference stage's receipt on one enrolled read (ClearView IR-0/I1).
+/// Content-free: no query, passage or endpoint detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SearchStageDto {
+    /// `embedding` | `reranking`.
+    pub stage: String,
+    /// The effective policy: `require` (the default) | `prefer`.
+    pub policy: String,
+    /// The collection binding revision that set the policy.
+    pub policy_revision: u64,
+    /// True only when the stage's output shaped the served result.
+    pub applied: bool,
+    /// `ready` when it ran; otherwise `not_applicable`, `disabled`,
+    /// `unconfigured`, `probe_failed`, `unavailable` or `budget_exhausted`.
+    pub state: String,
+    /// A content-free reason code when the stage did not apply.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// The disclosed fallback that served instead, under `prefer` only:
+    /// `lexical_only` | `fused_order`.
+    #[serde(default)]
+    pub fallback: Option<String>,
+    /// The stage identity: the semantic space id, or the reranking model.
+    #[serde(default)]
+    pub identity: Option<String>,
+    /// Candidates the reranker scored.
+    #[serde(default)]
+    pub scored: Option<u64>,
+    /// The collection this receipt is for. Present only on a
+    /// multi-collection read (a session turn or `POST /v1.2/query`), whose
+    /// `execution.stages` holds one receipt per enrolled member and stage;
+    /// absent on a single-collection search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+}
+
+/// The inference stages of a multi-collection read (ClearView IR-3): one
+/// receipt per enrolled member and configured stage, each naming its
+/// collection. Present only when a member of the read is enrolled, so a read
+/// of unenrolled collections serializes exactly as before.
+///
+/// Reranking on such a read is group reranking (design 8.6): members whose
+/// stages share the reranker, the payer and processing binding, the outage
+/// policy and the caps are scored by one call and reordered only within the
+/// fused positions they held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ReadExecutionDto {
+    /// Disclosure format version; currently 1.
+    pub version: u32,
+    pub stages: Vec<SearchStageDto>,
+}
+
+/// One retrieval leg's observations (ClearView R1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SearchLegDto {
+    /// `lexical` | `vector`.
+    pub leg: String,
+    /// The per-leg candidate pool requested from the engine.
+    #[serde(default)]
+    pub candidate_limit: Option<u64>,
+    /// Candidates the engine returned before fusion; `null` = not measured.
+    #[serde(default)]
+    pub fetched: Option<u64>,
+    /// Whether the engine exhausted the eligible set; `null` = unknown.
+    #[serde(default)]
+    pub exhausted: Option<bool>,
+}
+
+/// `POST /v1/search` response: the v1.4 [`SearchResponse`] members, plus
+/// `execution` only when it was requested. Without it the bytes are exactly
+/// the v1.4 response's.
+///
+/// Deserialization reads JSON text (as every exact-number member here does)
+/// and is implemented by hand: `#[serde(flatten)]` buffers members, which the
+/// exact-JSON readers of the base response cannot consume.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DisclosedSearchResponse {
+    #[serde(flatten)]
+    pub result: SearchResponse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<SearchExecutionDto>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1322,7 +1446,7 @@ pub struct TimeseriesResponse {
     pub window: String,
     /// Bucket width the window resolved to.
     pub bucket_seconds: i64,
-    /// rest | grpc when the query filtered by plane.
+    /// rest | grpc | mcp when the query filtered by plane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plane: Option<String>,
     pub buckets: Vec<TimeseriesBucket>,
@@ -1713,6 +1837,86 @@ pub struct TurnRequest {
     /// add to a wire contract every existing client already speaks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub research_profile: Option<String>,
+    /// ClearView C1: how this multi-collection read treats a
+    /// member collection that cannot be searched. Omitted keeps v1.4 behavior:
+    /// a member with no active index is listed in `skipped`, and any other
+    /// member failure fails the whole turn. `report` returns the verified,
+    /// authorized results of the other members with a `coverage` object;
+    /// `require` refuses the turn when any member is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_availability: Option<CollectionAvailabilityDto>,
+}
+
+/// Availability policy for a multi-collection read (ClearView C1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionAvailabilityDto {
+    /// Return what completed, report what did not, withhold unsupported claims.
+    Report,
+    /// Refuse the read when any visible member is unavailable.
+    Require,
+}
+
+impl CollectionAvailabilityDto {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Report => "report",
+            Self::Require => "require",
+        }
+    }
+
+    /// Parse the typed-gRPC string carrier. Empty is "not selected".
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "report" => Some(Self::Report),
+            "require" => Some(Self::Require),
+            _ => None,
+        }
+    }
+}
+
+/// One member of a multi-collection read, within the caller's visible scope
+/// (ClearView C1). A collection the session cannot see never
+/// appears: no outcome, name, count or diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CollectionOutcomeDto {
+    pub collection: String,
+    /// The research-profile layer that read this member, when a profile ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// Where the member's outcome was decided: `search` (the deep search) or
+    /// `probe` (the runbook's collection-selection probe: a member the probe
+    /// did not select contributes its probe pool; a member whose probe failed
+    /// is unavailable at this stage).
+    pub stage: String,
+    /// `complete` (searched, with hits), `empty` (searched, no hits: a
+    /// successful empty outcome) or `unavailable` (not searched).
+    pub outcome: String,
+    /// Hits this member returned before the merge; absent when unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hits: Option<u32>,
+    /// Content-free reason for `unavailable`: `no_active_index`,
+    /// `engine_unavailable` or `search_failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// What a multi-collection read covered, and which claims it cannot support
+/// (ClearView C1). Present only when the turn selected an
+/// availability policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TurnCoverageDto {
+    pub policy: CollectionAvailabilityDto,
+    /// True when every visible member completed (with or without hits).
+    /// Document hits still never prove exhaustive coverage; see
+    /// `hierarchy.completeness_available` for evidence that can.
+    pub complete: bool,
+    /// Visible members in read order.
+    pub members: Vec<CollectionOutcomeDto>,
+    /// Claims withheld because they depend on an unavailable member:
+    /// `absence` and `exhaustive_coverage` across this read's scope. Empty
+    /// when `complete`.
+    pub withheld_claims: Vec<String>,
 }
 
 /// What one evidence layer produced.
@@ -1827,6 +2031,77 @@ pub struct TurnResponse {
     pub hierarchy: Option<EvidenceHierarchyDecisionDto>,
 }
 
+/// The turn response on REST, SSE `done` and the native bridge: the v1.4
+/// [`TurnResponse`] members, plus `coverage` only when the request selected a
+/// `collection_availability` policy (ClearView C1). Without
+/// one the bytes are exactly the v1.4 response's. Deserialized from JSON
+/// text, like [`DisclosedSearchResponse`].
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CoveredTurnResponse {
+    #[serde(flatten)]
+    pub turn: TurnResponse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<TurnCoverageDto>,
+    /// ClearView IR-3: the enrolled members' inference stage receipts.
+    /// Present only when a searched member is enrolled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ReadExecutionDto>,
+}
+
+/// Split one optional extension member off a v1.4 response object, decoding
+/// the remainder with the base type's own (exact) readers. Requires a JSON
+/// text deserializer, as `json::LiteralValue` does.
+fn split_extension<'de, D, T, E>(deserializer: D, key: &str) -> Result<(T, Option<E>), D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+    E: serde::de::DeserializeOwned,
+{
+    use serde::de::Error as _;
+    let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+    let mut members: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+        serde_json::from_str(raw.get()).map_err(D::Error::custom)?;
+    let extension = members
+        .remove(key)
+        .map(|value| serde_json::from_str::<Option<E>>(value.get()))
+        .transpose()
+        .map_err(D::Error::custom)?
+        .flatten();
+    let base = serde_json::to_string(&members).map_err(D::Error::custom)?;
+    let base = serde_json::from_str(&base).map_err(D::Error::custom)?;
+    Ok((base, extension))
+}
+
+impl<'de> Deserialize<'de> for DisclosedSearchResponse {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (result, execution) = split_extension(deserializer, "execution")?;
+        Ok(Self { result, execution })
+    }
+}
+
+impl<'de> Deserialize<'de> for CoveredTurnResponse {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        let mut members: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+            serde_json::from_str(raw.get()).map_err(D::Error::custom)?;
+        let execution = members
+            .remove("execution")
+            .map(|value| serde_json::from_str::<Option<ReadExecutionDto>>(value.get()))
+            .transpose()
+            .map_err(D::Error::custom)?
+            .flatten();
+        let rest = serde_json::to_string(&members).map_err(D::Error::custom)?;
+        let mut de = serde_json::Deserializer::from_str(&rest);
+        let (turn, coverage) = split_extension(&mut de, "coverage").map_err(D::Error::custom)?;
+        Ok(Self {
+            turn,
+            coverage,
+            execution,
+        })
+    }
+}
+
 /// One progress event on the streaming turn plane
 /// (`POST /v1/sessions/{id}/turns/stream`, SSE). Each event names its stage;
 /// the stream ends with an SSE `done` event carrying the full [`TurnResponse`]
@@ -1845,6 +2120,13 @@ pub enum TurnProgressEvent {
         hits: u32,
         /// True when the collection has no active index and was skipped.
         skipped: bool,
+        /// `complete` | `empty` | `unavailable`, only when the turn selected a
+        /// `collection_availability` policy (ClearView C1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<String>,
+        /// Content-free reason for `unavailable`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Evidence-driven collection selection ran (only when the runbook
     /// declares `retrieval.collectionSelection`): every permitted collection
@@ -1875,6 +2157,13 @@ pub enum TurnProgressEvent {
         hits: u32,
         /// True when the collection has no active index and was skipped.
         skipped: bool,
+        /// `complete` | `empty` | `unavailable`, only when the turn selected a
+        /// `collection_availability` policy (ClearView C1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<String>,
+        /// Content-free reason for `unavailable`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// RRF merge across the searched collections is done.
     Merge { hits: u32 },
@@ -2626,14 +2915,147 @@ pub struct IndexBuildJobDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(default, deserialize_with = "json::optional")]
     pub result: Option<serde_json::Value>,
+    /// A failed job's safe, human-readable message. Display text, not a
+    /// key: it changed in v1.5 (ClearView C2), and a failure without
+    /// `error_code` reads as a generic build-failure message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The stable failure code of a classified failure, from the build-job
+    /// failure codes in the error registry (v1.5, ClearView C2). Absent for
+    /// an unclassified or historical failure and for every other state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct IndexBuildJobListResponse {
     pub jobs: Vec<IndexBuildJobDto>,
+}
+
+/// What one build job did to one index version, from its durable records
+/// (ClearView R6). Every member describes this job only.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct IndexBuildJobVersionDto {
+    pub index_version_id: String,
+    /// Position in the set the job selected before starting its first
+    /// version. Absent for a version the job did not select (a direct build
+    /// learns its version id only when it commits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_ordinal: Option<i32>,
+    /// `committed`: this job committed the PostgreSQL logical version.
+    /// `not_committed`: it did not (a mirror of an existing version, or a
+    /// direct build stopped before its commit).
+    pub logical_version: String,
+    /// The claim generation that committed the logical version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_generation: Option<i32>,
+    /// `reused`: a verified artifact for the plan already existed.
+    /// `deferred`: another attempt held the plan. Reported separately from
+    /// anything this job published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<String>,
+    /// Artifact attempts this job linked to the version.
+    pub attempts: i64,
+    /// The newest linked attempt, its claim generation and its state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_generation: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_state: Option<String>,
+    /// `none`: no publication intent was committed, so this job published no
+    /// manifest for the version. `unknown`: an intent is committed and
+    /// unresolved; until the worker or the reconciler confirms the object,
+    /// whether the manifest reached storage is unknown. `published`,
+    /// `converged` or `failed`: the recorded resolution of that intent.
+    pub manifest: String,
+    /// The artifact the intent names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
+    /// That artifact's catalog state (`sealed`, `verified`, `failed`,
+    /// `retired`), when it was catalogued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<String>,
+    /// Whether the version's `staged` slot binds that artifact. Never
+    /// `serving`: a build job does not activate an index.
+    pub staged_bound: bool,
+}
+
+/// A build job's progress as its current claim last recorded it
+/// (ClearView R9).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct IndexBuildJobProgressDto {
+    pub job_id: String,
+    pub state: String,
+    /// The claim generation the progress belongs to (`attempts`). A new
+    /// claim starts with no progress.
+    pub generation: i32,
+    /// `extracting` | `versions` | `sealing` | `publishing` | `uploading`.
+    /// Absent before the holder reaches its first boundary, and for a job
+    /// run by a builder that records no progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Sources for a direct build, versions for a backfill; never decreases
+    /// within a claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units_done: Option<i64>,
+    /// Absent when unknown; never reported as zero to mean unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units_total: Option<i64>,
+    /// When the phase last changed or the count last grew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_advance_at: Option<String>,
+}
+
+/// One recorded transition of a build job (ClearView R9).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct IndexBuildJobEventDto {
+    /// 1, 2, 3, ... for this job, in commit order.
+    pub seq: i64,
+    /// `enqueued` | `claimed` | `state` | `progress`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_state: Option<String>,
+    pub to_state: String,
+    pub generation: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    pub recorded_at: String,
+}
+
+/// One page of a build job's events (ClearView R9).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct IndexBuildJobEventsResponse {
+    pub job_id: String,
+    pub events: Vec<IndexBuildJobEventDto>,
+    /// True when events after the cursor were pruned by the per-tenant
+    /// retention bound, or predate the event history, including when none
+    /// survive. The job's own state and outcome are unaffected.
+    pub gap: bool,
+    /// Pass as `cursor` to continue, or to poll for newer events. Bound to
+    /// this tenant and job.
+    pub next_cursor: String,
+}
+
+/// One page of a build job's per-version outcomes (ClearView R6).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct IndexBuildJobVersionsResponse {
+    pub job_id: String,
+    /// The job's own state, unchanged by recovery.
+    pub state: String,
+    /// `recorded`: every claim of this job kept per-version history, so the
+    /// pages list everything it touched (an empty page means nothing).
+    /// `partial`: some claims were made by a builder that kept none.
+    /// `unavailable`: no claim kept history (a v1.4 job); an empty page
+    /// means unknown, not nothing.
+    pub history: String,
+    pub versions: Vec<IndexBuildJobVersionDto>,
+    /// Pass as `cursor` for the next page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// Promote the `staged` binding into `serving` — a compare-and-swap against
@@ -2853,4 +3275,46 @@ pub struct MaxTokensResponse {
     /// `environment`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+}
+
+#[cfg(test)]
+mod clearview_wrapper_tests {
+    use super::*;
+
+    /// The R1/C1 wrappers decode with the base types' exact readers, accept an
+    /// absent or `null` extension, and re-serialize an absent one as nothing.
+    #[test]
+    fn extension_wrappers_round_trip_exact_members() {
+        let legacy = r#"{"hits":[{"chunk_id":"c","source_id":"s","source_path":"p","source_content_hash":"h","text":"t","score":1.0,"lexical_rank":1,"vector_rank":null,"metadata":{"n":18446744073709551615}}],"envelope":{"chunk_ids":["c"],"source_ids":["s"],"source_paths":["p"],"source_content_hashes":["h"],"index_version":"i","event_watermark":9007199254740993,"provider_fingerprint":null}}"#;
+        let decoded: DisclosedSearchResponse = serde_json::from_str(legacy).unwrap();
+        assert!(decoded.execution.is_none());
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), legacy);
+        let with_null = legacy.replacen('{', r#"{"execution":null,"#, 1);
+        let decoded: DisclosedSearchResponse = serde_json::from_str(&with_null).unwrap();
+        assert!(decoded.execution.is_none());
+        let disclosed = legacy.replacen(
+            '{',
+            r#"{"execution":{"version":1,"engine":"postgresql","lexical_domain":"d","legs":[{"leg":"lexical","candidate_limit":50,"fetched":null,"exhausted":null}]},"#,
+            1,
+        );
+        let decoded: DisclosedSearchResponse = serde_json::from_str(&disclosed).unwrap();
+        let execution = decoded.execution.unwrap();
+        assert_eq!(execution.legs[0].candidate_limit, Some(50));
+        assert_eq!(execution.legs[0].fetched, None);
+        assert_eq!(decoded.result.envelope.event_watermark, 9007199254740993);
+
+        let turn = r#"{"session_id":"s","ordinal":1,"collections_searched":["a"],"skipped":[],"hits":[],"envelopes":[],"coverage":{"policy":"report","complete":false,"members":[{"collection":"b","stage":"search","outcome":"unavailable","reason":"search_failed"}],"withheld_claims":["absence","exhaustive_coverage"]}}"#;
+        let decoded: CoveredTurnResponse = serde_json::from_str(turn).unwrap();
+        let coverage = decoded.coverage.clone().unwrap();
+        assert_eq!(coverage.policy, CollectionAvailabilityDto::Report);
+        assert_eq!(coverage.members[0].hits, None);
+        let reencoded: serde_json::Value = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(
+            reencoded,
+            serde_json::from_str::<serde_json::Value>(turn).unwrap()
+        );
+        // A v1.4 reader of the turn ignores the new member.
+        let old: TurnResponse = serde_json::from_str(turn).unwrap();
+        assert_eq!(old.collections_searched, vec!["a"]);
+    }
 }

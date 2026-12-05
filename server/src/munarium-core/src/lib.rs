@@ -31,6 +31,7 @@
     )
 )]
 
+pub mod artifact_verifier;
 pub mod budget;
 pub mod chrono_gate;
 pub mod composer;
@@ -42,7 +43,9 @@ pub mod evidence;
 pub mod gates;
 pub mod governance;
 pub mod hierarchy;
+pub mod inference;
 pub mod ledger;
+pub mod matrix_pin;
 pub mod model_evidence;
 pub mod money;
 pub mod platform;

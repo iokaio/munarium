@@ -50,10 +50,13 @@
 
 pub mod backfill;
 pub mod build_metrics;
+pub use munarium_retrieval_pg::REUSE_RECIPE_VERSION;
 pub mod capabilities;
 pub mod config;
+pub mod damage;
 pub mod direct;
 pub mod executor;
+pub mod inference;
 pub mod merge;
 pub mod mirror;
 pub mod routing;
@@ -91,8 +94,27 @@ pub use munarium_retrieval_pg::{
 /// PostgreSQL backend.
 pub use munarium_retrieval_pg::required::{RequiredReason, RequiredVersionsPolicy};
 
+/// Prepare a query with the built-in embedder. Pure: no SQL and no provider
+/// call. Exposed so Server, which names only this retrieval crate, can build a
+/// prepared query (for example in tests) without reaching into the PostgreSQL
+/// backend.
+pub fn prepare_local_query(query: &str, params: &SearchParams) -> PreparedSearchQuery {
+    munarium_retrieval_pg::PgRetrieval::prepare_query(
+        query,
+        params,
+        &munarium_retrieval_pg::LocalHashEmbedder,
+    )
+}
+
 /// The embedding width the built-in embedder produces.
 pub use munarium_retrieval_pg::EMBED_DIMS;
+
+/// The candidate pool the PostgreSQL path uses when a request names none.
+pub use munarium_retrieval_pg::LEGACY_CANDIDATE_N;
+
+/// The semantic index vocabulary (ClearView IR-2), re-exported so Server
+/// names one retrieval crate.
+pub use munarium_retrieval_pg::semantic::{SemanticCoverage, SemanticSpace, SEMANTIC_DIMS};
 
 /// Which engine serves user traffic. Parsed from `MUNARIUM_RETRIEVAL_MODE`.
 ///
@@ -138,6 +160,110 @@ impl RetrievalMode {
     }
 }
 
+/// What actually executed for one search (R1, opt-in disclosure).
+///
+/// The provenance envelope says what the index was; this says how the query
+/// ran. `None` is "not measured", never zero: PostgreSQL does not report what
+/// each leg fetched or whether it exhausted the eligible set, so those stay
+/// unknown even on an empty result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchExecution {
+    /// `postgresql` or `datastore`: the engine that served the hits.
+    pub engine: &'static str,
+    /// The lexical score domain of that engine. Scores from different
+    /// domains are not comparable.
+    pub lexical_domain: &'static str,
+    /// The legs the engine ran, lexical first.
+    pub legs: Vec<LegExecution>,
+    /// The configured inference stages of an enrolled collection and what
+    /// each did (ClearView IR-0). Empty for every unenrolled read.
+    pub stages: Vec<inference::StageReceipt>,
+}
+
+/// One retrieval leg's observations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegExecution {
+    /// `lexical` or `vector`.
+    pub leg: &'static str,
+    /// The candidate pool requested from the engine for this leg.
+    pub candidate_limit: Option<u64>,
+    /// Candidates the engine returned before fusion; `None` = not measured.
+    pub fetched: Option<u64>,
+    /// Whether the engine exhausted the eligible set; `None` = unknown.
+    pub exhausted: Option<bool>,
+}
+
+impl SearchExecution {
+    /// PostgreSQL collection search: the legs the prepared query asked for,
+    /// at its per-leg pool sizes. Fetch counts and exhaustion are unmeasured.
+    pub fn postgres(prepared: &PreparedSearchQuery) -> Self {
+        let leg = |leg, limit: i64| LegExecution {
+            leg,
+            candidate_limit: Some(u64::try_from(limit).unwrap_or(0)),
+            fetched: None,
+            exhausted: None,
+        };
+        let mut legs = Vec::new();
+        if prepared.lexical.is_some() {
+            legs.push(leg("lexical", prepared.lexical_candidates));
+        }
+        if prepared.embedding.is_some() {
+            legs.push(leg("vector", prepared.vector_candidates));
+        }
+        Self {
+            engine: "postgresql",
+            lexical_domain: merge::PG_LEXICAL_DOMAIN,
+            legs,
+            stages: Vec::new(),
+        }
+    }
+
+    /// The PostgreSQL legacy shape-scoped search: always both legs at the
+    /// fixed legacy pool size.
+    pub fn postgres_legacy() -> Self {
+        let leg = |leg| LegExecution {
+            leg,
+            candidate_limit: Some(munarium_retrieval_pg::LEGACY_CANDIDATE_N.unsigned_abs()),
+            fetched: None,
+            exhausted: None,
+        };
+        Self {
+            engine: "postgresql",
+            lexical_domain: merge::PG_LEXICAL_DOMAIN,
+            legs: vec![leg("lexical"), leg("vector")],
+            stages: Vec::new(),
+        }
+    }
+
+    /// A datastore artifact execution: exactly the legs the engine recorded
+    /// work for, with its own observations. A leg it did not run is absent.
+    pub fn datastore(work: &shadow::PhaseLatency) -> Self {
+        let leg = |leg, d: &munarium_datastore::diagnostics::CandidateDiagnostics| LegExecution {
+            leg,
+            candidate_limit: Some(d.candidate_limit as u64),
+            fetched: Some(d.fetched as u64),
+            exhausted: d.exhausted,
+        };
+        let mut legs = Vec::new();
+        if let Some(d) = &work.lexical_work {
+            legs.push(leg("lexical", d));
+        }
+        if let Some(d) = &work.vector_work {
+            legs.push(leg("vector", d));
+        }
+        Self {
+            engine: "datastore",
+            lexical_domain: DATASTORE_LEXICAL_DOMAIN,
+            legs,
+            stages: Vec::new(),
+        }
+    }
+}
+
+/// The datastore's lexical score domain, as reported by
+/// [`Retrieval::search_collection_measured`].
+pub const DATASTORE_LEXICAL_DOMAIN: &str = "datastore/bm25/munarium-en@1";
+
 /// A cloneable, tenant-scoped retrieval handle.
 ///
 /// Cheap to clone, like the `PgRetrieval` it currently wraps — the session
@@ -151,6 +277,11 @@ pub struct Retrieval {
     /// UNSELECTED scope does in datastore mode; the difference is that a
     /// selected scope with no plane fails rather than falling back.
     serving: Option<std::sync::Arc<serving::ServingPlane>>,
+    /// Supplies enrolled collections' inference plans (ClearView IR-0).
+    /// Absent, every collection search is the v1.4 path.
+    governor: Option<std::sync::Arc<dyn inference::InferenceGovernor>>,
+    /// The initiating caller endpoint attempts are attributed to (I2).
+    caller: Option<std::sync::Arc<str>>,
 }
 
 impl Retrieval {
@@ -160,6 +291,8 @@ impl Retrieval {
             pg,
             mode,
             serving: None,
+            governor: None,
+            caller: None,
         }
     }
 
@@ -182,6 +315,18 @@ impl Retrieval {
     /// caller is a stage 1 follow-up; when there are none, this goes.
     pub fn reference(&self) -> &PgRetrieval {
         &self.pg
+    }
+
+    /// Select the exact-span recipe for one build while keeping the facade's
+    /// serving and activation policy.
+    pub fn with_exact_spans(mut self, max_chars: usize) -> Self {
+        self.pg = self.pg.with_exact_spans(max_chars);
+        self
+    }
+
+    pub fn with_extraction_reuse(mut self, enabled: bool) -> Self {
+        self.pg = self.pg.with_extraction_reuse(enabled);
+        self
     }
 
     pub async fn assert_scope_readable(&self, kind: &str, id: &str) -> Result<()> {
@@ -278,11 +423,7 @@ impl Retrieval {
     /// injected, so provider credentials stay in Server and the datastore crate
     /// never depends on them.
     pub fn prepare_query(&self, query: &str, params: &SearchParams) -> PreparedSearchQuery {
-        munarium_retrieval_pg::PgRetrieval::prepare_query(
-            query,
-            params,
-            &munarium_retrieval_pg::LocalHashEmbedder,
-        )
+        prepare_local_query(query, params)
     }
 
     /// Search one collection with an already prepared query.
@@ -312,6 +453,50 @@ impl Retrieval {
         prepared: &PreparedSearchQuery,
         index_version: Option<&str>,
     ) -> Result<(SearchResult, &'static str)> {
+        self.search_governed(
+            collection_id,
+            prepared,
+            index_version,
+            inference::ReadKind::FanOut,
+            None,
+        )
+        .await
+        .map(|(result, execution)| (result, execution.lexical_domain))
+    }
+
+    /// Search one collection and report what actually executed (R1).
+    ///
+    /// The same dispatch as [`Self::search_collection_prepared`]: the hits are
+    /// identical, and the [`SearchExecution`] records the engine that served
+    /// them, the legs it ran and what each leg observed. A count or an
+    /// exhaustion state the engine did not measure is `None` (unknown), never
+    /// a guessed zero or `false`.
+    ///
+    /// This is a single-collection read: an enrolled collection's reranking
+    /// stage applies here, and its stage receipts are in the execution.
+    pub async fn search_collection_disclosed(
+        &self,
+        collection_id: &str,
+        prepared: &PreparedSearchQuery,
+        index_version: Option<&str>,
+    ) -> Result<(SearchResult, SearchExecution)> {
+        self.search_governed(
+            collection_id,
+            prepared,
+            index_version,
+            inference::ReadKind::Single,
+            None,
+        )
+        .await
+    }
+
+    /// The v1.4 engine dispatch for one collection, with no inference stage.
+    pub(crate) async fn search_collection_dispatch(
+        &self,
+        collection_id: &str,
+        prepared: &PreparedSearchQuery,
+        index_version: Option<&str>,
+    ) -> Result<(SearchResult, SearchExecution)> {
         self.pg
             .assert_scope_readable("collection", collection_id)
             .await?;
@@ -341,7 +526,7 @@ impl Retrieval {
                         .await?;
                     let prepared = std::sync::Arc::new(prepared.clone());
                     return plane
-                        .search(
+                        .search_observed(
                             &self.pg,
                             ("collection", collection_id),
                             &version_id,
@@ -349,14 +534,14 @@ impl Retrieval {
                             &prepared,
                         )
                         .await
-                        .map(|result| (result, "datastore/bm25/munarium-en@1"));
+                        .map(|(result, work)| (result, SearchExecution::datastore(&work)));
                 }
             }
         }
         self.pg
             .search_collection_prepared(collection_id, prepared, index_version)
             .await
-            .map(|result| (result, merge::PG_LEXICAL_DOMAIN))
+            .map(|result| (result, SearchExecution::postgres(prepared)))
     }
 
     /// Search one collection, preparing inline.
@@ -378,8 +563,9 @@ impl Retrieval {
         index_version: Option<&str>,
     ) -> Result<SearchResult> {
         let prepared = self.prepare_query(query, &params);
-        self.search_collection_prepared(collection_id, &prepared, index_version)
+        self.search_collection_disclosed(collection_id, &prepared, index_version)
             .await
+            .map(|(result, _)| result)
     }
 
     /// The legacy shape-scoped hybrid search, via `RetrievalBackend`.
@@ -390,6 +576,19 @@ impl Retrieval {
     /// resolution stays PostgreSQL's (`resolve_index` — the active LEGACY
     /// version, `collection_id IS NULL`, never a collection's).
     pub async fn hybrid_search(&self, q: HybridQuery) -> Result<SearchResult> {
+        self.hybrid_search_disclosed(q)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    /// [`Self::hybrid_search`] with its [`SearchExecution`] (R1). The
+    /// PostgreSQL legacy path runs both legs at
+    /// [`munarium_retrieval_pg::LEGACY_CANDIDATE_N`] candidates and does not
+    /// measure what each fetched.
+    pub async fn hybrid_search_disclosed(
+        &self,
+        q: HybridQuery,
+    ) -> Result<(SearchResult, SearchExecution)> {
         self.pg.assert_scope_readable("shape", &q.shape_ref).await?;
         if self.mode == RetrievalMode::Datastore {
             let Some(plane) = &self.serving else {
@@ -412,17 +611,21 @@ impl Retrieval {
                 };
                 let prepared = std::sync::Arc::new(self.prepare_query(&q.query, &params));
                 return plane
-                    .search(
+                    .search_observed(
                         &self.pg,
                         ("shape", &q.shape_ref),
                         &version_id,
                         watermark,
                         &prepared,
                     )
-                    .await;
+                    .await
+                    .map(|(result, work)| (result, SearchExecution::datastore(&work)));
             }
         }
-        self.pg.hybrid_search(q).await
+        self.pg
+            .hybrid_search(q)
+            .await
+            .map(|result| (result, SearchExecution::postgres_legacy()))
     }
 
     /// The active index version for a shape.

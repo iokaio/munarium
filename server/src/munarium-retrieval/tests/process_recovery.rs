@@ -72,6 +72,9 @@ async fn work() {
         vector_policy: VectorPolicy {
             approx_threshold: None,
         },
+        job_fence: None,
+        job_signal: None,
+        publication_damage: None,
     };
     let mode = harness::setting("P08_MODE");
     if mode == "setup" {

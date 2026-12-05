@@ -31,5 +31,6 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+munarium-extract = { path = "../munarium-extract" }
 sqlx = { workspace = true }
 tempfile = "3"

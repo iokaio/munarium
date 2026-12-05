@@ -7,7 +7,7 @@ build-backend = "hatchling.build"
 name = "munarium-client"
 readme = "README.md"
 authors = [{ name = "Ioka" }]
-version = "1.4.0"
+version = "1.5.0"
 description = "Official Python client for munarium-server: one plane surface, two transports (REST + gRPC), sync and async, typed errors keyed on the problem-slug registry, and the head-conflict write loop built in."
 requires-python = ">=3.11"
 # PEP 639: the SPDX expression lands in the wheel as `License-Expression`, and the
@@ -27,6 +27,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+office = ["python-docx>=1.2", "openpyxl>=3.1.5", "python-pptx>=1.0.2"]
 platform-test = ["cryptography==45.0.6"]
 dev = [
     # PINNED EXACTLY, and the drift check is why. The generated stubs carry a
@@ -40,7 +41,11 @@ dev = [
     "pytest-asyncio>=0.23",
     "mypy>=1.10",
     "ruff>=0.5",
+    "munarium-client[office]",
 ]
+
+[project.scripts]
+munarium-evidence = "munarium_client.evidence_package.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/munarium_client"]

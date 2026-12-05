@@ -483,6 +483,23 @@ async fn sync_collection(
     Ok((info, count, missing))
 }
 
+pub(crate) fn shape_build_recipe(
+    state: &AppState,
+    tenant: &str,
+    shape_ref: &str,
+    retrieval: munarium_retrieval::Retrieval,
+) -> (munarium_retrieval::Retrieval, usize) {
+    let shape = state.shapes.get(tenant, shape_ref);
+    match shape.as_ref().and_then(|s| s.doc.spec.chunking.as_ref()) {
+        Some(chunking) if chunking.uses_exact_spans() => (
+            retrieval.with_exact_spans(chunking.max_chars),
+            chunking.max_chars,
+        ),
+        Some(chunking) => (retrieval, chunking.max_chars),
+        None => (retrieval, 2000),
+    }
+}
+
 /// Walk the flattened plan from the first non-done unit. Stops at approval
 /// gates (run -> awaiting_approval) and on failure. `approved_ordinal` marks
 /// one gate as human-approved this pass.
@@ -496,13 +513,8 @@ async fn execute(
 ) -> Result<String> {
     let retrieval = state.retrieval_for(tenant)?;
     state.ensure_shapes_loaded(tenant).await?;
-    let max_chars_for = |shape_ref: &str| {
-        state
-            .shapes
-            .get(tenant, shape_ref)
-            .and_then(|s| s.doc.spec.chunking.as_ref().map(|c| c.max_chars))
-            .unwrap_or(2000)
-    };
+    let build_recipe =
+        |shape_ref: &str| shape_build_recipe(state, tenant, shape_ref, retrieval.clone());
 
     // current step states
     let rows: Vec<(i32, String)> = sqlx::query_as(
@@ -578,10 +590,12 @@ async fn execute(
                     None => 0,
                 };
                 match retrieval.collection_by_name(&col.name).await {
-                    Ok(info) => retrieval
-                        .build_collection_index(&info.id, max_chars_for(&col.shape), watermark, false)
-                        .await
-                        .map(|iv| serde_json::json!({ "index_version": iv.id, "watermark": iv.event_watermark })),
+                    Ok(info) => {
+                        let (retrieval, max_chars) = build_recipe(&col.shape);
+                        retrieval.build_collection_index(&info.id, max_chars, watermark, false)
+                            .await
+                            .map(|iv| serde_json::json!({ "index_version": iv.id, "watermark": iv.event_watermark }))
+                    }
                     Err(e) => Err(e),
                 }
             }
@@ -647,8 +661,9 @@ async fn execute(
                             Some(v) => state.store_for(tenant).await?.head(v).await?,
                             None => 0,
                         };
+                        let (retrieval, max_chars) = build_recipe(shape);
                         retrieval
-                            .build_index(shape, max_chars_for(shape), watermark, false)
+                            .build_index(shape, max_chars, watermark, false)
                             .await
                             .map(|iv| serde_json::json!({ "index_version": iv.id, "watermark": iv.event_watermark }))
                     }

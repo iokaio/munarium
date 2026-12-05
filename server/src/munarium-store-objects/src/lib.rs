@@ -148,6 +148,17 @@ fn ensure_rustls_provider() {
 }
 
 impl ObjectSourceStore {
+    async fn read_blob(&self, key: &SourceKey) -> Result<object_store::GetResult> {
+        let path = Self::object_path(key)?;
+        match self.store.get(&path).await {
+            Ok(result) => Ok(result),
+            Err(object_store::Error::NotFound { .. }) => Err(KernelError::NotFound {
+                kind: "source blob",
+                id: key.blob_name(),
+            }),
+            Err(e) => Err(self.storage_err("GET", key, e)),
+        }
+    }
     pub fn s3(cfg: S3Config) -> Result<Self> {
         ensure_rustls_provider();
         if cfg.bucket.trim().is_empty() {
@@ -380,22 +391,37 @@ impl SourceStore for ObjectSourceStore {
     }
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>> {
-        let path = Self::object_path(key)?;
-        let result = match self.store.get(&path).await {
-            Ok(r) => r,
-            Err(object_store::Error::NotFound { .. }) => {
-                return Err(KernelError::NotFound {
-                    kind: "source blob",
-                    id: key.blob_name(),
-                })
-            }
-            Err(e) => return Err(self.storage_err("GET", key, e)),
-        };
-        Ok(result
+        Ok(self
+            .read_blob(key)
+            .await?
             .bytes()
             .await
             .map_err(|e| self.storage_err("GET", key, e))?
             .to_vec())
+    }
+
+    async fn get_bounded(&self, key: &SourceKey, max_bytes: usize) -> Result<Vec<u8>> {
+        let over_limit = || KernelError::Storage("source exceeds direct-build input limit".into());
+        let result = self.read_blob(key).await?;
+        let size = usize::try_from(result.meta.size).map_err(|_| over_limit())?;
+        if size > max_bytes {
+            return Err(over_limit());
+        }
+        let mut bytes = Vec::with_capacity(size);
+        let mut stream = result.into_stream();
+        while let Some(part) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            let part = part.map_err(|e| self.storage_err("GET", key, e))?;
+            if part.len() > size - bytes.len() {
+                return Err(over_limit());
+            }
+            bytes.extend_from_slice(&part);
+        }
+        if bytes.len() != size {
+            return Err(KernelError::Storage(
+                "source ended before its reported size".into(),
+            ));
+        }
+        Ok(bytes)
     }
 
     async fn exists(&self, key: &SourceKey) -> Result<bool> {
@@ -447,6 +473,14 @@ mod tests {
         );
         assert!(store.exists(&k).await.expect("exists"));
         assert_eq!(store.get(&k).await.expect("get"), b"hello");
+        assert_eq!(
+            store.get_bounded(&k, 5).await.expect("bounded get"),
+            b"hello"
+        );
+        assert!(matches!(
+            store.get_bounded(&k, 4).await,
+            Err(KernelError::Storage(_))
+        ));
         store.delete(&k).await.expect("delete");
         assert!(!store.exists(&k).await.expect("exists"));
     }

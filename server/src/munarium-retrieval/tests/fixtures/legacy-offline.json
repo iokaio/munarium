@@ -1,0 +1,178 @@
+[
+  [
+    "plain.txt",
+    [
+      "East quay",
+      "West quay"
+    ],
+    [
+      {
+        "extraction_method": "text",
+        "location": {
+          "character_length": 9,
+          "character_start": 0,
+          "numbers": [],
+          "unit": "page",
+          "utf8_length": 9,
+          "utf8_start": 0
+        }
+      },
+      {
+        "extraction_method": "text",
+        "location": {
+          "character_length": 9,
+          "character_start": 11,
+          "numbers": [],
+          "unit": "page",
+          "utf8_length": 9,
+          "utf8_start": 11
+        }
+      }
+    ]
+  ],
+  [
+    "unicode.txt",
+    [
+      "é",
+      "🐈",
+      "é",
+      "🐈"
+    ],
+    [
+      {
+        "extraction_method": "text",
+        "location": {
+          "character_length": 1,
+          "character_start": 0,
+          "numbers": [],
+          "unit": "page",
+          "utf8_length": 2,
+          "utf8_start": 0
+        }
+      },
+      {
+        "extraction_method": "text",
+        "location": {
+          "character_length": 1,
+          "character_start": 1,
+          "numbers": [],
+          "unit": "page",
+          "utf8_length": 4,
+          "utf8_start": 2
+        }
+      },
+      {
+        "extraction_method": "text",
+        "location": {
+          "character_length": 1,
+          "character_start": 2,
+          "numbers": [],
+          "unit": "page",
+          "utf8_length": 2,
+          "utf8_start": 6
+        }
+      },
+      {
+        "extraction_method": "text",
+        "location": {
+          "character_length": 1,
+          "character_start": 3,
+          "numbers": [],
+          "unit": "page",
+          "utf8_length": 4,
+          "utf8_start": 8
+        }
+      }
+    ]
+  ],
+  [
+    "whitespace.md",
+    [
+      "First\n\nSecond"
+    ],
+    [
+      {
+        "extraction_method": "text",
+        "location": null
+      }
+    ]
+  ],
+  [
+    "roster.docx",
+    [
+      "Harbor roster",
+      "North berth"
+    ],
+    [
+      {
+        "extraction_method": "docx",
+        "location": {
+          "character_length": 13,
+          "character_start": 0,
+          "numbers": [
+            1
+          ],
+          "unit": "paragraph",
+          "utf8_length": 13,
+          "utf8_start": 0
+        }
+      },
+      {
+        "extraction_method": "docx",
+        "location": {
+          "character_length": 11,
+          "character_start": 15,
+          "numbers": [
+            2
+          ],
+          "unit": "paragraph",
+          "utf8_length": 11,
+          "utf8_start": 15
+        }
+      }
+    ]
+  ],
+  [
+    "docket.pdf",
+    [
+      "Harbor settlemen",
+      "t docket and not",
+      "es"
+    ],
+    [
+      {
+        "extraction_method": "pdf-text",
+        "location": {
+          "character_length": 16,
+          "character_start": 0,
+          "numbers": [],
+          "unit": "page",
+          "utf8_length": 16,
+          "utf8_start": 0
+        }
+      },
+      {
+        "extraction_method": "pdf-text",
+        "location": {
+          "character_length": 16,
+          "character_start": 16,
+          "numbers": [],
+          "unit": "page",
+          "utf8_length": 16,
+          "utf8_start": 16
+        }
+      },
+      {
+        "extraction_method": "pdf-text",
+        "location": {
+          "character_length": 2,
+          "character_start": 32,
+          "numbers": [],
+          "unit": "page",
+          "utf8_length": 2,
+          "utf8_start": 32
+        }
+      }
+    ]
+  ]
+]

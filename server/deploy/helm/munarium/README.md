@@ -1,7 +1,7 @@
 # Munarium Helm chart
 
 One release = one CNPG Postgres cell + the munarium-server deployment + all three
-API planes (REST, gateway, direct gRPC). Chart version `0.4.0`, app version `1.4.0`.
+API planes (REST, gateway, direct gRPC). Chart version `0.5.0`, app version `1.4.0`.
 
 The chart defaults to the published 1.4.0 image. For a 1.4 upgrade, follow
 the [release guide](../../../docs/guides/server-1.4.md) and select the qualified image explicitly.
@@ -54,6 +54,10 @@ helm upgrade munarium deploy/helm/munarium -n munarium --reuse-values \
   --set image.tag=1.4.0
 ```
 
+For production, add the [production profile](#replica-count-and-provider-limits)
+with `-f deploy/helm/munarium/values-production.yaml` on install and on every
+upgrade. The bare chart keeps the v1.4 replica-count behavior.
+
 The default `image.tag` is `"1.4.0"`, the published server version — set the
 tag you mean. The current chart constructs `repository:tag` and has no separate
 digest value; use a Helm post-renderer to replace the image with
@@ -66,12 +70,20 @@ digest value; use a Helm post-renderer to replace the image with
 | `image.repository` | _(required)_ | server image; `helm install` refuses without it |
 | `image.tag` | `"1.4.0"` | image tag — the update lever |
 | `replicas` | `2` | server pods |
+| `providerReplicaCount` | _(omitted)_ | `MUNARIUM_REPLICA_COUNT`, the provider RPM/TPM divisor that arms the cluster startup checks. Omitted: no entry is rendered, as in v1.4. `auto`: `replicas`, plus `builder.replicas` when the builder group is enabled. A positive integer: that divisor. Anything else fails the render. See [replica count](#replica-count-and-provider-limits) |
+| `strategy` | `{}` | Deployment update strategy, rendered verbatim when set. Empty keeps the Kubernetes default (RollingUpdate, 25% surge) |
+| `mcp.generationPolicy` | `null` | Trusted v1.5 MCP generation policy object. Set `version: 1` and the collection rules documented in the [MCP guide](../../../docs/ops/mcp.md). One ConfigMap is mounted read-only on both pod groups, and policy edits roll both deployments. Set MCP and paid-tool opt-ins separately on serving pods. |
+| `builder.enabled` | `false` | Renders the optional [builder group](#builder-group): a separate `munarium-builder` Deployment that runs the build-job worker and serves no traffic. Off renders exactly the v1.4 objects |
+| `builder.replicas` | `1` | builder pods, independent of `replicas`; a non-negative integer |
+| `builder.resources` / `builder.strategy` | `{}` / `{}` | the builder container's resources and the builder Deployment's update strategy, rendered verbatim when set |
+| `builder.shutdownGraceSecs` / `builder.terminationGracePeriodSeconds` | `20` / `30` | the builders' `MUNARIUM_SHUTDOWN_GRACE_SECS` (drain bound) and the pod termination grace. The render fails unless `1 <= shutdownGraceSecs < terminationGracePeriodSeconds` |
+| `builder.staging.sizeLimit` | `""` | a size such as `64Gi` mounts disk-backed `emptyDir` volumes for the build workspace (`MUNARIUM_DATASTORE_STAGING_ROOT=/var/munarium/staging`) and `/tmp` scratch. Empty mounts none |
 | `staticTokens` | `demo-rw-token:demo:rw,demo-ro-token:demo:ro` | `MUNARIUM_STATIC_TOKENS` — demo literals; replace them |
 | `workloadIdentity.clientId` | `""` | Azure workload-identity UAMI client id. Set: pods get the `azure.workload.identity/use` label + a `munarium` ServiceAccount annotated for federation. Empty: no annotation, so the chart still installs on a non-Azure cluster |
 | `sourceStore.account` | `""` | Azure storage account for document bytes. Set: `MUNARIUM_SOURCE_STORE=az` via workload identity. Empty: `MUNARIUM_SOURCE_STORE=pg` (bytes in Postgres), which is what keeps a plain `helm install` working with no Azure at all |
 | `sourceStore.container` | `"sources"` | blob container |
 | `docIntel.provider` / `docIntel.endpoint` | `""` / `""` | document-intelligence escalation; empty = OFF, the product default — it is paid and egresses ([guide](../../../docs/guides/document-intelligence.md)) |
-| `matrix.baseUrl` / `matrix.adminUrl` | `""` / `""` | Munarium Matrix, installed as its own release ([chart](https://github.com/iokaio/munarium-matrix/tree/main/deploy/helm/munarium-matrix)): `MUNARIUM_MATRIX_BASE_URL` (the query role's Service — the turn path) and `MUNARIUM_MATRIX_ADMIN_URL` (where a browser reaches Matrix's console, the `/admin/matrix` link). Empty = no Matrix; a runbook with data views then fails `verifyDataViews` rather than passing vacuously |
+| `matrix.baseUrl` / `matrix.adminUrl` | `""` / `""` | Munarium Matrix, installed as its own release ([chart](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/deploy/helm/munarium-matrix/README.md)): `MUNARIUM_MATRIX_BASE_URL` (the query role's Service — the turn path) and `MUNARIUM_MATRIX_ADMIN_URL` (where a browser reaches Matrix's console, the `/admin/matrix` link). Empty = no Matrix; a runbook with data views then fails `verifyDataViews` rather than passing vacuously |
 | `cell.instances` | `2` | CNPG cluster size (1 primary + 1 replica) |
 | `cell.storage` | `10Gi` | per-instance volume |
 | `cell.imageName` | `ghcr.io/cloudnative-pg/postgresql:16` | CNPG operand image; the official image ships pgvector (the old tensorchord pin was webhook-rejected — see Status) |
@@ -84,6 +96,136 @@ The database URL is not a value: it comes from the CNPG-generated app secret
 The direct gRPC LoadBalancer also exposes a plaintext listener. For remote
 clients, terminate TLS at a configured ingress/proxy and disable the direct
 LoadBalancer with `directGrpc.enabled=false` if it is not needed.
+
+## Replica count and provider limits
+
+Each Server process divides every configured provider RPM and TPM limit by
+`MUNARIUM_REPLICA_COUNT` (`max(1, ceil(limit / count))` per local one-minute
+window). A count above 1 also makes startup refuse a memory ledger or memory
+source store. The binary default is 1. The v1.4 chart never rendered the
+variable, so two default pods each admit the full limit and the cluster checks
+stay off. `providerReplicaCount` controls it
+([design](../../../docs/design/scale-out.md#helm-installation-upgrade-and-rollback)):
+
+| Setting | Rendered on every pod | Use |
+|---|---|---|
+| omitted (bare chart) | nothing | v1.4 behavior. A count supplied by a post-render or `kubectl set env` override keeps its effect |
+| `auto` | `replicas`, plus `builder.replicas` when `builder.enabled` (at least 1) | the [production profile](values-production.yaml). Every Server process counts once: a serving pod that also builds through an override is one process, and each separate builder is one more |
+| a positive integer | that integer | a fixed divisor, even when it differs from `replicas` |
+
+**Fresh production install.** Pass `-f deploy/helm/munarium/values-production.yaml`
+with your own values. Two pods each run with count 2, so a 60 RPM provider
+admits 30 per pod per window. Keep the profile in the values of every later
+upgrade.
+
+**Upgrade a v1.4 release with its original values.** Omit the key. The
+rendered Deployment is identical to the v1.4 chart's for the same values, so
+each pod keeps its previous effective count, ordinarily 1. `--reuse-values`
+carries the v1.4 chart's values, which lack both new keys; both read as
+omitted.
+
+**Migrate that release to the production profile.** First confirm shared
+stores (PostgreSQL ledger and a shared source store), pool capacity for the
+peak live pod count, and the surge allowance. If a count is currently
+supplied by an override, remove the override and set the equivalent chart
+value in the same change. Then upgrade with the profile and wait for the
+rollout. Check that `munarium_replica_count` on every pod's `/metrics` reports
+the expected count, and that the console Health page shows it. A storage
+refusal at startup means the storage configuration must be fixed first.
+
+**Surge.** The default RollingUpdate adds one pod above `replicas` during a
+rollout, and each surge pod opens a full share. With two replicas at count 2,
+three pods can admit 1.5 times the provider limit until the old pod drains.
+Set `strategy.rollingUpdate.maxSurge: 0` (with `maxUnavailable: 1`) to keep
+live processes at `replicas`, at the cost of serving capacity during the
+rollout. A replacement pod still opens a fresh window. Static shares cannot
+bound a provider ceiling across restarts; see
+[automatic scaling qualification](../../../docs/design/scale-out.md#helm-installation-upgrade-and-rollback).
+
+**platform-v1.** The platform authority profile requires one Server process
+and a count of 1; startup refuses any other count, even with shared storage.
+Set `replicas: 1`, `providerReplicaCount: 1` (or `auto`) and
+`strategy: {type: Recreate}`, so Kubernetes stops the old pod before starting
+its replacement. A divisor of 1 on a multi-pod deployment hides the extra
+processes from the startup guard, so never raise `replicas` on this profile.
+
+**Roll back.** Restore the prior values, post-render overrides and chart
+revision together (`helm rollback` restores all three for a Helm-managed
+release). The v1.4 chart ignores `providerReplicaCount` and renders no count,
+so its pods return to count 1 and two full windows. If a divisor of 2 is
+still required, carry it through a deployment override on the v1.4 chart.
+Drain or limit provider work during the transition and check the effective
+count on each pod before resuming traffic.
+
+What is not yet qualified on a cluster: startup guards, effective shares and
+aggregate admissions at steady state and during surge, two upgrades and a
+rollback ([SCALE-1-T1](../../../docs/design/scale-out.md#scale-1-t1)). The
+rendering cases are checked by `scripts/test_helm_chart.py` from the
+repository root.
+
+## Builder group
+
+`builder.enabled: true` adds a second Server group for the durable build-job
+worker ([design](../../../docs/design/scale-out.md#scale-2-t1)). Builds and
+queries then scale independently. The builder runs the same image with the
+same shared environment as the serving pods, plus four role settings:
+
+| Setting | Effect |
+|---|---|
+| `MUNARIUM_DATASTORE_BUILDER=enabled` | Runs the build-job worker ([datastore guide](../../../docs/guides/datastore.md)) |
+| `MUNARIUM_DEPLOYMENT_PLANE=builder` | Reports the pod as plane `builder` in the fleet table, so it never counts as a ready serving node for promotion gates |
+| `MUNARIUM_GRPC_ADDR=disabled` | Starts no direct gRPC listener. REST stays up for the liveness and readiness probes |
+| `MUNARIUM_SHUTDOWN_GRACE_SECS` | `builder.shutdownGraceSecs`, the drain bound described below |
+
+Its pods are labelled `app: munarium-builder`. The `munarium-server` and
+`munarium-grpc-direct` Services and the gateway routes select
+`app: munarium-server`, so no client traffic reaches a builder, whatever its
+readiness. The builder's readiness probe only gates its own rollout. Add a
+NetworkPolicy if pod-to-pod access to its REST port must also be refused.
+
+The serving group is unchanged by enabling the builder group; the chart never
+sets `MUNARIUM_DATASTORE_BUILDER` on it. A serving pod builds only if an
+override enables the worker there. With `providerReplicaCount: auto`, every
+pod in both groups sees `replicas + builder.replicas`, so two serving pods
+and one builder each see 3. Size PostgreSQL connections for both groups: each
+builder pod has its own `MUNARIUM_DB_MAX_CONNS` pool
+([pool math](../../../docs/ops/clustering.md#pool-math)).
+
+**Staging.** The root filesystem is read-only. A build that writes artifacts
+needs `builder.staging.sizeLimit` and a matching ephemeral-storage request in
+`builder.resources`; see the
+[datastore guide](../../../docs/guides/datastore.md) for the artifact store
+and the remaining `MUNARIUM_DATASTORE_*` settings, which go through the same
+override mechanism as the other unexposed settings below.
+
+**Add a builder.** Enable the group (or raise `builder.replicas`) on upgrade.
+With `auto`, the serving pods roll as well, because their divisor changes.
+Check that `kubectl get endpoints munarium-server` lists only serving pods,
+that each builder's log shows `build-job builder starting`, and that the
+queue gauges on its ops port (`munarium_index_build_jobs`) move.
+
+**Drain a builder.** Lower `builder.replicas`, or delete a builder pod. On
+SIGTERM the builder claims no further jobs. A build in flight stops at its
+next safe boundary (between sources, between versions, before seal and before
+upload) and its claim is released: the job stays `running` with its lease
+expired, and the next poll of any remaining builder reclaims it under a new
+generation, so the drained holder can no longer write. A build that finishes
+before its next boundary records its result as usual. A release counts as one
+of the job's three claims, as a crash does; a released final claim is failed
+with `attempts_exhausted` by the next cleanup and must be enqueued again. A
+build still running when `builder.shutdownGraceSecs` expires (for example
+inside a long uninterruptible parse) is abandoned and reclaimed once the job
+lease (`MUNARIUM_DATASTORE_JOB_LEASE_SECS`) lapses. With zero builders left,
+released jobs wait in the queue until a builder returns.
+
+**Not supported with platform-v1**, which requires exactly one Server process.
+
+What is not yet qualified on a cluster: adding and draining a builder with
+work in flight, fencing and reclaim across pods, continued foreground service
+and staging capacity ([SCALE-2-T1](../../../docs/design/scale-out.md#scale-2-t1),
+[plan](../../../docs/design/cluster-qualification-plan.md#plan-scale-2-t1)).
+`scripts/test_helm_chart.py` checks the rendering; PostgreSQL tests check the
+drain and release.
 
 ## What the chart does NOT wire (and the workaround)
 

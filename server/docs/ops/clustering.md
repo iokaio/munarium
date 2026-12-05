@@ -53,10 +53,14 @@ and `MUNARIUM_MAX_CONCURRENCY` on a bigger box.
   enforcement ever matters, that is a table-backed budget — a deliberate
   non-feature today.
 - **Load-shed ceilings** (`MUNARIUM_MAX_CONCURRENCY`): per instance per plane,
-  which is what you want — shed reflects each instance's own capacity.
+  which is what you want — shed reflects each instance's own capacity. The
+  opt-in control reserve and heavy bound ([admission classes](admission.md))
+  are per instance per plane too.
 - **`/metrics`**: per instance; give each instance its own scrape target
   and let the scraper label `instance`. Cross-instance truth lives in the
-  `/v1/reports/*` views, which read the shared tables.
+  `/v1/reports/*` views, which read the shared tables. The
+  [diagnostics below](#replica-pool-and-queue-diagnostics) cover replica
+  identity, pools and the build queue.
 
 ## How to run it
 
@@ -82,6 +86,24 @@ docker compose --profile cluster up
 # gateway on :8443 round-robins REST and gRPC across compose-a / compose-b
 ```
 
+**On Kubernetes** the Helm chart renders `MUNARIUM_REPLICA_COUNT` only when
+`providerReplicaCount` is set. The bare chart omits it, as v1.4 did, so two
+default pods each enforce the full provider limit and the cluster checks
+stay off. The production profile (`values-production.yaml`) sets `auto`,
+which renders the replica count. A rollout surge pod takes a full share as
+well. See the
+[chart's replica-count section](../../deploy/helm/munarium/README.md#replica-count-and-provider-limits)
+for upgrade, migration, `platform-v1` and rollback.
+
+**Separate builders (SCALE-2).** `builder.enabled: true` adds a
+`munarium-builder` Deployment with its own replicas, resources and drain
+bound. It runs the build-job worker (`MUNARIUM_DATASTORE_BUILDER=enabled`),
+reports plane `builder`, starts no direct gRPC listener and is selected by no
+Service or gateway route, so builds and queries scale independently. With
+`auto`, both groups render `replicas + builder.replicas`. Add a builder by
+raising `builder.replicas`; drain one by lowering it. See the
+[chart's builder group](../../deploy/helm/munarium/README.md#builder-group).
+
 **The proof harness**: `.\test.ps1 -Cluster` builds once, starts two
 servers on 18082/18083 against the compose postgres with a fresh shared
 tenant and `MUNARIUM_REGISTRY_TTL_SECS=1`, and runs
@@ -97,6 +119,23 @@ idempotency (replay + mismatch), interleaved seq allocation with a stale
 at least that plus a few seconds. On Kubernetes add a short `preStop` sleep
 so endpoint deregistration outruns the drain.
 
+A process running the build-job worker drains its builder on the same signal
+and within the same grace window: it claims no further jobs, and a build in
+flight either finishes or stops at its next safe boundary and releases its
+claim. A build already past its publication intent (sealed, catalogued and
+about to upload) does not stop: its claim is still current, so it finishes
+the upload and binds the artifact. A build that stopped for the drain and did
+not succeed is released, never recorded as failed; that includes a backfill
+stopped inside its last version, and a failure that coincides with the drain,
+which the next builder retries. A newer claim of the same job waits for a
+sealed attempt an earlier claim left behind, rather than deferring to it. A released job keeps its state and generation with the lease expired,
+so the next poll of any remaining builder reclaims it under a new generation
+and the drained holder's fenced writes are refused. A release counts as one of
+the job's three claims, like a crash. A build still running at the deadline is
+abandoned and reclaimed once its job lease lapses. Neither path records a
+failure for a routine drain, except that a drained final claim is failed with
+`attempts_exhausted`.
+
 ## Pool math
 
 ```
@@ -109,6 +148,52 @@ advisory-lock guard). `MUNARIUM_DB_MAX_CONNS` has a floor of 2: the append
 path holds a pool connection for its `FOR UPDATE` transaction, and a pool
 of 1 deadlocks writers against any concurrent work. Two instances at the
 default 10 fit comfortably under 100.
+
+## Replica, pool and queue diagnostics
+
+ClearView SCALE-3. Three views read the same snapshot:
+
+| Where | What it shows | Scope |
+|---|---|---|
+| `/metrics` (ops plane) | `munarium_replica_count`, `munarium_db_pool_connections` / `_idle` / `_max_connections`, `munarium_admission_slots` / `_in_use`, and the build queue: `munarium_index_build_jobs{state="pending"\|"running"}`, `munarium_index_build_oldest_pending_seconds`, `munarium_index_build_queue_up` | Process gauges per pod; the queue across all tenants, counts only |
+| `GET /v1/reports/scale` (mgmt) | The answering replica's `instance_id`, version, configured count, builder flag, SQL pool and admission pools; the live replicas from their heartbeats; the caller's tenant's backlog | One replica per call for pools; the environment's heartbeats; one tenant's queue |
+| Console Health page | The same report as tiles, a live-replica table and an admission table, with a warning when more replicas are live than configured | As the report |
+
+**Counting replicas.** Each process writes an expiring heartbeat (migration
+0087) at startup and every 15 seconds; a row expires 45 seconds after its last
+write by the database clock and is then ignored and pruned. The report's
+`observed_replicas` is the number of live heartbeats in the answering
+replica's `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`, shown beside its configured
+`MUNARIUM_REPLICA_COUNT`. More live processes than the count means the
+cluster admits more than each provider limit, as during a rollout surge: the
+Health page warns, and `replica_membership.exceeds_configured` is true. A
+failed heartbeat read is `unavailable`, never 0. A v1.4 process writes no
+heartbeat, so during a mixed-version rollout fewer live than configured is
+expected; compare with ready pods (`kubectl get deploy munarium-server`, or
+kube-state-metrics `kube_deployment_status_replicas_ready` beside
+`kube_deployment_spec_replicas`) and with `count(munarium_build_info)` across
+scrape targets. A terminated process stays counted until its heartbeat
+expires, up to 45 seconds. The same heartbeats gate the
+[console cutover](../design/console-sessions.md#cutover).
+
+**Pools.** Busy connections are `open - idle`. Sum `max_connections` across
+every pod, including surge pods, against PostgreSQL `max_connections` (see
+[pool math](#pool-math)). Admission saturation shows as `in_use` at
+`capacity` beside `munarium_admission_shed_total` ([admission classes](admission.md)).
+
+**Build queue.** The read is one indexed, read-only count over
+`index_build_jobs` per scrape or page load, bounded at 2 seconds including
+the wait for a pool connection. Every replica reports the same shared queue,
+so aggregate with `max`, not `sum`. A failed or timed-out read sets
+`munarium_index_build_queue_up 0` and omits the counts; the report and
+console show `unavailable`, never 0. `running` includes jobs whose lease has
+lapsed and that a builder may reclaim. A growing oldest-pending age with
+`running` at the number of builders means builders are the bottleneck; see
+[choosing the resource to scale](../design/scale-out.md#choose-the-server-resource-to-scale).
+
+What has not been qualified: SCALE-3-T1 drives a known queue and pool
+bottleneck on a real fleet, resizes it, and compares these counts with
+fleet and database observations. That run needs a cluster.
 
 ## Diagnosing a crash-orphaned run
 
