@@ -24,6 +24,10 @@ for registry availability, digests and public signing instructions. The detailed
 - Build with Rust 1.100.1, pinned in `rust-toolchain.toml` and in the Dockerfile
   builder (`rust:1.100.1-alpine`, by digest), so local builds, CI and the image
   use the same compiler. The pin was 1.98.0.
+- Update `ed25519-dalek` to 3.0.0 and `curve25519-dalek` to 5.1.0 for
+  RUSTSEC-2026-0620, `url` to 2.5.9 for RUSTSEC-2026-0592, and the yanked
+  `pin-project-lite` 0.2.17 to 0.2.19. Ed25519 key and signature encodings are
+  unchanged, and the existing signing and verification tests pass unmodified.
 - Extend opt-in PostgreSQL build metrics to direct and semantic builds, with
   extraction-cache outcomes, spool and artifact phases, and embedding endpoint time.
 
