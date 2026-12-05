@@ -37,6 +37,8 @@ def inspect(path):
     doc = yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)
     if not isinstance(doc, dict):
         raise ValueError(f'{path}: invalid workflow')
+    if doc.get('permissions') != {}:
+        raise ValueError(f'{path}: workflow default permissions must be empty')
     jobs = doc.get('jobs')
     if not isinstance(jobs, dict) or not jobs:
         raise ValueError(f'{path}: jobs missing')
@@ -48,8 +50,6 @@ def inspect(path):
     if release:
         if not isinstance(triggers, dict) or set(triggers) != {'workflow_dispatch'}:
             raise ValueError(f'{path}: release must be dispatch-only')
-        if doc.get('permissions') != {}:
-            raise ValueError(f'{path}: release default permissions must be empty')
         dispatch = triggers['workflow_dispatch']
         publish = dispatch.get('inputs', {}).get('publish', {}) if isinstance(dispatch, dict) else {}
         if not isinstance(publish, dict) or publish.get('type') != 'boolean' or publish.get('default') != 'false':
@@ -65,7 +65,7 @@ def inspect(path):
                 condition = condition[3:-2].strip()
             if condition != GUARD:
                 raise ValueError(f'{path}: {name} lacks the required publish guard')
-        if release and any(re.search(r'\$\{\{\s*inputs\.', str(step.get('run', ''))) for step in job.get('steps', []) if isinstance(step, dict)):
+        if release and any(re.search(r'\$\{\{(?:(?!\}\}).)*\binputs\b', str(step.get('run', '')), re.IGNORECASE | re.DOTALL) for step in job.get('steps', []) if isinstance(step, dict)):
             raise ValueError(f'{path}: inputs must reach shell through environment')
         uses = [job.get('uses')] + [step.get('uses') for step in job.get('steps', []) if isinstance(step, dict)]
         for ref in filter(None, uses):

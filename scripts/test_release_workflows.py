@@ -47,12 +47,21 @@ class ReleaseWorkflowTest(unittest.TestCase):
             ('default: false', 'default: true'),
             ('      id-token: write', '      id-token: write\n      packages: write'),
             ('      - uses:', '      - run: echo ${{ inputs.version }}\n      - uses:'),
+            ('      - uses:', "      - run: echo ${{ Inputs['version'] }}\n      - uses:"),
+            ('      - uses:', "      - run: echo ${{ format('{0}', inputs.version) }}\n      - uses:"),
             ('@3d3c42e5aac5ba805825da76410c181273ba90b1', '@v7'),
             ("inputs.publish == true && github.ref == 'refs/heads/main'", 'true'),
             ("inputs.publish == true && github.ref == 'refs/heads/main'", "inputs.publish == true || github.ref == 'refs/heads/main'"),
         ]:
             with self.subTest(before=before, after=after), self.assertRaises(ValueError):
                 self.check(BASE.replace(before, after))
+
+    def test_nonrelease_workflow_cannot_inherit_write_permissions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'ci.yml'
+            path.write_text('name: ci\non: push\npermissions: write-all\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                inspect(path)
 
     def test_server_release_keeps_required_job_dependencies(self):
         path = Path(__file__).resolve().parents[1] / '.github/workflows/server-release.yml'
