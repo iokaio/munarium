@@ -6,22 +6,17 @@ that applications can show alongside an answer.
 
 Two components live in this repository, both under the Apache License 2.0. Munarium
 Matrix is developed and released independently from its
-[standalone repository](https://github.com/iokaio/munarium-matrix), which is
-included here as a Git submodule at `matrix/` so that Server and Matrix work can be
-read side by side.
+[standalone repository](https://github.com/iokaio/munarium-matrix).
 
 | | What it is | Start here |
 |---|---|---|
 | **[server/](server/)** | The governed-memory service: an append-only fact ledger with governance in the write path, hybrid retrieval carrying a provenance envelope on every answer, declarative runbooks, and bring-your-own-key model providers. REST and gRPC, both speaking the Munarium Memory Protocol. | [server/README.md](server/README.md) |
 | **[clients/](clients/)** | The official Server client libraries — Rust, Python, .NET and Java — proven against the Server by the same conformance scenarios. | [clients/README.md](clients/README.md) |
-| **`matrix/`** (submodule) | Munarium Matrix: source adapters and connectors for relational databases and immutable file exports, with its own contract, clients, releases and contributor guidance. | [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix) |
 
-Clone with `git clone --recurse-submodules https://github.com/iokaio/munarium.git`,
-or run `git submodule update --init` in an existing clone. The submodule is
-optional for Server work: Server builds and tests from a clean clone without it,
-and depends on Matrix only through the versioned wire contract and its consumer pin,
-never through a crate or path dependency. Changes to Matrix are made, reviewed and
-released in its own repository; this repository then moves the submodule pointer.
+The Server depends on Matrix only through the versioned wire contract and its consumer
+pin, never through a crate or path dependency, and builds and tests from a clean clone
+of this repository alone. Changes to Matrix are made, reviewed and released in its own
+repository; this repository then moves its contract pin.
 
 Use **Server** for document search, grounded chat and a governed fact ledger. Add
 **Matrix** when answers also need records from PostgreSQL, MySQL, SQL Server or

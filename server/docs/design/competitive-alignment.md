@@ -133,6 +133,16 @@ summary that is not archived here.
 
 ## Matrix submodule decision
 
+**Superseded, 4 December 2026.** Before this branch merged, the maintainer removed
+the submodule. It was used only for reading: no build, test or workflow used it,
+and the Server's Matrix tools already resolve Matrix from `MUNARIUM_MATRIX_ROOT` or a
+sibling `munarium-matrix` checkout. Its pointer was a further Matrix revision to
+maintain, and it had drifted to a Matrix branch commit the release's squash merge
+did not keep. Matrix is now consulted in a separate local checkout or at the public
+repository. The consumer pin described below is unchanged and remains the Server's
+only Matrix revision besides the audited contract extraction. The original decision
+follows as recorded.
+
 **Maintainer decision, 3 December 2026.** Matrix is included as a Git submodule
 at `matrix/`, using `https://github.com/iokaio/munarium-matrix.git` and tracking
 `feat/clearview`. Agents consult Matrix there for connector and structured-evidence
