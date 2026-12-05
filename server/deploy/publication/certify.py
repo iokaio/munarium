@@ -15,6 +15,7 @@ from pathlib import Path
 
 from evidence import PLATFORM_CHECKS, audit_archive, require
 import scanner
+from oci_layout import extracted_layout
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -78,7 +79,8 @@ def certify(archive, arch, version, revision, output, source_root=ROOT, pulled=F
                 run('docker', 'pull', '--platform', 'linux/' + arch, reference)
                 run('docker', 'tag', reference, image)
             else:
-                run('skopeo', '--override-os', 'linux', '--override-arch', arch, 'copy', 'oci-archive:' + str(archive), 'docker-daemon:' + image)
+                with extracted_layout(archive, index) as layout:
+                    run('skopeo', '--override-os', 'linux', '--override-arch', arch, 'copy', 'oci:' + str(layout) + ':candidate', 'docker-daemon:' + image)
             image_loaded = True
             with tarfile.open(archive, 'r:*') as tar:
                 manifest = json.load(tar.extractfile('blobs/sha256/' + manifests[arch][7:]))

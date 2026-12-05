@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import io
+from contextlib import nullcontext
 import json
 import subprocess
 import tempfile
@@ -47,12 +48,14 @@ class CertificationTest(unittest.TestCase):
              patch.object(certify, 'audit_archive', return_value=(digest, {'amd64': manifest})), \
              patch.object(certify.scanner, 'install'), \
              patch.object(certify.tarfile, 'open', return_value=archive), \
+             patch.object(certify, 'extracted_layout', return_value=nullcontext(Path('layout'))), \
              patch.object(certify, 'run', side_effect=run), \
              patch.object(certify, 'check_unauthenticated'), \
              patch.object(certify, 'wait_http', return_value=b'{"version":"1.5.1"}'), \
              patch.object(certify.subprocess, 'run', side_effect=lambda args, **kwargs: subprocess.CompletedProcess(args, 2 if 'exec' in args else 0, stdout='Usage: mmctl', stderr='')):
             output = Path(directory) / 'receipt.json'
             certify.certify(Path('fixture.tar'), 'amd64', '1.5.1', revision, output)
+            self.assertTrue(any('oci:layout:candidate' in command for command in commands))
             receipt = json.loads(output.read_text(encoding='utf-8'))
             self.assertEqual(receipt['stage'], 'local')
             with self.assertRaises(ValueError):

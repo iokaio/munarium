@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import io
+from contextlib import nullcontext
 import json
 import subprocess
 import tempfile
@@ -21,12 +22,14 @@ class UpgradeTest(unittest.TestCase):
              patch.object(upgrade.platform, 'machine', return_value='x86_64'), \
              patch.object(upgrade, 'audit_archive', return_value=('sha256:' + 'a' * 64, {'amd64': 'sha256:' + 'b' * 64})), \
              patch.object(upgrade.tarfile, 'open', return_value=archive), \
+             patch.object(upgrade, 'extracted_layout', return_value=nullcontext(Path('layout'))), \
              patch.object(upgrade, 'docker', side_effect=subprocess.CalledProcessError(1, 'docker')), \
              patch.object(upgrade.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
             output = Path(directory) / 'upgrade.json'
             with self.assertRaises(subprocess.CalledProcessError):
                 upgrade.rehearse(Path('fixture.tar'), '1.5.1', 'c' * 40, output)
             self.assertFalse(output.exists())
+            self.assertTrue(any('oci:layout:candidate' in call.args[0] for call in run.call_args_list))
             self.assertTrue(any(call.args[0][:3] == ['docker', 'image', 'rm'] for call in run.call_args_list))
 
     def test_restored_authority_requires_all_receipts(self):

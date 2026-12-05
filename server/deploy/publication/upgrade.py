@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 
 from evidence import BASELINE, UPGRADE_CHECKS, audit_archive, require
+from oci_layout import extracted_layout
 
 PG = 'pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b'
 
@@ -93,7 +94,8 @@ def rehearse(archive, version, revision, output):
         facts = request(base, f'/v1/versions/{version_id}/facts')['facts']
         require(any(x.get('subject') == 'fixture' and x.get('key') == 'marker' and x.get('value') == 'before-upgrade' for x in facts), 'baseline data missing')
     try:
-        subprocess.run(['skopeo', '--override-os', 'linux', '--override-arch', 'amd64', 'copy', 'oci-archive:' + str(archive), 'docker-daemon:' + candidate], check=True)
+        with extracted_layout(archive, index) as layout:
+            subprocess.run(['skopeo', '--override-os', 'linux', '--override-arch', 'amd64', 'copy', 'oci:' + str(layout) + ':candidate', 'docker-daemon:' + candidate], check=True)
         image_loaded = True
         with tarfile.open(archive, 'r:*') as tar:
             manifest = json.load(tar.extractfile('blobs/sha256/' + manifests['amd64'][7:]))
