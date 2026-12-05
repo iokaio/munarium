@@ -8,6 +8,10 @@ from check_release_workflows import inspect
 BASE = """name: release
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        type: boolean
+        default: false
 permissions: {}
 jobs:
   publish:
@@ -38,9 +42,12 @@ class ReleaseWorkflowTest(unittest.TestCase):
             ('  workflow_dispatch:', '  workflow_dispatch:\non:\n  pull_request:'),
             ('  workflow_dispatch:', '  workflow_dispatch:\n  workflow_run:'),
             ('permissions: {}', 'permissions: write-all'),
+            ('default: false', 'default: true'),
+            ('      id-token: write', '      id-token: write\n      packages: write'),
+            ('      - uses:', '      - run: echo ${{ inputs.version }}\n      - uses:'),
+            ('@3d3c42e5aac5ba805825da76410c181273ba90b1', '@v7'),
             ("inputs.publish == true && github.ref == 'refs/heads/main'", 'true'),
             ("inputs.publish == true && github.ref == 'refs/heads/main'", "inputs.publish == true || github.ref == 'refs/heads/main'"),
-            ('@3d3c42e5aac5ba805825da76410c181273ba90b1', '@v7'),
         ]:
             with self.subTest(before=before, after=after), self.assertRaises(ValueError):
                 self.check(BASE.replace(before, after))

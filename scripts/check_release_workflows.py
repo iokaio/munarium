@@ -37,21 +37,29 @@ def inspect(path):
     doc = yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)
     if not isinstance(doc, dict):
         raise ValueError(f'{path}: invalid workflow')
-    release = 'release' in path.stem
+    jobs = doc.get('jobs')
+    if not isinstance(jobs, dict) or not jobs:
+        raise ValueError(f'{path}: jobs missing')
+    def privileged(job):
+        permissions = job.get('permissions', {})
+        return job.get('environment') is not None or permissions == 'write-all' or isinstance(permissions, dict) and permissions.get('id-token') == 'write'
+    release = 'release' in path.stem or 'publish' in path.stem or any(privileged(job) for job in jobs.values() if isinstance(job, dict))
     triggers = doc.get('on')
     if release:
         if not isinstance(triggers, dict) or set(triggers) != {'workflow_dispatch'}:
             raise ValueError(f'{path}: release must be dispatch-only')
         if doc.get('permissions') != {}:
             raise ValueError(f'{path}: release default permissions must be empty')
-    jobs = doc.get('jobs')
-    if not isinstance(jobs, dict) or not jobs:
-        raise ValueError(f'{path}: jobs missing')
+        dispatch = triggers['workflow_dispatch']
+        publish = dispatch.get('inputs', {}).get('publish', {}) if isinstance(dispatch, dict) else {}
+        if not isinstance(publish, dict) or publish.get('type') != 'boolean' or publish.get('default') != 'false':
+            raise ValueError(f'{path}: publish must be a boolean defaulting to false')
     for name, job in jobs.items():
         if not isinstance(job, dict):
             raise ValueError(f'{path}: invalid job {name}')
-        permissions = job.get('permissions', {})
-        if release and (job.get('environment') is not None or isinstance(permissions, dict) and permissions.get('id-token') == 'write'):
+        if release and job.get('permissions') not in ({'contents': 'read'}, {'contents': 'read', 'id-token': 'write'}):
+            raise ValueError(f'{path}: {name} has unexpected permissions')
+        if release and privileged(job):
             condition = str(job.get('if', '')).strip()
             if condition.startswith('${{') and condition.endswith('}}'):
                 condition = condition[3:-2].strip()
@@ -61,7 +69,7 @@ def inspect(path):
             raise ValueError(f'{path}: inputs must reach shell through environment')
         uses = [job.get('uses')] + [step.get('uses') for step in job.get('steps', []) if isinstance(step, dict)]
         for ref in filter(None, uses):
-            if not isinstance(ref, str) or not (ref.startswith('./') or PIN.fullmatch(ref)):
+            if not isinstance(ref, str) or not ((ref.startswith('./') and '..' not in ref and '@' not in ref and '${{' not in ref) or PIN.fullmatch(ref)):
                 raise ValueError(f'{path}: unpinned action {ref}')
 
 

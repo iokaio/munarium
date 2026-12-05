@@ -15,6 +15,7 @@ import tarfile
 from pathlib import Path
 
 REQUIRED_CI = frozenset({'platform-authority', 'lint-test', 'embedded-datastore', 'cargo-deny', 'terraform', 'compatibility', 'rust', 'python', 'dotnet', 'java', 'conformance', 'private material, licences and notices'})
+FIRST_TARGET = '1.5.1'
 BASELINE = 'docker.io/iokaio/munarium@sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2'
 PLATFORM_CHECKS = frozenset({'oci-audit', 'readiness', 'version', 'rest-auth', 'grpc-auth', 'cli', 'persistence', 'vulnerabilities', 'secrets', 'ollama'})
 UPGRADE_CHECKS = frozenset({'pre-upgrade-backup', 'previous-release-restore', 'upgrade-preservation', 'governance-receipt', 'completed-replay', 'unresolved-handler', 'source-hold', 'source-denial', 'process-reopen', 'compatible-restore'})
@@ -106,7 +107,7 @@ def audit_archive(archive, version, revision):
 
 
 def validate(evidence, archive, version, revision):
-    require(VERSION.fullmatch(version) is not None, 'invalid version')
+    require(VERSION.fullmatch(version) is not None and version == FIRST_TARGET, 'version is not the reviewed first target')
     require(REVISION.fullmatch(revision) is not None, 'invalid revision')
     require(evidence.get('version') == version and evidence.get('revision') == revision, 'source identity mismatch')
     require(evidence.get('baseline') == BASELINE, 'wrong upgrade baseline')

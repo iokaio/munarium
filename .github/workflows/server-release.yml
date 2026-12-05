@@ -1,0 +1,401 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Server release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable Server version matching an annotated v tag
+        required: true
+        type: string
+      candidate:
+        description: Candidate number (for example 1)
+        required: true
+        default: '1'
+        type: string
+      baseline:
+        description: Reviewed immutable previous release
+        required: true
+        default: docker.io/iokaio/munarium@sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2
+        type: string
+      publish:
+        description: Publish the certified candidate after approval
+        type: boolean
+        required: true
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: server-image-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      revision: ${{ steps.validate.outputs.revision }}
+      version: ${{ steps.validate.outputs.version }}
+      candidate: ${{ steps.validate.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate tag, reviewed baseline and exact source CI
+        id: validate
+        env:
+          VERSION: ${{ inputs.version }}
+          CANDIDATE: ${{ inputs.candidate }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ ]]
+          test "$BASELINE" = 'docker.io/iokaio/munarium@sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2'
+          revision=$(git rev-parse "refs/tags/v${VERSION}^{commit}")
+          python3 server/deploy/publication/source.py --version "$VERSION" --revision "$revision" --output source-ci.json
+          printf 'revision=%s\nversion=%s\ncandidate=%s\n' "$revision" "$VERSION" "$CANDIDATE" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: source-ci
+          path: source-ci.json
+          if-no-files-found: error
+
+  gates:
+    needs: plan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Reuse exact-commit main CI
+        run: echo 'All required main CI checks were verified by plan; duplicate source gates are skipped.'
+
+  build:
+    needs: [plan, gates]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - name: Reclaim unused hosted runner toolchains
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Build native OCI archive with attestations
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker buildx build --platform "linux/$ARCH" \
+            --build-arg "SOURCE_REVISION=$REVISION" --build-arg "BUILD_VERSION=$VERSION" \
+            --sbom=SELECT_CATALOGERS=+rust-cargo-lock-cataloger --provenance=mode=max \
+            --output "type=oci,dest=native-$ARCH.tar" ./server
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-${{ matrix.arch }}
+          path: native-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 35
+
+  assemble:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Reclaim unused hosted runner toolchains
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: images
+      - name: Assemble and audit the index without registry credentials
+        env:
+          REVISION: ${{ needs.plan.outputs.revision }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: python3 server/deploy/publication/assemble.py --amd64 images/native-amd64.tar --arm64 images/native-arm64.tar --output candidate.tar --version "$VERSION" --revision "$REVISION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate
+          path: candidate.tar
+          if-no-files-found: error
+          retention-days: 35
+
+  certify:
+    needs: [plan, assemble]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - name: Reclaim unused hosted runner toolchains
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          path: source
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Install runner prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          python3 -m pip install -e ./source/clients/python
+      - name: Certify the audited platform natively
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+        run: |
+          mkdir -p receipts
+          python3 server/deploy/publication/certify.py --archive candidate.tar --arch "$ARCH" --version "$VERSION" --revision "$REVISION" --source-root "$PWD/source" --output "receipts/$ARCH.json"
+      - name: Rehearse previous release and compatible restore
+        if: matrix.arch == 'amd64'
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+        run: python3 server/deploy/publication/upgrade.py --archive candidate.tar --version "$VERSION" --revision "$REVISION" --output receipts/upgrade.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: certification-${{ matrix.arch }}
+          path: receipts/
+          if-no-files-found: error
+          retention-days: 35
+
+  evidence:
+    needs: [plan, assemble, certify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: source-ci
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: certification-*
+          path: receipts
+          merge-multiple: true
+      - name: Validate complete, matching evidence
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+        run: python3 server/deploy/publication/combine.py --archive candidate.tar --source source-ci.json --amd64 receipts/amd64.json --arm64 receipts/arm64.json --upgrade receipts/upgrade.json --version "$VERSION" --revision "$REVISION" --output evidence.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-evidence
+          path: |
+            evidence.json
+            receipts/
+          if-no-files-found: error
+          retention-days: 35
+
+  publish-candidate:
+    if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}
+    needs: [plan, assemble, evidence]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-evidence
+      - name: Recheck source, archive and complete certification
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+        run: |
+          python3 server/deploy/publication/evidence.py --archive candidate.tar --evidence evidence.json --version "$VERSION" --revision "$REVISION" --check-tag
+          python3 server/deploy/publication/source.py --version "$VERSION" --revision "$REVISION" --output source-recheck.json
+          python3 server/deploy/publication/registry_tool.py --arch amd64 --output regctl
+      - uses: sigstore/cosign-installer@d7543c93d881b35a8faa02e8e3605f69b7a1ce62 # v3.10.0
+        with:
+          cosign-release: v2.6.0
+      - uses: docker/login-action@abd2ef45e78c5afb21d64d4ca52ee8550d9572c7 # v4.5.1
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+        with:
+          username: iokaio
+      - name: Import unchanged, sign and verify the candidate
+        id: publish
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          python3 server/deploy/publication/registry.py candidate --archive candidate.tar --evidence evidence.json --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl"
+          digest=$(python3 -c 'import json; print(json.load(open("evidence.json"))["index_digest"])')
+          cosign sign --yes "docker.io/iokaio/munarium@$digest"
+          cosign verify --certificate-identity 'https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main' --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "docker.io/iokaio/munarium@$digest" > /dev/null
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+  verify-pulled:
+    if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}
+    needs: [plan, assemble, evidence, publish-candidate]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - name: Reclaim unused hosted runner toolchains
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          path: source
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-evidence
+      - uses: sigstore/cosign-installer@d7543c93d881b35a8faa02e8e3605f69b7a1ce62 # v3.10.0
+        with:
+          cosign-release: v2.6.0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Verify exact signed index and install test dependencies
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+          DIGEST: ${{ needs.publish-candidate.outputs.digest }}
+        run: |
+          set -euo pipefail
+          python3 server/deploy/publication/evidence.py --archive candidate.tar --evidence evidence.json --version "$VERSION" --revision "$REVISION"
+          expected=$(python3 -c 'import json; print(json.load(open("evidence.json"))["index_digest"])')
+          test "$DIGEST" = "$expected"
+          cosign verify --certificate-identity 'https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main' --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "docker.io/iokaio/munarium@$DIGEST" > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          python3 -m pip install -e ./source/clients/python
+      - name: Exercise the anonymous registry pull natively
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+        run: |
+          mkdir -p pulled
+          python3 server/deploy/publication/certify.py --archive candidate.tar --arch "$ARCH" --version "$VERSION" --revision "$REVISION" --source-root "$PWD/source" --pulled --output "pulled/$ARCH.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pulled-${{ matrix.arch }}
+          path: pulled/
+          if-no-files-found: error
+          retention-days: 35
+
+  promote:
+    if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}
+    needs: [plan, assemble, evidence, publish-candidate, verify-pulled]
+    runs-on: ubuntu-24.04
+    environment: release-promote
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-evidence
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: pulled-*
+          path: pulled
+          merge-multiple: true
+      - name: Recheck source and evidence before authentication
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+        run: |
+          python3 server/deploy/publication/evidence.py --archive candidate.tar --evidence evidence.json --version "$VERSION" --revision "$REVISION" --check-tag
+          python3 server/deploy/publication/source.py --version "$VERSION" --revision "$REVISION" --output source-recheck.json
+          python3 server/deploy/publication/registry_tool.py --arch amd64 --output regctl
+      - uses: sigstore/cosign-installer@d7543c93d881b35a8faa02e8e3605f69b7a1ce62 # v3.10.0
+        with:
+          cosign-release: v2.6.0
+      - uses: docker/login-action@abd2ef45e78c5afb21d64d4ca52ee8550d9572c7 # v4.5.1
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+        with:
+          username: iokaio
+      - name: Reverify and move release tags
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+        run: python3 server/deploy/publication/registry.py promote --archive candidate.tar --evidence evidence.json --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl" --pulled-amd64 pulled/amd64.json --pulled-arm64 pulled/arm64.json --result promotion.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: promotion-evidence
+          path: promotion.json
+          if-no-files-found: error

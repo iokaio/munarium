@@ -8,7 +8,7 @@ import tomllib
 import urllib.request
 from pathlib import Path
 
-from evidence import REQUIRED_CI, REVISION, VERSION, require, tag_on_main
+from evidence import FIRST_TARGET, REQUIRED_CI, REVISION, VERSION, require, tag_on_main
 
 REQUIRED = REQUIRED_CI
 
@@ -64,7 +64,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     try:
-        require(VERSION.fullmatch(args.version) is not None, 'invalid version')
+        require(VERSION.fullmatch(args.version) is not None and args.version == FIRST_TARGET, 'version is not the reviewed first target')
         tag_on_main('v' + args.version, args.revision)
         manifest = subprocess.run(['git', 'show', args.revision + ':server/Cargo.toml'], check=True, capture_output=True, text=True).stdout
         version = tomllib.loads(manifest)['workspace']['package']['version']
