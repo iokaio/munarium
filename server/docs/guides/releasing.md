@@ -32,8 +32,9 @@ This workflow does not create tags, release notes, or a GitHub release.
 
 Dispatch from `main` with the version, candidate number and reviewed baseline.
 Leave `publish` false for a rehearsal. The plan checks the baseline with an
-anonymous registry read. Review the artifacts and job logs: the
-native builds and OCI audit, platform container and pinned Ollama tests, scans,
+anonymous registry read; it requests no OIDC token. The first approved
+candidate publication tests the Docker Hub OIDC login. Review the artifacts and
+job logs: the native builds and OCI audit, platform container and pinned Ollama tests, scans,
 source CI, and the amd64 pre-upgrade backup, prior-release restore and activated
 policy recovery checks. A missing or failed check is not release evidence.
 The runners measure the actual hosted resource limits; repeat a failed rehearsal
