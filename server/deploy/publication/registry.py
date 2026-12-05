@@ -35,30 +35,50 @@ class Registry:
         self.run('image', 'copy', source, IMAGE + ':' + tag)
 
 
+def check_targets(registry, version, revision, candidate_number, digest=None, publish_run=False):
+    require(VERSION.fullmatch(version) is not None and REVISION.fullmatch(revision) is not None and re.fullmatch(r'[1-9][0-9]*', candidate_number) is not None, 'invalid publication identity')
+    tags = registry.tags()
+    target = (version, version + '-rc.' + candidate_number, 'sha-' + revision)
+    stable = [tuple(map(int, tag.split('.'))) for tag in tags if NUMERIC.fullmatch(tag) and len(tag.split('.')) == 3]
+    current = tuple(map(int, version.split('.')))
+    require(all(item <= current for item in stable), 'release would move latest backward')
+    for tag in target:
+        if tag in tags:
+            require(publish_run, f'{tag}: tag already exists')
+            if digest is not None:
+                require(registry.digest(IMAGE + ':' + tag) == digest, f'{tag}: existing digest mismatch')
+    return tags
+
+
 def publish(registry, archive, version, revision, candidate_number, digest):
-    require(VERSION.fullmatch(version) is not None and REVISION.fullmatch(revision) is not None and re.fullmatch(r'[1-9][0-9]*', candidate_number) is not None and DIGEST.fullmatch(digest) is not None, 'invalid publication identity')
+    require(DIGEST.fullmatch(digest) is not None, 'invalid digest')
+    tags = check_targets(registry, version, revision, candidate_number, digest, True)
     rc = version + '-rc.' + candidate_number
-    sha = 'sha-' + revision
-    existing = registry.tags()
-    require(rc not in existing and sha not in existing and version not in existing, 'target tag already exists')
-    registry.run('image', 'import', IMAGE + ':' + rc, str(archive))
+    if rc not in tags:
+        registry.run('image', 'import', IMAGE + ':' + rc, str(archive))
     require(registry.digest(IMAGE + ':' + rc) == digest, 'registry changed imported index')
-    registry.copy(IMAGE + '@' + digest, sha)
+
+
+def tag_signed(registry, version, revision, candidate_number, digest):
+    tags = check_targets(registry, version, revision, candidate_number, digest, True)
+    rc = version + '-rc.' + candidate_number
+    require(rc in tags and registry.digest(IMAGE + ':' + rc) == digest, 'candidate missing or changed')
+    sha = 'sha-' + revision
+    if sha not in tags:
+        registry.copy(IMAGE + '@' + digest, sha)
     require(registry.digest(IMAGE + ':' + sha) == digest, 'source tag digest mismatch')
 
 
 def promote(registry, version, revision, candidate_number, digest):
-    require(VERSION.fullmatch(version) is not None and REVISION.fullmatch(revision) is not None and re.fullmatch(r'[1-9][0-9]*', candidate_number) is not None and DIGEST.fullmatch(digest) is not None, 'invalid promotion identity')
+    require(DIGEST.fullmatch(digest) is not None, 'invalid digest')
+    tags = check_targets(registry, version, revision, candidate_number, digest, True)
     for tag in (version + '-rc.' + candidate_number, 'sha-' + revision):
-        require(registry.digest(IMAGE + ':' + tag) == digest, f'{tag}: candidate identity mismatch')
+        require(tag in tags and registry.digest(IMAGE + ':' + tag) == digest, f'{tag}: candidate identity mismatch')
     alias = '.'.join(version.split('.')[:2])
-    tags = registry.tags()
-    require(version not in tags, 'immutable release tag already exists')
-    stable = [tuple(int(part) for part in tag.split('.')) for tag in tags if NUMERIC.fullmatch(tag) and len(tag.split('.')) == 3]
-    require(all(existing < tuple(int(part) for part in version.split('.')) for existing in stable), 'release would move latest backward')
-    before = {tag: registry.digest(IMAGE + ':' + tag) for tag in tags if NUMERIC.fullmatch(tag) and tag != alias}
+    before = {tag: registry.digest(IMAGE + ':' + tag) for tag in tags if NUMERIC.fullmatch(tag) and tag not in (alias, version)}
     for tag in (version, alias, 'latest'):
-        registry.copy(IMAGE + '@' + digest, tag)
+        if tag != version or tag not in tags:
+            registry.copy(IMAGE + '@' + digest, tag)
         require(registry.digest(IMAGE + ':' + tag) == digest, f'{tag}: digest mismatch')
     after = registry.tags()
     require(set(before).issubset(after), 'previous numeric tag disappeared')
@@ -76,9 +96,11 @@ def check_pulled(records, evidence):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=('candidate', 'promote'))
-    parser.add_argument('--archive', type=Path, required=True)
-    parser.add_argument('--evidence', type=Path, required=True)
+    parser.add_argument('mode', choices=('plan', 'candidate', 'tag-signed', 'promote'))
+    parser.add_argument('--archive', type=Path)
+    parser.add_argument('--evidence', type=Path)
+    parser.add_argument('--publish-run', action='store_true')
+    parser.add_argument('--digest')
     parser.add_argument('--version', required=True)
     parser.add_argument('--revision', required=True)
     parser.add_argument('--candidate', required=True)
@@ -88,13 +110,21 @@ def main():
     parser.add_argument('--result', type=Path)
     args = parser.parse_args()
     try:
+        registry = Registry(args.regctl)
+        if args.mode == 'plan':
+            require(args.digest is None or DIGEST.fullmatch(args.digest) is not None, 'invalid digest')
+            check_targets(registry, args.version, args.revision, args.candidate, digest=args.digest, publish_run=args.publish_run)
+            return 0
+        require(args.evidence is not None and args.archive is not None, 'archive and evidence required')
         data = json.loads(args.evidence.read_text(encoding='utf-8'))
         validate(data, args.archive, args.version, args.revision)
         tag_on_main('v' + args.version, args.revision)
         get_checks(args.revision)
-        registry = Registry(args.regctl)
         if args.mode == 'candidate':
             publish(registry, args.archive, args.version, args.revision, args.candidate, data['index_digest'])
+        elif args.mode == 'tag-signed':
+            subprocess.run(['cosign', 'verify', '--certificate-identity', IDENTITY, '--certificate-oidc-issuer', ISSUER, IMAGE + '@' + data['index_digest']], check=True, stdout=subprocess.DEVNULL)
+            tag_signed(registry, args.version, args.revision, args.candidate, data['index_digest'])
         else:
             require(args.pulled_amd64 is not None and args.pulled_arm64 is not None and args.result is not None, 'pulled receipts or result path missing')
             check_pulled({'amd64': json.loads(args.pulled_amd64.read_text(encoding='utf-8')), 'arm64': json.loads(args.pulled_arm64.read_text(encoding='utf-8'))}, data)

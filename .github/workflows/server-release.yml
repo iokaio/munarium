@@ -32,7 +32,6 @@ concurrency:
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -42,6 +41,10 @@ jobs:
       candidate: ${{ steps.validate.outputs.candidate }}
       source_ci_passed: ${{ steps.validate.outputs.source_ci_passed }}
     steps:
+      - name: Require main dispatch
+        env:
+          DISPATCH_REF: ${{ github.ref }}
+        run: test "$DISPATCH_REF" = refs/heads/main
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -63,11 +66,18 @@ jobs:
       - name: Read the reviewed baseline from the public registry
         env:
           BASELINE: ${{ inputs.baseline }}
+          VERSION: ${{ steps.validate.outputs.version }}
+          REVISION: ${{ steps.validate.outputs.revision }}
+          CANDIDATE: ${{ steps.validate.outputs.candidate }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
           python3 server/deploy/publication/registry_tool.py --arch amd64 --output regctl
           digest=$(./regctl image digest "$BASELINE" --require-list)
           test "$digest" = 'sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2'
+          args=()
+          if [ "$PUBLISH" = true ]; then args+=(--publish-run); fi
+          python3 server/deploy/publication/registry.py plan --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl" "${args[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: source-ci
@@ -235,6 +245,19 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           REVISION: ${{ needs.plan.outputs.revision }}
         run: python3 server/deploy/publication/combine.py --archive candidate.tar --source source-ci.json --amd64 receipts/amd64.json --arm64 receipts/arm64.json --upgrade receipts/upgrade.json --version "$VERSION" --revision "$REVISION" --output evidence.json
+      - name: Check any existing tags against certified evidence
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          python3 server/deploy/publication/registry_tool.py --arch amd64 --output regctl
+          digest=$(python3 -c 'import json; print(json.load(open("evidence.json"))["index_digest"])')
+          args=()
+          if [ "$PUBLISH" = true ]; then args+=(--publish-run); fi
+          python3 server/deploy/publication/registry.py plan --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl" --digest "$digest" "${args[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-evidence
@@ -294,6 +317,7 @@ jobs:
           digest=$(python3 -c 'import json; print(json.load(open("evidence.json"))["index_digest"])')
           cosign sign --yes "docker.io/iokaio/munarium@$digest"
           cosign verify --certificate-identity 'https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main' --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "docker.io/iokaio/munarium@$digest" > /dev/null
+          python3 server/deploy/publication/registry.py tag-signed --archive candidate.tar --evidence evidence.json --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl"
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
   verify-pulled:
