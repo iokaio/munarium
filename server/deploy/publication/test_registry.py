@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+import unittest
+
+from registry import check_pulled, promote, publish
+from evidence import PLATFORM_CHECKS
+
+
+class FakeRegistry:
+    def __init__(self):
+        self.digest_value = 'sha256:' + 'a' * 64
+        self.entries = {'1.4.0': 'sha256:' + 'b' * 64, '1.4': 'sha256:' + 'c' * 64, '1.5': 'sha256:' + 'd' * 64}
+        self.calls = []
+
+    def tags(self):
+        return set(self.entries)
+
+    def digest(self, reference):
+        return self.entries[reference.rsplit(':', 1)[1]]
+
+    def copy(self, source, tag):
+        self.calls.append(('copy', tag))
+        self.entries[tag] = self.digest_value
+
+    def run(self, *args):
+        self.calls.append(args)
+        if args[:2] == ('image', 'import'):
+            self.entries[args[2].rsplit(':', 1)[1]] = self.digest_value
+
+
+class RegistryTest(unittest.TestCase):
+    def test_promotion_preserves_numeric_tags(self):
+        fake = FakeRegistry()
+        fake.entries['1.5.1-rc.1'] = fake.digest_value
+        fake.entries['sha-' + 'a' * 40] = fake.digest_value
+        before = promote(fake, '1.5.1', 'a' * 40, '1', fake.digest_value)
+        self.assertEqual(before['1.4.0'], 'sha256:' + 'b' * 64)
+        self.assertEqual(fake.entries['1.4'], 'sha256:' + 'c' * 64)
+        self.assertEqual(fake.entries['1.5'], fake.digest_value)
+        with self.assertRaises(ValueError):
+            promote(fake, '1.5.1', 'a' * 40, '1', fake.digest_value)
+        newer = FakeRegistry()
+        newer.entries.update({'1.5.1-rc.1': newer.digest_value, 'sha-' + 'a' * 40: newer.digest_value, '1.6.0': newer.digest_value})
+        with self.assertRaises(ValueError):
+            promote(newer, '1.5.1', 'a' * 40, '1', newer.digest_value)
+        self.assertEqual(newer.calls, [])
+
+    def test_changed_old_tag_fails_and_pulled_receipts_are_required(self):
+        class ChangingRegistry(FakeRegistry):
+            def copy(self, source, tag):
+                super().copy(source, tag)
+                self.entries['1.4.0'] = self.digest_value
+        fake = ChangingRegistry()
+        fake.entries.update({'1.5.1-rc.1': fake.digest_value, 'sha-' + 'a' * 40: fake.digest_value})
+        with self.assertRaises(ValueError):
+            promote(fake, '1.5.1', 'a' * 40, '1', fake.digest_value)
+        identity = {'revision': 'a' * 40, 'index_digest': fake.digest_value, 'manifest_digest': 'sha256:' + 'f' * 64, 'checks': dict.fromkeys(PLATFORM_CHECKS, True)}
+        evidence = {'revision': identity['revision'], 'index_digest': identity['index_digest'], 'platforms': {'amd64': {'manifest_digest': identity['manifest_digest']}, 'arm64': {'manifest_digest': identity['manifest_digest']}}}
+        check_pulled({'amd64': identity, 'arm64': identity}, evidence)
+        with self.assertRaises(ValueError):
+            check_pulled({'amd64': identity}, evidence)
+        wrong = dict(identity, index_digest='sha256:' + '0' * 64)
+        with self.assertRaises(ValueError):
+            check_pulled({'amd64': identity, 'arm64': wrong}, evidence)
+
+    def test_candidate_refuses_existing_tag_and_wrong_digest(self):
+        fake = FakeRegistry()
+        publish(fake, 'fixture.tar', '1.5.1', 'a' * 40, '1', fake.digest_value)
+        with self.assertRaises(ValueError):
+            publish(fake, 'fixture.tar', '1.5.1', 'a' * 40, '1', fake.digest_value)
+        fake = FakeRegistry()
+        with self.assertRaises(ValueError):
+            publish(fake, 'fixture.tar', '1.5.1', 'a' * 40, '1', 'sha256:' + 'e' * 64)
+        self.assertNotIn('sha-' + 'a' * 40, fake.entries)
+
+
+if __name__ == '__main__':
+    unittest.main()

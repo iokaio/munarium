@@ -17,7 +17,7 @@ def assemble(inputs, destination, version, revision):
     descriptors = []
     opened = []
     try:
-        for path in inputs:
+        for path, expected_arch in zip(inputs, ('amd64', 'arm64')):
             tar = tarfile.open(path, 'r:*')
             opened.append(tar)
             entries = tar.getmembers()
@@ -38,6 +38,8 @@ def assemble(inputs, destination, version, revision):
                 payload = tar.extractfile(files[name]).read()
                 require(len(payload) == nested['size'] and hashlib.sha256(payload).hexdigest() == digest[7:], 'nested index integrity mismatch')
                 candidates = json.loads(payload)['manifests']
+            platforms = [item.get('platform', {}).get('architecture') for item in candidates if item.get('platform', {}).get('os') == 'linux']
+            require(platforms == [expected_arch], f'{expected_arch}: input must contain exactly its native platform')
             descriptors.extend(candidates)
             for name, member in files.items():
                 if name.startswith('blobs/sha256/'):

@@ -17,7 +17,6 @@ from evidence import PLATFORM_CHECKS, audit_archive, require
 import scanner
 
 ROOT = Path(__file__).resolve().parents[3]
-COMPOSE = ROOT / 'server/deploy/ollama/compose.yaml'
 
 
 def run(*args, **kwargs):
@@ -58,7 +57,7 @@ def check_unauthenticated():
             raise ValueError('gRPC authentication was bypassed')
 
 
-def certify(archive, arch, version, revision, output):
+def certify(archive, arch, version, revision, output, source_root=ROOT, pulled=False):
     require(native_arch(platform.machine()) == arch, 'runner architecture mismatch')
     index, manifests = audit_archive(archive, version, revision)
     project = 'munarium-cert-' + uuid.uuid4().hex[:16]
@@ -70,9 +69,14 @@ def certify(archive, arch, version, revision, output):
         scanner.install(arch, tool)
         overlay = tmp / 'compose.json'
         overlay.write_text(json.dumps({'services': {'server': {'image': image, 'build': None}}}), encoding='utf-8')
-        compose = ['docker', 'compose', '-p', project, '-f', str(COMPOSE), '-f', str(overlay)]
+        compose = ['docker', 'compose', '-p', project, '-f', str(source_root / 'server/deploy/ollama/compose.yaml'), '-f', str(overlay)]
         try:
-            run('skopeo', '--override-os', 'linux', '--override-arch', arch, 'copy', 'oci-archive:' + str(archive), 'docker-daemon:' + image)
+            if pulled:
+                reference = 'docker.io/iokaio/munarium@' + index
+                run('docker', 'pull', '--platform', 'linux/' + arch, reference)
+                run('docker', 'tag', reference, image)
+            else:
+                run('skopeo', '--override-os', 'linux', '--override-arch', arch, 'copy', 'oci-archive:' + str(archive), 'docker-daemon:' + image)
             with tarfile.open(archive, 'r:*') as tar:
                 manifest = json.load(tar.extractfile('blobs/sha256/' + manifests[arch][7:]))
             image_id = run('docker', 'image', 'inspect', '--format', '{{.Id}}', image, capture_output=True).stdout.strip()
@@ -85,7 +89,7 @@ def certify(archive, arch, version, revision, output):
             run(*compose, 'up', '-d', '--wait', 'ollama', 'postgres')
             for model in ('qwen3:1.7b', 'all-minilm:22m'):
                 run(*compose, 'exec', '-T', 'ollama', 'ollama', 'pull', model)
-            run('pwsh', '-NoProfile', '-File', str(ROOT / 'server/deploy/ollama/Test-Ollama.ps1'), '-OutputPath', str(output.with_name(output.stem + '-ollama-environment.json')))
+            run('pwsh', '-NoProfile', '-File', str(source_root / 'server/deploy/ollama/Test-Ollama.ps1'), '-OutputPath', str(output.with_name(output.stem + '-ollama-environment.json')))
             run(*compose, '--profile', 'server', 'up', '-d', '--no-build', 'server')
             wait_http('http://127.0.0.1:28080/readyz')
             checks['readiness'] = True
@@ -99,7 +103,7 @@ def certify(archive, arch, version, revision, output):
             cli = subprocess.run(['docker', 'exec', container, '/mmctl'], capture_output=True, text=True)
             require(cli.returncode == 2 and 'usage' in (cli.stdout + cli.stderr).lower(), 'CLI check failed')
             checks['cli'] = True
-            suite = ROOT / 'server/deploy/ollama/test_integration.py'
+            suite = source_root / 'server/deploy/ollama/test_integration.py'
             first = output.with_name(output.stem + '-ollama-first.json')
             run(sys.executable, str(suite), '--expected-version', version, '--output', str(first))
             run(*compose, '--profile', 'server', 'up', '-d', '--no-build', '--no-deps', '--force-recreate', 'server')
@@ -120,9 +124,11 @@ def main():
     parser.add_argument('--version', required=True)
     parser.add_argument('--revision', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--source-root', type=Path, default=ROOT)
+    parser.add_argument('--pulled', action='store_true')
     args = parser.parse_args()
     try:
-        certify(args.archive, args.arch, args.version, args.revision, args.output)
+        certify(args.archive, args.arch, args.version, args.revision, args.output, args.source_root, args.pulled)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f'certification failed: {error}', file=sys.stderr)
         return 1

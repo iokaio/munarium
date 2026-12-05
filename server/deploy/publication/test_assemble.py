@@ -47,6 +47,8 @@ class AssemblyTest(unittest.TestCase):
             self.assertEqual(set(platforms), {'amd64', 'arm64'})
             self.assertTrue(digest.startswith('sha256:'))
             with self.assertRaises(ValueError):
+                assemble([arm, amd], output, '1.5.1', 'a' * 40)
+            with self.assertRaises(ValueError):
                 assemble([amd, amd], output, '1.5.1', 'a' * 40)
             fixture(arm, 'arm64', 'a' * 40, include_attestation=False)
             with self.assertRaises(ValueError):
