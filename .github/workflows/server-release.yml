@@ -138,6 +138,7 @@ jobs:
 
   assemble:
     needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -166,6 +167,7 @@ jobs:
 
   certify:
     needs: [plan, assemble]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -222,6 +224,7 @@ jobs:
 
   evidence:
     needs: [plan, assemble, certify]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.certify.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -268,7 +271,7 @@ jobs:
           retention-days: 35
 
   publish-candidate:
-    if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.evidence.result == 'success' && inputs.publish == true && github.ref == 'refs/heads/main' }}
     needs: [plan, assemble, evidence]
     runs-on: ubuntu-24.04
     environment: release
@@ -321,7 +324,7 @@ jobs:
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
   verify-pulled:
-    if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.evidence.result == 'success' && needs.publish-candidate.result == 'success' && inputs.publish == true && github.ref == 'refs/heads/main' }}
     needs: [plan, assemble, evidence, publish-candidate]
     strategy:
       fail-fast: false
@@ -387,7 +390,7 @@ jobs:
           retention-days: 35
 
   promote:
-    if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.evidence.result == 'success' && needs.publish-candidate.result == 'success' && needs.verify-pulled.result == 'success' && inputs.publish == true && github.ref == 'refs/heads/main' }}
     needs: [plan, assemble, evidence, publish-candidate, verify-pulled]
     runs-on: ubuntu-24.04
     environment: release-promote

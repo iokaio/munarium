@@ -37,6 +37,45 @@ for key, entries in Loader.yaml_implicit_resolvers.items():
     Loader.yaml_implicit_resolvers[key] = [x for x in entries if x[0] != 'tag:yaml.org,2002:bool']
 
 
+def dependencies(job):
+    value = job.get('needs', [])
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return value
+    raise ValueError('invalid job dependencies')
+
+
+def condition_text(job):
+    condition = str(job.get('if', '')).strip()
+    if condition.startswith('${{') and condition.endswith('}}'):
+        condition = condition[3:-2].strip()
+    return condition
+
+
+def check_skipped_ancestors(path, jobs):
+    def has_conditional_ancestor(name, visiting):
+        if name in visiting:
+            raise ValueError(f'{path}: cyclic job dependencies')
+        job = jobs.get(name)
+        if not isinstance(job, dict):
+            raise ValueError(f'{path}: unknown or invalid job {name}')
+        for dep in dependencies(job):
+            if dep not in jobs:
+                raise ValueError(f'{path}: unknown dependency {dep}')
+            if condition_text(jobs[dep]) or has_conditional_ancestor(dep, visiting | {name}):
+                return True
+        return False
+
+    for name, job in jobs.items():
+        if not isinstance(job, dict):
+            raise ValueError(f'{path}: invalid job {name}')
+        if has_conditional_ancestor(name, set()):
+            condition = re.sub(r"'[^']*'|\"[^\"]*\"", '', condition_text(job))
+            if not re.search(r'\b(?:always|success|failure|cancelled)\s*\(', condition, re.IGNORECASE):
+                raise ValueError(f'{path}: {name} needs a status function after a conditional ancestor')
+
+
 def inspect(path):
     doc = yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)
     if not isinstance(doc, dict):
@@ -60,6 +99,8 @@ def inspect(path):
         publish = dispatch.get('inputs', {}).get('publish', {}) if isinstance(dispatch, dict) else {}
         if not isinstance(publish, dict) or publish.get('type') != 'boolean' or publish.get('default') != 'false':
             raise ValueError(f'{path}: publish must be a boolean defaulting to false')
+    if release:
+        check_skipped_ancestors(path, jobs)
     for name, job in jobs.items():
         if not isinstance(job, dict):
             raise ValueError(f'{path}: invalid job {name}')
@@ -75,11 +116,11 @@ def inspect(path):
                 environment = environment.get('name')
             if environment not in {'release', 'release-promote'}:
                 raise ValueError(f'{path}: {name} requires an approved environment')
-            condition = str(job.get('if', '')).strip()
-            if condition.startswith('${{') and condition.endswith('}}'):
-                condition = condition[3:-2].strip()
-            if condition != GUARD:
-                raise ValueError(f'{path}: {name} lacks the required publish guard')
+            condition = condition_text(job)
+            needs = dependencies(job)
+            expected = ' && '.join(['!cancelled()'] + [f"needs.{dep}.result == 'success'" for dep in needs] + [GUARD]) if needs else GUARD
+            if condition != expected:
+                raise ValueError(f'{path}: {name} lacks the required publish guard or dependency checks')
         if release:
             for step in job.get('steps', []):
                 if not isinstance(step, dict):
