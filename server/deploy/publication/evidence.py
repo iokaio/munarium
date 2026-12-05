@@ -49,10 +49,9 @@ def audit_archive(archive, version, revision):
             stream = tar.extractfile(lookup[name])
             require(stream is not None, f'unreadable {name}')
             return stream.read()
-        root = read('index.json')
-        index_digest = 'sha256:' + hashlib.sha256(root).hexdigest()
-        index = json.loads(root)
-        require(index.get('schemaVersion') == 2, 'invalid OCI index')
+        require(json.loads(read('oci-layout')).get('imageLayoutVersion') == '1.0.0', 'invalid OCI layout')
+        root = json.loads(read('index.json'))
+        require(root.get('schemaVersion') == 2 and len(root.get('manifests', [])) == 1, 'OCI layout must reference one image index')
         found = {}
         attestations = {}
         def blob(desc):
@@ -61,6 +60,11 @@ def audit_archive(archive, version, revision):
             data = read('blobs/sha256/' + digest[7:])
             require(len(data) == desc.get('size') and 'sha256:' + hashlib.sha256(data).hexdigest() == digest, 'blob integrity mismatch')
             return data
+        root_descriptor = root['manifests'][0]
+        require(root_descriptor.get('mediaType') == 'application/vnd.oci.image.index.v1+json', 'layout reference is not an OCI image index')
+        index_digest = root_descriptor['digest']
+        index = json.loads(blob(root_descriptor))
+        require(index.get('schemaVersion') == 2, 'invalid OCI index')
         for desc in index.get('manifests', []):
             platform = desc.get('platform', {})
             arch = platform.get('architecture')

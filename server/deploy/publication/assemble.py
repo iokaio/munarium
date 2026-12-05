@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Assemble two native OCI archives without a registry or credentials."""
 import argparse
+import hashlib
 import json
 import sys
 import tarfile
@@ -27,7 +28,17 @@ def assemble(inputs, destination, version, revision):
             require('index.json' in files and 'oci-layout' in files, 'incomplete OCI layout')
             index = json.load(tar.extractfile(files['index.json']))
             require(index.get('schemaVersion') == 2, 'invalid index')
-            descriptors.extend(index.get('manifests', []))
+            candidates = index.get('manifests', [])
+            if len(candidates) == 1 and candidates[0].get('mediaType') == 'application/vnd.oci.image.index.v1+json':
+                nested = candidates[0]
+                digest = nested['digest']
+                require(digest.startswith('sha256:') and len(digest) == 71, 'invalid index digest')
+                name = 'blobs/sha256/' + digest[7:]
+                require(name in files, 'missing nested index')
+                payload = tar.extractfile(files[name]).read()
+                require(len(payload) == nested['size'] and hashlib.sha256(payload).hexdigest() == digest[7:], 'nested index integrity mismatch')
+                candidates = json.loads(payload)['manifests']
+            descriptors.extend(candidates)
             for name, member in files.items():
                 if name.startswith('blobs/sha256/'):
                     require(len(name) == len('blobs/sha256/') + 64, 'invalid blob path')
@@ -37,9 +48,11 @@ def assemble(inputs, destination, version, revision):
                     else:
                         blob_sources[name] = (tar, member)
         index_bytes = json.dumps({'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.index.v1+json', 'manifests': descriptors}, separators=(',', ':')).encode()
+        digest = hashlib.sha256(index_bytes).hexdigest()
+        root = json.dumps({'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.index.v1+json', 'manifests': [{'mediaType': 'application/vnd.oci.image.index.v1+json', 'digest': 'sha256:' + digest, 'size': len(index_bytes), 'annotations': {'org.opencontainers.image.ref.name': 'candidate'}}]}, separators=(',', ':')).encode()
         with tarfile.open(destination, 'w') as out:
             import io
-            for name, payload in [('oci-layout', b'{"imageLayoutVersion":"1.0.0"}'), ('index.json', index_bytes)]:
+            for name, payload in [('oci-layout', b'{"imageLayoutVersion":"1.0.0"}'), ('index.json', root), ('blobs/sha256/' + digest, index_bytes)]:
                 info = tarfile.TarInfo(name)
                 info.size = len(payload)
                 out.addfile(info, io.BytesIO(payload))

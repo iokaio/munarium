@@ -45,8 +45,9 @@ class EvidenceTest(unittest.TestCase):
             manifests.append(attestation)
         index = json.dumps({'schemaVersion': 2, 'manifests': manifests}).encode()
         self.digest = 'sha256:' + hashlib.sha256(index).hexdigest()
+        root = json.dumps({'schemaVersion': 2, 'manifests': [{'mediaType': 'application/vnd.oci.image.index.v1+json', 'digest': self.digest, 'size': len(index)}]}).encode()
         with tarfile.open(self.archive, 'w') as tar:
-            for name, data in {'index.json': index, **blobs}.items():
+            for name, data in {'oci-layout': b'{"imageLayoutVersion":"1.0.0"}', 'index.json': root, 'blobs/sha256/' + self.digest[7:]: index, **blobs}.items():
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
