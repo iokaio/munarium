@@ -34,6 +34,15 @@ class EvidenceTest(unittest.TestCase):
             self.manifests[arch] = manifest['digest']
             manifest['platform'] = {'os': 'linux', 'architecture': arch}
             manifests.append(manifest)
+            layers = []
+            for predicate in ('https://spdx.dev/Document', 'https://slsa.dev/provenance/v0.2'):
+                layer = descriptor({'predicateType': predicate, 'subject': [{'digest': {'sha256': manifest['digest'][7:]}}]})
+                layer['annotations'] = {'in-toto.io/predicate-type': predicate}
+                layers.append(layer)
+            attestation = descriptor({'schemaVersion': 2, 'config': descriptor({}), 'layers': layers})
+            attestation['platform'] = {'os': 'unknown', 'architecture': 'unknown'}
+            attestation['annotations'] = {'vnd.docker.reference.type': 'attestation-manifest', 'vnd.docker.reference.digest': manifest['digest']}
+            manifests.append(attestation)
         index = json.dumps({'schemaVersion': 2, 'manifests': manifests}).encode()
         self.digest = 'sha256:' + hashlib.sha256(index).hexdigest()
         with tarfile.open(self.archive, 'w') as tar:

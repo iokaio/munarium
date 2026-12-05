@@ -54,6 +54,7 @@ def audit_archive(archive, version, revision):
         index = json.loads(root)
         require(index.get('schemaVersion') == 2, 'invalid OCI index')
         found = {}
+        attestations = {}
         def blob(desc):
             digest = desc.get('digest', '')
             require(DIGEST.fullmatch(digest) is not None, 'invalid blob digest')
@@ -65,6 +66,18 @@ def audit_archive(archive, version, revision):
             arch = platform.get('architecture')
             manifest = json.loads(blob(desc))
             if arch not in ('amd64', 'arm64') or platform.get('os') != 'linux':
+                annotations = desc.get('annotations', {})
+                require(annotations.get('vnd.docker.reference.type') == 'attestation-manifest', 'unexpected index descriptor')
+                subject = annotations.get('vnd.docker.reference.digest')
+                require(DIGEST.fullmatch(str(subject)) is not None, 'invalid attestation subject')
+                blob(manifest['config'])
+                kinds = attestations.setdefault(subject, set())
+                for layer in manifest.get('layers', []):
+                    statement = json.loads(blob(layer))
+                    predicate = layer.get('annotations', {}).get('in-toto.io/predicate-type')
+                    require(predicate == statement.get('predicateType'), 'attestation predicate mismatch')
+                    require(any(item.get('digest', {}).get('sha256') == subject[7:] for item in statement.get('subject', [])), 'attestation does not bind image manifest')
+                    kinds.add(predicate)
                 continue
             require(arch not in found, f'duplicate platform {arch}')
             config = json.loads(blob(manifest['config']))
@@ -80,6 +93,10 @@ def audit_archive(archive, version, revision):
                 blob(layer)
             found[arch] = desc['digest']
         require(set(found) == {'amd64', 'arm64'}, 'archive lacks both platforms')
+        require(set(attestations) == set(found.values()), 'attestation subjects mismatch')
+        for subject in found.values():
+            predicates = attestations[subject]
+            require('https://spdx.dev/Document' in predicates and any(p in predicates for p in ('https://slsa.dev/provenance/v0.2', 'https://slsa.dev/provenance/v1')), 'SBOM or provenance missing')
         return index_digest, found
 
 
