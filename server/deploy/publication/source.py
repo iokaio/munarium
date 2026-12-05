@@ -8,9 +8,9 @@ import tomllib
 import urllib.request
 from pathlib import Path
 
-from evidence import REVISION, VERSION, require, tag_on_main
+from evidence import REQUIRED_CI, REVISION, VERSION, require, tag_on_main
 
-REQUIRED = frozenset({'platform-authority', 'lint-test', 'embedded-datastore', 'cargo-deny', 'terraform', 'compatibility', 'rust', 'python', 'dotnet', 'java', 'conformance', 'private material, licences and notices'})
+REQUIRED = REQUIRED_CI
 
 
 def validate_checks(runs, revision):

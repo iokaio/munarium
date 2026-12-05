@@ -54,6 +54,7 @@ class EvidenceTest(unittest.TestCase):
         self.doc = {
             'version': '1.5.1', 'revision': self.revision, 'baseline': evidence.BASELINE,
             'archive_sha256': evidence.hash_file(self.archive), 'index_digest': self.digest,
+            'source_ci': {'revision': self.revision, 'version': '1.5.1', 'checks': [{'name': name, 'id': i + 1, 'conclusion': 'success'} for i, name in enumerate(evidence.REQUIRED_CI)]},
             'platforms': {arch: {'revision': self.revision, 'index_digest': self.digest,
                 'manifest_digest': self.manifests[arch],
                 'checks': dict.fromkeys(evidence.PLATFORM_CHECKS, True)} for arch in ('amd64', 'arm64')},
@@ -74,6 +75,8 @@ class EvidenceTest(unittest.TestCase):
             lambda x: x['platforms']['amd64']['checks'].update({'cli': False}),
             lambda x: x['upgrade'].update(baseline='wrong'),
             lambda x: x.update(version='1.5.2'),
+            lambda x: x['source_ci']['checks'].pop(),
+            lambda x: x['source_ci']['checks'][0].update(conclusion='failure'),
             lambda x: x['upgrade']['checks'].pop('process-reopen'),
             lambda x: x['platforms']['arm64'].update(index_digest='sha256:' + '0' * 64),
         ]

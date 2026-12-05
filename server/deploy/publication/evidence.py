@@ -14,6 +14,7 @@ import sys
 import tarfile
 from pathlib import Path
 
+REQUIRED_CI = frozenset({'platform-authority', 'lint-test', 'embedded-datastore', 'cargo-deny', 'terraform', 'compatibility', 'rust', 'python', 'dotnet', 'java', 'conformance', 'private material, licences and notices'})
 BASELINE = 'docker.io/iokaio/munarium@sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2'
 PLATFORM_CHECKS = frozenset({'oci-audit', 'readiness', 'version', 'rest-auth', 'grpc-auth', 'cli', 'persistence', 'vulnerabilities', 'secrets', 'ollama'})
 UPGRADE_CHECKS = frozenset({'pre-upgrade-backup', 'previous-release-restore', 'upgrade-preservation', 'governance-receipt', 'completed-replay', 'unresolved-handler', 'source-hold', 'source-denial', 'process-reopen', 'compatible-restore'})
@@ -109,6 +110,12 @@ def validate(evidence, archive, version, revision):
     require(REVISION.fullmatch(revision) is not None, 'invalid revision')
     require(evidence.get('version') == version and evidence.get('revision') == revision, 'source identity mismatch')
     require(evidence.get('baseline') == BASELINE, 'wrong upgrade baseline')
+    source = evidence.get('source_ci')
+    require(isinstance(source, dict) and source.get('revision') == revision and source.get('version') == version, 'source CI identity mismatch')
+    ci_checks = source.get('checks')
+    require(isinstance(ci_checks, list) and len(ci_checks) == len(REQUIRED_CI), 'source CI incomplete')
+    require(all(isinstance(item, dict) and item.get('conclusion') == 'success' and isinstance(item.get('id'), int) and item['id'] > 0 for item in ci_checks), 'source CI failed')
+    require({item.get('name') for item in ci_checks} == REQUIRED_CI, 'source CI checks mismatch')
     require(evidence.get('archive_sha256') == hash_file(archive), 'archive digest mismatch')
     require(DIGEST.fullmatch(str(evidence.get('index_digest', ''))) is not None, 'invalid index digest')
     actual_index, actual_manifests = audit_archive(archive, version, revision)
