@@ -5,6 +5,7 @@
 param([string]$ReceiptPath)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/tools/validation.ps1"
+if (-not (Test-ValidationClosureScope)) { exit (Invoke-ValidationFreshProcess $PSCommandPath $PSBoundParameters) }
 . "$PSScriptRoot/tools/validation-tiers.ps1"
 . "$PSScriptRoot/tools/embedded-datastore.ps1"
 . "$PSScriptRoot/tools/gate-catalog.ps1"

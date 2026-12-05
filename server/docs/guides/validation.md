@@ -21,6 +21,13 @@ that is absent is `not_run` with `missing_environment`, while a configured
 service failure remains failed. Optional measurement campaigns stay unselected
 until their separate prerequisites and scope are declared.
 
+Each of these entry scripts can be started from an open PowerShell prompt or
+with `pwsh -File`. Several steps are closures that need the runner's functions
+in the global scope, which only `-File` provides. Started from a prompt, an entry
+script therefore reruns itself with `pwsh -NoProfile -File`, forwarding its
+parameters, and exits with that run's code. `test_validation.py` runs a closure
+step both ways and checks that every entry script performs this check.
+
 `-All` selects every test tier. `-Enterprise` remains accepted as an alias for
 `-Platform`; new examples use `-Platform`. The default profile clears the test
 database URL for workspace tests and restores the caller's value afterward.

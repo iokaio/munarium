@@ -15,6 +15,31 @@ from check_validation_receipt import validate
 
 TOOLS = Path(__file__).resolve().parent
 PWSH = shutil.which("pwsh")
+CLOSURE_GUARD = (
+    "if (-not (Test-ValidationClosureScope)) "
+    "{ exit (Invoke-ValidationFreshProcess $PSCommandPath $PSBoundParameters) }"
+)
+ENTRY_SCRIPTS = [
+    TOOLS.parent / "gates.ps1",
+    TOOLS.parent / "test.ps1",
+    TOOLS / "test-json-features.ps1",
+    TOOLS / "test-embedded-datastore.ps1",
+    TOOLS / "test-datastore-permissions.ps1",
+]
+CLOSURE_STEP = (
+    "$exe = 'pwsh'; $body = { Invoke-ValidationCommand $exe @('-NoProfile','-Command','exit 0') }"
+    ".GetNewClosure(); Add-ValidationStep 'one' $body -Requires pwsh"
+)
+
+
+def in_session(script, *args):
+    # How a developer runs `./gates.ps1` from an open prompt: inside an existing
+    # session, not through `pwsh -File`.
+    def quote(value):
+        value = str(value)
+        return value if value.startswith("-") else "'" + value.replace("'", "''") + "'"
+
+    return [PWSH, "-NoProfile", "-Command", f"& {' '.join(map(quote, (script, *args)))}; exit $LASTEXITCODE"]
 
 
 @unittest.skipUnless(PWSH, "PowerShell 7 unavailable")
@@ -25,13 +50,14 @@ class RunnerTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.receipt = self.root / "receipt.json"
 
-    def script(self, body):
+    def script(self, body, guard=False):
         # The fixture has one explicit input, not the developer's working tree.
         helper = str(TOOLS / "validation.ps1").replace("'", "''")
         script = self.root / "run.ps1"
         script.write_text(
             f"$ErrorActionPreference = 'Stop'\n. '{helper}'\n"
-            "function Get-ValidationSource { param($Root,$Inputs)\n"
+            + (CLOSURE_GUARD + "\n" if guard else "")
+            + "function Get-ValidationSource { param($Root,$Inputs)\n"
             "return @{ commit='fixture'; sha256=(Get-FileHash -LiteralPath (Join-Path $Root 'input.txt')).Hash; inputs=@() } }\n"
             "New-ValidationRun 'fixture' $PSScriptRoot (Join-Path $PSScriptRoot 'receipt.json')\n"
             + body + "\nexit (Invoke-ValidationRun)\n",
@@ -80,6 +106,39 @@ class RunnerTests(unittest.TestCase):
         self.run_fixture("Add-ValidationStep 'one' { throw 'do not publish exception secrets' }", 1, "powershell_exception")
         self.assertNotIn("exception secrets", self.receipt.read_text())
 
+    def test_closure_step_runs_when_invoked_in_session(self):
+        script = self.script(CLOSURE_STEP, guard=True)
+        for command in ([PWSH, "-NoProfile", "-File", str(script)], in_session(script)):
+            self.receipt.unlink(missing_ok=True)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            receipt = json.loads(self.receipt.read_text(encoding="utf-8-sig"))
+            self.assertTrue(receipt["completed"])
+            self.assertEqual(receipt["steps"][0]["reason"], "completed")
+
+    def test_closure_step_fails_in_session_without_guard(self):
+        # Negative control: the defect the guard exists for.
+        result = subprocess.run(in_session(self.script(CLOSURE_STEP)), capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        receipt = json.loads(self.receipt.read_text(encoding="utf-8-sig"))
+        self.assertEqual(receipt["steps"][0]["reason"], "powershell_exception")
+
+    def test_every_entry_script_guards_closure_scope(self):
+        runners = {p.name for p in TOOLS.parent.glob("*.ps1")} | {p.name for p in TOOLS.glob("*.ps1")}
+        entries = {p.name for p in ENTRY_SCRIPTS}
+        for path in list(TOOLS.parent.glob("*.ps1")) + list(TOOLS.glob("*.ps1")):
+            if path.name == "validation.ps1":
+                continue
+            text = path.read_text(encoding="utf-8")
+            if "Invoke-ValidationRun" in text:
+                self.assertIn(path.name, entries, f"{path.name} runs validation but is not a listed entry script")
+        self.assertTrue(entries <= runners)
+        for path in ENTRY_SCRIPTS:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            loads = [i for i, line in enumerate(lines) if line.startswith(". ") and line.rstrip().endswith('validation.ps1"')]
+            self.assertEqual(len(loads), 1, path.name)
+            self.assertEqual(lines[loads[0] + 1], CLOSURE_GUARD, f"{path.name} must check closure scope right after loading the runner")
+
     def test_missing_tool(self):
         self.run_fixture("Add-ValidationStep 'one' { throw 'must not execute' } -Requires munarium-nonexistent-fixture-tool", 3, "missing_tool")
 
@@ -94,6 +153,20 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(r["required_steps"], ["tests.workspace", "conformance.memory"])
         self.assertIn("postgres", r["not_requested"])
         self.assertTrue(all(s["outcome"] == "not_run" and s["reason"] == "missing_tool" for s in r["steps"]))
+
+    @unittest.skipUnless(shutil.which("git"), "Git unavailable for source identity")
+    def test_in_session_entrypoint_forwards_parameters(self):
+        # Rerun in a fresh process, the entry point keeps its string and switch
+        # parameters: the receipt lands at -ReceiptPath and -Postgres is selected.
+        env = os.environ.copy()
+        env["PATH"] = os.pathsep.join([str(Path(PWSH).parent), str(Path(shutil.which("git")).parent)])
+        command = in_session(TOOLS.parent / "test.ps1", "-Postgres", "-ReceiptPath", self.receipt)
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        r = json.loads(self.receipt.read_text())
+        self.assertTrue(r["completed"])
+        self.assertNotIn("postgres", r["not_requested"])
+        self.assertIn("postgres.setup", r["required_steps"])
 
     def test_missing_database(self):
         self.run_fixture("Add-ValidationStep 'one' { throw 'missing_database' }", 3, "missing_database")

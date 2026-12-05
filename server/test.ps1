@@ -5,6 +5,7 @@
 param([switch]$Postgres, [switch]$BlackBox, [Alias('Enterprise')][switch]$Platform, [switch]$Cluster, [switch]$All, [string]$ReceiptPath)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/tools/validation.ps1"
+if (-not (Test-ValidationClosureScope)) { exit (Invoke-ValidationFreshProcess $PSCommandPath $PSBoundParameters) }
 . "$PSScriptRoot/tools/validation-tiers.ps1"
 if ($All) { $Postgres = $BlackBox = $Platform = $Cluster = $true }
 $selected = @('offline'); $notRequested = @()
