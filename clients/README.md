@@ -30,10 +30,12 @@ and is not supported is in [SUPPORT.md](../SUPPORT.md); conduct is the Contribut
 
 ## Server 1.5 clients
 
-Server client packages **1.5.0** target **Server 1.5.0** and declare the N/N-1
+Server client source packages **1.5.1** target **Server 1.5.1** and are not yet published.
+
+Published Server client packages **1.5.0** target **Server 1.5.0** and declare the N/N-1
 range **1.5/1.4**, pending conformance qualification.
-Rust builds use wire crates 1.5.0 from crates.io or, for checkout builds,
-the adjacent Server tree. Published 1.4.0 packages retain their Server 1.4/1.3
+The published Rust client uses wire crates 1.5.0 from crates.io; checkout
+builds use the adjacent 1.5.1 Server tree. Published 1.4.0 packages retain their Server 1.4/1.3
 range. See the [1.5 compatibility and upgrade guide](../server/docs/guides/server-1.5.md).
 
 ## Installation and publication

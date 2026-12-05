@@ -1,6 +1,6 @@
 # Getting started with Munarium Server
 
-This guide uses the published **1.5.0** image. Before upgrading an older installation, follow
+This guide uses the published **1.5.0** image; Server 1.5.1 is being prepared. Before upgrading an older installation, follow
 the [1.5 release guide](server-1.5.md).
 
 This guide takes you from the Docker image to a small, persistent

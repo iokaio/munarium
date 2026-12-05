@@ -1,5 +1,15 @@
 # Munarium clients — release notes
 
+## 1.5.1 — Unreleased, Server 1.5 maintenance clients
+
+- Prepare the four Server client packages and Rust wire crates at 1.5.1 for
+  publication through `iokaio/munarium-clients-publish`. Published packages
+  remain at 1.5.0 until the separate client release succeeds.
+- Server's 1.5.1 image is planned as the first from its own signed workflow,
+  with certificate identity
+  `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main`.
+- There are no client or Server API changes in this maintenance release.
+
 ## 1.5.0 — 2026-12-05, Server 1.5 clients
 
 - Python adds an experimental v0 evidence ZIP API and `munarium-evidence` CLI.

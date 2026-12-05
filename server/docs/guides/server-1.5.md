@@ -122,6 +122,13 @@ Do not delete migration history, and do not hand-edit `_sqlx_migrations` to
 make 1.4.0 start: the 1.4.0 binary does not understand the new tables or
 columns, and fenced build state written by 1.5.0 is unsafe for a v1.4 builder.
 
+## Preparing 1.5.1
+
+Server 1.5.1 is a maintenance release in preparation. Its image has not yet
+been published; retain the 1.5.0 image and a verified backup until the new
+image is published and qualified. The release workflow rehearses an upgrade
+from the immutable 1.5.0 digest and restore of its pre-upgrade backup.
+
 ## Testing and release
 
 The [1.4 release guide](server-1.4.md#testing-documentation-and-ci) lists the
