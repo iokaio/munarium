@@ -87,8 +87,9 @@ leave every registry unticked; real uploads run from the publishing repository's
 `main` after every selected build passes and skip versions already published.
 Versions come from the source manifests, checked against `compatibility.json`.
 
-The historical [`clientbuild.yml`](../.github/workflows/clientbuild.yml) remains
-in this tree but was not used for 1.4.0 or 1.5.0. From 1.2.0 the Matrix clients are released
+The historical `clientbuild.yml` workflow has been retired; the maintainer must
+remove its registry trusted-publisher registrations. It was not used for 1.4.0
+or 1.5.0. From 1.2.0 the Matrix clients are released
 from [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix), not
 from here.
 
