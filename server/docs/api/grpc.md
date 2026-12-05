@@ -50,12 +50,12 @@ Both serve the identical services — the conformance suite diffs their answers.
 
 ### 1. Direct TCP port (50051)
 
-A dedicated plaintext tonic listener for direct client connections. **Server
-1.3 does not configure TLS on this listener**: `MUNARIUM_GRPC_TLS_CERT` and
-`MUNARIUM_GRPC_TLS_KEY` are not implemented and setting them does not enable
-encryption. Use a TLS-terminating proxy with HTTP/2 for remote access, or keep
-the plaintext port on a trusted private network. Disable the listener entirely
-with `MUNARIUM_GRPC_ADDR=disabled`.
+The listener is plaintext in the legacy profile. Use a TLS-terminating proxy
+with HTTP/2 for remote access, or keep it on a trusted private network. The
+experimental platform profile instead configures direct mutual TLS using its
+certificate, key and client CA files; see [platform Stage 1](../platform-stage1.md).
+`MUNARIUM_GRPC_TLS_CERT` and `MUNARIUM_GRPC_TLS_KEY` do not configure it.
+Disable the listener with `MUNARIUM_GRPC_ADDR=disabled`.
 
 ```bash
 grpcurl -plaintext localhost:50051 list                       # reflection

@@ -196,16 +196,16 @@ Its security properties, each covered by a named test in `mcp_tests.rs`:
   answers carry `WWW-Authenticate: Bearer`; an asserted uid must equal the
   token subject. Requests with a non-allowlisted `Origin` get 403.
 - **Authority is the intersection.** Every tool needs its own operation scope
-  (`query`, or `evidence_read` for the two evidence readers) on the listing
+  (`query`, or `evidence_read` for evidence reads) on the listing
   and on a direct call, and the native handler then runs with the caller's own
   bearer and applies tenant, clearance, compartment, resource, runbook and
-  retention checks. The two listing tools filter by the same rules before
+  retention checks. The `list` tool filters collections and runbooks before
   ordering, counting and paging. Session tools also require that the live
   token still owns and covers the session's recorded clearance (stricter than
   native). A v1.4 `evidence` token does not open the MCP evidence readers.
-- **Closed table.** Eleven tools, each compiled to one fixed native route or
-  dedicated read; the caller supplies no route, method or query. No tool
-  reaches index lifecycle, ingestion, providers, budgets, tokens, evidence
+- **Closed table.** Six tools dispatch to fixed native operations or
+  dedicated reads; the caller cannot select an arbitrary route or HTTP method.
+  No tool reaches index lifecycle, ingestion, providers, budgets, tokens, evidence
   writes, governed memory, reports or platform operations.
 - **Audit before execution.** A content-free admission row (`mcp_invocations`:
   invocation id, tool, tenant, uid, token id, request id, time) is committed and

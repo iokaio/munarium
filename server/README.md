@@ -132,7 +132,7 @@ Three planes, one service — each built and documented:
 |---|---|---|---|
 | **HTTP REST** | 8080 (443 via gateway) | JSON, problem+json errors, OpenAPI | [docs/api/rest.md](docs/api/rest.md) |
 | **gRPC via gateway** | 443 | HTTP/2, content-type routed by Envoy to the gRPC upstream | [docs/api/grpc.md](docs/api/grpc.md) |
-| **gRPC direct TCP** | 50051 | plaintext tonic listener; configure TLS on an external proxy for remote access | [docs/api/grpc.md](docs/api/grpc.md) |
+| **gRPC direct TCP** | 50051 | plaintext in the legacy profile; use a TLS proxy for remote access. The platform profile supports direct mTLS | [docs/api/grpc.md](docs/api/grpc.md) |
 
 The proto files under [proto/mmp/v1/](proto/mmp/v1/) are normative. Errors:
 [docs/api/errors.md](docs/api/errors.md).
@@ -299,7 +299,7 @@ future architecture; it is not a list of environment switches that enable every 
 | Pooling | direct sqlx pool | pgcat transaction pooling, watermark-routed replicas |
 | Secrets | env/file in compose; your secret store (Key Vault, CSI) when deployed | Secrets Store CSI + customer vault |
 | Cells | one | share-nothing fleet, tenant placement |
-| gRPC transport security | plaintext listener | TLS at an ingress/proxy; direct-listener TLS is not implemented |
+| gRPC transport security | plaintext listener in the legacy profile | TLS at an ingress/proxy; the experimental platform profile supports direct mTLS ([platform Stage 1](docs/platform-stage1.md)) |
 
 ## Conformance
 

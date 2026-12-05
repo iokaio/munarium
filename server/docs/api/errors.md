@@ -49,7 +49,7 @@ every slug the server emits has one.
 
 | Slug | HTTP | gRPC code | Meaning / extensions |
 |---|---|---|---|
-| `head-conflict`<a id="problem-head-conflict"></a> | 409 | `ABORTED` | optimistic `expected_head` mismatch. Extensions: `expected`, `actual`. Normal and retryable: re-read, re-decide, retry. |
+| `head-conflict`<a id="problem-head-conflict"></a> | 409 | `ABORTED` | optimistic `expected_head` mismatch. Extensions: `expected`, `actual`. Re-read and make a fresh decision; do not replay the stale request automatically. |
 | `policy-rejection`<a id="problem-policy-rejection"></a> | 422 | `FAILED_PRECONDITION` | block-severity gate findings. The claim IS recorded (`disputed`) and the rejection is itself a ledger event. Extensions: `gate_findings` (rule_id, severity, message, detail), `policy_citation`. |
 | `shape-violation`<a id="problem-shape-violation"></a> | 422 | `FAILED_PRECONDITION` | event body failed its shape's JSON Schema at the command gate. Extensions: `shape_ref`, `policy_citation`. Recorded as an event. |
 | `idempotency-mismatch`<a id="problem-idempotency-mismatch"></a> | 422 | `INVALID_ARGUMENT` | same `Idempotency-Key`, different request hash. |
