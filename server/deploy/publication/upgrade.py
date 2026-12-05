@@ -7,6 +7,7 @@ import platform
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -94,8 +95,10 @@ def rehearse(archive, version, revision, output):
         facts = request(base, f'/v1/versions/{version_id}/facts')['facts']
         require(any(x.get('subject') == 'fixture' and x.get('key') == 'marker' and x.get('value') == 'before-upgrade' for x in facts), 'baseline data missing')
     try:
-        with extracted_layout(archive, index) as layout:
-            subprocess.run(['skopeo', '--override-os', 'linux', '--override-arch', 'amd64', 'copy', 'oci:' + str(layout) + ':candidate', 'docker-daemon:' + candidate], check=True)
+        with extracted_layout(archive, index) as layout, tempfile.TemporaryDirectory(prefix=prefix + '-docker-') as docker_dir:
+            docker_archive = Path(docker_dir) / 'image.tar'
+            subprocess.run(['skopeo', '--override-os', 'linux', '--override-arch', 'amd64', 'copy', 'oci:' + str(layout) + ':candidate', 'docker-archive:' + str(docker_archive) + ':' + candidate], check=True)
+            subprocess.run(['docker', 'load', '--input', str(docker_archive)], check=True)
         image_loaded = True
         with tarfile.open(archive, 'r:*') as tar:
             manifest = json.load(tar.extractfile('blobs/sha256/' + manifests['amd64'][7:]))

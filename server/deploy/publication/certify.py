@@ -43,15 +43,16 @@ def wait_http(url):
 
 def check_unauthenticated():
     try:
-        urllib.request.urlopen('http://127.0.0.1:28080/v1/versions', timeout=10)
+        request = urllib.request.Request('http://127.0.0.1:28080/v1/providers', headers={'X-Munarium-Uid': 'certification-fixture'})
+        urllib.request.urlopen(request, timeout=10)
     except urllib.error.HTTPError as error:
-        require(error.code == 401, 'unexpected REST authentication response')
+        require(error.code == 401, f'unexpected REST authentication response: {error.code}')
     else:
         raise ValueError('REST authentication was bypassed')
     import grpc
     with grpc.insecure_channel('127.0.0.1:25051') as channel:
         try:
-            channel.unary_unary('/mmp.v1.ProviderService/ProviderHealth')(b'', timeout=10)
+            channel.unary_unary('/mmp.v1.ProviderService/ProviderHealth')(b'', metadata=(('munarium-uid', 'certification-fixture'),), timeout=10)
         except grpc.RpcError as error:
             require(error.code() == grpc.StatusCode.UNAUTHENTICATED, 'unexpected gRPC authentication response')
         else:
@@ -70,6 +71,8 @@ def certify(archive, arch, version, revision, output, source_root=ROOT, pulled=F
         tmp = Path(directory)
         tool = tmp / 'trivy'
         scanner.install(arch, tool)
+        empty_ignore = tmp / 'empty.trivyignore'
+        empty_ignore.write_text('', encoding='utf-8')
         overlay = tmp / 'compose.json'
         overlay.write_text(json.dumps({'services': {'server': {'image': image, 'build': None}}}), encoding='utf-8')
         compose = ['docker', 'compose', '-p', project, '-f', str(source_root / 'server/deploy/ollama/compose.yaml'), '-f', str(overlay)]
@@ -79,17 +82,19 @@ def certify(archive, arch, version, revision, output, source_root=ROOT, pulled=F
                 run('docker', 'pull', '--platform', 'linux/' + arch, reference)
                 run('docker', 'tag', reference, image)
             else:
-                with extracted_layout(archive, index) as layout:
-                    run('skopeo', '--override-os', 'linux', '--override-arch', arch, 'copy', 'oci:' + str(layout) + ':candidate', 'docker-daemon:' + image)
+                with extracted_layout(archive, index) as layout, tempfile.TemporaryDirectory(prefix=project + '-docker-') as docker_dir:
+                    docker_archive = Path(docker_dir) / 'image.tar'
+                    run('skopeo', '--override-os', 'linux', '--override-arch', arch, 'copy', 'oci:' + str(layout) + ':candidate', 'docker-archive:' + str(docker_archive) + ':' + image)
+                    run('docker', 'load', '--input', str(docker_archive))
             image_loaded = True
             with tarfile.open(archive, 'r:*') as tar:
                 manifest = json.load(tar.extractfile('blobs/sha256/' + manifests[arch][7:]))
             image_id = run('docker', 'image', 'inspect', '--format', '{{.Id}}', image, capture_output=True).stdout.strip()
             require(image_id == manifest['config']['digest'], 'loaded image config differs from audited manifest')
             checks['oci-audit'] = True
-            run(str(tool), 'image', '--image-src', 'docker', '--scanners', 'vuln', '--severity', 'HIGH,CRITICAL', '--exit-code', '1', '--ignorefile', '', '--format', 'json', '--output', str(output.with_name(output.stem + '-vulnerabilities.json')), image)
+            run(str(tool), 'image', '--image-src', 'docker', '--scanners', 'vuln', '--severity', 'HIGH,CRITICAL', '--exit-code', '1', '--ignorefile', str(empty_ignore), '--format', 'json', '--output', str(output.with_name(output.stem + '-vulnerabilities.json')), image)
             checks['vulnerabilities'] = True
-            run(str(tool), 'image', '--image-src', 'docker', '--scanners', 'secret', '--exit-code', '1', '--ignorefile', '', '--format', 'json', '--output', str(output.with_name(output.stem + '-secrets.json')), image)
+            run(str(tool), 'image', '--image-src', 'docker', '--scanners', 'secret', '--exit-code', '1', '--ignorefile', str(empty_ignore), '--format', 'json', '--output', str(output.with_name(output.stem + '-secrets.json')), image)
             checks['secrets'] = True
             run(*compose, 'up', '-d', '--wait', 'ollama', 'postgres')
             for model in ('qwen3:1.7b', 'all-minilm:22m'):

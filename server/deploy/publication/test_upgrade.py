@@ -29,7 +29,8 @@ class UpgradeTest(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 upgrade.rehearse(Path('fixture.tar'), '1.5.1', 'c' * 40, output)
             self.assertFalse(output.exists())
-            self.assertTrue(any('oci:layout:candidate' in call.args[0] for call in run.call_args_list))
+            self.assertTrue(any('oci:layout:candidate' in call.args[0] and any(arg.startswith('docker-archive:') for arg in call.args[0]) for call in run.call_args_list))
+            self.assertTrue(any(call.args[0][:3] == ['docker', 'load', '--input'] for call in run.call_args_list))
             self.assertTrue(any(call.args[0][:3] == ['docker', 'image', 'rm'] for call in run.call_args_list))
 
     def test_restored_authority_requires_all_receipts(self):
