@@ -77,12 +77,21 @@ def audit_archive(archive, version, revision):
                 subject = annotations.get('vnd.docker.reference.digest')
                 require(DIGEST.fullmatch(str(subject)) is not None, 'invalid attestation subject')
                 blob(manifest['config'])
+                manifest_subject = manifest.get('subject')
+                if manifest_subject is not None:
+                    require(isinstance(manifest_subject, dict) and manifest_subject.get('digest') == subject, 'attestation manifest subject mismatch')
+                    blob(manifest_subject)
                 kinds = attestations.setdefault(subject, set())
                 for layer in manifest.get('layers', []):
                     statement = json.loads(blob(layer))
                     predicate = layer.get('annotations', {}).get('in-toto.io/predicate-type')
                     require(predicate == statement.get('predicateType'), 'attestation predicate mismatch')
-                    require(any(item.get('digest', {}).get('sha256') == subject[7:] for item in statement.get('subject', [])), 'attestation does not bind image manifest')
+                    statement_subjects = statement.get('subject', [])
+                    require(isinstance(statement_subjects, list), 'invalid attestation subjects')
+                    if statement_subjects:
+                        require(any(item.get('digest', {}).get('sha256') == subject[7:] for item in statement_subjects), 'attestation does not bind image manifest')
+                    else:
+                        require(manifest_subject is not None, 'attestation does not bind image manifest')
                     kinds.add(predicate)
                 continue
             require(arch not in found, f'duplicate platform {arch}')
