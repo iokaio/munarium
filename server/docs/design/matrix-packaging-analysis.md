@@ -78,7 +78,7 @@ Measured from both `Cargo.lock` files and Dockerfiles:
 | TLS | rustls 0.23.46 with ring 0.17.14; OpenSSL and native-tls banned in [deny.toml](../../deny.toml) | The same versions; also bans AWS-LC in `scripts/boundaries.py` | Apply the AWS-LC ban to Server's graph too. Server's lockfile has no AWS-LC today, but no tracked Server check that prevents it was found. |
 | Shared crates | 458 external packages | 347 external packages | 315 overlap; 64 of them resolve to different versions (mostly patch level). Matrix adds 32 crates, including the `tiberius-ng` SQL Server driver, `sqlparser`, `rkyv` and `rust_decimal`. |
 | Size policy | The Dockerfile comment still says "Target < 30 MB" | The 30 MB gate and size-optimized profile were removed by maintainer decision (`bd2de16`) | A combined image will not meet a 30 MB target (*inference*: it carries four release binaries). Decide whether any size policy applies. |
-| Published image | `docker.io/iokaio/munarium`, signed by a release-owning workflow ([CONTAINER.md](../../CONTAINER.md)) | Matrix 1.2.0 is unreleased. Its chart says there is "no official public image location for the open edition". | Release ownership and the signing identity must be decided first. |
+| Published image | `docker.io/iokaio/munarium`, signed by a release-owning workflow ([CONTAINER.md](../../CONTAINER.md)) | No Matrix image has been published. Matrix 1.5.0, versioned in step with Server 1.5.0, is the release in preparation, and its chart still says there is "no official public image location for the open edition". | Release ownership and the signing identity must be decided first. |
 
 Separate images built from separate lockfiles need no crate reconciliation. Version differences matter only for a repository merge into one workspace.
 
@@ -267,7 +267,7 @@ Server needs pgvector. Matrix's store does not, but runs on the same image. A so
 2. Is there a concrete air-gapped or single-artifact requirement, and who is the consumer?
 3. Which repository and workflow should own a platform artifact (bundle or image) and its signing identity? The hub, Server's release repository or a new one?
 4. Where and when should Matrix's own image be published? Its chart says there is no official public location yet.
-5. Should a platform version be independent of Server 1.5 and Matrix 1.2, and how should it map to both?
+5. Server and Matrix share version 1.5.0 for this release. Should a platform version be independent of both, and how should it map to them?
 6. Does any image size target still apply to Server, given Matrix's gate was removed?
 7. Should the Server chart's "never as a sub-chart" note be revised, or should the umbrella live outside both components?
 8. Is Azure Container Apps a target that needs design and qualification, or is AKS and generic Kubernetes sufficient?
