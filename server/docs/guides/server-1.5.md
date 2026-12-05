@@ -1,7 +1,7 @@
 # Server 1.5: release and upgrade (unreleased)
 
 **1.5.0 is unreleased.** The source version on the ClearView branch is 1.5.0;
-no image, tag or package has been published, and installation defaults remain
+no Server 1.5 image, tag or client package has been published, and installation defaults remain
 on the published [1.4.0 image](server-1.4.md). This page records the upgrade
 and rollback procedure that applies to a 1.5.0 candidate. The
 [ClearView plan](../design/README.md) and its

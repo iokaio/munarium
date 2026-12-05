@@ -23,8 +23,15 @@ Use **Server** for document search, grounded chat and a governed fact ledger. Ad
 immutable file exports. The separate [Munarium Demo](https://github.com/iokaio/munarium-demo)
 provides six working applications and bundled datasets for evaluation.
 
+The Server and client sources on this branch are **1.5.0**, pending publication;
+see the [1.5 release and upgrade guide](server/docs/guides/server-1.5.md).
+Inference is opt-in and defaults to disabled. Matrix **1.5.0** is published
+separately as `docker.io/iokaio/munarium-matrix:1.5.0` and `:latest` for
+AMD64 and ARM64. The signed image index digest is
+`sha256:e779be9f447b1b0bb4e4947e045a03651df89ca3151b7a5d9339100c80607fc7`.
+
 **Published versions:** Server **1.4.0** and all four Server client libraries
-**1.4.0**. Matrix and its clients publish on their own cadence from
+**1.4.0**. Matrix 1.5.0 is versioned in step with Server 1.5.0 and released from
 [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix).
 Server 1.2 adds configurable collection vocabularies, checked
 narrative answers and the [complete API on REST/gRPC](clients/docs/guides/server-1.2.md).
@@ -280,7 +287,7 @@ policy, and a stable `MUNARIUM_*` configuration contract. Matrix maintains its a
 policy in its [standalone repository](https://github.com/iokaio/munarium-matrix). Commercial support is separate; the open-source license
 does not provide a support service. Current limitations and release changes are in
 [server/CHANGELOG.md](server/CHANGELOG.md), [clients/CHANGELOG.md](clients/CHANGELOG.md), and the
-[Matrix changelog](https://github.com/iokaio/munarium-matrix/blob/main/CHANGELOG.md).
+[Matrix changelog](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/CHANGELOG.md).
 
 ## Licensing
 

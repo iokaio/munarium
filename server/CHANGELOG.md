@@ -21,6 +21,23 @@ for registry availability, digests and public signing instructions. The detailed
 
 ### Other changes
 
+- Add opt-in inference for enrolled collections through an `openai-compatible`
+  endpoint. `MUNARIUM_INFERENCE` defaults to `disabled`; probes, binding,
+  enrollment and rollback have dedicated routes. See [inference endpoints](docs/guides/inference-endpoints.md).
+- Add opt-in MCP over `POST /mcp`, with scoped capabilities, durable admission,
+  budget controls and recovery. Add build-job progress, events and per-version
+  reads, cooperative cancellation, fair claiming and fenced publication.
+- Add optional retrieval execution and partial-coverage disclosure, typed retry
+  guidance and stable build-job failure codes. See the [REST reference](docs/api/rest.md)
+  and [error registry](docs/api/errors.md).
+- Align the Matrix consumer publisher and CI checkout with Matrix 1.5.0 at
+  `67074b7692ed0e80553aba2c735a378932966a95`; the audited contract extraction
+  remains at `2203173`. Matrix is published separately and its former submodule
+  has been removed. See [Matrix pin receipts](docs/design/matrix-switch-receipts.md).
+- PowerShell validation entry scripts restart in a fresh `pwsh -NoProfile -File`
+  process when invoked from a session, forwarding parameters and exit status.
+  CI uses cargo-deny 0.22.3. See [validation](docs/guides/validation.md).
+
 - Build with Rust 1.100.1, pinned in `rust-toolchain.toml` and in the Dockerfile
   builder (`rust:1.100.1-alpine`, by digest), so local builds, CI and the image
   use the same compiler. The pin was 1.98.0.
@@ -77,9 +94,10 @@ for registry availability, digests and public signing instructions. The detailed
 - Prepare Server/mmctl and SDK source versions 1.5.0, with SDK target range
   1.5/1.4. Image and package publication remain separate actions; installation
   defaults stay on published Server 1.4.0.
-- Add additive migrations 0043–0047, 0050, 0060, 0070, 0080 and 0081 (build
+- Add migrations 0043–0047, 0050, 0060, 0070 and 0080–0090 (build
   publication fencing and job records, console sessions, artifact damage, MCP
-  endpoint, inference stages and placement). A v1.4.0 binary does not start
+  endpoint, inference stages and placement, replica heartbeats, source outcomes
+  and extraction reuse). A v1.4.0 binary does not start
   against a database that carries them: take a backup before upgrading and
   roll back by restoring it. Data written after the upgrade is lost on
   rollback. See the [1.5 upgrade and rollback guide](docs/guides/server-1.5.md).
