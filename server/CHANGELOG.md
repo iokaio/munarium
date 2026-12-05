@@ -5,7 +5,7 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
-## 1.5.0 — unreleased
+## 1.5.0 — 2026-12-05
 
 ### Breaking changes
 
@@ -93,9 +93,9 @@ for registry availability, digests and public signing instructions. The detailed
   Replica heartbeats carry its digest (migration 0088) and MCP generation
   pauses during digest disagreement. Token reservations use a per-model
   estimate. Observed excess is recorded, charged and counted.
-- Prepare Server/mmctl and SDK source versions 1.5.0, with SDK target range
-  1.5/1.4. Image and package publication remain separate actions; installation
-  defaults stay on published Server 1.4.0.
+- Publish Server/mmctl 1.5.0 for Linux AMD64 and ARM64 and update installation
+  defaults. SDK packages 1.5.0, with target range 1.5/1.4, are published
+  separately. Matrix is maintained independently.
 - Add migrations 0043–0047, 0050, 0060, 0070 and 0080–0090 (build
   publication fencing and job records, console sessions, artifact damage, MCP
   endpoint, inference stages and placement, replica heartbeats, source outcomes

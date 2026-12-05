@@ -1,6 +1,6 @@
 # munarium-client (Python)
 
-Client source **1.5.0 (unreleased)** targets **Munarium Server 1.5.0** with declared support for
+Client **1.5.0** targets **Munarium Server 1.5.0** with declared support for
 Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
 
 Official Python client for munarium-server: the full ten-plane surface
@@ -14,14 +14,14 @@ Python ≥ 3.11 · fully typed (`py.typed`, mypy --strict clean).
 
 ## Install
 
-The registry example below pins the published **1.4.0** client release. Published
-1.4.0 retains its Server 1.4/1.3 range; use a source build for Server 1.5 APIs.
+The registry example below pins the published **1.5.0** client release, which
+supports Server 1.5 and 1.4. Published 1.4.0 retains its Server 1.4/1.3 range.
 
 Install [munarium-client from PyPI](https://pypi.org/project/munarium-client/)
 with Python 3.11+:
 
 ```console
-python -m pip install munarium-client==1.4.0
+python -m pip install munarium-client==1.5.0
 ```
 
 Or install from the repository root of a complete checkout:

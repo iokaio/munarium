@@ -1,10 +1,10 @@
 # Munarium Helm chart
 
 One release = one CNPG Postgres cell + the munarium-server deployment + all three
-API planes (REST, gateway, direct gRPC). Chart version `0.5.0`, app version `1.4.0`.
+API planes (REST, gateway, direct gRPC). Chart version `0.6.0`, app version `1.5.0`.
 
-The chart defaults to the published 1.4.0 image. For a 1.4 upgrade, follow
-the [release guide](../../../docs/guides/server-1.4.md) and select the qualified image explicitly.
+The chart defaults to the published 1.5.0 image. For a 1.5 upgrade, follow
+the [release guide](../../../docs/guides/server-1.5.md) and select the qualified image explicitly.
 
 **Status: first install validated on kind; identity exchange and gateway
 plane still unexercised.** The chart's first `helm install` ran against a
@@ -49,16 +49,16 @@ the kind install ran `replicas: 2` against one cell for real.
 ```bash
 # Run from server/. Supply private production values in your own values file.
 helm install munarium deploy/helm/munarium -n munarium --create-namespace \
-  --set image.repository=iokaio/munarium --set image.tag=1.4.0
+  --set image.repository=iokaio/munarium --set image.tag=1.5.0
 helm upgrade munarium deploy/helm/munarium -n munarium --reuse-values \
-  --set image.tag=1.4.0
+  --set image.tag=1.5.0
 ```
 
 For production, add the [production profile](#replica-count-and-provider-limits)
 with `-f deploy/helm/munarium/values-production.yaml` on install and on every
 upgrade. The bare chart keeps the v1.4 replica-count behavior.
 
-The default `image.tag` is `"1.4.0"`, the published server version — set the
+The default `image.tag` is `"1.5.0"`, the published server version — set the
 tag you mean. The current chart constructs `repository:tag` and has no separate
 digest value; use a Helm post-renderer to replace the image with
 `repository@sha256:...` when pinning by digest.
@@ -68,7 +68,7 @@ digest value; use a Helm post-renderer to replace the image with
 | Key | Default | What it does |
 |---|---|---|
 | `image.repository` | _(required)_ | server image; `helm install` refuses without it |
-| `image.tag` | `"1.4.0"` | image tag — the update lever |
+| `image.tag` | `"1.5.0"` | image tag — the update lever |
 | `replicas` | `2` | server pods |
 | `providerReplicaCount` | _(omitted)_ | `MUNARIUM_REPLICA_COUNT`, the provider RPM/TPM divisor that arms the cluster startup checks. Omitted: no entry is rendered, as in v1.4. `auto`: `replicas`, plus `builder.replicas` when the builder group is enabled. A positive integer: that divisor. Anything else fails the render. See [replica count](#replica-count-and-provider-limits) |
 | `strategy` | `{}` | Deployment update strategy, rendered verbatim when set. Empty keeps the Kubernetes default (RollingUpdate, 25% surge) |

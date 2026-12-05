@@ -1,9 +1,11 @@
-# Server 1.5: release and upgrade (unreleased)
+# Server 1.5: release and upgrade
 
-**1.5.0 is unreleased.** The source version on the ClearView branch is 1.5.0;
-no Server 1.5 image, tag or client package has been published, and installation defaults remain
-on the published [1.4.0 image](server-1.4.md). This page records the upgrade
-and rollback procedure that applies to a 1.5.0 candidate. The
+**1.5.0 was published on 2026-12-05**, containing Server and `mmctl` for Linux
+AMD64 and ARM64. The [release](https://github.com/iokaio/munarium/releases/tag/v1.5.0)
+records source `d4e07ecbdcf2cfa5e8d98fbbc00cef86e1d5898a` and the signed image.
+Client packages 1.5.0 were published the same day. See the
+[publication record](../../CONTAINER.md#versions-and-verification). This page
+records the upgrade and rollback procedure for 1.5.0. The
 [ClearView plan](../design/README.md) and its
 [implementation ledger](../design/implementation-ledger.md) track scope,
 qualification and release evidence.
@@ -30,10 +32,13 @@ v1.4 response. The new wire fields are release ready by maintainer decision of
 ## API and SDK compatibility
 
 MMP remains major 1; existing paths, protobuf tags and defaults are unchanged.
-SDK source packages and their version-handshake targets are prepared at
-**1.5.0**, declaring the N/N-1 range **1.5/1.4**, pending qualification.
-Published 1.4.0 packages keep their 1.4/1.3 range. See
-[compatibility](../../../clients/compatibility.json).
+SDK packages and their version-handshake targets are published at **1.5.0**,
+declaring the N/N-1 range **1.5/1.4**: `munarium-client` on crates.io and PyPI,
+`Ioka.Munarium.Client` on NuGet, `io.ioka.munarium:munarium-client` on Maven
+Central, and the `munarium-proto` and `munarium-api-types` wire crates on
+crates.io. Published 1.4.0 packages keep their 1.4/1.3 range. See
+[compatibility](../../../clients/compatibility.json) and the
+[client publication record](../../../clients/README.md#installation-and-publication).
 
 ## Database and configuration upgrade
 
@@ -69,7 +74,7 @@ boundary of each is in the
    before the first 1.5.0 process starts. Follow the
    [backup and restore runbook](../ops/backup-restore.md). Rehearse the restore
    on a disposable copy. This backup is the only rollback route to 1.4.0.
-2. Rehearse 1.4.0 to the exact 1.5.0 candidate on a disposable copy. Never
+2. Rehearse 1.4.0 to the exact 1.5.0 image on a disposable copy. Never
    reset the schema or change an applied migration.
 3. Drain v1.4 builders before 1.5.0 builders claim work, as in
    [mixed-version builders](datastore.md#mixed-version-builders-drain-before-switching).
@@ -122,7 +127,22 @@ columns, and fenced build state written by 1.5.0 is unsafe for a v1.4 builder.
 The [1.4 release guide](server-1.4.md#testing-documentation-and-ci) lists the
 validation entry points, and its
 [build and release checklist](server-1.4.md#build-and-release-checklist)
-applies to a 1.5.0 candidate. Cluster qualification for ClearView runs on the
+applies to future candidates. Cluster qualification for ClearView runs on the
 maintainer's workstation; see the
 [cluster qualification plan](../design/cluster-qualification-plan.md).
-Publication is a separate, authorized action.
+
+The published artifact passed all 12 required main-branch checks on its exact
+source, OCI audits, six container checks per architecture, and Trivy
+vulnerability and secret scans. Pinned local Ollama REST/gRPC completion,
+embeddings, retrieval, error, budget and persistence tests passed locally and
+again against both exact manifests pulled from Docker Hub. AMD64 ran natively;
+ARM64 ran under emulation. The signed candidate `1.5.0-rc.1` was promoted
+without rebuilding. A synthetic rehearsal preserved 1.4.0 data through 1.5.0,
+restored the pre-upgrade backup into 1.4.0, and confirmed that activated
+governance and retention records survived reopen and a compatible restore into
+1.5.0. Certification used the image's default configuration: opt-in inference,
+MCP and scale-out are covered by source tests, not by image qualification.
+Cluster and Azure qualification is deferred, and these results do not certify
+production recovery. See the
+[publication record](../../CONTAINER.md#versions-and-verification) for digests
+and signature verification.
