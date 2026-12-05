@@ -1,6 +1,6 @@
 # ClearView cluster qualification plan
 
-**Scope update, 4 December 2026.** Lens is an optional `openai-compatible` endpoint. [LENS-1 PR #1](https://github.com/iokaio/munarium-lens/pull/1) is not yet merged; LENS-2, LENS-3 and LENS-D2 qualification are planned after Server 1.5 and do not gate that release. Earlier Lens release-gate statements below are superseded.
+**Scope update, 4 December 2026.** Lens is an optional `openai-compatible` endpoint. LENS-1 is merged to Lens main at [7fba2e0](https://github.com/iokaio/munarium-lens/blob/7fba2e0e73f8a702253ce6f28cb39351a22840ae/README.md); Lens software remains pre-release and unpublished. Lens is not a Server 1.5 release gate; LENS-2, LENS-3 and LENS-D2 qualification are planned after that release. Earlier Lens release-gate statements below are superseded.
 
 Prepared **19 November 2026** on branch `feat/clearview` at `adc94cd`. This page prepares the cluster-dependent ClearView receipts so they can be scheduled efficiently later. It provisions nothing and authorizes nothing.
 
@@ -293,7 +293,7 @@ Attach raw metric exports, `kubectl` snapshots and logs to the evidence location
 
 **Purpose.** Vary Server with Lens steady, then vary embedding and reranking workers separately with Server steady; then replace a worker mid-request, try an incompatible profile and remove the last ready member of a stage. [SC1-T2](scale-out.md#sc1-t2) · [SC1-T3](scale-out.md#sc1-t3) · [I1](airk-analysis.md#i1) · [I2](airk-analysis.md#i2)
 
-**Prerequisites.** Ledger rows IR-0 to IR-4, I1, I2 (planned), LENS-1 and LENS-2 (planned: working image and qualified profile), SC1. Enrolled collections with approved semantic indexes (reuse the LENS-D2-T2 builds of public roots when run in the same window). The Lens chart or manifests (to be written in Lens).
+**Prerequisites.** Ledger rows IR-0 to IR-4, I1, I2 (planned), LENS-1 (merged, pre-release) and LENS-2 (planned: qualified profile), SC1. Enrolled collections with approved semantic indexes (reuse the LENS-D2-T2 builds of public roots when run in the same window). The Lens chart or manifests (to be written in Lens).
 
 **Topology.** L3: 2 serving Server replicas; Lens embedding and reranking deployments at 1 each on the workstation's CPU, then one→two→one per stage (peak 3 workers). Tenant budgets configured with known allowances.
 
@@ -462,7 +462,7 @@ Attach raw metric exports, `kubectl` snapshots and logs to the evidence location
 
 **Purpose.** Qualify the Lens image on named hardware, approve the profile per corpus family, and run build, query, citation and rollback across all 16 workspace roots. [LENS-D1-T2](repository-handoffs.md#lens-d1-t2) · [LENS-D1-T3](repository-handoffs.md#lens-d1-t3) · [I3](airk-analysis.md#i3) · [I3-T1](airk-analysis.md#i3-t1) · [I3-T2](airk-analysis.md#i3-t2) · [LENS-D2](repository-handoffs.md#lens-d2) · [Workspace inventory](repository-handoffs.md#workspace-inventory)
 
-**Prerequisites.** Ledger rows LENS-1, LENS-2, LENS-3, IR-0 to IR-4, I1, I2, I3 (all planned), LENS-D2-T1 (frozen inventory and restricted-root authorization). Frozen I3 thresholds, judgments and query sets before the run ([frozen evaluation](../guides/frozen-evaluation.md)). The manifest generator for the freeze procedure (to be written; the procedure is specified in [workspace inventory](repository-handoffs.md#workspace-inventory)).
+**Prerequisites.** Ledger rows LENS-1 (merged, pre-release), LENS-2 and LENS-3 (planned), IR-0 to IR-4, I1, I2 and I3, LENS-D2-T1 (frozen inventory and restricted-root authorization). Frozen I3 thresholds, judgments and query sets before the run ([frozen evaluation](../guides/frozen-evaluation.md)). The manifest generator for the freeze procedure (to be written; the procedure is specified in [workspace inventory](repository-handoffs.md#workspace-inventory)).
 
 **Topology.**
 

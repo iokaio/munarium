@@ -4,6 +4,8 @@ Status updated **21 November 2026**. The [ClearView plan](README.md) sets the se
 
 When a task advances, add a dated status, link the PR or implementation revision, and record the next unmet prerequisite or acceptance receipt. Link shared decisions and exports in the [decision register](README.md#decision-register). Candidate receipts follow the [release evidence format](README.md#release-evidence).
 
+**4 December 2026 · Lens LENS-1.** Lens PR #1 merged to Lens main at [7fba2e0](https://github.com/iokaio/munarium-lens/blob/7fba2e0e73f8a702253ce6f28cb39351a22840ae/README.md). Lens software remains pre-release and unpublished. Lens is not a Server 1.5 release gate; LENS-2, LENS-3 and LENS-D2 qualification are planned after that release. The earlier LENS-1 row retains its implementation evidence.
+
 ## Next implementation steps
 
 - **Migrations and binary rollback: decided.** `munarium-store-pg` runs `sqlx::migrate!` without `ignore_missing`, so a v1.4.0 binary refuses a database carrying any v1.5 migration (0043–0088). By maintainer decision (20 November 2026, item 1 below), binary rollback across v1.5 migrations is by backup restore; COMPAT-T3 is amended and the procedure is in [server-1.5.md](../guides/server-1.5.md#rolling-back-to-140).

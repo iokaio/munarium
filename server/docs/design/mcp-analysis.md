@@ -1,6 +1,6 @@
 # Hosting MCP tools in Munarium Server
 
-**Scope update, 4 December 2026.** Lens is an optional `openai-compatible` endpoint. [LENS-1 PR #1](https://github.com/iokaio/munarium-lens/pull/1) is not yet merged; LENS-2, LENS-3 and LENS-D2 qualification are planned after Server 1.5 and do not gate that release. Earlier Lens release-gate statements below are superseded.
+**Scope update, 4 December 2026.** Lens is an optional `openai-compatible` endpoint. LENS-1 is merged to Lens main at [7fba2e0](https://github.com/iokaio/munarium-lens/blob/7fba2e0e73f8a702253ce6f28cb39351a22840ae/README.md); Lens software remains pre-release and unpublished. Lens is not a Server 1.5 release gate; LENS-2, LENS-3 and LENS-D2 qualification are planned after that release. Earlier Lens release-gate statements below are superseded.
 
 **Catalog update, 4 December 2026.** The implemented catalog has six tools; the earlier eleven-tool design and its tool-specific qualification descriptions below are superseded by the [operator guide](../ops/mcp.md#tools) and [migration guide](../ops/mcp.md#migrate-mcp-callers-to-15).
 

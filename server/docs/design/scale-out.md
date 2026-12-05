@@ -1,6 +1,6 @@
 # Scaling Munarium Server and Lens
 
-**Scope update, 4 December 2026.** Lens is an optional `openai-compatible` endpoint. [LENS-1 PR #1](https://github.com/iokaio/munarium-lens/pull/1) is not yet merged; LENS-2, LENS-3 and LENS-D2 qualification are planned after Server 1.5 and do not gate that release. Earlier Lens release-gate statements below are superseded.
+**Scope update, 4 December 2026.** Lens is an optional `openai-compatible` endpoint. LENS-1 is merged to Lens main at [7fba2e0](https://github.com/iokaio/munarium-lens/blob/7fba2e0e73f8a702253ce6f28cb39351a22840ae/README.md); Lens software remains pre-release and unpublished. Lens is not a Server 1.5 release gate; LENS-2, LENS-3 and LENS-D2 qualification are planned after that release. Earlier Lens release-gate statements below are superseded.
 
 Server v1.4 already runs multiple API replicas and background builders against one PostgreSQL database. Upgrade Server to v1.5 to obtain the proposed admission, job coordination and fleet controls. The upgrade must keep existing clients, stored data and defaults usable during a rolling deployment. [Source baselines](README.md#source-baselines) · [v1.5 plan](README.md)
 
