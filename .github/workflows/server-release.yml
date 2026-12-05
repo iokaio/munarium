@@ -59,6 +59,14 @@ jobs:
           revision=$(git rev-parse "refs/tags/v${VERSION}^{commit}")
           python3 server/deploy/publication/source.py --version "$VERSION" --revision "$revision" --output source-ci.json
           printf 'revision=%s\nversion=%s\ncandidate=%s\n' "$revision" "$VERSION" "$CANDIDATE" >> "$GITHUB_OUTPUT"
+      - name: Read the reviewed baseline from the public registry
+        env:
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -euo pipefail
+          python3 server/deploy/publication/registry_tool.py --arch amd64 --output regctl
+          digest=$(./regctl image digest "$BASELINE" --require-list)
+          test "$digest" = 'sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: source-ci

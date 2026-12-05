@@ -31,7 +31,8 @@ This workflow does not create tags, release notes, or a GitHub release.
 ## Rehearse and review
 
 Dispatch from `main` with the version, candidate number and reviewed baseline.
-Leave `publish` false for a rehearsal. Review the artifacts and job logs: the
+Leave `publish` false for a rehearsal. The plan checks the baseline with an
+anonymous registry read. Review the artifacts and job logs: the
 native builds and OCI audit, platform container and pinned Ollama tests, scans,
 source CI, and the amd64 pre-upgrade backup, prior-release restore and activated
 policy recovery checks. A missing or failed check is not release evidence.
