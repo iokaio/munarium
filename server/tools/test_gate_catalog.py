@@ -415,6 +415,7 @@ class CatalogTests(unittest.TestCase):
             ("runs-on: ubuntu-latest", "runs-on: other"),
             ("contents: read", "contents: write"),
             ("permissions: {}", "permissions: write-all"),
+            ("# The separate Server release workflow handles signed image publication.", "# No release workflow."),
             ("  platform-authority:\n    permissions:\n      contents: read\n", "  platform-authority:\n"),
             ("  lint-test:\n    permissions:\n      contents: read\n", "  lint-test:\n"),
             ("  embedded-datastore:\n    permissions:\n      contents: read\n", "  embedded-datastore:\n"),

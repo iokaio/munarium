@@ -287,7 +287,7 @@ licenses. [License](https://github.com/iokaio/munarium/blob/main/LICENSE) and
 Source **1.5.0 is published**. To reproduce a local candidate, build from a
 clean, recorded source commit whose Server workspace version is 1.5.0. The OCI
 export below builds a candidate and does not push it. Use the
-[release checklist](docs/guides/server-1.4.md#build-and-release-checklist) before
+[release guide](docs/guides/releasing.md) before
 any future publication. Never overwrite the immutable published `1.5.0` or
 `1.4.0` tags.
 Migrations 0043–0090 prevent an image-only downgrade from 1.5.0 to 1.4.0:

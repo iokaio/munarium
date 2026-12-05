@@ -1172,9 +1172,9 @@ release command does not use `--locked`. The client publication workflow
 proto package after copying protocol inputs. Release owners must retain resolved
 compiler versions, lockfile/input hashes, the exact packaged file list, feature
 overrides and final artifact identities; channel names alone are insufficient.
-Server's CI explicitly places signed image/tag releases outside this repository.
-No external release workflow, signing policy or publication setting is changed
-by this follow-up, and this audit is not evidence of a reproducible release.
+Server's release workflow is separate from its source CI. The original input
+audit did not establish a reproducible release; see the
+[maintainer release guide](guides/releasing.md) for the current process.
 
 | Qualification environment | Availability and ownership record | Remaining authority/evidence |
 |---|---|---|

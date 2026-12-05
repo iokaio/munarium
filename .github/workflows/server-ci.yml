@@ -4,7 +4,7 @@
 # boundary + migration checks), cargo-deny, and terraform (the shipped example
 # module must parse and validate).
 #
-# Releases (signed images and tags) are cut outside this repository.
+# The separate Server release workflow handles signed image publication.
 name: server-ci
 
 # Jobs explicitly grant only the permissions they need.

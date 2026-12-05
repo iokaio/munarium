@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source_commit": "5fbc92958552c21612f60b6236e6dbc8b8a81ef4",
-  "preserved_sha256": "f3a3cd5baae6bdc7c904b610b8eef8eebb77896926760489bf0272e2da6b7f7e",
+  "preserved_sha256": "2bc16cbe1d9f0b074a16fd3dd7b59610ca502ae48314b13e98b6d1796c6f1bdf",
   "steps": {
     "fmt": {
       "ids": [
@@ -598,5 +598,5 @@
       }
     }
   },
-  "permissions_audit": "December 2026: default permissions emptied; each of the five existing jobs retains contents: read. No trigger, step, command, prerequisite, service or job was changed."
+  "permissions_audit": "December 2026: default permissions emptied; each of the five existing jobs retains contents: read. No trigger, step, command, prerequisite, service or job was changed. The release-location comment now names the in-repository release workflow; orchestration is unchanged."
 }
