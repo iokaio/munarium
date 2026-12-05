@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-FROM rust:1.98.0-bookworm AS build
+FROM rust:1.100.1-bookworm AS build
 WORKDIR /build
 COPY . .
 RUN cargo test --locked -p munarium-datastore --test round_trip --no-run && \

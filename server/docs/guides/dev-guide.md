@@ -31,7 +31,7 @@ TRADEMARK.md explains.
 Server 1.1 adds [Ollama chat and embeddings](ollama.md); that guide describes the
 native adapter, optional local credentials, explicit endpoints and tier routing.
 Server 1.1.1 additionally applies an allowed session-turn model override to query
-expansion as well as completion. The current native build pins Rust 1.98.0.
+expansion as well as completion. The current native build pins Rust 1.100.1.
 Transcripts marked v0.1.2 and dated measurements below are historical examples,
 not current version or performance claims; use the live configuration/API
 references and release changelog when following them on a newer checkout.
@@ -1162,7 +1162,7 @@ Python 3.13.12
 ```
 
 The tool versions and `channel = "stable"` snippet above describe the recorded
-run. Current Server builds use Rust **1.98.0**, selected by the checked-in
+run. Current Server builds use Rust **1.100.1**, selected by the checked-in
 `server/rust-toolchain.toml`; use that pin rather than the historical Rust floor.
 The pin is the tested toolchain, not a minimum supported version: only
 `munarium-datastore` declares one (`rust-version = "1.92"`, measured from its
@@ -6408,7 +6408,7 @@ silently skipped where it is required.
 ### The image: what `build.ps1 -Image` produces
 
 The [Dockerfile](../../Dockerfile) builds `munarium-server` and `mmctl`
-with the locked Cargo dependencies and Rust 1.98.0. The builder and final
+with the locked Cargo dependencies and Rust 1.100.1. The builder and final
 base images are pinned by digest. `tonistiigi/xx`, clang and lld support
 cross-compilation to `x86_64-unknown-linux-musl` and
 `aarch64-unknown-linux-musl`; the final verification checks both binaries

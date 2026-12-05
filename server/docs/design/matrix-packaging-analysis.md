@@ -73,7 +73,7 @@ Measured from both `Cargo.lock` files and Dockerfiles:
 | Aspect | Server | Matrix | Reconciliation needed for one image |
 |---|---|---|---|
 | Base images | `rust:1-alpine`, `tonistiigi/xx:1.8.0`, `distroless/static-debian12:nonroot` | The same digests | None |
-| Toolchain | `rust-toolchain.toml` pins `1.98.0` | `rust-toolchain.toml` says `stable`; the Dockerfile pins `1.98.0` | Pin Matrix's file, or accept the Dockerfile pin |
+| Toolchain | `rust-toolchain.toml` and the Dockerfile pin `1.100.1` | The same pin in both | None |
 | Target | Static musl, amd64 and arm64, `xx-verify --static` | The same | None |
 | TLS | rustls 0.23.46 with ring 0.17.14; OpenSSL and native-tls banned in [deny.toml](../../deny.toml) | The same versions; also bans AWS-LC in `scripts/boundaries.py` | Apply the AWS-LC ban to Server's graph too. Server's lockfile has no AWS-LC today, but no tracked Server check that prevents it was found. |
 | Shared crates | 458 external packages | 347 external packages | 315 overlap; 64 of them resolve to different versions (mostly patch level). Matrix adds 32 crates, including the `tiberius-ng` SQL Server driver, `sqlparser`, `rkyv` and `rust_decimal`. |

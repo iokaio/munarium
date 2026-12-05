@@ -83,7 +83,7 @@ release's published limitations.
 ## Quickstart (dev profile)
 
 Prerequisites: Docker with Compose for the container stack. Native Server builds
-use **Rust 1.98.0**, pinned in [rust-toolchain.toml](rust-toolchain.toml). The pin
+use **Rust 1.100.1**, pinned in [rust-toolchain.toml](rust-toolchain.toml). The pin
 is the tested toolchain, not a minimum; only `munarium-datastore` declares one.
 YAML configuration uses pinned `serde-saphyr` 2.0.0; `serde_yaml` and its
 unmaintained `unsafe-libyaml` backend are removed. Historical single-key runbook

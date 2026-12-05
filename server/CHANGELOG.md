@@ -21,6 +21,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 ### Other changes
 
+- Build with Rust 1.100.1, pinned in `rust-toolchain.toml` and in the Dockerfile
+  builder (`rust:1.100.1-alpine`, by digest), so local builds, CI and the image
+  use the same compiler. The pin was 1.98.0.
 - Extend opt-in PostgreSQL build metrics to direct and semantic builds, with
   extraction-cache outcomes, spool and artifact phases, and embedding endpoint time.
 
