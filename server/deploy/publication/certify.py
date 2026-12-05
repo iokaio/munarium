@@ -58,11 +58,13 @@ def check_unauthenticated():
 
 
 def certify(archive, arch, version, revision, output, source_root=ROOT, pulled=False):
+    require(not output.exists(), 'certification receipt already exists')
     require(native_arch(platform.machine()) == arch, 'runner architecture mismatch')
     index, manifests = audit_archive(archive, version, revision)
     project = 'munarium-cert-' + uuid.uuid4().hex[:16]
     image = project + ':candidate'
     checks = {}
+    image_loaded = False
     with tempfile.TemporaryDirectory(prefix=project) as directory:
         tmp = Path(directory)
         tool = tmp / 'trivy'
@@ -77,6 +79,7 @@ def certify(archive, arch, version, revision, output, source_root=ROOT, pulled=F
                 run('docker', 'tag', reference, image)
             else:
                 run('skopeo', '--override-os', 'linux', '--override-arch', arch, 'copy', 'oci-archive:' + str(archive), 'docker-daemon:' + image)
+            image_loaded = True
             with tarfile.open(archive, 'r:*') as tar:
                 manifest = json.load(tar.extractfile('blobs/sha256/' + manifests[arch][7:]))
             image_id = run('docker', 'image', 'inspect', '--format', '{{.Id}}', image, capture_output=True).stdout.strip()
@@ -111,10 +114,15 @@ def certify(archive, arch, version, revision, output, source_root=ROOT, pulled=F
             run(sys.executable, str(suite), '--expected-version', version, '--verify-persisted', str(first), '--output', str(output.with_name(output.stem + '-ollama-reopen.json')))
             checks['ollama'] = checks['persistence'] = True
             require(set(checks) == PLATFORM_CHECKS and all(checks.values()), 'incomplete certification')
-            output.write_text(json.dumps({'revision': revision, 'index_digest': index, 'manifest_digest': manifests[arch], 'architecture': arch, 'stage': 'pulled' if pulled else 'local', 'checks': checks}, indent=2) + '\n', encoding='utf-8')
+            receipt = {'revision': revision, 'index_digest': index, 'manifest_digest': manifests[arch], 'architecture': arch, 'stage': 'pulled' if pulled else 'local', 'checks': checks}
         finally:
-            run(*compose, '--profile', 'server', 'down', '--volumes', '--remove-orphans')
-            subprocess.run(['docker', 'image', 'rm', image], check=False, capture_output=True)
+            try:
+                run(*compose, '--profile', 'server', 'down', '--volumes', '--remove-orphans')
+            finally:
+                removed = subprocess.run(['docker', 'image', 'rm', image], check=False, capture_output=True)
+                if image_loaded:
+                    require(removed.returncode == 0, 'failed to remove the certification image')
+        output.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
 
 
 def main():

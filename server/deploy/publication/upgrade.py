@@ -53,6 +53,7 @@ def verify_active(call, profile_version, replay, source_id):
 
 
 def rehearse(archive, version, revision, output):
+    require(not output.exists(), 'upgrade receipt already exists')
     require(platform.machine() == 'x86_64', 'upgrade rehearsal requires native amd64')
     require(BASELINE.endswith('2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2'), 'baseline not reviewed')
     index, manifests = audit_archive(archive, version, revision)
@@ -62,6 +63,7 @@ def rehearse(archive, version, revision, output):
     containers = []
     network = False
     checks = {}
+    image_loaded = False
     def launch(name, image, expected_version):
         docker('run', '-d', '--name', name, '--network', prefix, '-p', '127.0.0.1::8080',
                '-e', 'MUNARIUM_STORE=postgres', '-e', 'MUNARIUM_SOURCE_STORE=pg',
@@ -92,6 +94,7 @@ def rehearse(archive, version, revision, output):
         require(any(x.get('subject') == 'fixture' and x.get('key') == 'marker' and x.get('value') == 'before-upgrade' for x in facts), 'baseline data missing')
     try:
         subprocess.run(['skopeo', '--override-os', 'linux', '--override-arch', 'amd64', 'copy', 'oci-archive:' + str(archive), 'docker-daemon:' + candidate], check=True)
+        image_loaded = True
         with tarfile.open(archive, 'r:*') as tar:
             manifest = json.load(tar.extractfile('blobs/sha256/' + manifests['amd64'][7:]))
         require(docker('image', 'inspect', '--format', '{{.Id}}', candidate) == manifest['config']['digest'], 'loaded image identity mismatch')
@@ -166,13 +169,16 @@ def rehearse(archive, version, revision, output):
         marker(base, version_id)
         checks['compatible-restore'] = True
         require(set(checks) == UPGRADE_CHECKS and all(checks.values()), 'upgrade coverage incomplete')
-        output.write_text(json.dumps({'revision': revision, 'index_digest': index, 'baseline': BASELINE, 'backup_sha256': pre_hash, 'activated_backup_sha256': active_hash, 'checks': checks}, indent=2) + '\n', encoding='utf-8')
+        receipt = {'revision': revision, 'index_digest': index, 'baseline': BASELINE, 'backup_sha256': pre_hash, 'activated_backup_sha256': active_hash, 'checks': checks}
     finally:
         cleanup = [subprocess.run(['docker', 'rm', '-f', name], capture_output=True).returncode for name in reversed(containers)]
         if network:
             cleanup.append(subprocess.run(['docker', 'network', 'rm', prefix], capture_output=True).returncode)
-        subprocess.run(['docker', 'image', 'rm', candidate], capture_output=True, check=False)
+        removed = subprocess.run(['docker', 'image', 'rm', candidate], capture_output=True, check=False)
+        if image_loaded:
+            cleanup.append(removed.returncode)
         require(not any(cleanup), 'failed to clean up disposable upgrade resources')
+    output.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
 
 
 def main():
