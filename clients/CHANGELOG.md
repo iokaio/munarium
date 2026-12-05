@@ -1,6 +1,6 @@
 # Munarium clients — release notes
 
-## 1.5.0 — unreleased, Server 1.5 alignment
+## 1.5.0 — 2026-12-05, Server 1.5 clients
 
 - Python adds an experimental v0 evidence ZIP API and `munarium-evidence` CLI.
   Exports preserve checked-answer status, cited excerpts, available locators and
@@ -10,7 +10,12 @@
   with Server 1.5.0; the declared N/N-1 range is 1.5/1.4, pending qualification.
   Published 1.4.0 packages keep their 1.4/1.3 range.
 - Include the client changes made since the 1.4.0 publication for the Server 1.5
-  wire fields. Package publication remains a separate action.
+  wire fields.
+- Publish all four clients and the two Rust wire crates through
+  `iokaio/munarium-clients-publish`, using the verified Server 1.5.0 source.
+  See the [publication record](README.md#installation-and-publication) for
+  tags and registry links. Publication does not establish additional N-1 or
+  platform qualification.
 - Expose the Server 1.5 wire fields on the typed facades over REST, SSE and
   typed gRPC: the turn option `collection_availability` (`report` | `require`)
   with the response `coverage` and the per-member `outcome`/`reason` progress

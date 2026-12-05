@@ -7,9 +7,9 @@ The image runs as a nonroot user. Server platforms are `linux/amd64` and
 
 ## Quick start
 
-These examples use the published **1.4.0** image. For source builds and 1.4
+These examples use the published **1.5.0** image. For source builds and 1.5
 upgrade requirements, see [building from source](#building-from-source) and the
-[1.4 release guide](docs/guides/server-1.4.md).
+[1.5 release guide](docs/guides/server-1.5.md).
 
 For an isolated, temporary evaluation from PowerShell:
 
@@ -18,7 +18,7 @@ docker run --rm --name munarium-evaluation `
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:50051:50051 `
   -e MUNARIUM_STORE=memory -e MUNARIUM_AUTH_MODE=static `
   -e MUNARIUM_STATIC_TOKENS=evaluation-token:evaluation:rw `
-  iokaio/munarium:1.4.0
+  iokaio/munarium:1.5.0
 ```
 
 Open `http://127.0.0.1:8080/admin` or `/docs`. Check `/healthz`, `/readyz`,
@@ -78,15 +78,56 @@ The bundled client lists its commands with `docker exec <container> /mmctl`
 
 ## Versions and verification
 
-### Last published image: 1.4.0
+### Last published image: 1.5.0
 
-Published and verified on **2026-10-09**. `1.4.0` is immutable; `1.4` and `latest`
-may advance. Candidate `1.4.0-rc.1` was promoted without rebuilding. Earlier
+Published and verified on **2026-12-05**. `1.5.0` is immutable; `1.5` and `latest`
+may advance. Candidate `1.5.0-rc.1` was promoted without rebuilding. Earlier
+numeric tags, including `1.4.0` and `1.4`, retain their previous digests. Pin a
+verified digest for deployment.
+
+| Artifact | Identity |
+|---|---|
+| Server | `1.5.0`, `1.5`, `latest` on [Docker Hub](https://hub.docker.com/r/iokaio/munarium/tags) |
+| OCI index | `sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2` |
+| AMD64 manifest | `sha256:0bd934e16b22e95082d94a7745bb808baedc6718c148ac19e720c65412e02dd0` |
+| ARM64 manifest | `sha256:663fda1ea1f78a24335be0e10add08bf0072b3d08814bca4972925f3cd577a04` |
+| Image and acceptance-suite source | [`d4e07ecbdcf2cfa5e8d98fbbc00cef86e1d5898a`](https://github.com/iokaio/munarium/commit/d4e07ecbdcf2cfa5e8d98fbbc00cef86e1d5898a), tagged [`v1.5.0`](https://github.com/iokaio/munarium/releases/tag/v1.5.0) |
+
+All 12 required main-branch checks passed on this exact source. Both
+architectures passed OCI audits, six container checks each, and Trivy
+vulnerability and secret scans at the release thresholds. Pinned local Ollama
+tests covered REST/gRPC completion, embeddings, retrieval, error and budget
+handling, and persistence after recreation; they passed on local artifacts and
+again on both exact manifests pulled from Docker Hub. AMD64 ran natively; ARM64
+ran under emulation, not on physical ARM64 hardware.
+
+The synthetic upgrade rehearsal preserved 1.4.0 data through 1.5.0 and restored
+a pre-upgrade backup into 1.4.0. Activated governance and retention records
+survived process reopen and a compatible restore into 1.5.0. This does not
+certify production recovery. Certification exercised the image's default
+configuration; the opt-in inference, MCP and scale-out features are covered by
+source tests, not by this image qualification. Cluster and Azure qualification
+is deferred. Migrations 0043–0090 prevent an image-only downgrade; take a backup
+before upgrading and follow the [1.5 upgrade and rollback guide](docs/guides/server-1.5.md).
+
+```console
+docker pull iokaio/munarium@sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2
+cosign verify --certificate-identity https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com docker.io/iokaio/munarium@sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2
+```
+
+The certificate identity is public; verification does not require access to
+the signing repository. Client packages 1.5.0 are published separately.
+
+### Previous image: 1.4.0
+
+The following is the historical 1.4.0 record, published and verified on
+**2026-10-09**. `1.4.0` is immutable; `1.4` retains this release. `latest` now
+identifies 1.5.0. Candidate `1.4.0-rc.1` was promoted without rebuilding. Earlier
 numeric tags retain their previous digests. Pin a verified digest for deployment.
 
 | Artifact | Identity |
 |---|---|
-| Server | `1.4.0`, `1.4`, `latest` on [Docker Hub](https://hub.docker.com/r/iokaio/munarium/tags) |
+| Server | `1.4.0`, `1.4` on [Docker Hub](https://hub.docker.com/r/iokaio/munarium/tags) |
 | OCI index | `sha256:800a7b19cd3e2b82a3fb8f0b33e86e3f21fc3ea71ac12a81d6a9a18a816f556a` |
 | AMD64 manifest | `sha256:80891867b353c83025669d131b2ef7bce208a7e8f1d677f1ecb091b6e690b7c6` |
 | ARM64 manifest | `sha256:778981d8f0894f0b7d522c65f902fa93c36dfc87f4994333305b27fd22bc6897` |
@@ -123,7 +164,7 @@ to the signing repository. SDK packages are published separately.
 
 The following is the historical 1.3.0 record, published and verified on
 **2026-09-26**. `1.3.0` is immutable; `1.3` retains this release. `latest` now
-identifies 1.4.0. Pin a verified digest for reproducible deployments. The candidate
+identifies 1.5.0. Pin a verified digest for reproducible deployments. The candidate
 `1.3.0-rc.1` was promoted without rebuilding. Earlier numeric tags, including
 the `1.2` alias, retain their previous digests.
 
@@ -173,7 +214,7 @@ publication does not publish the 1.2.0 SDK source packages.
 ### Previous image: 1.2.1
 
 The following is the historical 1.2.1 qualification record. `1.2.1` remains
-immutable, and `1.2` still identifies this release. `latest` now identifies 1.4.0.
+immutable, and `1.2` still identifies this release. `latest` now identifies 1.5.0.
 
 Published and verified on **2026-09-14**:
 
@@ -228,12 +269,12 @@ licenses. [License](https://github.com/iokaio/munarium/blob/main/LICENSE) and
 
 ## Building from source
 
-Source **1.5.0 is unreleased**. Published installation defaults above remain
-on 1.4.0. To build a local candidate, build from a clean, recorded source commit
-whose Server workspace version is 1.5.0. The OCI export below builds a candidate
-and does not push it. Use the
+Source **1.5.0 is published**. To reproduce a local candidate, build from a
+clean, recorded source commit whose Server workspace version is 1.5.0. The OCI
+export below builds a candidate and does not push it. Use the
 [release checklist](docs/guides/server-1.4.md#build-and-release-checklist) before
-any future publication. Never overwrite the immutable published `1.4.0` tag.
+any future publication. Never overwrite the immutable published `1.5.0` or
+`1.4.0` tags.
 Migrations 0043–0090 prevent an image-only downgrade from 1.5.0 to 1.4.0:
 take a backup before upgrading, and roll back by restoring it into 1.4.0. Data
 written by 1.5.0 after the upgrade is lost on rollback. See the

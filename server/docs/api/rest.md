@@ -1,6 +1,6 @@
 # munarium-server REST API
 
-This source reference targets unreleased **Server 1.5.0**. MMP stays
+This source reference targets **Server 1.5.0**. MMP stays
 major 1, and existing `/v1` and `/v1.2` route prefixes remain unchanged. See the
 [1.5 release and upgrade guide](../guides/server-1.5.md) for upgrade duties.
 

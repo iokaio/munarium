@@ -28,34 +28,34 @@ and is not supported is in [SUPPORT.md](../SUPPORT.md); conduct is the Contribut
 
 **The contract the clients build from is the server's own**: the eleven protos under [`server/proto/mmp/v1/`](../server/proto/mmp/v1/), the REST reference and problem-slug registry under [`server/docs/api/`](../server/docs/api/), and the two Rust wire crates under `server/src/`. A wire change on the server side reaches every client immediately, and `clients-ci` proves them against a server built from the same commit.
 
-## Server 1.5 source preparation
+## Server 1.5 clients
 
-Server client source packages **1.5.0 (unreleased)** target **Server 1.5.0** and
-declare the N/N-1 range **1.5/1.4**, pending conformance qualification and
-publication. Rust builds use wire crates 1.5.0 from the adjacent Server tree.
-Published 1.4.0 packages retain their Server 1.4/1.3 range.
-See the [1.4 compatibility and upgrade guide](../server/docs/guides/server-1.4.md)
-for the published release.
+Server client packages **1.5.0** target **Server 1.5.0** and declare the N/N-1
+range **1.5/1.4**, pending conformance qualification.
+Rust builds use wire crates 1.5.0 from crates.io or, for checkout builds,
+the adjacent Server tree. Published 1.4.0 packages retain their Server 1.4/1.3
+range. See the [1.5 compatibility and upgrade guide](../server/docs/guides/server-1.5.md).
 
 ## Installation and publication
 
-All four Server client libraries are published at **1.4.0**. Historical Server
-client 1.1.1 retains its Server 1.2/1.1 compatibility.
-Registry versions verified on **2026-10-09** are listed below; follow each package
+All four Server client libraries are published at **1.5.0**. Published 1.4.0
+retains its Server 1.4/1.3 range, and historical Server client 1.1.1 retains its
+Server 1.2/1.1 compatibility.
+Registry versions verified on **2026-12-05** are listed below; follow each package
 link for its release history and subsequent updates.
 
 | Service | Language | Published package | Latest verified version | Installation guide |
 |---|---|---|---|---|
-| Server | Rust | [munarium-client on crates.io](https://crates.io/crates/munarium-client/1.4.0) | 1.4.0 | [Rust](rust/README.md#install) |
-| Server | Python | [munarium-client on PyPI](https://pypi.org/project/munarium-client/1.4.0/) | 1.4.0 | [Python](python/README.md#install) |
-| Server | .NET | [Ioka.Munarium.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.4.0) | 1.4.0 | [.NET](dotnet/README.md#install) |
-| Server | Java | [io.ioka.munarium:munarium-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.4.0) | 1.4.0 | [Java](java/README.md#install) |
+| Server | Rust | [munarium-client on crates.io](https://crates.io/crates/munarium-client/1.5.0) | 1.5.0 | [Rust](rust/README.md#install) |
+| Server | Python | [munarium-client on PyPI](https://pypi.org/project/munarium-client/1.5.0/) | 1.5.0 | [Python](python/README.md#install) |
+| Server | .NET | [Ioka.Munarium.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.0) | 1.5.0 | [.NET](dotnet/README.md#install) |
+| Server | Java | [io.ioka.munarium:munarium-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.0) | 1.5.0 | [Java](java/README.md#install) |
 
 The first public Server client release was **1.1.0** on 2026-09-15. The
 **1.1.1** release added the Rust package README, with no API changes.
-The 1.4.0 Rust client's wire dependencies are published as
-[munarium-proto 1.4.0](https://crates.io/crates/munarium-proto/1.4.0) and
-[munarium-api-types 1.4.0](https://crates.io/crates/munarium-api-types/1.4.0).
+The 1.5.0 Rust client's wire dependencies are published as
+[munarium-proto 1.5.0](https://crates.io/crates/munarium-proto/1.5.0) and
+[munarium-api-types 1.5.0](https://crates.io/crates/munarium-api-types/1.5.0).
 [`compatibility.json`](compatibility.json) records source versions, registries
 and supported services; use the registry links above to check availability.
 
@@ -65,25 +65,30 @@ references, Rust path dependencies and Java Gradle composite builds); record the
 commit for reproducibility. Server client builds from a checkout need the
 sibling `server/` tree for wire types or protobufs.
 
-Official 1.4.0 packages were published through
+Official 1.5.0 packages were published on 2026-12-05 through
 [iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish),
 using its manually dispatched `publish.yml` workflow.
 [`release.json`](release.json) describes the `server-crates` and
 `server-clients` families. Publish the wire crates first, then the clients.
 Each family uses its tag on a verified merged source commit:
-`server-crates-v1.4.0` and `clients-v1.4.0` both identify
-`25012c22087fbaa8ce29ddd68d2880d6e9499b1c`.
-
-The [wire-crate run](https://github.com/iokaio/munarium-clients-publish/actions/runs/38011715153)
+`server-crates-v1.5.0` and `clients-v1.5.0` both identify
+`d4e07ecbdcf2cfa5e8d98fbbc00cef86e1d5898a`. The 1.5.0
+[wire-crate run](https://github.com/iokaio/munarium-clients-publish/actions/runs/47480406680)
+and [four-language client run](https://github.com/iokaio/munarium-clients-publish/actions/runs/47480784685)
+each followed a passing rehearsal and passed preflight, package builds/tests,
+artifact checks and registry uploads. The 1.4.0 packages used
+`server-crates-v1.4.0` and `clients-v1.4.0` on
+`25012c22087fbaa8ce29ddd68d2880d6e9499b1c`; their
+[wire-crate run](https://github.com/iokaio/munarium-clients-publish/actions/runs/38011715153)
 and [four-language client run](https://github.com/iokaio/munarium-clients-publish/actions/runs/38012059123)
 passed preflight, package builds/tests, artifact checks and registry uploads.
-Each run received the required `release` environment approval. Rehearsals
+Each publishing run requires the `release` environment approval. Rehearsals
 leave every registry unticked; real uploads run from the publishing repository's
 `main` after every selected build passes and skip versions already published.
 Versions come from the source manifests, checked against `compatibility.json`.
 
 The historical [`clientbuild.yml`](../.github/workflows/clientbuild.yml) remains
-in this tree but was not used for 1.4.0. From 1.2.0 the Matrix clients are released
+in this tree but was not used for 1.4.0 or 1.5.0. From 1.2.0 the Matrix clients are released
 from [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix), not
 from here.
 
@@ -98,7 +103,7 @@ the four Server client package versions are aligned with Server 1.3.0 for clarit
 `clients/check_compatibility.py` fails CI if `compatibility.json`'s recorded version for a
 language ever drifts from what that language's own manifest declares.
 
-The four Server client source packages are **1.5.0 (unreleased)**, targeting
+The four Server client packages are **1.5.0**, published 2026-12-05, targeting
 **Server 1.5.0**, with supported Server minors **1.5 and 1.4** recorded in
 `compatibility.json`.
 `ServerApiClient` provides every documented operation over REST and native gRPC,

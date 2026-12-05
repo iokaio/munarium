@@ -1,6 +1,6 @@
 # munarium-client (Java)
 
-Client source **1.5.0 (unreleased)** targets **Munarium Server 1.5.0** with declared support for
+Client **1.5.0** targets **Munarium Server 1.5.0** with declared support for
 Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
 
 Official Java client for [munarium-server](../../server/): the ten-plane
@@ -39,15 +39,15 @@ problem-slug registry, and the head-conflict write loop built in.
 
 ## Install
 
-The registry examples below pin the published **1.4.0** client release. Published
-1.4.0 retains its Server 1.4/1.3 range; use a source build for Server 1.5 APIs.
+The registry examples below pin the published **1.5.0** client release, which
+supports Server 1.5 and 1.4. Published 1.4.0 retains its Server 1.4/1.3 range.
 
 Add the published package to your application's Gradle build (Java 21+):
 
 ```kotlin
 // build.gradle.kts
 repositories { mavenCentral() }
-dependencies { implementation("io.ioka.munarium:munarium-client:1.4.0") }
+dependencies { implementation("io.ioka.munarium:munarium-client:1.5.0") }
 ```
 
 For Maven:
@@ -56,11 +56,11 @@ For Maven:
 <dependency>
   <groupId>io.ioka.munarium</groupId>
   <artifactId>munarium-client</artifactId>
-  <version>1.4.0</version>
+  <version>1.5.0</version>
 </dependency>
 ```
 
-Maven Central's verified release is **1.4.0** as of 2026-10-09. The published
+Maven Central's verified release is **1.5.0** as of 2026-12-05. The published
 jar includes the generated gRPC stubs; the source instructions build the same version.
 
 ### Install from source
@@ -72,7 +72,7 @@ application's Gradle build, adjusting the path for your checkout:
 // settings.gradle.kts
 includeBuild("path/to/munarium/clients/java")
 // build.gradle.kts
-dependencies { implementation("io.ioka.munarium:munarium-client:1.4.0") }
+dependencies { implementation("io.ioka.munarium:munarium-client:1.5.0") }
 ```
 
 ## Quickstart
