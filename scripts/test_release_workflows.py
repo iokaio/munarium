@@ -3,7 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_release_workflows import inspect
+import yaml
+
+from check_release_workflows import Loader, inspect
 
 BASE = """name: release
 on:
@@ -51,6 +53,25 @@ class ReleaseWorkflowTest(unittest.TestCase):
         ]:
             with self.subTest(before=before, after=after), self.assertRaises(ValueError):
                 self.check(BASE.replace(before, after))
+
+    def test_server_release_keeps_required_job_dependencies(self):
+        path = Path(__file__).resolve().parents[1] / '.github/workflows/server-release.yml'
+        jobs = yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)['jobs']
+        self.assertEqual(set(jobs), {'plan', 'gates', 'build', 'assemble', 'certify', 'evidence', 'publish-candidate', 'verify-pulled', 'promote'})
+        for name, required in {
+            'build': {'plan', 'gates'},
+            'assemble': {'plan', 'build'},
+            'certify': {'plan', 'assemble'},
+            'evidence': {'plan', 'assemble', 'certify'},
+            'publish-candidate': {'plan', 'assemble', 'evidence'},
+            'verify-pulled': {'plan', 'assemble', 'evidence', 'publish-candidate'},
+            'promote': {'plan', 'assemble', 'evidence', 'publish-candidate', 'verify-pulled'},
+        }.items():
+            self.assertEqual(set(jobs[name]['needs']), required)
+        self.assertEqual(jobs['publish-candidate']['environment'], 'release')
+        self.assertEqual(jobs['promote']['environment'], 'release-promote')
+        self.assertIn("needs.plan.outputs.source_ci_passed == 'true'", jobs['build']['if'])
+        self.assertIn("needs.gates.result == 'skipped'", jobs['build']['if'])
 
     def test_environment_without_oidc_still_needs_guard(self):
         with self.assertRaises(ValueError):

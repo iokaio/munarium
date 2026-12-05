@@ -40,6 +40,7 @@ jobs:
       revision: ${{ steps.validate.outputs.revision }}
       version: ${{ steps.validate.outputs.version }}
       candidate: ${{ steps.validate.outputs.candidate }}
+      source_ci_passed: ${{ steps.validate.outputs.source_ci_passed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +59,7 @@ jobs:
           test "$BASELINE" = 'docker.io/iokaio/munarium@sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2'
           revision=$(git rev-parse "refs/tags/v${VERSION}^{commit}")
           python3 server/deploy/publication/source.py --version "$VERSION" --revision "$revision" --output source-ci.json
-          printf 'revision=%s\nversion=%s\ncandidate=%s\n' "$revision" "$VERSION" "$CANDIDATE" >> "$GITHUB_OUTPUT"
+          printf 'revision=%s\nversion=%s\ncandidate=%s\nsource_ci_passed=true\n' "$revision" "$VERSION" "$CANDIDATE" >> "$GITHUB_OUTPUT"
       - name: Read the reviewed baseline from the public registry
         env:
           BASELINE: ${{ inputs.baseline }}
@@ -75,15 +76,19 @@ jobs:
 
   gates:
     needs: plan
+    if: ${{ needs.plan.outputs.source_ci_passed != 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
-      - name: Reuse exact-commit main CI
-        run: echo 'All required main CI checks were verified by plan; duplicate source gates are skipped.'
+      - name: Refuse release without verified main CI
+        run: |
+          echo 'Required main CI was not verified for the release source.' >&2
+          exit 1
 
   build:
     needs: [plan, gates]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.source_ci_passed == 'true' && needs.gates.result == 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
