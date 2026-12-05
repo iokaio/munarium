@@ -57,12 +57,14 @@ Review the pulled-image receipts before approving `release-promote`. Promotion
 rechecks source CI, evidence, candidate tags, both pulled receipts and the
 signature. It moves `X.Y.Z`, `X.Y` and `latest` to the certified digest and
 checks that earlier numeric tags retain their original digests. Inspect the
-promotion receipt. To recover an interrupted publish or promotion, dispatch the
-same version, revision, candidate and baseline with `publish` true. The workflow
-rechecks evidence and accepts existing candidate, revision and stable tags only
+promotion receipt. To recover an interrupted publish or promotion, re-run the failed jobs in
+the original workflow run so they reuse its candidate archive and evidence.
+The workflow rechecks evidence and accepts existing candidate, revision and stable tags only
 when their digests match the newly certified archive; it then completes the
 remaining aliases. Investigate any digest mismatch rather than overwriting a tag.
-A rebuild that produces different bytes cannot resume the earlier candidate.
+A fresh dispatch rebuilds the image and may produce different bytes; a digest
+mismatch cannot resume the earlier candidate. Keep the original run artifacts
+available until promotion completes.
 
 Finally, update the Docker Hub README and immutable-tag policy manually, then
 create the GitHub release and attach the human-reviewed release notes and
