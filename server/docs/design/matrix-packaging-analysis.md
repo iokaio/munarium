@@ -98,7 +98,7 @@ Both repositories are Apache-2.0, and each image carries its own `LICENSE`, `NOT
 
 | Repository | Workflows |
 |---|---|
-| Server | `server-ci.yml` (`platform-authority`, `lint-test`, `embedded-datastore`, `cargo-deny`, `terraform`), `clients-ci.yml`, `clientbuild.yml`, `dco.yml`, `repo-hygiene.yml` |
+| Server | `server-ci.yml` (`platform-authority`, `lint-test`, `embedded-datastore`, `cargo-deny`, `terraform`), `clients-ci.yml`, `dco.yml`, `repo-hygiene.yml` |
 | Matrix | `matrix-ci.yml` (`gates`, `contract`, `test`, `image`, `clients`), `matrix-server-contract.yml`, `dco.yml`, `repo-hygiene.yml` |
 
 Server's ordinary CI does not build the release image; publication goes through the release-owning workflow named in [CONTAINER.md](../../CONTAINER.md). Changes to the Server workflow are coupled to the gate catalog, CI baseline, equivalence checker and regression controls ([AGENTS.md](../../../AGENTS.md#server-ci-changes-coupled-files-and-required-preflight)). `.github/` is maintainer-controlled in both repositories.

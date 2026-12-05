@@ -1,7 +1,12 @@
-# Ownership of Munarium. Only a code owner's review satisfies the pull-request gate on
-# main; anyone else's approval is a welcome comment, not the gate.
-# The protected files (CONTRIBUTING.md, "Protected files") change only through the owner.
-#
-# One rule for the whole repository. Split this when a component gets a second
-# maintainer, not before.
-*   @tylerje
+# Ownership of Munarium. Protected changes require the owner.
+* @tylerje
+/.github/workflows/** @tylerje
+/.github/CODEOWNERS @tylerje
+/server/deploy/publication/** @tylerje
+/scripts/*release* @tylerje
+/**/Dockerfile @tylerje
+/**/*.Dockerfile @tylerje
+/clients/release.json @tylerje
+/server/CONTAINER.md @tylerje
+/server/docs/guides/releasing.md @tylerje
+/server/docs/guides/server-*.md @tylerje

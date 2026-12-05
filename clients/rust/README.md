@@ -1,6 +1,7 @@
 # munarium-client (Rust)
 
-Client **1.5.0** targets **Munarium Server 1.5.0** with declared support for
+Client source **1.5.1** targets **Munarium Server 1.5.1**; the published client
+remains 1.5.0. The source declares support for
 Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
 
 Official Rust client for munarium-server: the full ten-plane surface

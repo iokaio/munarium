@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Check release workflow triggers, credential gates, and immutable action refs.
+
+Requires PyYAML. The accepted credential guard is deliberately exact: complex
+expressions need review and a corresponding change to this checker. This does
+not prove workflow commands, branch protection, or environment policy safe.
+Secret-based privilege applies to release workflows; all workflows are checked
+for unapproved job-level write permissions.
+"""
+import copy
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+GUARD = "inputs.publish == true && github.ref == 'refs/heads/main'"
+WRITE_ALLOWLIST = {'server-release.yml': {'publish-candidate', 'promote'}}
+FORBIDDEN_EXPRESSION = re.compile(r'\binputs\b|\bgithub\s*(?:\.\s*event\b|\[\s*[\"\']event[\"\']\s*\])|\btoJSON\s*\(', re.IGNORECASE)
+PIN = re.compile(r"^[\w.-]+/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}$")
+
+
+class Loader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        result = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in result:
+                raise ValueError(f'duplicate YAML key: {key}')
+            result[key] = self.construct_object(value_node, deep=deep)
+        return result
+
+
+Loader.yaml_implicit_resolvers = copy.deepcopy(Loader.yaml_implicit_resolvers)
+for key, entries in Loader.yaml_implicit_resolvers.items():
+    Loader.yaml_implicit_resolvers[key] = [x for x in entries if x[0] != 'tag:yaml.org,2002:bool']
+
+
+def inspect(path):
+    doc = yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)
+    if not isinstance(doc, dict):
+        raise ValueError(f'{path}: invalid workflow')
+    if doc.get('permissions') != {}:
+        raise ValueError(f'{path}: workflow default permissions must be empty')
+    jobs = doc.get('jobs')
+    if not isinstance(jobs, dict) or not jobs:
+        raise ValueError(f'{path}: jobs missing')
+    def privileged(job):
+        permissions = job.get('permissions', {})
+        secret_refs = re.findall(r'\bsecrets\s*(?:\.\s*([\w-]+)|\[\s*[\"\']([^\"\']+)[\"\']\s*\])', str(job), re.IGNORECASE)
+        secret = any((dot or bracket).upper() != 'GITHUB_TOKEN' for dot, bracket in secret_refs)
+        return job.get('environment') is not None or permissions == 'write-all' or isinstance(permissions, dict) and permissions.get('id-token') == 'write' or secret
+    release = 'release' in path.stem or 'publish' in path.stem or any((job.get('environment') is not None or isinstance(job.get('permissions'), dict) and job['permissions'].get('id-token') == 'write') for job in jobs.values() if isinstance(job, dict))
+    triggers = doc.get('on')
+    if release:
+        if not isinstance(triggers, dict) or set(triggers) != {'workflow_dispatch'}:
+            raise ValueError(f'{path}: release must be dispatch-only')
+        dispatch = triggers['workflow_dispatch']
+        publish = dispatch.get('inputs', {}).get('publish', {}) if isinstance(dispatch, dict) else {}
+        if not isinstance(publish, dict) or publish.get('type') != 'boolean' or publish.get('default') != 'false':
+            raise ValueError(f'{path}: publish must be a boolean defaulting to false')
+    for name, job in jobs.items():
+        if not isinstance(job, dict):
+            raise ValueError(f'{path}: invalid job {name}')
+        permissions = job.get('permissions', {})
+        writes = permissions == 'write-all' or isinstance(permissions, dict) and any(value == 'write' for value in permissions.values())
+        if writes and name not in WRITE_ALLOWLIST.get(path.name, set()):
+            raise ValueError(f'{path}: {name} has unapproved write permissions')
+        if release and job.get('permissions') not in ({'contents': 'read'}, {'contents': 'read', 'id-token': 'write'}):
+            raise ValueError(f'{path}: {name} has unexpected permissions')
+        if release and privileged(job):
+            environment = job.get('environment')
+            if isinstance(environment, dict):
+                environment = environment.get('name')
+            if environment not in {'release', 'release-promote'}:
+                raise ValueError(f'{path}: {name} requires an approved environment')
+            condition = str(job.get('if', '')).strip()
+            if condition.startswith('${{') and condition.endswith('}}'):
+                condition = condition[3:-2].strip()
+            if condition != GUARD:
+                raise ValueError(f'{path}: {name} lacks the required publish guard')
+        if release:
+            for step in job.get('steps', []):
+                if not isinstance(step, dict):
+                    continue
+                for value in (step.get('run', ''), *step.get('with', {}).values()):
+                    for expression in re.findall(r'\$\{\{(.*?)\}\}', str(value), re.DOTALL):
+                        if FORBIDDEN_EXPRESSION.search(expression):
+                            raise ValueError(f'{path}: unsafe expression in run or with')
+        uses = [job.get('uses')] + [step.get('uses') for step in job.get('steps', []) if isinstance(step, dict)]
+        for ref in filter(None, uses):
+            if not isinstance(ref, str) or not ((ref.startswith('./') and '..' not in ref and '@' not in ref and '${{' not in ref) or PIN.fullmatch(ref)):
+                raise ValueError(f'{path}: unpinned action {ref}')
+
+
+def main():
+    try:
+        for path in sorted((ROOT / '.github/workflows').glob('*.y*ml')):
+            inspect(path)
+    except (ValueError, OSError, yaml.YAMLError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    print('release workflow lint: passed')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

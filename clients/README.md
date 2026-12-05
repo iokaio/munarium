@@ -30,10 +30,12 @@ and is not supported is in [SUPPORT.md](../SUPPORT.md); conduct is the Contribut
 
 ## Server 1.5 clients
 
-Server client packages **1.5.0** target **Server 1.5.0** and declare the N/N-1
+Server client source packages **1.5.1** target **Server 1.5.1** and are not yet published.
+
+Published Server client packages **1.5.0** target **Server 1.5.0** and declare the N/N-1
 range **1.5/1.4**, pending conformance qualification.
-Rust builds use wire crates 1.5.0 from crates.io or, for checkout builds,
-the adjacent Server tree. Published 1.4.0 packages retain their Server 1.4/1.3
+The published Rust client uses wire crates 1.5.0 from crates.io; checkout
+builds use the adjacent 1.5.1 Server tree. Published 1.4.0 packages retain their Server 1.4/1.3
 range. See the [1.5 compatibility and upgrade guide](../server/docs/guides/server-1.5.md).
 
 ## Installation and publication
@@ -87,8 +89,9 @@ leave every registry unticked; real uploads run from the publishing repository's
 `main` after every selected build passes and skip versions already published.
 Versions come from the source manifests, checked against `compatibility.json`.
 
-The historical [`clientbuild.yml`](../.github/workflows/clientbuild.yml) remains
-in this tree but was not used for 1.4.0 or 1.5.0. From 1.2.0 the Matrix clients are released
+The historical `clientbuild.yml` workflow has been retired; the maintainer must
+remove its registry trusted-publisher registrations. It was not used for 1.4.0
+or 1.5.0. From 1.2.0 the Matrix clients are released
 from [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix), not
 from here.
 

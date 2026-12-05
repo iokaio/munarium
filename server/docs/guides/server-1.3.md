@@ -51,10 +51,9 @@ alone does not qualify either transport or the support range. Matrix clients
 remain 1.1.1 and target Matrix 1.0.
 
 Rust client 1.3.0 requires the 1.3.0 wire crates. Publish `munarium-proto` and
-`munarium-api-types` before publishing the Rust client. A registry-enabled
-manual [`clientbuild`](../../../.github/workflows/clientbuild.yml) run selecting
-Server crates or `all` can publish those crates from this source. The container
-release does not publish those packages. Keep registry options off
+`munarium-api-types` before publishing the Rust client. Client packages are now published through
+[iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish).
+The container release does not publish those packages. Keep registry options off
 for a packaging rehearsal, and authorize the package release separately.
 
 ## Database and configuration upgrade

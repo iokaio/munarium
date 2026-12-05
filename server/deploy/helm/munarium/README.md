@@ -1,9 +1,9 @@
 # Munarium Helm chart
 
 One release = one CNPG Postgres cell + the munarium-server deployment + all three
-API planes (REST, gateway, direct gRPC). Chart version `0.6.0`, app version `1.5.0`.
+API planes (REST, gateway, direct gRPC). Prepared chart version `0.6.1`, app version `1.5.1`.
 
-The chart defaults to the published 1.5.0 image. For a 1.5 upgrade, follow
+The chart defaults to the published 1.5.0 image until 1.5.1 is published. For a 1.5 upgrade, follow
 the [release guide](../../../docs/guides/server-1.5.md) and select the qualified image explicitly.
 
 **Status: first install validated on kind; identity exchange and gateway

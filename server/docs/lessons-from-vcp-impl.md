@@ -1167,14 +1167,14 @@ and Docker builder explicitly select Rust 1.98.0. Its Docker build uses `--locke
 and defaults `FEATURES` to `vector-diskann`; an override changes the build input
 and must be recorded. Matrix's source toolchain is `stable`, and its Docker
 release command does not use `--locked`. The client publication workflow
-[`clientbuild.yml`](../../.github/workflows/clientbuild.yml) is manual, uses Rust
-`stable`, Python 3.11, .NET 10.0.x and Java 21, and intentionally permits a dirty
+`clientbuild.yml` was manual, used Rust
+`stable`, Python 3.11, .NET 10.0.x and Java 21, and intentionally permitted a dirty
 proto package after copying protocol inputs. Release owners must retain resolved
 compiler versions, lockfile/input hashes, the exact packaged file list, feature
 overrides and final artifact identities; channel names alone are insufficient.
-Server's CI explicitly places signed image/tag releases outside this repository.
-No external release workflow, signing policy or publication setting is changed
-by this follow-up, and this audit is not evidence of a reproducible release.
+Server's release workflow is separate from its source CI. The original input
+audit did not establish a reproducible release; see the
+[maintainer release guide](guides/releasing.md) for the current process.
 
 | Qualification environment | Availability and ownership record | Remaining authority/evidence |
 |---|---|---|

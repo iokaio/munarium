@@ -122,12 +122,18 @@ Do not delete migration history, and do not hand-edit `_sqlx_migrations` to
 make 1.4.0 start: the 1.4.0 binary does not understand the new tables or
 columns, and fenced build state written by 1.5.0 is unsafe for a v1.4 builder.
 
+## Preparing 1.5.1
+
+Server 1.5.1 is a maintenance release in preparation. Its image has not yet
+been published; retain the 1.5.0 image and a verified backup until the new
+image is published and qualified. The release workflow rehearses an upgrade
+from the immutable 1.5.0 digest and restore of its pre-upgrade backup.
+
 ## Testing and release
 
 The [1.4 release guide](server-1.4.md#testing-documentation-and-ci) lists the
-validation entry points, and its
-[build and release checklist](server-1.4.md#build-and-release-checklist)
-applies to future candidates. Cluster qualification for ClearView runs on the
+validation entry points. For later image candidates, use the
+[maintainer release guide](releasing.md). Cluster qualification for ClearView runs on the
 maintainer's workstation; see the
 [cluster qualification plan](../design/cluster-qualification-plan.md).
 

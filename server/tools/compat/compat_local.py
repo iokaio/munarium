@@ -315,7 +315,7 @@ def step_fork(run: Run) -> None:
 
 
 def compare(run: Run, label: str, base: list[dict[str, Any]], cand: list[dict[str, Any]]) -> dict[str, Any]:
-    comp = cw.Comparator(stable_ids=set(run.state["seed"]["stable_ids"]), release_versions=("1.4.0", "1.5.0"))
+    comp = cw.Comparator(stable_ids=set(run.state["seed"]["stable_ids"]), release_versions=("1.4.0", "1.5.1"))
     findings = comp.compare_transcripts(base, cand)
     summary = cw.summarize(findings)
     summary["cases"] = len(base)

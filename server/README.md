@@ -32,7 +32,8 @@ deterministically rebuilt under a pin; every retrieval answer carries a provenan
 
 ## About this repository
 
-Server **1.5.0** is published for Linux AMD64 and ARM64. The
+Server **1.5.0** is published for Linux AMD64 and ARM64; source version
+**1.5.1** is in preparation. The
 [1.5 release and upgrade guide](docs/guides/server-1.5.md) covers opt-in
 inference, the MCP endpoint, scale-out build jobs and rollback by backup
 restore. The [1.4 release and upgrade guide](docs/guides/server-1.4.md) covers

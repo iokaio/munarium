@@ -12,16 +12,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '23 6 * * 1'
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: repo-hygiene-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   hygiene:
+    permissions:
+      contents: read
     name: private material, licences and notices
     runs-on: ubuntu-latest
     steps:
@@ -53,6 +56,15 @@ jobs:
 
       - name: source and published-image version consistency
         run: python3 scripts/check_release_versions.py
+
+      - name: install workflow parser
+        run: python3 -m pip install PyYAML==6.0.2
+
+      - name: release workflow lint
+        run: python3 scripts/check_release_workflows.py
+
+      - name: publication verification unit tests
+        run: python3 -m unittest discover -s server/deploy/publication -p 'test_*.py'
 
       - name: lab grader and docs gate regression tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'

@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: Apache-2.0
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+from check_release_workflows import Loader, inspect
+
+BASE = """name: release
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  publish-candidate:
+    if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+      id-token: write
+    environment: release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+"""
+
+
+class ReleaseWorkflowTest(unittest.TestCase):
+    def check(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'server-release.yml'
+            path.write_text(text, encoding='utf-8')
+            inspect(path)
+
+    def test_valid(self):
+        self.check(BASE)
+
+    def test_rejects_unsafe_changes(self):
+        for before, after in [
+            ('  workflow_dispatch:', '  pull_request:'),
+            ('  workflow_dispatch:', '  workflow_dispatch:\non:\n  pull_request:'),
+            ('  workflow_dispatch:', '  workflow_dispatch:\n  workflow_run:'),
+            ('permissions: {}', 'permissions: write-all'),
+            ('default: false', 'default: true'),
+            ('      id-token: write', '      id-token: write\n      packages: write'),
+            ('      - uses:', '      - run: echo ${{ inputs.version }}\n      - uses:'),
+            ('      - uses:', '      - run: echo ${{ toJSON(github.event) }}\n      - uses:'),
+            ('      - uses:', '      - uses: actions/github-script@0123456789012345678901234567890123456789\n        with:\n          script: ${{ inputs.script }}\n      - uses:'),
+            ('    environment: release', '    environment: renamed'),
+            ('    environment: release\n', ''),
+            ('      - uses:', "      - run: echo ${{ Inputs['version'] }}\n      - uses:"),
+            ('      - uses:', "      - run: echo ${{ format('{0}', inputs.version) }}\n      - uses:"),
+            ('@3d3c42e5aac5ba805825da76410c181273ba90b1', '@v7'),
+            ("inputs.publish == true && github.ref == 'refs/heads/main'", 'true'),
+            ("inputs.publish == true && github.ref == 'refs/heads/main'", "inputs.publish == true || github.ref == 'refs/heads/main'"),
+        ]:
+            with self.subTest(before=before, after=after), self.assertRaises(ValueError):
+                self.check(BASE.replace(before, after))
+
+    def test_nonrelease_workflow_cannot_inherit_write_permissions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'ci.yml'
+            path.write_text('name: ci\non: push\npermissions: write-all\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                inspect(path)
+
+    def test_nonrelease_job_write_permissions_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'ci.yml'
+            path.write_text("name: ci\non: push\npermissions: {}\njobs:\n  test:\n    permissions:\n      packages: write\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n        env:\n          TOKEN: ${{ secrets.TOKEN }}\n", encoding='utf-8')
+            with self.assertRaises(ValueError):
+                inspect(path)
+
+    def test_server_release_keeps_required_job_dependencies(self):
+        path = Path(__file__).resolve().parents[1] / '.github/workflows/server-release.yml'
+        jobs = yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)['jobs']
+        self.assertEqual(set(jobs), {'plan', 'gates', 'build', 'assemble', 'certify', 'evidence', 'publish-candidate', 'verify-pulled', 'promote'})
+        for name, required in {
+            'build': {'plan', 'gates'},
+            'assemble': {'plan', 'build'},
+            'certify': {'plan', 'assemble'},
+            'evidence': {'plan', 'assemble', 'certify'},
+            'publish-candidate': {'plan', 'assemble', 'evidence'},
+            'verify-pulled': {'plan', 'assemble', 'evidence', 'publish-candidate'},
+            'promote': {'plan', 'assemble', 'evidence', 'publish-candidate', 'verify-pulled'},
+        }.items():
+            self.assertEqual(set(jobs[name]['needs']), required)
+        self.assertNotIn('if', jobs['plan'])
+        self.assertIn('refs/heads/main', jobs['plan']['steps'][0]['run'])
+        command = jobs['publish-candidate']['steps'][-1]['run']
+        self.assertLess(command.index('cosign sign'), command.index('registry.py tag-signed'))
+        self.assertEqual(jobs['publish-candidate']['environment'], 'release')
+        self.assertEqual(jobs['promote']['environment'], 'release-promote')
+        self.assertIn("needs.plan.outputs.source_ci_passed == 'true'", jobs['build']['if'])
+        self.assertIn("needs.gates.result == 'skipped'", jobs['build']['if'])
+
+    def test_secret_job_requires_guard_and_environment(self):
+        text = BASE.replace('      id-token: write\n', '').replace('    environment: release\n', '').replace("    if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}\n", '').replace('      - uses:', '      - run: echo ok\n        env:\n          TOKEN: ${{ secrets.DOCKER_TOKEN }}\n      - uses:')
+        with self.assertRaises(ValueError):
+            self.check(text)
+        with self.assertRaises(ValueError):
+            self.check(text.replace('    permissions:', '    environment: release\n    permissions:'))
+        self.check(text.replace('secrets.DOCKER_TOKEN', 'secrets.GITHUB_TOKEN'))
+
+    def test_environment_without_oidc_still_needs_guard(self):
+        with self.assertRaises(ValueError):
+            self.check(BASE.replace('      id-token: write\n', '').replace('    if: ${{ inputs.publish == true && github.ref == \'refs/heads/main\' }}\n', ''))
+
+
+if __name__ == '__main__':
+    unittest.main()

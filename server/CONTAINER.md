@@ -78,6 +78,21 @@ The bundled client lists its commands with `docker exec <container> /mmctl`
 
 ## Versions and verification
 
+Use the certificate identity for the release being verified and the issuer
+`https://token.actions.githubusercontent.com`. Existing signatures do not
+change when a later release uses a different workflow.
+
+| Release | Certificate identity |
+|---|---|
+| 1.1–1.2.0 | Previous `iokaio/munarium-int` release workflow; consult the release's certificate for its exact ref |
+| 1.2.1 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/main` |
+| 1.3.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/release/server-1.3.0` |
+| 1.4.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/release/server-1.4.0` |
+| 1.5.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/main` |
+| 1.5.1 onward, when published by this workflow | `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main` |
+
+The [release guide](docs/guides/releasing.md) describes the maintainer process.
+
 ### Last published image: 1.5.0
 
 Published and verified on **2026-12-05**. `1.5.0` is immutable; `1.5` and `latest`
@@ -269,10 +284,10 @@ licenses. [License](https://github.com/iokaio/munarium/blob/main/LICENSE) and
 
 ## Building from source
 
-Source **1.5.0 is published**. To reproduce a local candidate, build from a
-clean, recorded source commit whose Server workspace version is 1.5.0. The OCI
+Source **1.5.1 is being prepared**. To reproduce a local candidate, build from a
+clean, recorded source commit whose Server workspace version is 1.5.1. The OCI
 export below builds a candidate and does not push it. Use the
-[release checklist](docs/guides/server-1.4.md#build-and-release-checklist) before
+[release guide](docs/guides/releasing.md) before
 any future publication. Never overwrite the immutable published `1.5.0` or
 `1.4.0` tags.
 Migrations 0043–0090 prevent an image-only downgrade from 1.5.0 to 1.4.0:
@@ -287,10 +302,10 @@ builder using the `docker-container` driver supports the OCI export and attestat
 docker buildx create --name munarium-builder --driver docker-container
 $revision = git rev-parse HEAD
 docker buildx build --builder munarium-builder --platform linux/amd64,linux/arm64 `
-  --build-arg SOURCE_REVISION=$revision --build-arg BUILD_VERSION=1.5.0 `
+  --build-arg SOURCE_REVISION=$revision --build-arg BUILD_VERSION=1.5.1 `
   --sbom=SELECT_CATALOGERS=+rust-cargo-lock-cataloger --provenance=mode=max `
-  --tag iokaio/munarium:1.5.0-rc.1 `
-  --output type=oci,dest=munarium-1.5.0.oci.tar ./server
+  --tag iokaio/munarium:1.5.1-rc.1 `
+  --output type=oci,dest=munarium-1.5.1.oci.tar ./server
 ```
 
 Building ARM64 does not prove it runs: execute and test each platform before
