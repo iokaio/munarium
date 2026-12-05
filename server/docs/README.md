@@ -54,6 +54,7 @@ and API references when applying them to a new deployment.
 
 | Document | What it is |
 |---|---|
+| [guides/releasing.md](guides/releasing.md) | Maintainer rehearsal, image certification, approvals, promotion and manual publication steps |
 | [guides/server-1.5.md](guides/server-1.5.md) | Published 1.5.0 (2026-12-05): changes since 1.4.0, migrations 0043–0090, backup before upgrade and rollback by backup restore |
 | [guides/server-1.4.md](guides/server-1.4.md) | Published 1.4.0 (2026-10-09): Haiku 5.5, Governance Platform changes, upgrade, testing, CI and release/deployment checklist |
 | [guides/collection-vocabularies.md](guides/collection-vocabularies.md) | Versioned vocabulary generation, scoped search, collection queries, publication governance, checked answers, original-file authorization and upgrade/rollback |

@@ -110,3 +110,7 @@ it into v1.4.0 to roll back; data written by v1.5 after the upgrade is lost. See
 | LOGIN1 cutover preflight and rollback revocation (manual today) | Console owner | 7 | `<YYYY-MM-DD>` |
 | Release-candidate digest and chart revision for every receipt | Server release engineering | Release | `<YYYY-MM-DD>` |
 | Acceptance of L3 or local receipts as environments of record | Release owner | Release | `<YYYY-MM-DD>` |
+
+The 1.4.0 signing identity above is historical and remains the identity for
+that image. Later releases may use the identity listed in the
+[container verification guide](../../CONTAINER.md#versions-and-verification).

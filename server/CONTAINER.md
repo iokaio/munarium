@@ -78,6 +78,21 @@ The bundled client lists its commands with `docker exec <container> /mmctl`
 
 ## Versions and verification
 
+Use the certificate identity for the release being verified and the issuer
+`https://token.actions.githubusercontent.com`. Existing signatures do not
+change when a later release uses a different workflow.
+
+| Release | Certificate identity |
+|---|---|
+| 1.1–1.2.0 | Previous `iokaio/munarium-int` release workflow; consult the release's certificate for its exact ref |
+| 1.2.1 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/main` |
+| 1.3.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/release/server-1.3.0` |
+| 1.4.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/release/server-1.4.0` |
+| 1.5.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/main` |
+| 1.5.1 onward, when published by this workflow | `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main` |
+
+The [release guide](docs/guides/releasing.md) describes the maintainer process.
+
 ### Last published image: 1.5.0
 
 Published and verified on **2026-12-05**. `1.5.0` is immutable; `1.5` and `latest`

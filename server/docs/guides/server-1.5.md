@@ -125,9 +125,8 @@ columns, and fenced build state written by 1.5.0 is unsafe for a v1.4 builder.
 ## Testing and release
 
 The [1.4 release guide](server-1.4.md#testing-documentation-and-ci) lists the
-validation entry points, and its
-[build and release checklist](server-1.4.md#build-and-release-checklist)
-applies to future candidates. Cluster qualification for ClearView runs on the
+validation entry points. For later image candidates, use the
+[maintainer release guide](releasing.md). Cluster qualification for ClearView runs on the
 maintainer's workstation; see the
 [cluster qualification plan](../design/cluster-qualification-plan.md).
 
