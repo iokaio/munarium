@@ -3,8 +3,8 @@
 """Check source versions and published-image defaults without registry access.
 
 Cargo owns the source version. server/release-versions.json records the last
-published image: installation defaults stay there during release preparation.
-Update that record and the installation defaults only with publication evidence.
+published image and prepared source: installation defaults stay at the published
+version during release preparation. Update published defaults only with evidence.
 """
 
 from __future__ import annotations
@@ -45,8 +45,15 @@ def check(root: Path) -> list[str]:
         source = tomllib.loads(read("server/Cargo.toml"))["workspace"]["package"][
             "version"
         ]
-        published = json.loads(read("server/release-versions.json"))["published_image"]
-        for label, version in (("workspace", source), ("published_image", published)):
+        versions = json.loads(read("server/release-versions.json"))
+        published = versions["published_image"]
+        prepared = versions["prepared_source"]
+        equal("server/release-versions.json prepared_source", prepared, source)
+        for label, version in (
+            ("workspace", source),
+            ("published_image", published),
+            ("prepared_source", prepared),
+        ):
             if not isinstance(version, str) or not re.fullmatch(
                 r"\d+\.\d+\.\d+", version
             ):
@@ -76,7 +83,7 @@ def check(root: Path) -> list[str]:
         equal(
             "server/deploy/helm/munarium/Chart.yaml appVersion",
             one("server/deploy/helm/munarium/Chart.yaml", r'^appVersion: "([^"]+)"$'),
-            published,
+            source,
         )
         equal(
             "server/deploy/helm/munarium/values.yaml image.tag",

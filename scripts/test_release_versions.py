@@ -19,12 +19,12 @@ class ReleaseVersionTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.files = {
             "server/Cargo.toml": f'[workspace.package]\nversion = "{SOURCE}"\n',
-            "server/release-versions.json": json.dumps({"published_image": PUBLISHED}),
+            "server/release-versions.json": json.dumps({"published_image": PUBLISHED, "prepared_source": SOURCE}),
             "server/Dockerfile": f'ARG BUILD_VERSION="{SOURCE}"\n',
             "server/docs/api/openapi.json": json.dumps({"info": {"version": SOURCE}}),
             "clients/server-api.json": json.dumps({"server_version": SOURCE}),
             "clients/compatibility.json": json.dumps({"target_server": SOURCE}),
-            "server/deploy/helm/munarium/Chart.yaml": f'appVersion: "{PUBLISHED}"\n',
+            "server/deploy/helm/munarium/Chart.yaml": f'appVersion: "{SOURCE}"\n',
             "server/deploy/helm/munarium/values.yaml": f'image:\n  # published default\n  repository: ""\n  tag: "{PUBLISHED}"\n',
         }
         for path in INSTALL_DOCS:
@@ -58,6 +58,7 @@ class ReleaseVersionTests(unittest.TestCase):
             "server/docs/api/openapi.json",
             "clients/server-api.json",
             "clients/compatibility.json",
+            "server/deploy/helm/munarium/Chart.yaml",
         ):
             with self.subTest(path=name):
                 original = self.files[name]
@@ -69,7 +70,6 @@ class ReleaseVersionTests(unittest.TestCase):
 
     def test_each_published_default_drift_fails(self):
         for name in (
-            "server/deploy/helm/munarium/Chart.yaml",
             "server/deploy/helm/munarium/values.yaml",
             *INSTALL_DOCS,
         ):
@@ -80,6 +80,13 @@ class ReleaseVersionTests(unittest.TestCase):
                 self.assertTrue(any(name in error for error in check(self.root)))
                 self.files[name] = original
                 self.write()
+
+    def test_prepared_source_mismatch_fails(self):
+        self.files["server/release-versions.json"] = json.dumps(
+            {"published_image": PUBLISHED, "prepared_source": PUBLISHED}
+        )
+        self.write()
+        self.assertTrue(any("prepared_source" in error for error in check(self.root)))
 
     def test_helm_pin_is_checked(self):
         self.files["server/deploy/helm/munarium/README.md"] = (
@@ -112,7 +119,7 @@ class ReleaseVersionTests(unittest.TestCase):
         for version in ("latest", "2.4", "2.4.0-rc.1", 123):
             with self.subTest(version=version):
                 self.files["server/release-versions.json"] = json.dumps(
-                    {"published_image": version}
+                    {"published_image": version, "prepared_source": SOURCE}
                 )
                 self.write()
                 self.assertTrue(check(self.root))

@@ -69,12 +69,12 @@ class SseTests(unittest.TestCase):
 class ComparatorTests(unittest.TestCase):
     def test_release_metadata_requires_both_expected_versions(self) -> None:
         for first, second, passed in (
-            ("1.4.0", "1.5.0", True),
+            ("1.4.0", "1.5.1", True),
             ("1.4.0", "1.4.0", False),
-            ("1.5.0", "1.5.0", False),
-            (None, "1.5.0", False),
+            ("1.5.1", "1.5.1", False),
+            (None, "1.5.1", False),
         ):
-            comp = cw.Comparator(release_versions=("1.4.0", "1.5.0"))
+            comp = cw.Comparator(release_versions=("1.4.0", "1.5.1"))
             base = {"version": first} if first else {}
             findings = comp.compare_transcripts(
                 [entry("meta-version", 200, base)],

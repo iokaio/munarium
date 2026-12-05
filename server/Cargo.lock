@@ -2084,7 +2084,7 @@ dependencies = [
 
 [[package]]
 name = "mmp-conformance"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -2122,7 +2122,7 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
 name = "munarium-access"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "jsonwebtoken",
  "serde",
@@ -2132,7 +2132,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-api-conv"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "munarium-api-types",
  "munarium-core",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-api-types"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "hex",
  "jsonschema",
@@ -2153,7 +2153,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-authoring"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "hex",
  "munarium-runbooks",
@@ -2166,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-azure-auth"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "munarium-core",
  "reqwest 0.12.28",
@@ -2178,7 +2178,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-cli"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "base64",
  "hex",
@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-core"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -2209,7 +2209,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-datastore"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "diskann",
  "diskann-vector",
@@ -2225,7 +2225,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-docintel-az"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -2241,7 +2241,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-extract"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "calamine",
  "cfb",
@@ -2265,7 +2265,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-platform-identity"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-proto"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "prost",
  "prost-types",
@@ -2287,7 +2287,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-providers"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "async-trait",
  "axum 0.8.9",
@@ -2303,7 +2303,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-retrieval"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "async-trait",
  "hex",
@@ -2323,7 +2323,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-retrieval-pg"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "async-trait",
  "hex",
@@ -2344,7 +2344,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-runbooks"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "serde",
  "serde-saphyr",
@@ -2353,7 +2353,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-server"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "async-trait",
  "axum 0.8.9",
@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-shapes"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "hex",
  "jsonschema",
@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-store-mem"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -2435,7 +2435,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-store-objects"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "async-trait",
  "munarium-core",
@@ -2449,7 +2449,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-store-pg"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "async-trait",
  "base64",

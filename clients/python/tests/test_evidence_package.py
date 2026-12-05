@@ -189,7 +189,7 @@ def test_package_matches_schema_and_rebuilds_byte_for_byte(server, tmp_path):
     assert schema == Manifest.model_json_schema()
     manifest = Manifest.model_validate_json(contents["manifest.json"])
     assert manifest.version == "v0"
-    assert manifest.generator_version == "1.5.0"
+    assert manifest.generator_version == "1.5.1"
     assert manifest.server_version == "1.5.2"
     assert manifest.timestamp == "2026-12-04T17:30:05Z"
     assert manifest.parameters.evidence_ids == ["ev-1"]
