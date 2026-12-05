@@ -5,9 +5,9 @@
 //! The stub follows the LENS-1 profile: strict request bodies, `{code, stage}`
 //! refusals, the OpenAI-style discovery list with `stage`, `backend`,
 //! `retrieval_model` and `dimensions`, and the reference backend's algorithm
-//! (FNV-1a hashed token counts, L2-normalized; rerank score = share of
-//! distinct query tokens in the document). It counts every call, so a test
-//! can prove that nothing was sent. No model weights, no network beyond
+//! (FNV-1a hashed term counts, L2-normalized; the rerank score is the share
+//! of distinct query terms found in the document). It counts every call, so
+//! a test can prove that nothing was sent. No model weights, no network beyond
 //! loopback, no paid provider.
 use crate::config::AuthMode;
 use crate::rest::router;
