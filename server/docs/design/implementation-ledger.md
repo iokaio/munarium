@@ -161,6 +161,7 @@ Maintainer decisions recorded on 3 and 4 December 2026:
 - **Pre-PR maintainer decisions (4 December 2026).**
   - **IX-4 `maxRequestBytes`:** 1.5 keeps the coupling. Semantic builds reuse the provider's `maxRequestBytes`, which serving also uses, as the inference guide documents. A dedicated build-side byte limit, clamped to the client limit, is revisited only if Lens qualification shows rerank and build sizing in conflict.
   - **Comparison raster:** `images/airk-vs-munarium-server.png` from `8896279` is removed. No document linked it, its Server column predates isolated PDF parsing, and `private_material_scan` rejects a raster without a committed text source. The comparison stays in text in `airk-analysis.md`.
+  - **Lens is not a release gate:** Server 1.5 and Matrix 1.5 ship without waiting for Lens. User-facing docs describe [Munarium Lens](https://github.com/iokaio/munarium-lens) as the coming reference inference endpoint, developed and released in its own repository. LENS-2, LENS-3, LENS-D2 and the I3 approval follow after 1.5. Lens is a separate repository, not a submodule.
 
 ### 3 December 2026 implementation
 

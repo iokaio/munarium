@@ -25,7 +25,10 @@ provides six working applications and bundled datasets for evaluation.
 
 The Server and client sources on this branch are **1.5.0**, pending publication;
 see the [1.5 release and upgrade guide](server/docs/guides/server-1.5.md).
-Inference is opt-in and defaults to disabled. Matrix **1.5.0** is published
+Inference is opt-in and defaults to disabled. [Munarium Lens](https://github.com/iokaio/munarium-lens), the
+self-hosted embedding and reranking endpoint for that option, is coming: it is
+developed in its own repository, is not yet released and is not required for
+Server 1.5. Matrix **1.5.0** is published
 separately as `docker.io/iokaio/munarium-matrix:1.5.0` and `:latest` for
 AMD64 and ARM64. The signed image index digest is
 `sha256:e779be9f447b1b0bb4e4947e045a03651df89ca3151b7a5d9339100c80607fc7`.

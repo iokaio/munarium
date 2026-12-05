@@ -2,9 +2,10 @@
 
 **ClearView IR-0 to IR-4, I1, I2, SC2 (Server 1.5).** Server can send an enrolled
 collection's query and passage embeddings, and the reranking of its fused
-candidates, to a self-hosted inference endpoint. Munarium Lens is the
-reference endpoint. Any server implementing the same routes and passing the
-probe can be used. The design is in
+candidates, to a self-hosted inference endpoint. [Munarium Lens](https://github.com/iokaio/munarium-lens) is the
+reference endpoint. It is developed in its own repository and is not yet
+released; Server 1.5 does not require it and does not wait for it. Any server
+implementing the same routes and passing the probe can be used. The design is in
 [airk-analysis.md §8](../design/airk-analysis.md#8-semantic-embedding-and-reranking-through-an-inference-endpoint).
 
 Nothing changes on upgrade. Installation alone downloads no model, makes no

@@ -24,6 +24,8 @@ for registry availability, digests and public signing instructions. The detailed
 - Add opt-in inference for enrolled collections through an `openai-compatible`
   endpoint. `MUNARIUM_INFERENCE` defaults to `disabled`; probes, binding,
   enrollment and rollback have dedicated routes. See [inference endpoints](docs/guides/inference-endpoints.md).
+  The reference endpoint, [Munarium Lens](https://github.com/iokaio/munarium-lens), is coming in its own
+  repository; it is not yet released and not required for this release.
 - Add opt-in MCP over `POST /mcp`, with scoped capabilities, durable admission,
   budget controls and recovery. Add build-job progress, events and per-version
   reads, cooperative cancellation, fair claiming and fenced publication.
