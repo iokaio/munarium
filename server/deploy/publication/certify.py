@@ -111,7 +111,7 @@ def certify(archive, arch, version, revision, output, source_root=ROOT, pulled=F
             run(sys.executable, str(suite), '--expected-version', version, '--verify-persisted', str(first), '--output', str(output.with_name(output.stem + '-ollama-reopen.json')))
             checks['ollama'] = checks['persistence'] = True
             require(set(checks) == PLATFORM_CHECKS and all(checks.values()), 'incomplete certification')
-            output.write_text(json.dumps({'revision': revision, 'index_digest': index, 'manifest_digest': manifests[arch], 'checks': checks}, indent=2) + '\n', encoding='utf-8')
+            output.write_text(json.dumps({'revision': revision, 'index_digest': index, 'manifest_digest': manifests[arch], 'architecture': arch, 'stage': 'pulled' if pulled else 'local', 'checks': checks}, indent=2) + '\n', encoding='utf-8')
         finally:
             run(*compose, '--profile', 'server', 'down', '--volumes', '--remove-orphans')
             subprocess.run(['docker', 'image', 'rm', image], check=False, capture_output=True)

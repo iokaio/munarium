@@ -53,14 +53,17 @@ class RegistryTest(unittest.TestCase):
         fake.entries.update({'1.5.1-rc.1': fake.digest_value, 'sha-' + 'a' * 40: fake.digest_value})
         with self.assertRaises(ValueError):
             promote(fake, '1.5.1', 'a' * 40, '1', fake.digest_value)
-        identity = {'revision': 'a' * 40, 'index_digest': fake.digest_value, 'manifest_digest': 'sha256:' + 'f' * 64, 'checks': dict.fromkeys(PLATFORM_CHECKS, True)}
+        identity = {'revision': 'a' * 40, 'index_digest': fake.digest_value, 'manifest_digest': 'sha256:' + 'f' * 64, 'architecture': 'amd64', 'stage': 'pulled', 'checks': dict.fromkeys(PLATFORM_CHECKS, True)}
         evidence = {'revision': identity['revision'], 'index_digest': identity['index_digest'], 'platforms': {'amd64': {'manifest_digest': identity['manifest_digest']}, 'arm64': {'manifest_digest': identity['manifest_digest']}}}
-        check_pulled({'amd64': identity, 'arm64': identity}, evidence)
+        arm = dict(identity, architecture='arm64')
+        check_pulled({'amd64': identity, 'arm64': arm}, evidence)
         with self.assertRaises(ValueError):
             check_pulled({'amd64': identity}, evidence)
-        wrong = dict(identity, index_digest='sha256:' + '0' * 64)
+        wrong = dict(arm, index_digest='sha256:' + '0' * 64)
         with self.assertRaises(ValueError):
             check_pulled({'amd64': identity, 'arm64': wrong}, evidence)
+        with self.assertRaises(ValueError):
+            check_pulled({'amd64': identity, 'arm64': dict(arm, stage='local')}, evidence)
 
     def test_candidate_refuses_existing_tag_and_wrong_digest(self):
         fake = FakeRegistry()

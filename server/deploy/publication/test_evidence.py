@@ -56,7 +56,7 @@ class EvidenceTest(unittest.TestCase):
             'archive_sha256': evidence.hash_file(self.archive), 'index_digest': self.digest,
             'source_ci': {'revision': self.revision, 'version': '1.5.1', 'checks': [{'name': name, 'id': i + 1, 'conclusion': 'success'} for i, name in enumerate(evidence.REQUIRED_CI)]},
             'platforms': {arch: {'revision': self.revision, 'index_digest': self.digest,
-                'manifest_digest': self.manifests[arch],
+                'manifest_digest': self.manifests[arch], 'architecture': arch, 'stage': 'local',
                 'checks': dict.fromkeys(evidence.PLATFORM_CHECKS, True)} for arch in ('amd64', 'arm64')},
             'upgrade': {'revision': self.revision, 'index_digest': self.digest,
                 'baseline': evidence.BASELINE, 'checks': dict.fromkeys(evidence.UPGRADE_CHECKS, True)},
@@ -72,6 +72,8 @@ class EvidenceTest(unittest.TestCase):
         changes = [
             lambda x: x.update(archive_sha256='sha256:' + '0' * 64),
             lambda x: x['platforms'].pop('arm64'),
+            lambda x: x['platforms']['amd64'].update(stage='pulled'),
+            lambda x: x['platforms']['arm64'].update(architecture='amd64'),
             lambda x: x['platforms']['amd64']['checks'].update({'cli': False}),
             lambda x: x['upgrade'].update(baseline='wrong'),
             lambda x: x.update(version='1.5.2'),

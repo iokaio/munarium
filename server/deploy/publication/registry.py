@@ -69,7 +69,7 @@ def promote(registry, version, revision, candidate_number, digest):
 def check_pulled(records, evidence):
     require(set(records) == {'amd64', 'arm64'}, 'pulled platform evidence incomplete')
     for arch, item in records.items():
-        require(item.get('revision') == evidence['revision'] and item.get('index_digest') == evidence['index_digest'] and item.get('manifest_digest') == evidence['platforms'][arch]['manifest_digest'], f'{arch}: pulled identity mismatch')
+        require(item.get('revision') == evidence['revision'] and item.get('index_digest') == evidence['index_digest'] and item.get('manifest_digest') == evidence['platforms'][arch]['manifest_digest'] and item.get('architecture') == arch and item.get('stage') == 'pulled', f'{arch}: pulled identity mismatch')
         checks = item.get('checks')
         require(isinstance(checks, dict) and set(checks) == PLATFORM_CHECKS and all(value is True for value in checks.values()), f'{arch}: pulled checks incomplete')
 

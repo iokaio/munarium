@@ -125,7 +125,7 @@ def validate(evidence, archive, version, revision):
     require(isinstance(platforms, dict) and set(platforms) == {'amd64', 'arm64'}, 'both platforms required')
     for name, item in platforms.items():
         require(isinstance(item, dict), f'{name}: invalid record')
-        require(item.get('revision') == revision and item.get('index_digest') == evidence['index_digest'], f'{name}: identity mismatch')
+        require(item.get('revision') == revision and item.get('index_digest') == evidence['index_digest'] and item.get('architecture') == name and item.get('stage') == 'local', f'{name}: identity mismatch')
         require(item.get('manifest_digest') == actual_manifests[name], f'{name}: manifest digest mismatch')
         checks = item.get('checks')
         require(isinstance(checks, dict) and set(checks) == PLATFORM_CHECKS, f'{name}: incomplete checks')
