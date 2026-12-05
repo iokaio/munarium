@@ -122,7 +122,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: iokaio/munarium-matrix
-          ref: 0cc2812c555ff4fb730d29810510a453eab9765b # Matrix main pinned by matrix_pin.rs; merged after #4 and #5
+          ref: 67074b7692ed0e80553aba2c735a378932966a95 # Matrix main pinned by matrix_pin.rs; Matrix 1.5.0, merged after #9
           path: munarium-matrix-pin
           persist-credentials: false
       # The featured (vector-diskann) step below compiles a second

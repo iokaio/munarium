@@ -11,8 +11,8 @@ The kernel's `munarium_core::evidence::CONTRACT_VERSION` keeps its v1.4 name. It
 | Wire contract version | `0.1.0` |
 | Locked bundle digest | `2f35a515db4501a0320f51335e3d212796f757f06af6f309f8b3f639305ced96`, the same digest as the vendored v1.4 lock |
 | Verified source commit (from the export) | `643863fcb4433c8236f3ab22ca812f17c354f34c` |
-| Publisher revision | `0cc2812c555ff4fb730d29810510a453eab9765b`, Matrix `main` (re-pinned 3 December 2026 from the `feat/clearview` candidate `79aa8c5`) |
-| Publisher review status | **Merged:** Matrix `main` after iokaio/munarium-matrix#4 (ClearView isolation) and #5. The contract tree and the consumer export are byte-identical to `79aa8c5`, so the export sha256 and `profile_digest` are unchanged. Receipts below that name `79aa8c5` record what was inspected then. |
+| Publisher revision | `67074b7692ed0e80553aba2c735a378932966a95`, Matrix `main` at the Matrix 1.5.0 release (re-pinned 4 December 2026 from `0cc2812`, itself re-pinned 3 December 2026 from the `feat/clearview` candidate `79aa8c5`) |
+| Publisher review status | **Merged:** Matrix `main` after iokaio/munarium-matrix#9 (Matrix 1.5.0), which follows #4 (ClearView isolation) and #5. The contract tree and the consumer export are byte-identical to `0cc2812` and `79aa8c5`, so the export sha256 and `profile_digest` are unchanged. Receipts below that name `79aa8c5` record what was inspected then. |
 | Export sha256 / `profile_digest` | `ca6f0099…3eca` / `52721cdd…782d`, in full in `matrix_pin.rs` |
 
 Three checks tie the pin together. They do not replace the existing vendored-copy gate:
@@ -91,10 +91,10 @@ Record one receipt per environment with the fields in [Receipt format](cluster-q
 Under the maintainer's decision of 20 November 2026 (CI additions), Server CI runs `matrix_pin.py --check` against the current candidate pin rather than waiting for the Matrix review:
 
 - The `contract.matrix` gate in `server/tools/gate-catalog.json` runs `tools/check_matrix_contract.py` and then `tools/matrix_pin.py --check`. `server/gates.ps1` selects the same gate.
-- The `lint-test` job keeps its `checkout Matrix contract source` step at `2203173`, the audited PR #2 extraction, as the input of `check_matrix_contract.py`. That revision predates the consumer export, so it cannot serve the pin check. A second step, `checkout pinned Matrix consumer publisher`, checks out `0cc2812c555ff4fb730d29810510a453eab9765b` (Matrix `main`) at `munarium-matrix-pin`. The job sets `MUNARIUM_MATRIX_PIN_ROOT` to that path. `matrix_pin.py` reads that variable strictly and never falls back to another checkout.
+- The `lint-test` job keeps its `checkout Matrix contract source` step at `2203173`, the audited PR #2 extraction, as the input of `check_matrix_contract.py`. That revision predates the consumer export, so it cannot serve the pin check. A second step, `checkout pinned Matrix consumer publisher`, checks out `67074b7692ed0e80553aba2c735a378932966a95` (Matrix `main`, 1.5.0) at `munarium-matrix-pin`. The job sets `MUNARIUM_MATRIX_PIN_ROOT` to that path. `matrix_pin.py` reads that variable strictly and never falls back to another checkout.
 - `server/tools/gate-ci-baseline.json` records the catalog command and the audited orchestration hash. `server/tools/test_gate_catalog.py` asserts both commands and requires the pinned checkout's ref to equal `PUBLISHER_REVISION`. Its negative controls reject removing, reordering or weakening either command, disabling or moving the pinned checkout, and advancing the audited ref. A regression test shows that `--check` refuses a clean checkout at another revision.
 
-The pin moved to the merged Matrix `main` revision on 3 December 2026; the pinned checkout's `ref`, its comment and the `test_gate_catalog.py` assertions moved in the same commit. A later re-pin follows the same procedure and updates the baseline under the Server CI procedure in `AGENTS.md` when its orchestration hash changes. Step 4 replaces `check_matrix_contract.py` and the audited checkout.
+The pin moved to the merged Matrix `main` revision on 3 December 2026, and to the Matrix 1.5.0 release commit `67074b7` on 4 December 2026; each time the pinned checkout's `ref`, its comment, the `test_gate_catalog.py` assertions and the baseline's `preserved_sha256` (the only audited workflow difference was that `ref` line) moved in the same commit. A later re-pin follows the same procedure and updates the baseline under the Server CI procedure in `AGENTS.md` when its orchestration hash changes. Step 4 replaces `check_matrix_contract.py` and the audited checkout.
 
 ## Step 4 prerequisites
 

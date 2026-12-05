@@ -95,9 +95,10 @@ with the tracked ones. Without a Matrix checkout, `munarium-core`'s `matrix_pin`
 verifies the constants against the tracked export, and `munarium-api-types`'
 `matrix_contract` test checks that the export names the vendored bundle's digest.
 
-The current pin is Matrix `main` at `0cc2812`, which contains the reviewed and merged
-ClearView isolation work (iokaio/munarium-matrix#4). Its contract and consumer export are
-byte-identical to the earlier `feat/clearview` candidate `79aa8c5`. The vendored `matrix/` copy and `tools/check_matrix_contract.py`
+The current pin is Matrix `main` at `67074b7`, the merged Matrix 1.5.0 release commit
+(iokaio/munarium-matrix#9). Its contract and consumer export are byte-identical to the
+previous pin `0cc2812` (the ClearView isolation work, iokaio/munarium-matrix#4) and to
+the earlier `feat/clearview` candidate `79aa8c5`. The vendored `matrix/` copy and `tools/check_matrix_contract.py`
 stay until the replacement gate validates the standalone inputs (M1 step 4). The plan
 and the remaining receipts are in
 [the Matrix switch receipts](../docs/design/matrix-switch-receipts.md).
