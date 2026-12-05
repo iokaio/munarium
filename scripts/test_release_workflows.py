@@ -97,6 +97,28 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("needs.plan.outputs.source_ci_passed == 'true'", jobs['build']['if'])
         self.assertIn("needs.gates.result == 'skipped'", jobs['build']['if'])
 
+    def test_conditional_ancestor_requires_status_function(self):
+        path = Path(__file__).resolve().parents[1] / '.github/workflows/server-release.yml'
+        source = path.read_text(encoding='utf-8')
+        jobs = yaml.load(source, Loader=Loader)['jobs']
+        for name in ('assemble', 'certify', 'evidence', 'publish-candidate', 'verify-pulled', 'promote'):
+            condition = jobs[name]['if']
+            direct = jobs[name]['needs']
+            self.assertTrue(condition.startswith('${{ !cancelled() && '), name)
+            for dep in direct:
+                self.assertIn(f"needs.{dep}.result == 'success'", condition)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'status function'):
+                self.check(source.replace('    if: ' + condition + '\n', '', 1))
+        for name in ('publish-candidate', 'promote'):
+            condition = jobs[name]['if']
+            weakened = condition.replace("needs.plan.result == 'success' && ", '')
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'publish guard or dependency'):
+                self.check(source.replace('    if: ' + condition, '    if: ' + weakened, 1))
+        # A function name inside a string does not override implicit success().
+        condition = jobs['assemble']['if']
+        with self.assertRaisesRegex(ValueError, 'status function'):
+            self.check(source.replace('    if: ' + condition, "    if: ${{ 'always()' == 'always()' }}", 1))
+
     def test_secret_job_requires_guard_and_environment(self):
         text = BASE.replace('      id-token: write\n', '').replace('    environment: release\n', '').replace("    if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}\n", '').replace('      - uses:', '      - run: echo ok\n        env:\n          TOKEN: ${{ secrets.DOCKER_TOKEN }}\n      - uses:')
         with self.assertRaises(ValueError):
