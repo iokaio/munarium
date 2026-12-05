@@ -145,6 +145,17 @@ Maintainer decisions recorded on 3 and 4 December 2026:
     - Reviews: an Antigravity review (two Majors: spreadsheet cell budgets on cached coordinates, and test gaps) and a Copilot re-review were resolved. The re-review verdict was merge, and its one Minor (cache growth) is documented.
     - Not run: the Linux-only workbook worker paths, on a Windows host.
 
+- **W3 IX-0 direct and semantic index build metrics** (`clearview/ix0-direct-semantic`) measures where direct, spooled direct and semantic builds spend time. It is opt-in with `MUNARIUM_PG_INDEX_BUILD_METRICS=true`. With the switch off, nothing extra runs.
+  - **Metrics:** `munarium_pg_index_build_duration_seconds` by phase, plus `munarium_pg_index_build_total`, `munarium_pg_index_build_sources_total`, `munarium_pg_index_build_source_bytes_total` and `munarium_pg_index_build_goodput_chunks_total`. Labels are bounded and cannot identify a tenant or collection.
+  - **Accounting:** phases add up exactly to the build total. Every source ends with exactly one outcome. Failed or cancelled work never counts toward goodput. The existing collection and shape timing is unchanged.
+  - **Spooled builds:** a worker failure or panic is recorded as a failure at the point where it happens. A source that never finishes counts as failed unless cancellation was observed. The checkpoint for each drained source is timed under `plan`.
+  - **Guide:** the performance guide documents the phase boundaries and how to compare cold and cache-hit builds.
+  - **Validation:**
+    - Tests: 24 metrics tests (3 manual overhead trials ignored by default), 83 PostgreSQL direct, spool, collection, recipe-identity and semantic tests, 75 retrieval and 48 retrieval-pg library tests, 490 Server unit tests, 12 `docs_coverage` and 3 `startup_failures` tests.
+    - Overhead: the manual trials ran 20 paired builds per path. The median paired overhead was within its limit for direct, spooled direct, cache-hit direct and semantic builds.
+    - Static checks: both Clippy runs and the runner, catalog, equivalence, format and `boundaries.retrieval` gates passed.
+    - Review: the independent review found no blocking or major issues. Its mutation checks, which counted a phase twice and counted cancelled chunks as goodput, were both caught. Its three Minor findings and two Nits were fixed and tested before merging.
+
 ### 3 December 2026 implementation
 
 Units run on separate branches from `1fe76ea`, each reviewed independently before merging.
