@@ -63,6 +63,9 @@ jobs:
       - name: release workflow lint
         run: python3 scripts/check_release_workflows.py
 
+      - name: publication verification unit tests
+        run: python3 -m unittest discover -s server/deploy/publication -p 'test_*.py'
+
       - name: lab grader and docs gate regression tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 

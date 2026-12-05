@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Validate the release evidence and its exact OCI archive without registry access.
+
+The producer must record independent results; this verifier cannot prove a test
+was run. It requires named checks and binds every result to one archive and
+source revision. Do not accept a failure, omission, or a substituted baseline.
+"""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+BASELINE = 'docker.io/iokaio/munarium@sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2'
+PLATFORM_CHECKS = frozenset({'oci-audit', 'readiness', 'version', 'rest-auth', 'grpc-auth', 'cli', 'persistence', 'vulnerabilities', 'secrets', 'ollama'})
+UPGRADE_CHECKS = frozenset({'pre-upgrade-backup', 'previous-release-restore', 'upgrade-preservation', 'governance-receipt', 'completed-replay', 'unresolved-handler', 'source-hold', 'source-denial', 'process-reopen', 'compatible-restore'})
+DIGEST = re.compile(r'^sha256:[0-9a-f]{64}$')
+REVISION = re.compile(r'^[0-9a-f]{40}$')
+VERSION = re.compile(r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def hash_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return 'sha256:' + digest.hexdigest()
+
+
+def audit_archive(archive, version, revision):
+    """Hash every referenced blob and validate the two runnable manifests."""
+    with tarfile.open(archive, 'r:*') as tar:
+        members = tar.getmembers()
+        require(len({m.name for m in members}) == len(members), 'duplicate archive member')
+        require(all(m.isfile() or m.isdir() for m in members), 'unsupported archive member')
+        lookup = {m.name.removeprefix('./'): m for m in members if m.isfile()}
+        require(len(lookup) == sum(m.isfile() for m in members), 'duplicate normalized archive member')
+        require('index.json' in lookup, 'missing OCI index')
+        def read(name):
+            require(name in lookup, f'missing {name}')
+            stream = tar.extractfile(lookup[name])
+            require(stream is not None, f'unreadable {name}')
+            return stream.read()
+        root = read('index.json')
+        index_digest = 'sha256:' + hashlib.sha256(root).hexdigest()
+        index = json.loads(root)
+        require(index.get('schemaVersion') == 2, 'invalid OCI index')
+        found = {}
+        def blob(desc):
+            digest = desc.get('digest', '')
+            require(DIGEST.fullmatch(digest) is not None, 'invalid blob digest')
+            data = read('blobs/sha256/' + digest[7:])
+            require(len(data) == desc.get('size') and 'sha256:' + hashlib.sha256(data).hexdigest() == digest, 'blob integrity mismatch')
+            return data
+        for desc in index.get('manifests', []):
+            platform = desc.get('platform', {})
+            arch = platform.get('architecture')
+            manifest = json.loads(blob(desc))
+            if arch not in ('amd64', 'arm64') or platform.get('os') != 'linux':
+                continue
+            require(arch not in found, f'duplicate platform {arch}')
+            config = json.loads(blob(manifest['config']))
+            require(config.get('architecture') == arch and config.get('os') == 'linux', 'config platform mismatch')
+            labels = config.get('config', {}).get('Labels', {})
+            require(labels.get('org.opencontainers.image.revision') == revision and labels.get('org.opencontainers.image.version') == version, 'image labels mismatch')
+            for layer in manifest.get('layers', []):
+                blob(layer)
+            found[arch] = desc['digest']
+        require(set(found) == {'amd64', 'arm64'}, 'archive lacks both platforms')
+        return index_digest, found
+
+
+def validate(evidence, archive, version, revision):
+    require(VERSION.fullmatch(version) is not None, 'invalid version')
+    require(REVISION.fullmatch(revision) is not None, 'invalid revision')
+    require(evidence.get('version') == version and evidence.get('revision') == revision, 'source identity mismatch')
+    require(evidence.get('baseline') == BASELINE, 'wrong upgrade baseline')
+    require(evidence.get('archive_sha256') == hash_file(archive), 'archive digest mismatch')
+    require(DIGEST.fullmatch(str(evidence.get('index_digest', ''))) is not None, 'invalid index digest')
+    actual_index, actual_manifests = audit_archive(archive, version, revision)
+    require(evidence['index_digest'] == actual_index, 'index digest mismatch')
+    platforms = evidence.get('platforms')
+    require(isinstance(platforms, dict) and set(platforms) == {'amd64', 'arm64'}, 'both platforms required')
+    for name, item in platforms.items():
+        require(isinstance(item, dict), f'{name}: invalid record')
+        require(item.get('revision') == revision and item.get('index_digest') == evidence['index_digest'], f'{name}: identity mismatch')
+        require(item.get('manifest_digest') == actual_manifests[name], f'{name}: manifest digest mismatch')
+        checks = item.get('checks')
+        require(isinstance(checks, dict) and set(checks) == PLATFORM_CHECKS, f'{name}: incomplete checks')
+        require(all(value is True for value in checks.values()), f'{name}: failed check')
+    upgrade = evidence.get('upgrade')
+    require(isinstance(upgrade, dict) and upgrade.get('baseline') == BASELINE, 'upgrade baseline mismatch')
+    require(upgrade.get('revision') == revision and upgrade.get('index_digest') == evidence['index_digest'], 'upgrade identity mismatch')
+    checks = upgrade.get('checks')
+    require(isinstance(checks, dict) and set(checks) == UPGRADE_CHECKS, 'incomplete upgrade checks')
+    require(all(value is True for value in checks.values()), 'failed upgrade check')
+
+
+def tag_on_main(tag, revision):
+    require(re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', tag) is not None, 'invalid tag')
+    def git(*args):
+        return subprocess.run(['git', *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
+    require(git('cat-file', '-t', f'refs/tags/{tag}') == 'tag', 'tag must be annotated')
+    require(git('rev-parse', f'refs/tags/{tag}^{{commit}}') == revision, 'tag revision mismatch')
+    subprocess.run(['git', 'merge-base', '--is-ancestor', revision, 'refs/remotes/origin/main'], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--evidence', type=Path, required=True)
+    parser.add_argument('--archive', type=Path, required=True)
+    parser.add_argument('--version', required=True)
+    parser.add_argument('--revision', required=True)
+    parser.add_argument('--check-tag', action='store_true')
+    args = parser.parse_args()
+    try:
+        validate(json.loads(args.evidence.read_text(encoding='utf-8')), args.archive, args.version, args.revision)
+        if args.check_tag:
+            tag_on_main('v' + args.version, args.revision)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(f'evidence rejected: {error}', file=sys.stderr)
+        return 1
+    print('release evidence verified')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
