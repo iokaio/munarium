@@ -29,8 +29,8 @@ class EvidenceTest(unittest.TestCase):
         for arch in ('amd64', 'arm64'):
             config = descriptor({'architecture': arch, 'os': 'linux', 'config': {'Labels': {
                 'org.opencontainers.image.version': '1.5.1',
-                'org.opencontainers.image.revision': self.revision}}})
-            manifest = descriptor({'schemaVersion': 2, 'config': config, 'layers': []})
+                'org.opencontainers.image.revision': self.revision, 'org.opencontainers.image.source': 'https://github.com/iokaio/munarium', 'org.opencontainers.image.licenses': 'Apache-2.0'}, 'User': 'nonroot', 'Entrypoint': ['/munarium-server']}})
+            manifest = descriptor({'schemaVersion': 2, 'config': config, 'layers': [descriptor({'synthetic': 'layer'})]})
             self.manifests[arch] = manifest['digest']
             manifest['platform'] = {'os': 'linux', 'architecture': arch}
             manifests.append(manifest)

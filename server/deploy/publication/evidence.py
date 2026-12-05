@@ -71,7 +71,12 @@ def audit_archive(archive, version, revision):
             require(config.get('architecture') == arch and config.get('os') == 'linux', 'config platform mismatch')
             labels = config.get('config', {}).get('Labels', {})
             require(labels.get('org.opencontainers.image.revision') == revision and labels.get('org.opencontainers.image.version') == version, 'image labels mismatch')
-            for layer in manifest.get('layers', []):
+            require(config.get('config', {}).get('User') in ('nonroot', '65532:65532'), 'image must run as nonroot')
+            require(config.get('config', {}).get('Entrypoint') == ['/munarium-server'], 'unexpected entrypoint')
+            require(labels.get('org.opencontainers.image.source') == 'https://github.com/iokaio/munarium' and labels.get('org.opencontainers.image.licenses') == 'Apache-2.0', 'image source or licence mismatch')
+            layers = manifest.get('layers')
+            require(isinstance(layers, list) and bool(layers), 'image layers missing')
+            for layer in layers:
                 blob(layer)
             found[arch] = desc['digest']
         require(set(found) == {'amd64', 'arm64'}, 'archive lacks both platforms')
