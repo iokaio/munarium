@@ -189,7 +189,7 @@ bytes and the citation was real) and `evidence-not-committed` (409).
 The manifest comes back as a raw JSON value in every language
 (`serde_json::Value`, `dict`, `JsonElement`, `JsonNode`) rather than a
 hand-written mirror. It is defined by the cross-tree contract
-([Matrix contract](https://github.com/iokaio/munarium-matrix/blob/main/contract/evidence-manifest.schema.json))
+([Matrix contract](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/contract/evidence-manifest.schema.json))
 and returned verbatim; a
 mirror per language would be four more definitions of a schema these clients
 do not own, and the first thing to drift when the contract adds an optional

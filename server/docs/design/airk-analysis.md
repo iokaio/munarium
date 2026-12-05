@@ -1,5 +1,7 @@
 # AIRK patterns for Munarium Server
 
+**Scope update, 4 December 2026.** Lens is an optional `openai-compatible` endpoint. [LENS-1 PR #1](https://github.com/iokaio/munarium-lens/pull/1) is not yet merged; LENS-2, LENS-3 and LENS-D2 qualification are planned after Server 1.5 and do not gate that release. Earlier Lens release-gate statements below are superseded.
+
 **Status.** v1.5 design and acceptance record, 19 November 2026. R identifies Server work, IR the Server inference integration and U the operator console. The release plan owns the implementation order and outstanding assignments. [Implementation plan](README.md) · [Open items](README.md#open-items)
 
 Use the published v1.4 Server and SDKs for compatibility fixtures. The roadmap records the separate implementation snapshot and both AIRK revisions used in this comparison. [Source baselines](README.md#source-baselines) · [Wire evolution policy](../wire-compatibility.md)

@@ -133,6 +133,8 @@ summary that is not archived here.
 
 ## Matrix submodule decision
 
+**Catalog update, 4 December 2026.** The implemented MCP catalog has six tools; earlier eleven-tool descriptions are superseded by the [operator guide](../ops/mcp.md#tools).
+
 **Superseded, 4 December 2026.** Before this branch merged, the maintainer removed
 the submodule. It was used only for reading: no build, test or workflow used it,
 and the Server's Matrix tools already resolve Matrix from `MUNARIUM_MATRIX_ROOT` or a
@@ -589,10 +591,9 @@ entitlement policy and an authorized source.
 [M1 transfer and consumer pin](matrix-switch-receipts.md)
 · [Matrix's transfer inventory](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/docs/clearview-transfer.md)
 
-The submodule decision is settled. Before this branch merges, update both Matrix
-pins to its merged `main` commit and verify Server without an initialized
-submodule. Update the Server CI publisher ref in the same change, following the
-coupled CI procedure described in the submodule decision. Qualify one additional
+The submodule was removed on 4 December 2026. The consumer pin and CI publisher
+checkout now select the merged Matrix 1.5.0 commit; the audited extraction remains
+separate. Qualify one additional
 connector and one Office format before widening either. Marketplace discovery
 depends on a defined support and operator boundary. New v1.5 gates require an
 explicit amendment to the release plan.

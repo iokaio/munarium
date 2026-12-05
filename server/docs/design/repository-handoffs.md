@@ -1,5 +1,7 @@
 # Matrix reconciliation and Lens delivery
 
+**Scope update, 4 December 2026.** Lens is an optional `openai-compatible` endpoint. [LENS-1 PR #1](https://github.com/iokaio/munarium-lens/pull/1) is not yet merged; LENS-2, LENS-3 and LENS-D2 qualification are planned after Server 1.5 and do not gate that release. Earlier Lens release-gate statements below are superseded.
+
 This document owns the Matrix transfer, Lens completion and workspace qualification decisions, and the rules for sharing Lens workers. Use the release's pinned sources for comparison. [Source baselines](README.md#source-baselines) · [Open implementation items](README.md#open-items) · [Qualification environments](README.md#qualification-environments)
 
 ## Matrix ownership and the v1.4 boundary

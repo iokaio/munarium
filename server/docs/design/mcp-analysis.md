@@ -1,5 +1,9 @@
 # Hosting MCP tools in Munarium Server
 
+**Scope update, 4 December 2026.** Lens is an optional `openai-compatible` endpoint. [LENS-1 PR #1](https://github.com/iokaio/munarium-lens/pull/1) is not yet merged; LENS-2, LENS-3 and LENS-D2 qualification are planned after Server 1.5 and do not gate that release. Earlier Lens release-gate statements below are superseded.
+
+**Catalog update, 4 December 2026.** The implemented catalog has six tools; the earlier eleven-tool design and its tool-specific qualification descriptions below are superseded by the [operator guide](../ops/mcp.md#tools) and [migration guide](../ops/mcp.md#migrate-mcp-callers-to-15).
+
 **v1.5 implementation design.** Server v1.5 requires a qualified MCP endpoint. Operators enable `POST /mcp` for agents acting on behalf of an individual user. This document owns the MCP decisions A1–A9, tool contract and release tests. The roadmap owns cross-component sequencing. [Decision and test index](#12-decision-and-test-index) · [v1.5 roadmap](README.md) · [Retrieval and console analysis](airk-analysis.md)
 
 Use the published v1.4 Server and SDK artifacts for compatibility and the separately identified checkout for implementation analysis. The roadmap records both source identities. [Source baselines](README.md#source-baselines) · [Server 1.4 upgrade and release guide](../guides/server-1.4.md)

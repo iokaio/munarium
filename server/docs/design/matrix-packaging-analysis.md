@@ -2,6 +2,8 @@
 
 **Status: proposed analysis, 4 December 2026.** This page answers a maintainer question: should Munarium Matrix be merged into Munarium, or kept separate and deployed separately? It lists the advantages, disadvantages, effort and tasks for shipping both as one platform container image, and covers deployment options for each path. It records no decision.
 
+**Publication update, 4 December 2026.** Matrix 1.5.0 is the first published Matrix image, signed and available as `docker.io/iokaio/munarium-matrix:1.5.0` and `:latest` for AMD64 and ARM64. Its index digest is `sha256:e779be9f447b1b0bb4e4947e045a03651df89ca3151b7a5d9339100c80607fc7`. The publisher revision is [67074b7](https://github.com/iokaio/munarium-matrix/commit/67074b7692ed0e80553aba2c735a378932966a95); the Server consumer and CI pin match it, while the audited extraction remains at `2203173`. Earlier publication and submodule statements below describe the inspected snapshot.
+
 **Sources inspected.** This repository at `feat/clearview` (`5cd66b6`), its `matrix/` submodule pointer (`15a5693`) and the Matrix integration branch `clearview/matrix-integration` at [`e25945b`](https://github.com/iokaio/munarium-matrix/tree/e25945b1695a63a6c0ba916c046d6c523055e29d), treated as Matrix's current state. Matrix links below are pinned to that revision. Statements marked *inference* are reasoned from these sources rather than measured. No image was built, no container was run and no cloud resource was used for this analysis.
 
 ## Recommendation

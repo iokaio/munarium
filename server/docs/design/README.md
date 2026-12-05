@@ -1,10 +1,12 @@
 # Munarium Server v1.5 “ClearView” implementation plan
 
+**Scope update, 4 December 2026.** Lens is an optional `openai-compatible` endpoint. [LENS-1 PR #1](https://github.com/iokaio/munarium-lens/pull/1) is not yet merged; LENS-2, LENS-3 and LENS-D2 qualification are planned after Server 1.5 and do not gate that release. Earlier Lens release-gate statements below are superseded.
+
 ## Implementation status
 
 The [implementation ledger](implementation-ledger.md) tracks each planned task by ID, links its governing design and records progress and outstanding evidence.
 The [128 GB workstation handoff](handoff-128.md) pins the transfer commits and records where to resume qualification.
-The proposed [competitive alignment evaluation](competitive-alignment.md) assesses Server and Matrix capabilities and integration ownership, and records the Matrix submodule decision without changing ClearView feature scope.
+The proposed [competitive alignment evaluation](competitive-alignment.md) assesses Server and Matrix capabilities and integration ownership, and records the superseded Matrix submodule decision without changing ClearView feature scope.
 
 The proposed [indexing alignment evaluation](indexing-alignment.md) compares current AIRK and Server indexing and prioritizes bounded preparation, safe reuse and exact citation spans while preserving ClearView guarantees.
 
@@ -18,7 +20,7 @@ The proposed [Matrix packaging analysis](matrix-packaging-analysis.md) compares 
 
 Phase 1 starts with the [v1.4 job and console fixtures](../../tests/fixtures/clearview-phase1/README.md). Phase 3 starts with the [inventory of routes, permits and extractors](phase3-inventory.md). The [delivery phases](#delivery-phases) give the entry conditions for implementation. Shared wire changes also require a recorded hub decision and an exported contract.
 
-ClearView preserves existing clients, indexes, runbooks and operator defaults on upgrade. It delivers the Matrix handoff, Lens, governed MCP tools, operator-controlled scale-out, revocable console sessions and fleet-wide artifact protection. All must qualify on the v1.5 candidate. Operators choose when to enroll collections in Lens, enable MCP or switch console login. [Release evidence](#release-evidence)
+ClearView preserves existing clients, indexes, runbooks and operator defaults on upgrade. It delivers the Matrix handoff, governed MCP tools, operator-controlled scale-out, revocable console sessions and fleet-wide artifact protection. Those features must qualify on the v1.5 candidate; Lens qualification follows separately. Operators choose when to enroll collections in Lens, enable MCP or switch console login. [Release evidence](#release-evidence)
 
 **Later scope.** MCP streaming, ingestion over MCP, governed-memory tools, IR-5 context packing, IR-6 in-process inference, bundling model weights or a local generation runtime with Server, and automatic scaling are deferred. Operators can use an explicitly configured generative provider and can add Server capacity with Lens disabled.
 
@@ -27,7 +29,7 @@ ClearView preserves existing clients, indexes, runbooks and operator defaults on
 | Owner document | What to implement from it |
 |---|---|
 | [Server retrieval, builds and console](airk-analysis.md) | Runtime work R1–R12, inference integration IR-0–IR-4 and console work U1–U14. AIRK observations give the rationale. |
-| [MCP endpoint](mcp-analysis.md) | The eleven tools, two protocol revisions, budgets, audit and client qualification. |
+| [MCP endpoint](mcp-analysis.md) | The six tools, two protocol revisions, budgets, audit and client qualification. |
 | [Matrix and Lens handoffs](repository-handoffs.md) | Matrix reconciliation and removal, Lens repository foundation, corpus inventory, qualification and worker placement. |
 | [Matrix switch receipts](matrix-switch-receipts.md) | M1 step 3: the pinned Matrix consumer export, M1-T1 results, the M1-T2 procedure and the Server CI pin check. |
 | [Scaling Server and Lens](scale-out.md) | Server chart and diagnostics, independently sized worker groups, bottlenecks and controlled scale-out under load. |
@@ -73,7 +75,7 @@ Work can proceed in parallel as each row's entry conditions clear. The component
 | <a id="phase-2-explain-a-retrieval-result"></a>2 | Explain retrieval, coverage gaps and recovery (R1, R2, R11). | Shared response semantics recorded. | REST and gRPC pass legacy and opted-in cases, including missing required evidence and recovery for an uncertain command. [C1](airk-analysis.md#c1) · [Recovery guide](../ops/command-recovery.md) |
 | <a id="phase-3-reserve-control-capacity-and-contain-pdf-work"></a>3 | Bound heavy requests and PDF extraction (R7, R3). | Routes, current permits and extractor identities inventoried. | Authenticated control operations work at saturation and the child exits and releases resources on failure. [B3](airk-analysis.md#b3) · [B4](airk-analysis.md#b4) |
 | <a id="phase-4-make-builds-observable-cancellable-and-fair"></a>4 | Cooperative cancellation, fair claiming, fenced progress and validated IDs (R6, R8, R9, R12). | Phase 1 claim fencing works. | A replacement can finish after the cancelled worker dies. Recovery identifies which versions published and excludes stale writes. Multi-builder fairness, progress history and the v1.4 queue default pass. [R6-T1](airk-analysis.md#r6-t1) · [B1](airk-analysis.md#b1) · [B2](airk-analysis.md#b2) |
-| <a id="phase-5-offer-governed-mcp-query-tools"></a>5 | Implement the complete opt-in MCP endpoint. | R7 admission, R11 recovery and the required shared authority contracts are available. | The exact candidate passes the eleven-tool suite, both real-client runs, evidence, spend, audit and native rollback checks. [MCP release criteria](mcp-analysis.md#a5) |
+| <a id="phase-5-offer-governed-mcp-query-tools"></a>5 | Implement the complete opt-in MCP endpoint. | R7 admission, R11 recovery and the required shared authority contracts are available. | The exact candidate passes the six-tool suite, both real-client runs, evidence, spend, audit and native rollback checks. [MCP release criteria](mcp-analysis.md#a5) |
 | <a id="phase-6-qualify-an-optional-inference-endpoint"></a>6 | Integrate optional semantic indexing and reranking (IR-0–IR-4). | R1 disclosure and R7 admission available. Use phase 4 for large rebuilds. | The approved profile serves enrolled collections, handles outage policy and restores the prior approved index. Hash-only installations retain v1.4 behavior. [I1](airk-analysis.md#i1) · [I3](airk-analysis.md#i3) |
 | SCALE | Align chart and runtime counts (SCALE-1), separate builders (SCALE-2), expose pool and backlog diagnostics (SCALE-3). | Server-only work starts from the v1.4 chart. Fenced multi-builder claims need phase 4. Lens tests need a qualified serving profile. | Hash-only Server and combined Server/Lens deployments pass operator resize and drain under load. Shared and dedicated pools pass placement and isolation checks. [SC1 and work packages](scale-out.md#sc1) · [SC2 placement tests](repository-handoffs.md#sc2) |
 | <a id="phase-7-improve-the-operator-console"></a>7 | Improve the server-rendered console (U1–U14), including reviewed actions and the new login. | U5 and U9 start with Phase 1 fixtures. Navigation and page work can proceed independently. U10 needs the shared session design, U12 needs R9 and MCP views need Phase 5. | Existing bookmarks, roles, confirmation and keyboard flows pass. Login cutover, sign-out, expiry and rollback pass across replicas. [Console sequence](airk-analysis.md#98-suggested-order) · [LOGIN1](airk-analysis.md#login1) |
@@ -118,9 +120,9 @@ Local rehearsal receipts for COMPAT-T1 to T5 and A5-T2, collected on one worksta
 |---|---|
 | [COMPAT-T1 through T5](#v14-compatibility) and [Server validation](../guides/validation.md) | Replay both client directions, mixed replicas and in-place rollback on standalone and Matrix-enabled installations. Collect the applicable build, database, cluster, client conformance, contract and documentation results. |
 | [M1](repository-handoffs.md#m1) | Verify the Matrix export, standalone build, real peer and CLI before removing each superseded path. |
-| [LENS-D1](repository-handoffs.md#lens-d1), [I3](airk-analysis.md#i3) and [LENS-D2](repository-handoffs.md#lens-d2) | Pin the Lens image to the tested Server candidate. Documentation and code each pass their thresholds. All 16 roots have build, query, resolved citation and rollback receipts, including the authorized receipt for the restricted root. |
+| [LENS-D1](repository-handoffs.md#lens-d1), [I3](airk-analysis.md#i3) and [LENS-D2](repository-handoffs.md#lens-d2) | Lens qualification is planned after Server 1.5; it is not a Server 1.5 release gate. |
 | [SCALE and SC1](scale-out.md#sc1), [SC2](repository-handoffs.md#sc2) | Exercise Server resize and drain with Lens off, then with enrolled collections. Verify placement and isolation on shared and dedicated pools. |
-| [A5](mcp-analysis.md#a5) | Exercise all eleven MCP tools and collect a real-client transcript for each protocol revision. Qualify authorized recovery after a lost reply, spending and the default-off upgrade. |
+| [A5](mcp-analysis.md#a5) | Exercise all six MCP tools and collect a real-client transcript for each protocol revision. Qualify authorized recovery after a lost reply, spending and the default-off upgrade. |
 | [REL1](#rel1) | Collect both LOGIN1 and ART1/ART2 on the same candidate, including cutover, repair and rollback. |
 
 **Maintenance releases.** A separately qualified v1.4.x candidate can carry an independently compatible fix such as claim fencing or sanitizing a stored job error on read. Check the v1.4 clients, stored rows, mixed-version builders and rollback paths affected by that fix. A new wire field follows its shared contract process. Re-run the applicable receipts on the v1.5 candidate that includes the fix. Record the qualified scope, defaults and rollback cutoffs in the applicable release guide. [Release documentation](../README.md)
@@ -153,7 +155,7 @@ Earlier planning notes used `L1/L2` for `LENS-D1/LENS-D2`, `S1` for `REL1`, `UI1
 | Decision and owner | v1.5 outcome | Record |
 |---|---|---|
 | [M1 · Matrix handoff](repository-handoffs.md#m1) | Move Matrix-owned code and docs after parity. Retain the v1.4 consumer names and minimal generated record. | Hub ADR 0020 accepted; export pending |
-| [LENS-D1 · Lens delivery](repository-handoffs.md#lens-d1) | A completed Lens is a Server release requirement and remains optional for installations. | Component plan |
+| [LENS-D1 · Lens delivery](repository-handoffs.md#lens-d1) | Lens is optional; its qualification follows Server 1.5. | Component plan |
 | [LENS-D2 · Lens qualification](repository-handoffs.md#lens-d2) | Build, query, verify citations and roll back across the documents and code of all 16 workspace repositories. | Component plan |
 | [REL1 · Release engineering](#rel1) | Both the new login and fleet artifact protection must qualify. | Component plan |
 | [C1 · Retrieval](airk-analysis.md#c1) | Explicit partial reads return verified, authorized results with visible gaps and withhold unsupported claims. | Hub ADR 0021 accepted; export pending |
@@ -168,7 +170,7 @@ Earlier planning notes used `L1/L2` for `LENS-D1/LENS-D2`, `S1` for `REL1`, `UI1
 | [A2 · Generative opt-in](mcp-analysis.md#a2) | Require explicit enablement and a named budget owner before generation. | Hub ADR 0026 accepted; export pending |
 | [A3 · Interoperability](mcp-analysis.md#a3) | Qualify 2026-07-28 discovery and the 2025-11-25 handshake with real clients. | Component plan |
 | [A4 · Evidence](mcp-analysis.md#a4) | Require both sealed-evidence readers and tested read-only access. | Hub ADR 0025 accepted; export pending |
-| [A5 · MCP release gate](mcp-analysis.md#a5) | Hold Server v1.5 until the complete eleven-tool endpoint qualifies. | Component plan |
+| [A5 · MCP release gate](mcp-analysis.md#a5) | Hold Server v1.5 until the complete six-tool endpoint qualifies. | Component plan |
 | [A6 · Audit](mcp-analysis.md#a6) | A confirmed durable audit record precedes every tool execution. | Hub ADR 0027 accepted; export pending |
 | [A7 · Credentials](mcp-analysis.md#a7) | Deployment-operated renewal uses the configurable native lifetime, one hour by default. | Component plan |
 | [A8 · Token allowances](mcp-analysis.md#a8) | Configure request and UTC-day token allowances per collection or index and account across stages and retries. | Hub ADR 0026 accepted; export pending |
@@ -179,7 +181,7 @@ Earlier planning notes used `L1/L2` for `LENS-D1/LENS-D2`, `S1` for `REL1`, `UI1
 | [LOGIN1 · Console cutover](airk-analysis.md#login1) | Keep v1.4 login until all serving replicas support revocable sessions and an operator switches. | Component plan |
 | [ART1 · Artifact verification](airk-analysis.md#art1) | Isolate a bad copy locally. Two independent authoritative mismatches on the same pin block fleet serving. | Hub ADR 0028 accepted; export pending |
 | [ART2 · Repair](airk-analysis.md#art2) | A preauthorized workflow clears the current block after two fresh independent digest matches and records the clearance. | Hub ADR 0028 accepted; export pending |
-| [Matrix submodule · Server and Matrix](competitive-alignment.md#matrix-submodule-decision) | Include Matrix as a Git submodule at `matrix/` for side-by-side source review. Server continues to build and test without an initialized submodule. | Maintainer decision, 3 December 2026 |
+| [Matrix source review · Server and Matrix](competitive-alignment.md#matrix-submodule-decision) | Consult the separate Matrix checkout or public repository. The submodule was removed. | Superseding decision, 4 December 2026 |
 
 ## Open items
 
