@@ -414,6 +414,13 @@ class CatalogTests(unittest.TestCase):
             ("branches: [main]", "branches: [other]"),
             ("runs-on: ubuntu-latest", "runs-on: other"),
             ("contents: read", "contents: write"),
+            ("permissions: {}", "permissions: write-all"),
+            ("  platform-authority:\n    permissions:\n      contents: read\n", "  platform-authority:\n"),
+            ("  lint-test:\n    permissions:\n      contents: read\n", "  lint-test:\n"),
+            ("  embedded-datastore:\n    permissions:\n      contents: read\n", "  embedded-datastore:\n"),
+            ("  cargo-deny:\n    permissions:\n      contents: read\n", "  cargo-deny:\n"),
+            ("  terraform:\n    permissions:\n      contents: read\n", "  terraform:\n"),
+
             ("arguments: --all-features", 'arguments: ""'),
             ("terraform fmt -check -recursive", "true"),
             ("gate_catalog.py clippy.default", "gate_catalog.py format"),

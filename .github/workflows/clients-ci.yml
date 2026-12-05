@@ -5,11 +5,8 @@
 # generated-proto drift check.
 name: clients-ci
 
-# The default token is read-only. Any job that needs more (packages: write for
-# an image push, id-token: write for OIDC) raises it for itself, so a new job
-# cannot silently inherit write access to the repository.
-permissions:
-  contents: read
+# Jobs explicitly grant only the permissions they need.
+permissions: {}
 
 on:
   push:
@@ -36,6 +33,8 @@ on:
 
 jobs:
   compatibility:
+    permissions:
+      contents: read
     # compatibility.json's per-client version must match what each package
     # manifest actually declares, and every
     # manifest, source header, LICENSE copy and tracked file must pass the
@@ -55,6 +54,8 @@ jobs:
       - run: python3 clients/third_party_notices.py --check
 
   rust:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -93,6 +94,8 @@ jobs:
           python3 ../check_license.py --rust-list /tmp/crate-files.txt
 
   python:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -132,6 +135,8 @@ jobs:
           python ../check_license.py --artifact /tmp/pydist/*
 
   dotnet:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -160,6 +165,8 @@ jobs:
           python3 ../check_license.py --artifact /tmp/nupkg/*.nupkg
 
   java:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     defaults:
       run:

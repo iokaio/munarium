@@ -7,11 +7,8 @@
 # Releases (signed images and tags) are cut outside this repository.
 name: server-ci
 
-# The default token is read-only. Any job that needs more (packages: write for
-# an image push, id-token: write for OIDC) raises it for itself, so a new job
-# cannot silently inherit write access to the repository.
-permissions:
-  contents: read
+# Jobs explicitly grant only the permissions they need.
+permissions: {}
 
 on:
   push:
@@ -37,6 +34,8 @@ defaults:
 
 jobs:
   platform-authority:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -83,6 +82,8 @@ jobs:
           python -m pytest tests/test_platform_authority_live.py tests/test_platform_actions_live.py -q
 
   lint-test:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -267,6 +268,8 @@ jobs:
   # Mirrored step for step by server/tools/embedded-datastore.ps1 (run by
   # gates.ps1) -- change both in the same commit.
   embedded-datastore:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -356,6 +359,8 @@ jobs:
           done
 
   cargo-deny:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     env:
       DOCKERHUB_AUTHENTICATED: ${{ vars.DOCKERHUB_AUTHENTICATED_PULLS == 'true' && github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
@@ -402,6 +407,8 @@ jobs:
   # every input declared, every reference resolvable. `validate` is offline
   # with -backend=false: no credentials, no state, no deploy.
   terraform:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
