@@ -112,12 +112,31 @@ def boundaries(kind, root=ROOT, run=subprocess.run):
         if not files:
             raise ValueError("migration tree missing")
         for path in files:
-            if re.search(
-                r"^\s*(drop\s+(table|column)|alter\s+table\s+\S+\s+drop)",
-                path.read_text(encoding="utf-8"),
-                re.IGNORECASE | re.MULTILINE,
-            ):
+            if destructive_ddl(path.read_text(encoding="utf-8")):
                 raise ValueError(f"destructive DDL: {path.relative_to(root)}")
+
+
+ALTER_TABLE = r"alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?"
+
+
+def destructive_ddl(sql):
+    """Whether a migration drops a table, a column or an unreplaced constraint.
+
+    Dropping a CHECK or other constraint is allowed only when the same migration
+    adds a constraint to the same table, which is how PostgreSQL widens a
+    constraint. Every other `ALTER TABLE ... DROP` counts as destructive.
+    """
+    flags = re.IGNORECASE | re.MULTILINE
+    if re.search(r"^\s*drop\s+(table|column)\b", sql, flags):
+        return True
+    for match in re.finditer(ALTER_TABLE + r"(\S+)\s+drop\s+(\w+)", sql, flags):
+        table, kind = match.group(1), match.group(2).lower()
+        if kind != "constraint":
+            return True
+        replacement = ALTER_TABLE + re.escape(table) + r"\s+add\s+constraint\b"
+        if not re.search(replacement, sql, flags):
+            return True
+    return False
 
 
 def main():

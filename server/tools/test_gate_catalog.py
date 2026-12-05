@@ -332,10 +332,28 @@ class CatalogTests(unittest.TestCase):
             "DROP TABLE example;",
             "  alter table example drop column id;",
             "DROP COLUMN id;",
+            "ALTER TABLE example\n    DROP id;",
+            "ALTER TABLE example\n    DROP CONSTRAINT IF EXISTS example_kind;",
+            "ALTER TABLE example DROP CONSTRAINT example_kind;\n"
+            "ALTER TABLE other ADD CONSTRAINT example_kind CHECK (true);",
+            "ALTER TABLE example DROP CONSTRAINT example_kind;\n"
+            "ALTER TABLE example ADD CONSTRAINT k CHECK (true);\n"
+            "ALTER TABLE example DROP COLUMN id;",
         ):
             path.write_text(ddl)
-            with self.assertRaises(ValueError):
+            with self.assertRaises(ValueError, msg=ddl):
                 boundaries("migrations", self.root)
+
+    def test_migration_allows_replaced_constraint(self):
+        source = self.root / "server/src/munarium-store-pg/migrations"
+        source.mkdir(parents=True)
+        (source / "001.sql").write_text(
+            "ALTER TABLE example\n"
+            "    DROP CONSTRAINT IF EXISTS example_kind;\n"
+            "ALTER TABLE IF EXISTS ONLY example\n"
+            "    ADD CONSTRAINT example_kind CHECK (kind IN ('a', 'b'));"
+        )
+        boundaries("migrations", self.root)
 
     def test_missing_source_is_not_success(self):
         for kind in ("retrieval", "migrations"):

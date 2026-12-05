@@ -28,6 +28,10 @@ for registry availability, digests and public signing instructions. The detailed
   RUSTSEC-2026-0620, `url` to 2.5.9 for RUSTSEC-2026-0592, and the yanked
   `pin-project-lite` 0.2.17 to 0.2.19. Ed25519 key and signature encodings are
   unchanged, and the existing signing and verification tests pass unmodified.
+- The additive-migration gate now accepts `DROP CONSTRAINT` when the same
+  migration adds a constraint to the same table, which is how PostgreSQL widens
+  a CHECK constraint. Dropped tables, columns and unreplaced constraints are
+  still rejected.
 - Extend opt-in PostgreSQL build metrics to direct and semantic builds, with
   extraction-cache outcomes, spool and artifact phases, and embedding endpoint time.
 

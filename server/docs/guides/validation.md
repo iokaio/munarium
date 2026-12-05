@@ -135,8 +135,13 @@ Boundary commands reject nonzero `cargo tree`, empty/malformed output and missin
 requested roots. Retrieval and migration checks recurse over their source trees
 and reject missing trees. Fixtures cover every crate rule, nested retrieval
 imports, destructive DDL, resolution failure and valid controls. The migration
-check remains a lexical rule, not a SQL parser or proof of additive schema
-semantics. A dependency scan checks the selected normal graph, not every possible
+check rejects `DROP TABLE`, `DROP COLUMN` and any other `ALTER TABLE ... DROP`.
+The one exception is `DROP CONSTRAINT` in a migration that also adds a constraint
+to the same table, because PostgreSQL widens a CHECK constraint only by dropping
+and re-adding it. A dropped constraint without a replacement on that table is
+still rejected. The check remains a lexical rule, not a SQL parser or proof of
+additive schema semantics; it does not verify that the replacement constraint is
+wider. A dependency scan checks the selected normal graph, not every possible
 feature/platform combination. Semantic answer verification and human review
 remain separate obligations.
 
