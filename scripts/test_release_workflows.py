@@ -16,7 +16,7 @@ on:
         default: false
 permissions: {}
 jobs:
-  publish:
+  publish-candidate:
     if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
@@ -47,6 +47,10 @@ class ReleaseWorkflowTest(unittest.TestCase):
             ('default: false', 'default: true'),
             ('      id-token: write', '      id-token: write\n      packages: write'),
             ('      - uses:', '      - run: echo ${{ inputs.version }}\n      - uses:'),
+            ('      - uses:', '      - run: echo ${{ toJSON(github.event) }}\n      - uses:'),
+            ('      - uses:', '      - uses: actions/github-script@0123456789012345678901234567890123456789\n        with:\n          script: ${{ inputs.script }}\n      - uses:'),
+            ('    environment: release', '    environment: renamed'),
+            ('    environment: release\n', ''),
             ('      - uses:', "      - run: echo ${{ Inputs['version'] }}\n      - uses:"),
             ('      - uses:', "      - run: echo ${{ format('{0}', inputs.version) }}\n      - uses:"),
             ('@3d3c42e5aac5ba805825da76410c181273ba90b1', '@v7'),
@@ -60,6 +64,13 @@ class ReleaseWorkflowTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'ci.yml'
             path.write_text('name: ci\non: push\npermissions: write-all\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                inspect(path)
+
+    def test_nonrelease_job_write_permissions_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'ci.yml'
+            path.write_text("name: ci\non: push\npermissions: {}\njobs:\n  test:\n    permissions:\n      packages: write\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n        env:\n          TOKEN: ${{ secrets.TOKEN }}\n", encoding='utf-8')
             with self.assertRaises(ValueError):
                 inspect(path)
 
@@ -77,10 +88,22 @@ class ReleaseWorkflowTest(unittest.TestCase):
             'promote': {'plan', 'assemble', 'evidence', 'publish-candidate', 'verify-pulled'},
         }.items():
             self.assertEqual(set(jobs[name]['needs']), required)
+        self.assertNotIn('if', jobs['plan'])
+        self.assertIn('refs/heads/main', jobs['plan']['steps'][0]['run'])
+        command = jobs['publish-candidate']['steps'][-1]['run']
+        self.assertLess(command.index('cosign sign'), command.index('registry.py tag-signed'))
         self.assertEqual(jobs['publish-candidate']['environment'], 'release')
         self.assertEqual(jobs['promote']['environment'], 'release-promote')
         self.assertIn("needs.plan.outputs.source_ci_passed == 'true'", jobs['build']['if'])
         self.assertIn("needs.gates.result == 'skipped'", jobs['build']['if'])
+
+    def test_secret_job_requires_guard_and_environment(self):
+        text = BASE.replace('      id-token: write\n', '').replace('    environment: release\n', '').replace("    if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}\n", '').replace('      - uses:', '      - run: echo ok\n        env:\n          TOKEN: ${{ secrets.DOCKER_TOKEN }}\n      - uses:')
+        with self.assertRaises(ValueError):
+            self.check(text)
+        with self.assertRaises(ValueError):
+            self.check(text.replace('    permissions:', '    environment: release\n    permissions:'))
+        self.check(text.replace('secrets.DOCKER_TOKEN', 'secrets.GITHUB_TOKEN'))
 
     def test_environment_without_oidc_still_needs_guard(self):
         with self.assertRaises(ValueError):
