@@ -62,11 +62,13 @@ compatibility and experimental Governance Platform support; see the
 ## Semantic search with Lens
 
 For questions that use different words from the source material, add
-[Munarium Lens](server/docs/guides/lens.md), the recommended self-hosted
-embedding and reranking companion. Server combines its semantic matches with
+[Munarium Lens](https://github.com/iokaio/munarium-lens), the recommended
+self-hosted embedding and reranking companion. Server combines its semantic matches with
 lexical search, then can rerank the candidates so useful evidence is more
-likely to reach the top results. See the [scenarios](server/docs/guides/lens.md#when-it-helps)
-and enrollment guide; inference is opt-in and Lens production qualification is pending.
+likely to reach the top results. The [Lens guide](server/docs/guides/lens.md)
+includes [scenarios](server/docs/guides/lens.md#when-it-helps) and a
+[deployment decision checklist](server/docs/guides/lens.md#is-lens-right-for-my-deployment);
+inference is opt-in and Lens production qualification is pending.
 
 ## Guides
 
@@ -82,6 +84,8 @@ and enrollment guide; inference is opt-in and Lens production qualification is p
   AI providers, Docker secrets and PostgreSQL access; verify, rotate and revoke credentials.
 - **[Local Ollama](server/docs/guides/ollama.md)** — run a small local model in Docker
   Desktop and use Server 1.1 chat and embedding APIs without a cloud provider key.
+- **[Semantic search with Lens](server/docs/guides/lens.md)** — evaluate, deploy and
+  enroll the semantic search and reranking companion.
 - **[Datastore](server/docs/guides/datastore.md)** — configure derived search artifacts,
   build and verify indexes, roll out Datastore retrieval, and roll back to PostgreSQL.
 - **[Measuring performance](server/docs/guides/measuring-performance.md)** — measure
