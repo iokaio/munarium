@@ -178,8 +178,7 @@ flowchart LR
 
 The images are signed. Verify them using the pinned [Lens release
 instructions](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/guides/release.md).
-The [Lens README](https://github.com/iokaio/munarium-lens/blob/v1.5.2/README.md)
-describes release archives for Linux and Windows. For memory, storage and
+Lens releases are distributed as Docker Hub images. For memory, storage and
 exact-scan planning, start with [retrieval sizing](retrieval-sizing.md); measure
 CPU or GPU latency and throughput under your own load before sharing capacity.
 
