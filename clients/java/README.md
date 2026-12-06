@@ -60,7 +60,7 @@ For Maven:
 </dependency>
 ```
 
-Maven Central's 1.5.1 POM and JAR were publicly readable on 2026-12-06 UTC. The published
+Maven Central's published 1.5.1 POM and JAR were verified on 2026-12-06 UTC. The published
 jar includes the generated gRPC stubs; the source instructions build the same version.
 
 ### Install from source

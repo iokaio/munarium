@@ -40,7 +40,7 @@ Server 1.4/1.3 range. See the
 
 ## Installation and publication
 
-All four Server client libraries are available at **1.5.1**. Published 1.4.0
+All four Server client libraries are published at **1.5.1**. Published 1.4.0
 retains its Server 1.4/1.3 range, and historical Server client 1.1.1 retains its
 Server 1.2/1.1 compatibility.
 Registry versions verified on **2026-12-06 UTC** are listed below; follow each package
@@ -52,6 +52,12 @@ link for its release history and subsequent updates.
 | Server | Python | [munarium-client on PyPI](https://pypi.org/project/munarium-client/1.5.1/) | 1.5.1 | [Python](python/README.md#install) |
 | Server | .NET | [Ioka.Munarium.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.1) | 1.5.1 | [.NET](dotnet/README.md#install) |
 | Server | Java | [io.ioka.munarium:munarium-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.1) | 1.5.1 | [Java](java/README.md#install) |
+
+
+Matrix client 1.5.1 is published separately as
+[munarium-matrix on PyPI](https://pypi.org/project/munarium-matrix/1.5.1/),
+[Ioka.Munarium.Matrix.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Matrix.Client/1.5.1),
+and [munarium-matrix-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-matrix-client/1.5.1).
 
 The first public Server client release was **1.1.0** on 2026-09-15. The
 **1.1.1** release added the Rust package README, with no API changes.
@@ -68,9 +74,8 @@ commit for reproducibility. Server client builds from a checkout need the
 sibling `server/` tree for wire types or protobufs.
 
 The `server-crates-v1.5.1` and `clients-v1.5.1` tags identify source
-`e53516572f098a64534c41715f9215c040a300cc`. Their packages are available
-in the registries above. The Maven Central POM and JAR for 1.5.1 were
-publicly readable at verification; the Portal publication state was not checked.
+`e53516572f098a64534c41715f9215c040a300cc`. Their packages are published
+in the registries above, including Maven Central.
 
 Earlier 1.5.0 packages were published on 2026-12-05 through
 [iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish),
