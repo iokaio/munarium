@@ -5,18 +5,18 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
-## 1.5.1 — Unreleased
+## 1.5.1 — 2026-12-06
 
-This maintenance release is prepared as the first Server image release from
-this repository's signed workflow. The planned cosign certificate identity is
+This maintenance release is the first Server image published from this
+repository's signed workflow. Its cosign certificate identity is
 `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main`.
-Publication and qualification remain pending; see the
-[release guide](docs/guides/releasing.md).
+See the [publication record](CONTAINER.md#last-published-image-151) for the
+digest and qualification evidence.
 
-- Prepare a credential-free rehearsal and native AMD64/ARM64 image certification,
-  followed by separately approved candidate publication and promotion.
-- Keep the published 1.5.0 image and its signing record unchanged. The 1.5.1
-  upgrade rehearsal uses the immutable 1.5.0 digest as its baseline.
+- Native AMD64 and ARM64 image certification passed, followed by approved
+  candidate publication, verification and promotion.
+- The 1.5.1 upgrade rehearsal used the immutable 1.5.0 digest as its baseline;
+  the 1.5.0 image and signing record remain unchanged.
 - No Server API changes are included in this maintenance release.
 
 ## 1.5.0 — 2026-12-05

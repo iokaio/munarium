@@ -7,7 +7,7 @@ The image runs as a nonroot user. Server platforms are `linux/amd64` and
 
 ## Quick start
 
-These examples use the published **1.5.0** image. For source builds and 1.5
+These examples use the published **1.5.1** image. For source builds and 1.5
 upgrade requirements, see [building from source](#building-from-source) and the
 [1.5 release guide](docs/guides/server-1.5.md).
 
@@ -18,7 +18,7 @@ docker run --rm --name munarium-evaluation `
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:50051:50051 `
   -e MUNARIUM_STORE=memory -e MUNARIUM_AUTH_MODE=static `
   -e MUNARIUM_STATIC_TOKENS=evaluation-token:evaluation:rw `
-  iokaio/munarium:1.5.0
+  iokaio/munarium:1.5.1
 ```
 
 Open `http://127.0.0.1:8080/admin` or `/docs`. Check `/healthz`, `/readyz`,
@@ -89,20 +89,64 @@ change when a later release uses a different workflow.
 | 1.3.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/release/server-1.3.0` |
 | 1.4.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/release/server-1.4.0` |
 | 1.5.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/main` |
-| 1.5.1 onward, when published by this workflow | `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main` |
+| 1.5.1 | `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main` |
+| Later releases from this workflow | `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main` |
 
 The [release guide](docs/guides/releasing.md) describes the maintainer process.
 
-### Last published image: 1.5.0
+### Last published image: 1.5.1
+
+Published and verified on **2026-12-06 UTC**. `1.5.1` is immutable; `1.5`
+and `latest` may advance. Candidate `1.5.1-rc.1` and source tag
+`sha-e53516572f098a64534c41715f9215c040a300cc` name the same index. The
+candidate was promoted without rebuilding; earlier numeric tags retained their
+previous digests. Pin a verified digest for deployment.
+
+| Artifact | Identity |
+|---|---|
+| Server | `1.5.1`, `1.5`, `latest` on [Docker Hub](https://hub.docker.com/r/iokaio/munarium/tags) |
+| OCI index | `sha256:e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc` |
+| AMD64 manifest | `sha256:f3b6d9b086dea508e73175cef7ffa2affde3064a426a0e0bcda6dd7ad69f5ab5` |
+| ARM64 manifest | `sha256:7d6657a64a8c107e70a31b30cfbe9dd2231a10efe8ab58c9979c24e2e6145e42` |
+| Image and acceptance-suite source | [`e53516572f098a64534c41715f9215c040a300cc`](https://github.com/iokaio/munarium/commit/e53516572f098a64534c41715f9215c040a300cc), tag `v1.5.1` |
+
+The [release run](https://github.com/iokaio/munarium/actions/runs/47591083605)
+records all 12 required main-branch checks on the exact source. Native AMD64
+and ARM64 certification passed OCI audits, readiness, version, REST and gRPC
+authentication, CLI, Trivy vulnerability and secret scans, and the pinned
+Ollama and persistence checks. Both exact manifests passed the same checks
+after being pulled from Docker Hub. The Ollama suite covered completion,
+embeddings, retrieval, errors, budgets and persistence after recreation.
+
+The AMD64 upgrade rehearsal used the immutable 1.5.0 image, preserved fixture
+data through 1.5.1, and restored a pre-upgrade backup into 1.5.0. Governance
+receipts, completed replay, unresolved handler failure, source hold and denial,
+process reopen and a compatible database restore passed. These are synthetic
+recovery checks, not certification of a production restore.
+
+Certification covers the default configuration only. Opt-in inference, MCP and
+scale-out are covered by source tests, not image qualification. Cluster and
+Azure qualification is deferred. Migrations 0043–0090 prevent an image-only
+downgrade; take a backup before upgrading and follow the
+[1.5 upgrade and rollback guide](docs/guides/server-1.5.md).
+
+```console
+docker pull iokaio/munarium@sha256:e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc
+cosign verify --certificate-identity https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com docker.io/iokaio/munarium@sha256:e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc
+```
+
+Client packages 1.5.1 are published separately.
+
+### Previous image: 1.5.0
 
 Published and verified on **2026-12-05**. `1.5.0` is immutable; `1.5` and `latest`
-may advance. Candidate `1.5.0-rc.1` was promoted without rebuilding. Earlier
+now identify 1.5.1. Candidate `1.5.0-rc.1` was promoted without rebuilding. Earlier
 numeric tags, including `1.4.0` and `1.4`, retain their previous digests. Pin a
 verified digest for deployment.
 
 | Artifact | Identity |
 |---|---|
-| Server | `1.5.0`, `1.5`, `latest` on [Docker Hub](https://hub.docker.com/r/iokaio/munarium/tags) |
+| Server | `1.5.0` on [Docker Hub](https://hub.docker.com/r/iokaio/munarium/tags) |
 | OCI index | `sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2` |
 | AMD64 manifest | `sha256:0bd934e16b22e95082d94a7745bb808baedc6718c148ac19e720c65412e02dd0` |
 | ARM64 manifest | `sha256:663fda1ea1f78a24335be0e10add08bf0072b3d08814bca4972925f3cd577a04` |
@@ -137,7 +181,7 @@ the signing repository. Client packages 1.5.0 are published separately.
 
 The following is the historical 1.4.0 record, published and verified on
 **2026-10-09**. `1.4.0` is immutable; `1.4` retains this release. `latest` now
-identifies 1.5.0. Candidate `1.4.0-rc.1` was promoted without rebuilding. Earlier
+identifies 1.5.1. Candidate `1.4.0-rc.1` was promoted without rebuilding. Earlier
 numeric tags retain their previous digests. Pin a verified digest for deployment.
 
 | Artifact | Identity |
@@ -179,7 +223,7 @@ to the signing repository. SDK packages are published separately.
 
 The following is the historical 1.3.0 record, published and verified on
 **2026-09-26**. `1.3.0` is immutable; `1.3` retains this release. `latest` now
-identifies 1.5.0. Pin a verified digest for reproducible deployments. The candidate
+identifies 1.5.1. Pin a verified digest for reproducible deployments. The candidate
 `1.3.0-rc.1` was promoted without rebuilding. Earlier numeric tags, including
 the `1.2` alias, retain their previous digests.
 
@@ -229,7 +273,7 @@ publication does not publish the 1.2.0 SDK source packages.
 ### Previous image: 1.2.1
 
 The following is the historical 1.2.1 qualification record. `1.2.1` remains
-immutable, and `1.2` still identifies this release. `latest` now identifies 1.5.0.
+immutable, and `1.2` still identifies this release. `latest` now identifies 1.5.1.
 
 Published and verified on **2026-09-14**:
 
@@ -284,12 +328,12 @@ licenses. [License](https://github.com/iokaio/munarium/blob/main/LICENSE) and
 
 ## Building from source
 
-Source **1.5.1 is being prepared**. To reproduce a local candidate, build from a
+Source **1.5.1 is published**. To build a local image, build from a
 clean, recorded source commit whose Server workspace version is 1.5.1. The OCI
 export below builds a candidate and does not push it. Use the
 [release guide](docs/guides/releasing.md) before
-any future publication. Never overwrite the immutable published `1.5.0` or
-`1.4.0` tags.
+any future publication. Never overwrite immutable published tags, including
+`1.5.1`, `1.5.0` and `1.4.0`.
 Migrations 0043–0090 prevent an image-only downgrade from 1.5.0 to 1.4.0:
 take a backup before upgrading, and roll back by restoring it into 1.4.0. Data
 written by 1.5.0 after the upgrade is lost on rollback. See the
@@ -304,7 +348,7 @@ $revision = git rev-parse HEAD
 docker buildx build --builder munarium-builder --platform linux/amd64,linux/arm64 `
   --build-arg SOURCE_REVISION=$revision --build-arg BUILD_VERSION=1.5.1 `
   --sbom=SELECT_CATALOGERS=+rust-cargo-lock-cataloger --provenance=mode=max `
-  --tag iokaio/munarium:1.5.1-rc.1 `
+  --tag iokaio/munarium:local-1.5.1 `
   --output type=oci,dest=munarium-1.5.1.oci.tar ./server
 ```
 
