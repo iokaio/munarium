@@ -269,3 +269,26 @@ prefix, build and activate a collection over that prefix, deny one source with
 `POST /v1/source-retention`, then search the collection and rerun the runbook.
 The post-denial collection cannot be considered successfully rebuilt or searched
 in this pilot. The prior hash and Lens ranks were recorded before the denial.
+
+## Rebuilt Matrix candidate follow-up
+
+A separate rerun used the published Server 1.5.2 OCI digest
+`sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89`,
+Lens 1.5.2 CPU digest listed above, and local Matrix image ID
+`sha256:34cf806c3eda45d2802577604d81e436f75690a49f2113b080d9808b61566081`.
+The maintainer identified its source as Matrix `integration/matrix-1.5.2`
+revision `dc1ce49a286a8eac2496860ef72769233ccbb13a`; the image revision label
+is `unknown` and does not independently establish that source revision.
+
+| Check | Result |
+|---|---|
+| PostgreSQL query documents | Pass: two dated documents, each with joined and events sections, were indexed and returned by hash and Lens search. Four distinct evidence records resolved to one row in each first-slice section and two rows in each second-slice section. |
+| History and republish refusals | Pass: a literal past Date without history and a past slice whose statement did not compare the declared effective-time field to its slice parameter both returned 400 `query_document_history_required`. A changed republish returned `query_document_slice_changed`; the original remained published. |
+| DynamoDB Local | Pass: with `MUNARIUM_MATRIX_DYNAMODB_LOCAL=1` on the Matrix service, two captures reached the pinned DynamoDB Local service through the shared loopback network namespace. Hash and Lens searches found both documents; their evidence resolved to amounts 100 and 200 before, and 100 and 250 after the change. |
+| Folder sync | Pass: the read-only OneDrive-synced folder produced 13 Matrix items and 13 Server sources. This brief rerun did not repeat the deletion control above. |
+| Class logins | Pass: class `a` returned row 1 and class `b` returned row 2 through their respective PostgreSQL logins. Multi-class Mode A to a shared destination was refused with `sync_destination_not_isolated`. |
+| Lens and rollback | Pass: the 768-dimensional probe passed; semantic builds covered 12/12 PostgreSQL chunks and 8/8 DynamoDB chunks. Shadow recorded two semantic and two rerank comparisons. Both searches disclosed applied embedding and reranking; rollback restored the preceding hash indexes. |
+
+This rerun did not retest the Server post-denial search and rebuild finding
+above. It is a small local pilot, not a benchmark or a substitute for the
+future review-fix checks requested by the maintainer.
