@@ -30,9 +30,18 @@ property of the command path (blocked claims are recorded `disputed`, never drop
 `as_of_seq` pin bounds facts, anchors, promises, counters, and entities together, and digests are
 deterministically rebuilt under a pin; every retrieval answer carries a provenance envelope.
 
+## Semantic search with Lens
+
+[Munarium Lens](docs/guides/lens.md) is the recommended companion when search
+must bridge different wording and vocabulary. Server combines learned semantic
+matches with lexical search and can rerank the candidates to bring useful
+evidence closer to the top. See the [scenarios](docs/guides/lens.md#when-it-helps)
+and enrollment guide; inference is opt-in and Lens production qualification is pending.
+
 ## About this repository
 
-Server **1.5.1** is published for Linux AMD64 and ARM64. The
+Server **1.5.1** is published for Linux AMD64 and ARM64; source version
+**1.5.2** is in preparation. The
 [1.5 release and upgrade guide](docs/guides/server-1.5.md) covers opt-in
 inference, the MCP endpoint, scale-out build jobs and rollback by backup
 restore. The [1.4 release and upgrade guide](docs/guides/server-1.4.md) covers

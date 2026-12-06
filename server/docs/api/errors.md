@@ -147,7 +147,8 @@ response encoded for the other plane.
 
 Idempotency is **not** enforced on the un-keyed writes
 (shapes, sources, ingests, index build, providers, runbooks, approve) — source
-upload is idempotent by content address instead.
+repeating a source upload at the same path with the same bytes preserves the
+same current source instead.
 
 ## Content-hash inputs
 

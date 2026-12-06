@@ -1244,3 +1244,11 @@ Implementation details can be checked against
 [artifact builds and promotion](../../src/munarium-server/src/datastore_builds.rs),
 [serving and rollout](../../src/munarium-server/src/datastore_serving.rs) and
 [durable jobs](../../src/munarium-server/src/datastore_jobs.rs).
+
+## Semantic vector storage
+
+PostgreSQL stores 1,024-dimension semantic vectors in
+`semantic_chunk_vectors` and other supported dimensions in
+`semantic_chunk_vectors_any`. Both tables belong in database backups and
+restores. The index manifest records the dimension used for routing; retired
+inactive index vectors are reclaimed with their chunks.

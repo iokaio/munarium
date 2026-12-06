@@ -16,6 +16,20 @@ BOUNDARIES = [0, 2**53 - 1, 2**53, 2**53 + 1, 2**63 - 1, 2**63, 2**64 - 1]
 INVALID_UNSIGNED = [-1, 2**64, 1.5, 9007199254740992.0, True, "12", "bad", None]
 
 
+@pytest.mark.parametrize("dims", [64, 768, 1024, 4096])
+def test_semantic_binding_and_index_metadata_round_trip(dims):
+    binding = {"expected_revision": 0, "provider_config": "lens", "embedding": {"model": "gte"}}
+    assert (
+        ApiResponse(200, "application/json", ApiRequest.json(binding).proto().body).json()
+        == binding
+    )
+    metadata = {"index_version": "iv-fixture", "manifest": {"semantic": {"dims": dims}}}
+    assert (
+        ApiResponse(200, "application/json", ApiRequest.json(metadata).proto().body).json()
+        == metadata
+    )
+
+
 @pytest.mark.parametrize("value", BOUNDARIES)
 def test_head_and_sequence_models_preserve_exact_json_integers(value):
     raw = json.dumps({"head_seq": value, "as_of_seq": value, "facts": []})

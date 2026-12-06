@@ -540,3 +540,9 @@ The PR was open at the status check. DCO, hygiene, contract and unit/store/confo
 | MCP | [Streaming, ingestion and governed-memory tools](mcp-analysis.md#11-deferred) | Deferred. |
 | SCALE | [Automatic scaling](scale-out.md#helm-installation-upgrade-and-rollback) | Deferred. SC1 qualifies operator-controlled resize. |
 | Server packaging | [Bundled model weights or a generation runtime](README.md) | Deferred. |
+
+## Server 1.5.2 semantic dimensions
+
+The accepted [semantic dimensions decision](README.md#semantic-dimensions-decision-6-december-2026)
+retains the 1,024 path and adds a separate table for other supported dimensions.
+Qualification and release evidence remain pending.

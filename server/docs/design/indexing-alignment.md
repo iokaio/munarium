@@ -174,7 +174,7 @@ extraction; its remaining issue is bounded resource use at large collection size
 [semantic index](../../src/munarium-retrieval-pg/src/semantic.rs), with a space
 identity binding the provider configuration, endpoint, model, instructions,
 dimensions, normalization and truncation policy. Companion vectors are currently
-1,024-dimensional. The [coordinator](../../src/munarium-retrieval/src/inference.rs)
+64–4,096-dimensional. The [coordinator](../../src/munarium-retrieval/src/inference.rs)
 reads pending chunks in batches, sends prefixed inputs to the endpoint and writes
 validated vectors under the job fence. Completed batches resume without repeating
 their calls. [Server inference](../../src/munarium-server/src/inference.rs)

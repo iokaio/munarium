@@ -50,7 +50,7 @@ pub struct ContextQuery {
     pub as_of_seq: Option<u64>,
 }
 
-/// Metadata for a content-addressed source upload.
+/// Metadata for a hash-verified, path-keyed source upload.
 #[derive(Debug, Clone, Default)]
 pub struct SourceMeta {
     /// Declared hex sha-256; the server verifies it before commit.

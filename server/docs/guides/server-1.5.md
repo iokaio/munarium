@@ -153,3 +153,17 @@ Cluster and Azure qualification is deferred, and these results do not certify
 production recovery. See the
 [publication record](../../CONTAINER.md#versions-and-verification) for digests
 and signature verification.
+
+## Preparing for 1.5.2
+
+[Munarium Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/main/README.md)
+is the recommended companion for semantic search; see the [Lens guide](lens.md).
+
+To switch a collection to gte, configure and probe the 768-dimension endpoint,
+then bind it and build a new semantic index version. Verify coverage and search
+quality before approving and enrolling it. Existing vectors are never converted;
+the old index remains a separate version. See [inference endpoints](inference-endpoints.md).
+
+Before upgrading, back up the database, source and artifact stores. Rolling
+back to 1.5.1 requires restoring a compatible pre-upgrade backup: 1.5.1 cannot
+see vectors in the new table. Verify the restored index before resuming service.

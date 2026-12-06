@@ -1,7 +1,11 @@
 # munarium-client (Python)
 
-Client **1.5.1** targets **Munarium Server 1.5.1** and declares support for
+The prepared client **1.5.2** targets **Munarium Server 1.5.2** and declares support for
 Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
+
+The complete API carries inference bindings as JSON. Server 1.5.2 supports
+semantic endpoint dimensions from 64 through 4,096, including Lens at 768.
+The registry examples below use 1.5.1 until 1.5.2 is published.
 
 Official Python client for munarium-server: the full ten-plane surface
 (`commands`, `query`, `ingest`, `retrieval`, `runbooks`, `providers`,

@@ -2771,6 +2771,24 @@
         "src/munarium-retrieval-pg/src/semantic.rs"
       ]
     },
+    "semantic_chunk_vectors_any": {
+      "columns": {
+        "tenant_id": "text",
+        "collection_id": "text",
+        "index_version_id": "text",
+        "chunk_id": "text",
+        "dims": "integer",
+        "embedding": "vector"
+      },
+      "content": "Semantic embeddings at supported dimensions other than 1024, derived from collection chunks.",
+      "json_content": {},
+      "owner": "Collection owner, like the chunks the vectors are derived from; the database operator controls retained copies.",
+      "policy": "chunks",
+      "origins": [
+        "src/munarium-store-pg/migrations/0091_semantic_dimensions.sql",
+        "src/munarium-retrieval-pg/src/semantic.rs"
+      ]
+    },
     "inference_attempts": {
       "columns": {
         "tenant_id": "text",

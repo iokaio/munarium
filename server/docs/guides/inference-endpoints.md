@@ -1,12 +1,15 @@
 # Semantic indexing and reranking through an inference endpoint
 
-**ClearView IR-0 to IR-4, I1, I2, SC2 (Server 1.5).** Server can send an enrolled
-collection's query and passage embeddings, and the reranking of its fused
-candidates, to a self-hosted inference endpoint. [Munarium Lens](https://github.com/iokaio/munarium-lens) is the
-reference endpoint. It is developed in its own repository and is not yet
-released; Server 1.5 does not require it and does not wait for it. Any server
-implementing the same routes and passing the probe can be used. The design is in
-[airk-analysis.md §8](../design/airk-analysis.md#8-semantic-embedding-and-reranking-through-an-inference-endpoint).
+**ClearView IR-0 to IR-4, I1, I2, SC2 (Server 1.5).**
+[Munarium Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/main/README.md)
+is the recommended self-hosted endpoint for semantic search and reranking.
+See [Semantic search with Lens](lens.md) for deployment and enrollment. Inference
+is opt-in and Server works without Lens. Any endpoint implementing the same
+routes can be used; Lens is the reference endpoint and the only one tested for
+this integration. Lens production qualification remains pending. The design is
+in [airk-analysis.md §8](../design/airk-analysis.md#8-semantic-embedding-and-reranking-through-an-inference-endpoint).
+
+Lens 768-dimensional embeddings require Server 1.5.2 or later; earlier Servers refuse that binding, while Lens reranking works from Server 1.5.1.
 
 Nothing changes on upgrade. Installation alone downloads no model, makes no
 inference call, rebuilds no corpus and changes no index id. Every collection
@@ -32,12 +35,15 @@ below.
 ## What you need
 
 - The PostgreSQL store. Bindings, probes, attempts and semantic vectors are
-  tables (migration `0080_inference_stages.sql`; the binding's placement
+  tables (migrations `0080_inference_stages.sql` and `0091_semantic_dimensions.sql`; the binding's placement
   requirement is migration `0081_inference_placement.sql`).
-- An endpoint serving an embedding model at **1,024 dimensions** (the one
-  semantic dimension this release stores), a reranking model, or both.
-- A management (`mgmt`) token for the operations below and an `rw` token for
-  the build job.
+- An endpoint serving an embedding model at **64 through 4,096 dimensions**,
+  a reranking model, or both. A semantic binding outside this range is refused.
+- An `rw` token to apply the provider configuration and start the build job,
+  and a management (`mgmt`) token to probe, bind, inspect, enroll and roll
+  back inference. Set `RW` and `MGMT` to tokens for the same tenant.
+- An acting user ID sent as `X-Munarium-Uid` with each request. Server requires
+  it by default; replace `alice` in the examples with the caller's user ID.
 - A builder process (`MUNARIUM_DATASTORE_BUILDER=enabled`) to run the queued
   semantic build.
 
@@ -53,8 +59,7 @@ the builders.
 
 ## Apply and probe the endpoint configuration
 
-Apply a provider configuration of kind `openai-compatible` with
-`POST /v1/providers`:
+Save the following provider configuration as `lens-provider.yaml`:
 
 ```yaml
 apiVersion: munarium.ioka.io/v1
@@ -65,10 +70,10 @@ spec:
   endpoint: https://lens.internal.example/v1   # /v1 is applied once
   credentialRef: {env: MUNARIUM_SECRET_LENS}   # optional bearer credential
   models:
-    embed: [qwen3-embedding-0.6b-fp16-1024d]
-    rerank: [qwen3-reranker-0.6b-fp16]
+    embed: [gte-modernbert-base-int8]
+    rerank: [gte-reranker-modernbert-base-int8]
   inference:
-    embedDimensions: 1024      # required with models.embed
+    embedDimensions: 768       # required with models.embed
     maxBatch: 32               # inputs per embedding request
     maxRequestBytes: 65536     # serving refuses over limit, builds split between inputs, no truncation
     maxAttempts: 2             # physical attempts per call within one deadline (1-3)
@@ -76,6 +81,14 @@ spec:
   budgets:
     dailyTotalTokens: 2000000  # required: the tenant budget that pays
     shadowDailyTokens: 100000  # optional: the shadow allocation inside that cap
+```
+
+Apply it with the `rw` token:
+
+```console
+curl -X POST -H "Authorization: Bearer $RW" -H "X-Munarium-Uid: alice" \
+  -H "Content-Type: text/yaml" --data-binary @lens-provider.yaml \
+  https://server.example/v1/providers
 ```
 
 The kind requires an explicit HTTP(S) endpoint with no credentials, query or
@@ -101,7 +114,7 @@ rule): the probe with `inference-not-qualified`, the stages as `unconfigured`.
 Probe it:
 
 ```console
-curl -X POST -H "Authorization: Bearer $MGMT" \
+curl -X POST -H "Authorization: Bearer $MGMT" -H "X-Munarium-Uid: alice" \
   https://server.example/v1/providers/lens/inference-probe
 ```
 
@@ -116,17 +129,39 @@ drift, including a revert to an earlier text, and the stages report
 `probe_failed` (`no_current_probe`) until a new probe passes. Re-applying
 identical text is not a change. A failed probe changes nothing else.
 
+### Lens gte configuration
+
+For a CPU Lens endpoint, configure
+`models.embed: [gte-modernbert-base-int8]` and
+`inference.embedDimensions: 768`, with the gte reranker in `models.rerank`.
+Use the names advertised by the endpoint. The binding can omit all instructions:
+
+```json
+{
+  "expected_revision": 0,
+  "provider_config": "lens",
+  "embedding": {"model": "gte-modernbert-base-int8"},
+  "rerank": {"model": "gte-reranker-modernbert-base-int8", "max_candidates": 20},
+  "shadow": {"semantic_index": true, "rerank": true},
+  "timeout_ms": 5000
+}
+```
+
+These served names are for CPU INT8. For CUDA FP16 use the advertised
+`gte-modernbert-base-f16` and `gte-reranker-modernbert-base-f16` names.
+The endpoint's advertised model names must match the binding. The Qwen3
+configuration and instructions below are an alternative for that model pair.
+
 ## Bind a collection
 
 ```console
-curl -X PUT -H "Authorization: Bearer $MGMT" -H "Content-Type: application/json" \
+curl -X PUT -H "Authorization: Bearer $MGMT" -H "X-Munarium-Uid: alice" \
+  -H "Content-Type: application/json" \
   https://server.example/v1/collections/handbook/inference -d '{
     "expected_revision": 0,
     "provider_config": "lens",
-    "embedding": {"model": "qwen3-embedding-0.6b-fp16-1024d",
-                  "query_instruction": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"},
-    "rerank": {"model": "qwen3-reranker-0.6b-fp16", "max_candidates": 20,
-               "instruction": "Given a web search query, retrieve relevant passages that answer the query"},
+    "embedding": {"model": "gte-modernbert-base-int8"},
+    "rerank": {"model": "gte-reranker-modernbert-base-int8", "max_candidates": 20},
     "shadow": {"semantic_index": true, "rerank": true},
     "timeout_ms": 5000
   }'
@@ -155,7 +190,20 @@ A binding in state `bound` serves nothing: reads stay on the hash path.
 
 ### Qwen3 instruction settings
 
-The recommended model pair is Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B.
+As an alternative, configure the Qwen3 embedding model at 1,024 dimensions
+and the Qwen3 reranker. A binding can use the following model and instruction
+fields instead of the gte example:
+
+```json
+{
+  "embedding": {"model": "qwen3-embedding-0.6b-fp16-1024d",
+                "query_instruction": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"},
+  "rerank": {"model": "qwen3-reranker-0.6b-fp16", "max_candidates": 20,
+             "instruction": "Given a web search query, retrieve relevant passages that answer the query"}
+}
+```
+
+An alternative model pair is Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B.
 Under hub ADR 0029 (instruction-prefix ownership), Server owns retrieval
 instructions and records them in the identity they affect; Lens, like any
 endpoint, applies none. The settings take two forms:
@@ -251,7 +299,8 @@ is metered from the shadow allocation.
 ## Enroll and verify
 
 ```console
-curl -X POST -H "Authorization: Bearer $MGMT" -H "Content-Type: application/json" \
+curl -X POST -H "Authorization: Bearer $MGMT" -H "X-Munarium-Uid: alice" \
+  -H "Content-Type: application/json" \
   https://server.example/v1/collections/handbook/inference/enroll -d '{"expected_revision": 2}'
 ```
 
@@ -272,8 +321,9 @@ response always carries `execution.stages`, one receipt per configured stage:
  "state": "ready", "reason": null, "fallback": null, "identity": "sem-…", "scored": null}
 ```
 
-`envelope.index_version` names the semantic index and
-`envelope.provider_fingerprint` is `endpoint/sem-…/1024`. Reranking reorders
+`envelope.index_version` names the semantic index. For the 768-dimensional gte
+binding, `envelope.provider_fingerprint` is `endpoint/sem-…/768`; for the
+1,024-dimensional Qwen alternative, it ends in `/1024`. Reranking reorders
 the head only and keeps every hit, score and citation identity. On a
 single-collection read (`POST /v1/search`, v1.2 search and answers) it
 reorders the collection's fused head.
@@ -358,7 +408,8 @@ serving, shadow, build and every retry, because each of them obtains its
 client through the same check. With neither a declaration nor a requirement,
 nothing is checked, exactly as before.
 
-Declare the pool in the configuration's `inference` block:
+Declare the pool in the configuration's `inference` block. This example uses
+the 1,024-dimensional Qwen alternative:
 
 ```yaml
   inference:
@@ -435,7 +486,8 @@ ready but is not yet exported through the contract process.
 ## Roll back
 
 ```console
-curl -X POST -H "Authorization: Bearer $MGMT" -H "Content-Type: application/json" \
+curl -X POST -H "Authorization: Bearer $MGMT" -H "X-Munarium-Uid: alice" \
+  -H "Content-Type: application/json" \
   https://server.example/v1/collections/handbook/inference/rollback -d '{"expected_revision": 3}'
 ```
 
@@ -513,9 +565,9 @@ Server matches the Munarium Lens LENS-1 profile.
 
 ## Limitations
 
-- One semantic dimension (1,024). The vector leg over semantic vectors is an
-  exact scan of one index version; an approximate index awaits I3
-  measurements.
+- Semantic dimensions range from 64 through 4,096. The vector leg performs an
+  exact scan of one index version; cost grows with dimension and chunk count.
+  An approximate index awaits I3 measurements.
 - Semantic indexes are served from PostgreSQL only. In `datastore` retrieval
   mode an enrolled semantic read reports `unconfigured` (`engine_unsupported`).
 - A turn with collection selection searches its probe and its deep search

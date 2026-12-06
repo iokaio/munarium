@@ -114,7 +114,9 @@ pub use munarium_retrieval_pg::LEGACY_CANDIDATE_N;
 
 /// The semantic index vocabulary (ClearView IR-2), re-exported so Server
 /// names one retrieval crate.
-pub use munarium_retrieval_pg::semantic::{SemanticCoverage, SemanticSpace, SEMANTIC_DIMS};
+pub use munarium_retrieval_pg::semantic::{
+    SemanticCoverage, SemanticSpace, SEMANTIC_DIMENSIONS, SEMANTIC_DIMS,
+};
 
 /// Which engine serves user traffic. Parsed from `MUNARIUM_RETRIEVAL_MODE`.
 ///

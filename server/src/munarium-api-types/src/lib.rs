@@ -1605,8 +1605,8 @@ pub struct RevokeTokenResponse {
 // ---------------------------------------------------------------------------
 
 /// One file for the ingest plane. Content is base64 (JSON-safe); the
-/// declared sha256, when present, is verified before commit (same
-/// content-addressing contract as PUT /v1/sources).
+/// declared sha256, when present, is verified before commit. As with
+/// PUT /v1/sources, re-uploading a logical path replaces its current bytes.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct IngestFileRequest {
     pub filename: String,
