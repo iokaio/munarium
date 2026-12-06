@@ -2,8 +2,9 @@
 
 This is a small local pilot on Windows with Docker Desktop, not a benchmark.
 The corpus and questions were authored together and are not held out. The
-grader measured evidence retrieval, not generated-answer accuracy. A separate
-CPU/CUDA report was not available for this record.
+grader measured evidence retrieval, not generated-answer accuracy. The separate
+Server–Lens CPU/CUDA pilot below used a different 12-question authored corpus;
+do not combine its scores or latencies with the Matrix landing run.
 
 ## Versions
 
@@ -17,6 +18,16 @@ CPU/CUDA report was not available for this record.
 
 The Matrix source review also inspected `origin/main` revision
 `db9eb6a5603ae7e65d59f58721a1a18cb66ee143`.
+
+The native local-folder document source is being developed for Matrix 1.5.2.
+This record predates that source and does not establish its behavior; the
+folder-source run and image identity are pending.
+
+In a fresh stack prepared for the folder-source run, Matrix 1.5.1 again
+materialized 8 ticket rows, then processed the 3 insert, update and delete
+events. Server's current deleted row contained a tombstone. The separate
+restricted-collection governance checks passed, as did the 768-dimensional
+Lens probe. The earlier comparison below remains the JSONL landing pilot.
 
 ## Steps and evidence
 
@@ -90,3 +101,37 @@ including queue time; claimed-to-completion time was 0.531 and 0.931 seconds.
   substitute. See [the store implementation](../../../server/src/munarium-store-pg/src/sources.rs).
 - **Lens shadow:** the overload and timeout receipts above are observed failures;
   their cause was not isolated in this shared-machine run.
+
+## Separate Server–Lens CPU pilot
+
+The separate pilot used the same Server image and source revision listed above,
+and the same CPU Lens image digest. Its 12 authored questions and corpus were
+distinct from the Matrix landing pilot. It graded the rank of the expected
+passage, not generated-answer correctness; the questions were not held out.
+
+| Retrieval path | Expected passage in top 6 | Ranked first | Session-plus-turn p50 | p95 |
+|---|---:|---:|---:|---:|
+| Hash only | 6/12 | 3/12 | 22 ms | 46 ms |
+| Lens CPU | 12/12 | 12/12 | 254 ms | 308 ms |
+
+The measurements are a small local pilot, not a capacity or latency benchmark.
+The CPU run completed its Server probe, semantic build, shadow comparison and
+enrollment. A wrong Lens bearer produced 401; stopping Lens during a required
+inference stage produced 503. Binding a 4,097-dimensional embedding was refused
+with 400. Applying its provider configuration was a separate operation and
+returned 200. The pilot also exercised governance boundaries and rollback.
+
+## Separate Server–Lens CUDA pilot
+
+The CUDA run used Lens 1.5.2 CUDA image digest
+`sha256:59c786708802c6f54cbc2c8eb0c430d607d9b7a84edaf4b510a36c6e2befd928`
+on an NVIDIA GTX 1650 Ti. On the same 12 authored questions, the expected
+passage was first for 12/12, with session-plus-turn p50 550 ms and p95 897 ms.
+These local measurements do not establish that CUDA is slower for other loads
+or hardware.
+
+The second tenant received 404, compartment checks passed, and rollback to
+hash retrieval reproduced all 12 baseline ordered hit lists. For operator
+commands, provider application uses `rw`; enrollment and other mutations
+include `X-Munarium-Uid`. The corresponding Server documentation defects are
+being addressed separately in [PR #95](https://github.com/iokaio/munarium/pull/95).

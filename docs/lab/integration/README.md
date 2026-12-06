@@ -5,6 +5,12 @@ synced folder, builds a hash index, then measures Lens CPU retrieval against
 the same evidence key. It exercises the Matrix 1.5.1 and Server 1.5.2 wire
 boundary on a disposable local stack. It is a small pilot, not a benchmark.
 See [the recorded run](RECORDED-RUN.md) for results and unresolved limitations.
+It also summarizes a separate authored Server–Lens CPU and CUDA pilot; its
+12 questions and results are distinct from this lab's ten-question landing run.
+
+Matrix 1.5.2's native local-folder document source is in development. This
+guide currently describes the earlier Matrix 1.5.1 landing pilot; the native
+folder procedure and its recorded run are pending the local 1.5.2 image.
 
 The stock Matrix document sources do not accept MinIO or Azurite endpoints.
 This lab therefore converts document text into a versioned JSONL landing export:
@@ -193,6 +199,8 @@ with `POST /v1/providers` using `$srw`, and probe `/v1/providers/lens/inference-
 using `$smgmt`. It must pass discovery, embedding and reranking at 768
 dimensions. The isolated local Lens container uses the explicit unauthenticated
 development override; use authenticated private transport outside this lab.
+Provider application requires the `rw` token. Both `$srw` and `$smgmt` include
+`X-Munarium-Uid`, which the enrollment and other mutation requests require.
 
 Bind both `integration-records` and `integration-policies` with the CPU model
 names in `lens.yaml`, no instructions, and both shadow switches enabled. Queue
