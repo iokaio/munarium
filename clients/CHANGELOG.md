@@ -1,6 +1,6 @@
 # Munarium clients — release notes
 
-## 1.5.1 — Unreleased, Server 1.5 maintenance clients
+## 1.5.1 — Server 1.5 maintenance clients
 
 - Publish the four Server client packages and Rust wire crates at 1.5.1 through
   `iokaio/munarium-clients-publish`.
