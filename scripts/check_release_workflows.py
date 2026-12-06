@@ -76,6 +76,23 @@ def check_skipped_ancestors(path, jobs):
                 raise ValueError(f'{path}: {name} needs a status function after a conditional ancestor')
 
 
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from strings(key)
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+
+
+def secret_names(value):
+    pattern = r'\bsecrets\s*(?:\.\s*([\w-]+)|\[\s*[\"\']([^\"\']+)[\"\']\s*\])'
+    return {(dot or bracket).upper() for text in strings(value) for dot, bracket in re.findall(pattern, text, re.IGNORECASE)}
+
+
 def inspect(path):
     doc = yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)
     if not isinstance(doc, dict):
@@ -87,8 +104,7 @@ def inspect(path):
         raise ValueError(f'{path}: jobs missing')
     def privileged(job):
         permissions = job.get('permissions', {})
-        secret_refs = re.findall(r'\bsecrets\s*(?:\.\s*([\w-]+)|\[\s*[\"\']([^\"\']+)[\"\']\s*\])', str(job), re.IGNORECASE)
-        secret = any((dot or bracket).upper() != 'GITHUB_TOKEN' for dot, bracket in secret_refs)
+        secret = bool(secret_names(job) - {'GITHUB_TOKEN'})
         return job.get('environment') is not None or permissions == 'write-all' or isinstance(permissions, dict) and permissions.get('id-token') == 'write' or secret
     release = 'release' in path.stem or 'publish' in path.stem or any((job.get('environment') is not None or isinstance(job.get('permissions'), dict) and job['permissions'].get('id-token') == 'write') for job in jobs.values() if isinstance(job, dict))
     triggers = doc.get('on')
@@ -100,6 +116,8 @@ def inspect(path):
         if not isinstance(publish, dict) or publish.get('type') != 'boolean' or publish.get('default') != 'false':
             raise ValueError(f'{path}: publish must be a boolean defaulting to false')
     if release:
+        if 'DOCKERHUB_TOKEN' in secret_names({key: value for key, value in doc.items() if key != 'jobs'}):
+            raise ValueError(f'{path}: Docker Hub token is outside a protected job')
         check_skipped_ancestors(path, jobs)
     for name, job in jobs.items():
         if not isinstance(job, dict):

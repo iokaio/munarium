@@ -127,7 +127,37 @@ class ReleaseWorkflowTest(unittest.TestCase):
             self.check(text.replace('    permissions:', '    environment: release\n    permissions:'))
         self.check(text.replace('secrets.DOCKER_TOKEN', 'secrets.GITHUB_TOKEN'))
 
-    def test_environment_without_oidc_still_needs_guard(self):
+    def test_dockerhub_token_requires_guarded_environment(self):
+        token = '      - run: echo configured\n        env:\n          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n'
+        guarded = BASE.replace('      - uses:', token + '      - uses:')
+        self.check(guarded)
+        no_environment = guarded.replace('    environment: release\n', '').replace('      id-token: write\n', '')
+        with self.assertRaises(ValueError):
+            self.check(no_environment)
+        no_guard = guarded.replace("    if: ${{ inputs.publish == true && github.ref == 'refs/heads/main' }}\n", '')
+        with self.assertRaises(ValueError):
+            self.check(no_guard)
+        global_token = BASE.replace('permissions: {}\n', 'permissions: {}\nenv:\n  TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n', 1)
+        with self.assertRaises(ValueError):
+            self.check(global_token)
+        bracket = no_environment.replace('secrets.DOCKERHUB_TOKEN', "secrets['DOCKERHUB_TOKEN']")
+        with self.assertRaises(ValueError):
+            self.check(bracket)
+
+    def test_registry_login_uses_environment_secret(self):
+        path = Path(__file__).resolve().parents[1] / '.github/workflows/server-release.yml'
+        jobs = yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)['jobs']
+        for name in ('publish-candidate', 'promote'):
+            job = jobs[name]
+            login = [step for step in job['steps'] if str(step.get('uses', '')).startswith('docker/login-action@')]
+            self.assertEqual(len(login), 1)
+            self.assertEqual(login[0]['with'], {'username': '${{ vars.DOCKERHUB_USERNAME }}', 'password': '${{ secrets.DOCKERHUB_TOKEN }}'})
+            self.assertIn('DOCKERHUB_TOKEN', job['steps'][0]['env'])
+            self.assertIn('DOCKERHUB_USERNAME', job['steps'][0]['env'])
+        self.assertEqual(jobs['publish-candidate']['permissions'].get('id-token'), 'write')
+        self.assertNotIn('id-token', jobs['promote']['permissions'])
+
+    def test_environment_without_id_token_still_needs_guard(self):
         with self.assertRaises(ValueError):
             self.check(BASE.replace('      id-token: write\n', '').replace('    if: ${{ inputs.publish == true && github.ref == \'refs/heads/main\' }}\n', ''))
 

@@ -19,12 +19,22 @@ This workflow does not create tags, release notes, or a GitHub release.
   self-review allowed while there is one maintainer. Protect `main` and release
   tags with the repository's rulesets, and enforce organization two-factor
   authentication. These settings are external to this repository.
-- Configure Docker Hub's OIDC connection for this repository and the two
-  environment subjects, with image push access limited to `iokaio/munarium`.
-  Set the repository variable `DOCKERHUB_OIDC_CONNECTIONID` to the connection
-  identifier. Docker's OIDC connection rules must match the actual GitHub subject
-  claims; confirm both the `release` and `release-promote` subjects in Docker's
-  connection settings.
+- Create a Docker Hub organisation access token scoped to **Image Push** for
+  `iokaio/munarium`. Store the token as an environment secret in each protected
+  environment, never as a repository secret. Set the Docker Hub login name as a
+  repository variable. These commands prompt for the values without putting the
+  token in shell history:
+
+  ```console
+  gh secret set DOCKERHUB_TOKEN -R iokaio/munarium --env release
+  gh secret set DOCKERHUB_TOKEN -R iokaio/munarium --env release-promote
+  gh variable set DOCKERHUB_USERNAME -R iokaio/munarium
+  ```
+
+  Rotate the token by updating both environment secrets, verifying the next
+  approved publication, and revoking the old token. When `munarium-int` retires,
+  remove its obsolete Docker Hub publishing secrets and revoke any token used
+  only by that repository; retain this repository's active token.
 - Review the previous-release baseline input. For the first run it is the
   immutable 1.5.0 digest recorded in the workflow; changing it requires a code
   review and matching updates to the verifier and its reviewed target version.
@@ -33,11 +43,11 @@ This workflow does not create tags, release notes, or a GitHub release.
 ## Rehearse and review
 
 Dispatch from `main` with the version, candidate number and reviewed baseline.
-Leave `publish` false for a rehearsal. The plan checks the baseline with an
-anonymous registry reads, refuses existing target tags and rejects versions
-older than a published stable version; it requests no OIDC token. The first approved
-candidate publication tests the Docker Hub OIDC login. Review the artifacts and
-job logs: the native builds and OCI audit, platform container and pinned Ollama tests, scans,
+Leave `publish` false for a rehearsal. The plan checks the baseline and target
+tags with anonymous registry reads and rejects versions older than a published
+stable version. A rehearsal uses no registry credentials. Review the artifacts
+and job logs: the native builds and OCI audit, platform container and pinned
+Ollama tests, scans,
 source CI, and the amd64 pre-upgrade backup, prior-release restore and activated
 policy recovery checks. A missing or failed check is not release evidence.
 The runners measure the actual hosted resource limits; repeat a failed rehearsal
