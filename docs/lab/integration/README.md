@@ -335,6 +335,62 @@ been exercised. Matrix's existing
 describes reviewed query contracts and sealed evidence, not the forthcoming
 query-document operation.
 
+### Planned: DynamoDB Local and optional Cosmos slices
+
+The NoSQL query-contract feature and combined Matrix image are pending. Matrix
+`origin/main` currently documents DynamoDB and Cosmos Mode B as `not_covered`;
+do not treat the existing Mode A adapter tests as evidence that the new query
+path works. Use the combined image and its documented contract grammar when
+provided, and record its image ID and source revision.
+
+1. Start a disposable, in-memory DynamoDB Local with the same architecture pin
+   as Matrix's test. For the Linux AMD64 Docker daemon used in this pilot, that
+   is `amazon/dynamodb-local@sha256:bc216b4351fab2299ed73511118405721ecc6e26d9a231344b08dc3e8bdddcaf`.
+   Use an isolated `lens3-` name, loopback-only published port and test-only
+   credentials. Seed a small fictional keyed table with a service value such as
+   `Priority support`; keep answer expectations outside all mounts and indexes.
+   Use the ARM64 pin from the
+   [Matrix DynamoDB guide](https://github.com/iokaio/munarium-matrix/blob/db9eb6a5603ae7e65d59f58721a1a18cb66ee143/docs/adapters/dynamodb.md)
+   if the daemon architecture differs.
+2. Before running the integrated test, verify that the **combined service** can
+   configure and reach DynamoDB Local under its documented endpoint and egress
+   rules. The current Matrix adapter's local test injects a test-only transport;
+   it does not establish that the released service accepts a local endpoint.
+   Do not redirect real AWS requests or weaken egress controls to make the test
+   work. If the combined image lacks a supported route, record that blocker and
+   do not label an adapter-only test as a three-way pass.
+3. Apply and verify a reviewed NoSQL query contract with declared scope, typed
+   result and deterministic identity as supported by the new feature. Capture
+   the first **capture-now** slice, then update one fictional item and capture
+   a later second slice. Record the distinct dated document paths and evidence
+   IDs. Resolve each evidence item and compare its rows with the independently
+   recorded expected value for that capture. The captures are observations,
+   not a claim that DynamoDB can reconstruct an earlier source state. DynamoDB
+   scans do not provide point-in-time isolation across pages; keep the fixture
+   stable during each capture and report any incomplete or refused result.
+4. Build and activate the Server hash index, verify that each dated document is
+   searchable and points to its own resolvable evidence, then repeat after a
+   successful Lens probe, semantic build, shadow review and enrollment. Check
+   paths, expected text and evidence identity, not merely HTTP status. Record
+   ranks, image IDs and any refusal. NoSQL result documents are separate from
+   the PostgreSQL query documents and the folder-source history test.
+5. Also attempt the Cosmos Linux vNext emulator if it is reliable on the test
+   machine. Matrix's current tests pin Linux AMD64 image
+   `mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator@sha256:56ceb8385f33c873fddecb36a2ed6a9b13b44b083c68f2cc5629c96934035cd6`;
+   the [Cosmos guide](https://github.com/iokaio/munarium-matrix/blob/db9eb6a5603ae7e65d59f58721a1a18cb66ee143/docs/adapters/cosmos.md)
+   lists the ARM64 pin. Check startup, readiness and the combined service's
+   documented loopback endpoint and authentication requirements before seeding
+   fictional data. The current emulator does not enforce authentication, and
+   the current adapter permits its emulator endpoint only on loopback; a
+   separate container's loopback is not Matrix's loopback. Use only a supported,
+   isolated arrangement. If startup, connectivity or repeated captures are not
+   reliable, record Cosmos as **not run** with the observed reason; do not count
+   it as passed or use a live Azure account as a substitute.
+
+Replace this plan with commands verified against the combined build and record
+the DynamoDB and Cosmos outcomes separately in [RECORDED-RUN.md](RECORDED-RUN.md).
+Clean up only the `lens3-` resources created for the run.
+
 ## 6. Governance and rollback
 
 Apply [governance.yaml](governance.yaml), run `integration-governance`, inspect

@@ -25,6 +25,9 @@ folder-source run and image identity are pending.
 The planned multi-table query-result document test is also pending the combined
 Matrix 1.5.2 image. Its two captures, searches, evidence resolution and negative
 backfill check have not run.
+The planned DynamoDB Local capture-now test and optional Cosmos Linux emulator
+test have not run. Their results, or the observed reason Cosmos was not run,
+belong to a later combined-image run.
 
 In a fresh stack prepared for the folder-source run, Matrix 1.5.1 again
 materialized 8 ticket rows, then processed the 3 insert, update and delete
