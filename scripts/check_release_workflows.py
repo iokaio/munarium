@@ -133,7 +133,7 @@ def inspect(path):
             if isinstance(environment, dict):
                 environment = environment.get('name')
             if environment != 'release':
-                raise ValueError(f'{path}: {name} requires an approved environment')
+                raise ValueError(f"{path}: {name} requires the 'release' environment")
             condition = condition_text(job)
             needs = dependencies(job)
             expected = ' && '.join(['!cancelled()'] + [f"needs.{dep}.result == 'success'" for dep in needs] + [GUARD]) if needs else GUARD

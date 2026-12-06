@@ -109,7 +109,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
             self.assertIn('    environment: release\n', block)
             for environment in ('release-promote', 'renamed'):
                 mutated = source[:start] + block.replace('    environment: release\n', f'    environment: {environment}\n') + source[end:]
-                with self.subTest(job=name, environment=environment), self.assertRaisesRegex(ValueError, 'approved environment'):
+                with self.subTest(job=name, environment=environment), self.assertRaisesRegex(ValueError, "requires the 'release' environment"):
                     self.check(mutated)
 
     def test_conditional_ancestor_requires_status_function(self):
