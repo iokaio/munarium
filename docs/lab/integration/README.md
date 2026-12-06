@@ -160,8 +160,9 @@ automatic command review blocked the requested filesystem deletion.
 
 The old index demonstrates retained chunk text and source hash, not historical
 raw source bytes; inactive chunks remain available only until retired. The
-separate ledger `as_of_seq` test is unchanged. Query-document and NoSQL tests
-remain pending the combined Matrix image.
+separate ledger `as_of_seq` test is unchanged. Query-document and NoSQL
+observations are recorded separately in
+[RECORDED-RUN.md](RECORDED-RUN.md).
 
 ## Earlier Matrix 1.5.1 landing pilot
 
@@ -370,115 +371,38 @@ foreach ($name in $names) {
 python grade.py --base-url $server --pause 1 --out results-lens.json
 ```
 
-## Planned: query-result documents across two slices
+## Query-result documents across two slices
 
-This section is a test plan, not a runnable procedure yet. The combined Matrix
-1.5.2 image, query-document API and its history declaration are pending. Record
-the supplied image tag, image ID and Matrix revision before running; use the
-published feature documentation and exact request shapes from that build.
-Retain the separate folder-source test and its own version-history checks.
+Matrix 1.5.2 can render reviewed query results as dated documents, with a
+separate sealed evidence ID for each section. Follow the
+[query-document guide at the candidate revision](https://github.com/iokaio/munarium-matrix/blob/9477d9f0b817d54406c9ba885f3264aebcfc23ea/docs/guides/query-documents.md)
+and the [PostgreSQL fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/9477d9f0b817d54406c9ba885f3264aebcfc23ea/fixtures/query-documents/README.md).
+The fixture has an append-only event history and a joined account table. Run
+its first capture, add the second event, and capture the later slice. Build and
+approve the Server index, then search for `fictional event amounts`. Both
+paths should appear; resolve each section's evidence ID using
+`GET /v1/evidence/{id}/rows`. The first sections have one row each and the
+second sections have two. A changed republish of an already published slice is
+refused. Use the Lens procedure above to repeat the search after semantic
+index enrollment, and roll back afterward.
 
-1. Use the fictional `customers` and `contracts` tables in [seed.sql](seed.sql).
-   Declare a reviewed `QueryContract` that joins `contracts.customer_id` to
-   `customers.id` and returns stable customer and contract identifiers, customer
-   name, service and effective dates in a declared deterministic order. Its
-   `reads` and typed result must cover every referenced column; verify its
-   questions before executing. The existing source reader can read only
-   `support_tickets`, so prepare narrowly scoped `SELECT` grants and explicit
-   RLS policies for the two joined tables in the disposable source. Do not grant
-   DML, ownership or an RLS bypass. Recheck Matrix's source posture and the
-   authorized rows before running the contract.
-2. Capture **slice 1** while contract 101 belongs to Alder Bakery and has
-   `Priority support`. Save its actual slice identifier, dated document path,
-   `evidence_id`, returned rows and result status outside the searchable corpus.
-   Verify the sealed evidence resolves to those rows through Server with the
-   appropriate tenant and clearance. Treat a truncated or refused result as a
-   failure, not as a complete slice.
-3. Change contract 101's service to `Standard support` in the disposable
-   source and commit the transaction. Capture **slice 2** at a later distinct
-   slice, then verify its sealed rows contain the new service. Both captures
-   represent observations made at their respective times; the seed does not
-   establish historical source snapshots or a valid earlier backfill.
-4. Verify that both resulting documents exist at different dated paths and
-   each links to its own `evidence_id`. Resolve each document's citation to
-   its own sealed evidence and compare the returned row with that slice's
-   independently recorded expected value. Confirm neither citation resolves to
-   the other slice's evidence. Build and explicitly activate a Server hash
-   index containing both documents; search for each slice and confirm the
-   correct path, text and evidence link. Probe and bind Lens, build and review
-   a semantic index in shadow, enroll it, then repeat both searches and citation
-   resolutions. Record returned ranks and any refusals; indexing or HTTP 200
-   alone does not prove that the correct evidence was retrieved.
-5. Request a backfill for a time before these observations without declaring
-   or providing source history. The operation must refuse; record the actual
-   refusal code and verify that it created no dated document or sealed result
-   presented as historical evidence. Do not substitute a current snapshot for
-   the missing history. Preserve the refusal and the two positive receipts in
-   the run record without copying credentials, local paths or raw private data.
+For capture-now NoSQL results, follow the
+[DynamoDB fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/9477d9f0b817d54406c9ba885f3264aebcfc23ea/fixtures/dynamodb-query-document/README.md).
+It seeds two fictional balances, captures, changes one balance and captures
+again under a second document name. Check both paths, their distinct evidence
+IDs and the before/after rows. Backfill without declared history must be
+refused. A date predicate over current items is not a historical snapshot, and
+DynamoDB scans do not guarantee a point-in-time snapshot across pages.
 
-After the feature is available, replace this plan with tested commands and add
-the results to [RECORDED-RUN.md](RECORDED-RUN.md). Until then, this lab makes
-no claim that query-result documents, backfill refusal or their citations have
-been exercised. Matrix's existing
-[Mode B guide](https://github.com/iokaio/munarium-matrix/blob/db9eb6a5603ae7e65d59f58721a1a18cb66ee143/docs/guides/mode-b-query.md)
-describes reviewed query contracts and sealed evidence, not the forthcoming
-query-document operation.
-
-### Planned: DynamoDB Local and optional Cosmos slices
-
-The NoSQL query-contract feature and combined Matrix image are pending. Matrix
-`origin/main` currently documents DynamoDB and Cosmos Mode B as `not_covered`;
-do not treat the existing Mode A adapter tests as evidence that the new query
-path works. Use the combined image and its documented contract grammar when
-provided, and record its image ID and source revision.
-
-1. Start a disposable, in-memory DynamoDB Local with the same architecture pin
-   as Matrix's test. For the Linux AMD64 Docker daemon used in this pilot, that
-   is `amazon/dynamodb-local@sha256:bc216b4351fab2299ed73511118405721ecc6e26d9a231344b08dc3e8bdddcaf`.
-   Use an isolated `lens3-` name, loopback-only published port and test-only
-   credentials. Seed a small fictional keyed table with a service value such as
-   `Priority support`; keep answer expectations outside all mounts and indexes.
-   Use the ARM64 pin from the
-   [Matrix DynamoDB guide](https://github.com/iokaio/munarium-matrix/blob/db9eb6a5603ae7e65d59f58721a1a18cb66ee143/docs/adapters/dynamodb.md)
-   if the daemon architecture differs.
-2. Before running the integrated test, verify that the **combined service** can
-   configure and reach DynamoDB Local under its documented endpoint and egress
-   rules. The current Matrix adapter's local test injects a test-only transport;
-   it does not establish that the released service accepts a local endpoint.
-   Do not redirect real AWS requests or weaken egress controls to make the test
-   work. If the combined image lacks a supported route, record that blocker and
-   do not label an adapter-only test as a three-way pass.
-3. Apply and verify a reviewed NoSQL query contract with declared scope, typed
-   result and deterministic identity as supported by the new feature. Capture
-   the first **capture-now** slice, then update one fictional item and capture
-   a later second slice. Record the distinct dated document paths and evidence
-   IDs. Resolve each evidence item and compare its rows with the independently
-   recorded expected value for that capture. The captures are observations,
-   not a claim that DynamoDB can reconstruct an earlier source state. DynamoDB
-   scans do not provide point-in-time isolation across pages; keep the fixture
-   stable during each capture and report any incomplete or refused result.
-4. Build and activate the Server hash index, verify that each dated document is
-   searchable and points to its own resolvable evidence, then repeat after a
-   successful Lens probe, semantic build, shadow review and enrollment. Check
-   paths, expected text and evidence identity, not merely HTTP status. Record
-   ranks, image IDs and any refusal. NoSQL result documents are separate from
-   the PostgreSQL query documents and the folder-source history test.
-5. Also attempt the Cosmos Linux vNext emulator if it is reliable on the test
-   machine. Matrix's current tests pin Linux AMD64 image
-   `mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator@sha256:56ceb8385f33c873fddecb36a2ed6a9b13b44b083c68f2cc5629c96934035cd6`;
-   the [Cosmos guide](https://github.com/iokaio/munarium-matrix/blob/db9eb6a5603ae7e65d59f58721a1a18cb66ee143/docs/adapters/cosmos.md)
-   lists the ARM64 pin. Check startup, readiness and the combined service's
-   documented loopback endpoint and authentication requirements before seeding
-   fictional data. The current emulator does not enforce authentication, and
-   the current adapter permits its emulator endpoint only on loopback; a
-   separate container's loopback is not Matrix's loopback. Use only a supported,
-   isolated arrangement. If startup, connectivity or repeated captures are not
-   reliable, record Cosmos as **not run** with the observed reason; do not count
-   it as passed or use a live Azure account as a substitute.
-
-Replace this plan with commands verified against the combined build and record
-the DynamoDB and Cosmos outcomes separately in [RECORDED-RUN.md](RECORDED-RUN.md).
-Clean up only the `lens3-` resources created for the run.
+The walkthroughs run their own disposable stacks and build Matrix from source;
+they are separate from the Compose stack in this directory. Their documented
+Rust and Docker prerequisites apply. The candidate run used the actual Matrix
+service image and put the pinned DynamoDB Local and Cosmos Linux emulator
+containers in its network namespace, allowing their supported loopback endpoints
+to be reached without publishing emulator ports. The
+[Cosmos fixture](https://github.com/iokaio/munarium-matrix/blob/9477d9f0b817d54406c9ba885f3264aebcfc23ea/fixtures/cosmos-query/README.md)
+explains its capture semantics. See [RECORDED-RUN.md](RECORDED-RUN.md) for the
+scope and limitations of the observed run.
 
 ## 6. Governance and rollback
 

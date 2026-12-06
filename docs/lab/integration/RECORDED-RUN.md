@@ -24,12 +24,8 @@ The separate native folder-source run used Matrix 1.5.2 local image ID
 built from Matrix `feat/local-folder-source` revision
 `f7d72258b9c6019f8f4baff45844d6ab8a1a2100`. This is a development image;
 the original landing comparison below used Matrix 1.5.1.
-The planned multi-table query-result document test is also pending the combined
-Matrix 1.5.2 image. Its two captures, searches, evidence resolution and negative
-backfill check have not run.
-The planned DynamoDB Local capture-now test and optional Cosmos Linux emulator
-test have not run. Their results, or the observed reason Cosmos was not run,
-belong to a later combined-image run.
+The later combined-candidate run is recorded separately below. The earlier
+landing comparison and folder-source run retain their original image identities.
 
 In a fresh stack prepared for the folder-source run, Matrix 1.5.1 again
 materialized 8 ticket rows, then processed the 3 insert, update and delete
@@ -208,3 +204,45 @@ hash retrieval reproduced all 12 baseline ordered hit lists. For operator
 commands, provider application uses `rw`; enrollment and other mutations
 include `X-Munarium-Uid`. The corresponding Server documentation defects are
 being addressed separately in [PR #95](https://github.com/iokaio/munarium/pull/95).
+
+## Combined Matrix 1.5.2 candidate on published Server
+
+This follow-up used Server `docker.io/iokaio/munarium:1.5.2` at OCI digest
+`sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89`
+(local image ID `sha256:68bd9ccc65c72dc20d3ecde938dce87b838e2ee56e9ff12bda7c12cc1bafdc54`,
+revision label `1d21c9a9f8583de82ada355447960363a393ae53`), the CPU Lens
+image listed above, and Matrix local image ID
+`sha256:d21184bdf86f913568bdade37884a1d1466e0320d33623baa8ae2342cb1e9d3d`.
+The maintainer identified the Matrix source as `integration/matrix-1.5.2` at
+`9477d9f0b817d54406c9ba885f3264aebcfc23ea`; the image revision label says
+`unknown`, so it does not independently establish that source identity.
+
+| Check | Observed result |
+|---|---|
+| PostgreSQL CDC | Pass: eight initial rows; a later sync processed three changes for an insert, update and delete. The deleted row's current materialization contained a deletion tombstone. |
+| Joined PostgreSQL query documents | Pass: September and October paths were published, each with two sections and separate evidence IDs. Their four evidence records resolved to one and two rows per section respectively. Both paths appeared in hash and Lens searches. A changed republish of the September slice was refused with `query_document_slice_changed`; a past slice without declared history was refused with `query_document_history_required`. |
+| DynamoDB Local query documents | Pass: the actual Matrix service reached the pinned local service image using a shared network namespace. Two separately named paths captured amounts 100 and 200, then 100 and 250; each evidence record resolved to its corresponding rows. Both paths appeared in hash and Lens searches. Backfill without declared history was refused with `query_document_history_required`. |
+| Cosmos Linux emulator | Pass: the pinned emulator started and the actual Matrix service published two paths before and after adding an item. Hash and Lens searches returned both, and their evidence resolved to two and three rows. The semantic build covered all six chunks; rollback restored the hash index. |
+| Class logins | Pass: class `a` returned row 1 and class `b` returned row 2 using their respective PostgreSQL logins. A multi-class Mode A sync to a shared destination was refused with `sync_destination_not_isolated`. |
+| Governance | Pass: level and compartment checks, another tenant's 404 responses, provenance retrieval and a per-user turn audit passed. |
+| Rollback | Pass for both query-document collections: the active index IDs returned to the preceding hash indexes. |
+| Native folder changes | Partial: a read-only initial scan indexed 13 files; an edit and addition were synchronized. Hash and Lens searches each ranked the changed and added documents first for their respective queries. A real host deletion was blocked by automatic command review and awaits the operator. |
+| Version and pin | Pass for the tested wire bundle: the candidate source export and Server source at the image revision both specify contract 0.1.0 and bundle digest `2f35a515db4501a0320f51335e3d212796f757f06af6f309f8b3f639305ced96`. Matrix sealed and published through Server 1.5.2. Its startup check initially reported `unknown`; after restarting Matrix with Server ready, `/version` reported both versions 1.5.2 and compatibility `exact`. Server pins publisher revision `67074b7692ed0e80553aba2c735a378932966a95`; the candidate image label does not independently establish its source revision. |
+
+For the two PostgreSQL paths, the first expected document ranked first and the
+second ranked second in both hash and Lens searches for `fictional event
+amounts`. For DynamoDB, the before/after paths ranked 2/1 with hash and 1/2
+with Lens for `customer balance`. These are four document retrieval checks,
+not a new question-set grade or a latency benchmark. The earlier grade and
+latency tables above retain their original scope.
+
+The folder edit changed the same source path from 60 to 75 calendar days.
+Pinned hash index `idx-c7a778c566f11288` returned the earlier text and hash
+`1d4955e25a4aa39324ab3f2b351fee0e75c93de58d9dddf62f4b3eaaff9b3bd4`;
+the active hash index `idx-0075aac5ba9992bc` returned the new text and hash
+`5e776ca47a04f4b699fc104e0da8366d9f2ca4a0c02be08d47f63f0869aa921a`.
+Current source-store bytes contained the new text. The new semantic index had
+14/14 vectors, shadow comparisons completed, and enrollment and rollback
+succeeded. The history result lasts only while the old index chunks are retained;
+raw bytes for a source path remain current-only. The ledger `as_of_seq` check
+above is separate.
