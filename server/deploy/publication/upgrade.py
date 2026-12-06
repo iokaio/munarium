@@ -30,19 +30,19 @@ def docker(*args, binary=False):
 def cleanup_resources(containers, prefix, network, candidate, image_loaded):
     """Remove owned resources; preserve an exception already being handled."""
     failures = []
-    def remove(args, label, *, missing_ok=False):
+    def remove(args, label, *, missing_message=None):
         try:
             result = subprocess.run(args, capture_output=True, text=True, check=False)
-            if result.returncode and not (missing_ok and 'No such container' in result.stderr):
+            if result.returncode and not (missing_message and missing_message in result.stderr):
                 failures.append(label)
         except OSError:
             failures.append(label)
     for name in reversed(containers):
-        remove(['docker', 'rm', '-f', name], 'container', missing_ok=True)
+        remove(['docker', 'rm', '-f', name], 'container', missing_message='No such container')
     if network:
         remove(['docker', 'network', 'rm', prefix], 'network')
     if image_loaded:
-        remove(['docker', 'image', 'rm', candidate], 'image')
+        remove(['docker', 'image', 'rm', candidate], 'image', missing_message='No such image')
     if failures:
         if sys.exc_info()[0] is not None:
             print('failed to clean up disposable upgrade resources: ' + ', '.join(failures), file=sys.stderr)

@@ -19,7 +19,14 @@ class UpgradeTest(unittest.TestCase):
         with patch.object(upgrade.subprocess, 'run', side_effect=[missing, ok, ok]) as run:
             upgrade.cleanup_resources(['fixture'], 'network', True, 'image', True)
             self.assertEqual(run.call_count, 3)
+        missing_image = subprocess.CompletedProcess([], 1, stdout='', stderr='Error: No such image: fixture')
+        with patch.object(upgrade.subprocess, 'run', return_value=missing_image):
+            upgrade.cleanup_resources([], 'network', False, 'image', True)
+        with patch.object(upgrade.subprocess, 'run', return_value=missing), self.assertRaisesRegex(ValueError, 'image'):
+            upgrade.cleanup_resources([], 'network', False, 'image', True)
         denied = subprocess.CompletedProcess([], 1, stdout='', stderr='permission denied')
+        with patch.object(upgrade.subprocess, 'run', return_value=denied), self.assertRaisesRegex(ValueError, 'image'):
+            upgrade.cleanup_resources([], 'network', False, 'image', True)
         with patch.object(upgrade.subprocess, 'run', return_value=denied), self.assertRaisesRegex(ValueError, 'container'):
             upgrade.cleanup_resources(['fixture'], 'network', False, 'image', False)
         with patch.object(upgrade.subprocess, 'run', side_effect=[OSError('docker unavailable'), ok]) as run, self.assertRaisesRegex(ValueError, 'container'):

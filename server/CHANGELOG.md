@@ -15,12 +15,12 @@ for registry availability, digests and public signing instructions. The detailed
 - The wire API is unchanged. Rollback across the additive migration requires
   restoring a pre-upgrade backup.
 
-## 1.5.1 — 2026-12-05 (source release)
+## 1.5.1 — 2026-12-06
 
 This maintenance release is the first Server image published from this
 repository's signed workflow. Its cosign certificate identity is
 `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main`.
-The image was published on 2026-12-06 UTC. See the
+The source release dates to 2026-12-05; the image was published on 2026-12-06 UTC. See the
 [publication record](CONTAINER.md#last-published-image-151) for the
 digest and qualification evidence.
 

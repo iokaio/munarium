@@ -355,6 +355,8 @@ chunk text and source hashes, while `as_of_seq` pins ledger facts. A rebuild
 creates a new index and requires an approved cutover. Retirement reclaims chunks
 for inactive versions beyond the configured retention count; once reclaimed, a
 version cannot be reconstructed from sources that have since changed.
+Collection retirement keeps the semantic index and prior rollback index named
+by an inference binding, even when they would otherwise be retired.
 
 ### The shape of the system
 

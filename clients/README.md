@@ -453,11 +453,11 @@ evaluation — and point any client at it. Without a server you can still run ev
 unit test in every language here, and the conformance scenarios against a local server
 build (above).
 
-To exercise the 768-dimension inference binding in the Python REST and gRPC
+To exercise 64-, 768- and 4,096-dimension inference bindings in the Python REST and gRPC
 conformance suite, enable inference on the disposable Server and set
 `MUNARIUM_SEMANTIC_ENDPOINT` to a disposable OpenAI-compatible fixture that
-advertises `fixture-768` and returns 768-dimensional embeddings. The suite
-skips those two checks when the endpoint is unset. The repository's
+advertises `fixture-64`, `fixture-768` and `fixture-4096` and returns matching
+embeddings. The suite skips those checks when the endpoint is unset. The repository's
 [`semantic_stub.py`](../server/deploy/publication/semantic_stub.py) implements
 that fixture; bind it to loopback or an isolated test network.
 

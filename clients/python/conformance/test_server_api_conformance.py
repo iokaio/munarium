@@ -35,15 +35,17 @@ def options(grpc_transport):
 
 
 @pytest.mark.parametrize("grpc_transport", [False, True])
-def test_semantic_768_binding_round_trip(grpc_transport):
+@pytest.mark.parametrize("dims", [64, 768, 4096])
+def test_semantic_binding_round_trip(grpc_transport, dims):
     endpoint = os.environ.get("MUNARIUM_SEMANTIC_ENDPOINT")
     if not endpoint:
-        pytest.skip("a disposable 768-dimension inference fixture is required")
+        pytest.skip("a disposable semantic inference fixture is required")
     writer = ServerApiClient(options(grpc_transport), grpc_transport=grpc_transport)
     mgmt_options = options(grpc_transport)
     mgmt_options.token = os.environ.get("MUNARIUM_MGMT_TOKEN", "devmgmt")
     manager = ServerApiClient(mgmt_options, grpc_transport=grpc_transport)
     name = "api-semantic-" + uuid.uuid4().hex
+    model = f"fixture-{dims}"
     try:
         shape = (
             "apiVersion: munarium.ioka.io/v1\nkind: Shape\n"
@@ -64,22 +66,22 @@ def test_semantic_768_binding_round_trip(grpc_transport):
         provider = (
             f"apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: {name}}}\n"
             f"spec:\n  provider: openai-compatible\n  endpoint: {endpoint}\n"
-            "  models: {embed: [fixture-768]}\n"
-            "  inference: {embedDimensions: 768, allowTestBackend: true}\n"
+            f"  models: {{embed: [{model}]}}\n"
+            f"  inference: {{embedDimensions: {dims}, allowTestBackend: true}}\n"
             "  budgets: {dailyTotalTokens: 1000000}\n"
         )
         writer.apply_provider(ApiRequest(body=provider.encode(), content_type="text/yaml"))
         probe = manager.probe_provider(ApiRequest.json({}, path={"name": name})).json()
-        assert probe["passed"] and probe["embed_dimensions"] == 768
+        assert probe["passed"] and probe["embed_dimensions"] == dims
         path = {"id": collection["id"]}
         binding = {
             "expected_revision": 0,
             "provider_config": name,
-            "embedding": {"model": "fixture-768", "policy": "require"},
+            "embedding": {"model": model, "policy": "require"},
         }
         saved = manager.put_inference(ApiRequest.json(binding, path=path)).json()
         read = manager.get_inference(ApiRequest(path=path)).json()
-        assert saved["embedding"]["model"] == read["embedding"]["model"] == "fixture-768"
+        assert saved["embedding"]["model"] == read["embedding"]["model"] == model
         assert saved["provider_config"] == read["provider_config"] == name
     finally:
         writer.close()
