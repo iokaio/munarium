@@ -43,7 +43,7 @@ use munarium_retrieval::inference::{
     rerank_identity, CollectionPlan, EmbeddingStage, InferenceGovernor, InferenceRecorder,
     RerankStage, SemanticBuildLimits, ShadowComparison, ShadowPlan, StageEndpoint, StageEvent,
 };
-use munarium_retrieval::{SemanticSpace, SEMANTIC_DIMS};
+use munarium_retrieval::{SemanticSpace, SEMANTIC_DIMENSIONS};
 use sqlx::{PgPool, Row};
 use tokio::sync::Semaphore;
 
@@ -1478,9 +1478,11 @@ pub async fn op_bind(
             ));
         }
         let dims = spec.inference.as_ref().and_then(|p| p.embed_dimensions);
-        if dims != Some(SEMANTIC_DIMS) {
+        if !dims.is_some_and(|d| SEMANTIC_DIMENSIONS.contains(&d)) {
             return Err(KernelError::InvalidInput(format!(
-                "semantic indexes support inference.embedDimensions = {SEMANTIC_DIMS}"
+                "semantic indexes require inference.embedDimensions between {} and {}",
+                SEMANTIC_DIMENSIONS.start(),
+                SEMANTIC_DIMENSIONS.end()
             )));
         }
         for i in [&e.query_instruction, &e.passage_instruction]

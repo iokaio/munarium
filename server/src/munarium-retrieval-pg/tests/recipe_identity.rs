@@ -505,12 +505,11 @@ async fn characterizes_semantic_descriptor_fields_in_the_current_recipe() {
             "changed {field}"
         );
     }
-    let mut unsupported = descriptor;
-    unsupported["dims"] = json!(SEMANTIC_DIMS / 2);
-    assert!(matches!(
-        SemanticSpace::from_descriptor(unsupported, SEMANTIC_DIMS / 2),
-        Err(KernelError::InvalidInput(_))
-    ));
+    let mut other = descriptor;
+    other["dims"] = json!(768);
+    let space = SemanticSpace::from_descriptor(other, 768).unwrap();
+    assert_ne!(space.identity, baseline.identity);
+    assert_ne!(corpus.build_semantic(&space).await.id, first.id);
 }
 
 #[tokio::test]
@@ -554,4 +553,156 @@ async fn current_recipe_reuse_observes_tenant_scope_and_source_denial() {
     );
     assert_ne!(other_first.id, first.id);
     assert_eq!(other.build(&other.pg).await.id, other_first.id);
+}
+
+async fn check_semantic_dimensions_route_and_collect_by_index_version() {
+    use munarium_core::retrieval::PreparedSearchQuery;
+    use munarium_retrieval_pg::semantic::SemanticQuery;
+
+    let corpus = Corpus::new("text/plain", b"Fictional harbor notes.".as_slice())
+        .await
+        .expect("MUNARIUM_TEST_DATABASE_URL is required");
+    let prepared = PreparedSearchQuery {
+        lexical: None,
+        embedding: None,
+        lexical_candidates: 10,
+        vector_candidates: 10,
+        top_k: 10,
+        rrf_k: 60.0,
+    };
+    let mut versions = Vec::new();
+    for dims in [1024, 768, 384] {
+        let space =
+            SemanticSpace::from_descriptor(json!({"model":"fixture", "dims":dims}), dims).unwrap();
+        let index = corpus.build_semantic(&space).await;
+        let pending = corpus
+            .pg
+            .semantic_chunks_pending(&corpus.collection, &index.id, 100)
+            .await
+            .unwrap();
+        assert!(!pending.is_empty());
+        let mut vector = vec![0.0; dims];
+        vector[0] = 1.0;
+        let wrong = vec![
+            (pending[0].0.clone(), vector.clone()),
+            (pending[0].0.clone(), vec![0.0; dims - 1]),
+        ];
+        assert!(corpus
+            .pg
+            .write_semantic_vectors(&corpus.collection, &index.id, &wrong, None)
+            .await
+            .is_err());
+        assert_eq!(
+            corpus
+                .pg
+                .semantic_coverage(&corpus.collection, &index.id)
+                .await
+                .unwrap()
+                .vectors,
+            0
+        );
+        let rows: Vec<_> = pending
+            .iter()
+            .map(|(id, _)| (id.clone(), vector.clone()))
+            .collect();
+        corpus
+            .pg
+            .write_semantic_vectors(&corpus.collection, &index.id, &rows, None)
+            .await
+            .unwrap();
+        assert!(corpus
+            .pg
+            .semantic_coverage(&corpus.collection, &index.id)
+            .await
+            .unwrap()
+            .complete());
+        let query = SemanticQuery {
+            vector,
+            fingerprint: space.fingerprint(),
+        };
+        let result = corpus
+            .pg
+            .search_collection_semantic(&corpus.collection, &prepared, &index.id, &query)
+            .await
+            .unwrap();
+        assert!(!result.hits.is_empty());
+        let wrong_query = SemanticQuery {
+            vector: vec![1.0; dims - 1],
+            fingerprint: space.fingerprint(),
+        };
+        assert!(corpus
+            .pg
+            .search_collection_semantic(&corpus.collection, &prepared, &index.id, &wrong_query)
+            .await
+            .is_err());
+        let table = if dims == 1024 {
+            "semantic_chunk_vectors"
+        } else {
+            "semantic_chunk_vectors_any"
+        };
+        let sql =
+            format!("SELECT count(*) FROM {table} WHERE tenant_id = $1 AND index_version_id = $2");
+        let count: i64 = sqlx::query_scalar(&sql)
+            .bind(&corpus.tenant)
+            .bind(&index.id)
+            .fetch_one(corpus.pg.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, rows.len() as i64);
+        versions.push(index);
+    }
+    let stranger = PgRetrieval::new(corpus.pg.pool().clone(), "different-tenant");
+    for index in &versions {
+        assert!(stranger
+            .semantic_coverage(&corpus.collection, &index.id)
+            .await
+            .is_err());
+    }
+    source_retention::change(corpus.pg.pool(), &corpus.tenant, PATH, "deny")
+        .await
+        .unwrap();
+    for index in &versions {
+        let dims = index.manifest["semantic"]["dims"].as_u64().unwrap() as usize;
+        let query = SemanticQuery {
+            vector: vec![1.0; dims],
+            fingerprint: "fixture".into(),
+        };
+        let error = corpus
+            .pg
+            .search_collection_semantic(&corpus.collection, &prepared, &index.id, &query)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, KernelError::InvalidInput(ref message) if message.starts_with(source_retention::DENIED_PREFIX))
+        );
+    }
+    corpus
+        .pg
+        .retire_old_collection(&corpus.collection, 0)
+        .await
+        .unwrap();
+    for index in &versions {
+        assert_eq!(
+            corpus
+                .pg
+                .semantic_coverage(&corpus.collection, &index.id)
+                .await
+                .unwrap()
+                .vectors,
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn semantic_dimensions_in_workspace_postgres() {
+    if std::env::var_os("MUNARIUM_TEST_DATABASE_URL").is_some() {
+        check_semantic_dimensions_route_and_collect_by_index_version().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn semantic_dimensions_in_explicit_postgres_tier() {
+    check_semantic_dimensions_route_and_collect_by_index_version().await;
 }
