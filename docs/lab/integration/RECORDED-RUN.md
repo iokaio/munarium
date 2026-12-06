@@ -36,7 +36,7 @@ Lens probe. The earlier comparison below remains the JSONL landing pilot.
 | Source and first sync | Pass: a read-only, RLS-subject PostgreSQL role and `pgoutput` slot; Matrix uploaded 8 ticket rows and 12 JSONL landing records. |
 | Row changes | Pass: the next CDC sync processed and uploaded 3 records for an insert, update and delete. Server's current delete record contained the source-deletion tombstone. |
 | Synced-folder changes | Pass for **landing records**: after one edit and one addition in a OneDrive-synced folder, the second sync read 13 records, uploaded 2 and skipped 11. This did not exercise native document sync or the Graph connector. |
-| Source history | Not established: changed uploads had the same source IDs and different hashes. The current PostgreSQL source-store bytes changed; no as-of read of the old source file was demonstrated. |
+| Point-in-time via retained index versions | Pass in the fresh stack: pinned old hash and semantic searches returned the pre-change chunk text and hash; their new active indexes returned the changed text and hash. `GET /v1/sources/{id}` reported current metadata, and a direct read of the PostgreSQL source store returned current bytes. Raw source bytes are current-only; old index chunks remain searchable only while their versions are retained. |
 | Hash indexes | Pass: explicit approvals activated indexes containing 9 ticket chunks and 13 policy chunks. |
 | Hash grade | 9/10 evidence cases passed. No completion was requested. |
 | Lens probe and build | Pass: discovery, 768-dimensional embedding and reranking probes passed. Semantic builds covered 9/9 and 13/13 chunks. |
@@ -95,12 +95,33 @@ including queue time; claimed-to-completion time was 0.531 and 0.931 seconds.
   observed schema fingerprint. The landing guide should explain that changing
   the path between revisions can trigger drift, and show a stable manifest path
   with separately versioned data files.
-- **Server source-history gap:** the PostgreSQL source store writes bytes at a
-  path with an update on conflict. This pilot could not perform the requested
-  pre-change as-of source read, and the ledger sequence example is not a
-  substitute. See [the store implementation](../../../server/src/munarium-store-pg/src/sources.rs).
+- **Source history boundary:** the PostgreSQL source store updates bytes at the
+  same path. Use retained index versions for historical chunk text and hashes;
+  do not treat current source bytes as a historical original. See
+  [the store implementation](../../../server/src/munarium-store-pg/src/sources.rs).
 - **Lens shadow:** the overload and timeout receipts above are observed failures;
   their cause was not isolated in this shared-machine run.
+
+## Retained-index point-in-time checks
+
+These checks ran in the fresh Matrix 1.5.1 stack using the fictional ticket
+201. The collection had `retireOld.keep_versions: 2`; retention bounds how
+long inactive chunks remain searchable. Server's source metadata endpoint
+returns metadata, so current raw bytes were read directly from the disposable
+PostgreSQL source store. This is separate from the ledger `as_of_seq` example.
+
+| Index path | Pinned pre-change result | Active post-change result |
+|---|---|---|
+| Hash | `idx-0b95f0a24a935fe7`: “Sent an amended invoice.”; source hash `56fae0d78390f4ac76962dccd520fad63549a13289a02ef005bd8f2f9db5bef1` | `idx-1f72879d41aea3bd`: “Sent an updated invoice with the corrected tax total.”; source hash `e640c26dd90c0dbc8b7332ffa78efd1ab2ccc19a2521e453d5d25952eb697977` |
+| Lens semantic | `idx-cf003c2a91da492d`: “Sent an updated invoice with the corrected tax total.”; source hash `e640c26dd90c0dbc8b7332ffa78efd1ab2ccc19a2521e453d5d25952eb697977` | `idx-9dc3d0d70e2767ef`: “Sent an invoice corrected for the new shipping fee.”; source hash `b02737d1b31f0927dfecf965a88ad5fbbde165672b20548a18a0324cdd2ee9d2` |
+
+For each pair, the old index was built and activated before the Matrix source
+change; the changed row was resynced and a new index built and activated. Both
+pinned and active `/v1/search` responses returned HTTP 200, the expected text
+and the hash shown. The final source metadata hash matched the active semantic
+result, and the source-store bytes contained the shipping-fee text. The semantic
+cutover rolled back to the prior hash index before enrolling the new semantic
+index. The folder-source history test remains pending the Matrix 1.5.2 image.
 
 ## Separate Server–Lens CPU pilot
 

@@ -47,16 +47,20 @@ flowchart LR
 sequenceDiagram
     participant O as Operator
     participant M as Matrix
-    participant S as Server sources
+    participant S as Server sources and indexes
     participant L as Server ledger
     O->>M: Sync initial snapshot
     M->>S: Upload source paths
+    O->>S: Build and activate old index
     O->>M: Change rows and publish next snapshot
     M->>S: Update paths and upload CDC tombstone
+    O->>S: Build and activate new index
+    O->>S: Search pinned old index
+    S-->>O: Earlier chunk text and source hash
     O->>L: Write and correct a separate fact
     O->>L: Read at earlier sequence
     L-->>O: Earlier fact at that sequence
-    Note over S,L: A ledger pin does not establish prior source bytes
+    Note over S,L: Index history and ledger sequence history are separate
 ```
 
 ## Prerequisites
@@ -138,6 +142,22 @@ decoding bypasses RLS. A deletion is rendered as a tombstone at the row path,
 not an absence. Refer to the [Matrix Mode A guide](https://github.com/iokaio/munarium-matrix/blob/main/docs/guides/mode-a-materialize.md)
 and [PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/main/docs/adapters/build-matrix.md#postgres).
 
+Build and approve the initial hash indexes **before** changing the source. The
+run stops at each cutover; inspect the build and verify results and use the
+printed run ID and each awaiting ordinal in `docker compose -p lens3-lab exec
+-T server /mmctl approve <run-id> <ordinal>`. Confirm the run reaches `done`.
+
+```powershell
+docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/shape.yaml
+docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/provider-ollama.yaml
+docker compose -p lens3-lab exec -T server /mmctl runbook validate -f /lab/runbook.yaml
+docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/runbook.yaml
+docker compose -p lens3-lab exec -T server /mmctl run integration-lab --watch
+# After approving both cutovers, record the active ticket index:
+$oldIndex = (docker compose -p lens3-lab exec -T server-db psql -U lab -d lab -Atc "SELECT i.id FROM index_versions i JOIN collections c ON c.tenant_id=i.tenant_id AND c.id=i.collection_id WHERE c.tenant_id='lens3fresh' AND c.name='integration-records' AND i.active;").Trim()
+if (-not $oldIndex) { throw 'No active ticket index' }
+```
+
 ## 3. Change and resync
 
 Capture the initial source IDs, hashes and any evidence needed for comparison.
@@ -159,24 +179,33 @@ foreach ($s in @('tickets','policies')) {
 Wait for completion and inspect the run records. The recorded run processed
 three CDC changes and uploaded two changed/new landing records, skipping 11
 unchanged records. Inspect Server's source paths and current bytes, including
-the tombstone. Upload receipts and changed hashes are not proof that an as-of
-read of old source bytes exists. The standalone ledger sequence below does
-prove a separate ledger fact's point-in-time behavior.
+the tombstone. Re-run `integration-lab`, inspect and approve the new index
+cutovers as in step 2. Then compare a search pinned to `$oldIndex` with the
+active search:
+
+```powershell
+docker compose -p lens3-lab exec -T server /mmctl run integration-lab --watch
+# Inspect and approve both printed cutovers before continuing.
+$env:LAB_SERVER_MGMT = $cfg.LAB_SERVER_MGMT
+$env:LAB_SERVER_RW = $cfg.LAB_SERVER_RW
+python history.py --base-url $server --collection integration-records --old-index $oldIndex --source-path tickets/support_tickets/201.md --query invoice --old-text 'Sent a duplicate invoice.' --new-text 'Sent an amended invoice.'
+docker compose -p lens3-lab exec -T server-db psql -U lab -d lab -c "SELECT convert_from(bytes,'UTF8') FROM source_blobs WHERE tenant_id='lens3fresh' AND blob_name='lens3fresh/tickets/support_tickets/201.md';"
+Remove-Item Env:LAB_SERVER_RW
+```
+
+The pinned search must return the old chunk text and hash; the active search
+must return the new text and hash. `GET /v1/sources/{id}` returns current
+metadata, not bytes; the last command reads the current bytes directly from
+this disposable PostgreSQL source store. Raw source bytes at the same path are
+current-only. Index history lasts only while the older index's chunks remain
+retained: `retireOld` removes chunks of inactive versions beyond its configured
+retention count. Preserve the needed versions when setting that count. Ledger
+`as_of_seq` below is a separate mechanism.
 
 ## 4. Build and grade hash retrieval
 
-```powershell
-docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/shape.yaml
-docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/provider-ollama.yaml
-docker compose -p lens3-lab exec -T server /mmctl runbook validate -f /lab/runbook.yaml
-docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/runbook.yaml
-docker compose -p lens3-lab exec -T server /mmctl run integration-lab --watch
-```
-
-The run stops at each cutover. Inspect the build and verify results, then use
-the printed run ID and each awaiting ordinal in `docker compose -p lens3-lab
-exec -T server /mmctl approve <run-id> <ordinal>`. Verify the run reaches `done`.
-The Ollama provider is only a runbook declaration; no completion is requested.
+The current hash indexes were built and approved in step 3. The Ollama
+provider is only a runbook declaration; no completion is requested.
 
 ```powershell
 $env:LAB_SERVER_MGMT = $cfg.LAB_SERVER_MGMT
