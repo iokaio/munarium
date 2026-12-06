@@ -347,14 +347,14 @@ checks a status instead of catching an exception. Your UI shows a review
 queue instead of an error toast.
 
 **5. Retrieval answers carry provenance.** Hybrid search combines lexical
-full-text and vector similarity through reciprocal rank. It runs over
-content-addressed
-sources, and every result is wrapped in a provenance envelope: the source
-document hashes, the index version that produced the result, the ledger
-watermark that index reflects. Indexes are versioned and **immutable once
-built**. A rebuild creates a new version and requires an approved cutover.
-Old versions keep resolving. The cited answer your product gave in March is
-verifiable in August against the exact index that produced it.
+full-text and vector similarity through reciprocal rank. Each result carries a
+provenance envelope with source hashes, the index version and its ledger
+watermark. Source bytes are stored per tenant and logical path; re-uploading
+changed bytes replaces the current source. Retained index versions keep their
+chunk text and source hashes, while `as_of_seq` pins ledger facts. A rebuild
+creates a new index and requires an approved cutover. Retirement reclaims chunks
+for inactive versions beyond the configured retention count; once reclaimed, a
+version cannot be reconstructed from sources that have since changed.
 
 ### The shape of the system
 
@@ -2419,10 +2419,10 @@ default. The `local-hash@1` embedder is
 deterministic 256-dim feature hashing, so retrieval works with no
 provider account, and a tenant's BYOK embedder swaps in per index build,
 named in the manifest either way. And the versioning rule that carries
-invariant #5: "index_version = hash(shape_ref, chunker, embedder, sorted
-source set); builds are side-by-side and immutable; cutover is the
-`active` flip; old versions keep resolving so past envelopes stay
-verifiable."
+invariant #5: `index_version` incorporates the shape, chunker, embedder and
+source set; builds are side-by-side and immutable, and cutover flips the
+active pointer. Retained chunks support historical reads; retirement reclaims
+old chunks even though their manifests remain resolvable.
 
 Internally, collections are LIST-partitioned with one
 partition per collection, created as advisory-locked runtime DDL
@@ -8743,8 +8743,8 @@ directories, sessions-with-the-human all live in your API-management layer
 authenticates a human, decides what they are cleared to see, and asserts
 both facts downstream.
 
-**The mesh** owns the truth discipline: the document bytes and their
-content-addressed identity, versioned indexes, retrieval filtered by
+**The mesh** owns the truth discipline: current document bytes by tenant and
+path, source hashes, versioned indexes, retrieval filtered by
 clearance *before* ranking, the append-only ledger with its gates and pins,
 and the uid-attributed audit trail. It enforces what an
 already-authenticated caller may touch; it never decides who a human is.
@@ -9207,7 +9207,7 @@ curl -s -X POST http://127.0.0.1:18080/v1/ingest \
 
 Four fields, four teachings. `source_id` is stable and derived from the
 *path*. Upload different bytes to this path later and the id stays, the
-hash changes, and a rebuild is owed. `sha256` is the content address the
+hash changes, and a rebuild is owed. `sha256` is the content hash the
 provenance envelope will carry in stage 5. `existed: false` says this
 path+bytes pair is new. Replay the same request and you get
 `existed: true`, because ingest is idempotent.
@@ -9795,7 +9795,7 @@ outside its UI:
 
 | Stage | You own | You inherit |
 |---|---|---|
-| Corpus | the documents, the path/prefix layout, keeping answer keys out | content addressing, idempotent ingest, blob placement, extraction |
+| Corpus | the documents, the path/prefix layout, keeping answer keys out | hash verification, path-keyed ingest, blob placement, extraction |
 | Shape | fact vocabulary, supersession identity, chunk size | validation at the gate, index identity, chunking execution |
 | Runbook | collections + levels + compartments, prefix bindings, retrieval/model policy, the completion template | binding evaluation, the validator, versioning, soft removal |
 | Run | pressing approve (and deciding who may) | side-by-side builds, verify, cutover atomicity, version retirement, the execution record |
@@ -10376,9 +10376,8 @@ upload. Use a few strictly nested levels and compartments for same-level
 audiences that must stay separate. One comparison enforces this model, as the
 two-clearance example showed. Inherit the hybrid mechanics: two RRF legs and
 a keyless default. Treat BYOK embeddings as a measured choice that requires a
-rebuild. Sweep `extraction_status` to find invisible documents. Trust a
-lifecycle whose rebuilds users never see and whose old answers remain
-verifiable.
+rebuild. Sweep `extraction_status` to find invisible documents. Plan index
+retention and source backups for the historical answers you need to verify.
 
 As of 2026-08-19 this checklist is also *executable*: the server's guided
 authoring surface asks exactly these questions in exactly this order

@@ -297,8 +297,9 @@ Rules worth knowing:
   inside a 200 response (see the batch bullet below). Clearance is checked for
   every target *before* any bind commits, so a forbidden target never leaves a
   partial binding behind.
-- Upload is content-addressed and idempotent (`existed: true` on replay);
-  an optional `sha256` field is verified before commit.
+- Upload is keyed by tenant and logical path; replaying the same path and bytes
+  reports `existed: true`, while changed bytes replace the current source. An
+  optional `sha256` field is verified before commit.
 - Batches (≤ 500 files) report per-item results — one bad file never fails
   the batch, so check each result's `error`, not just the HTTP status.
 - New files become searchable after the next `buildIndex`+`cutover` run

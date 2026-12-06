@@ -64,13 +64,13 @@ The system is four layers plus one cross-cutting gateway. Each layer scales by a
           └──────────────┬──────────────────────┘
                          │
           ┌──────────────▼──────────────────────┐
-   Layer 4│  Object storage via object_store:   │  content-addressed source documents,
+   Layer 4│  Object storage via object_store:   │  current source documents by tenant/path,
           │  Az Blob · S3(-compat) · GCS ·      │  sealed evidence, search artifacts
           │  local file (pg/mem fallbacks)      │  (the datastore tier)
           └─────────────────────────────────────┘
 ```
 
-**Design tenets.** The model proposes; the mesh disposes — governance is a property of the command path, never an API to call or skip. Reproducibility is the product — every retrieval answer carries a provenance envelope (document ids, content hashes, index version, event watermark), and every index is rebuildable from content-addressed sources. Rebuild, don't migrate — derived stores are regenerable; only the ledger is precious. No proprietary service is required in the path — every managed cloud service is a substitution at a protocol seam, never a dependency.
+**Design tenets.** The model proposes; the mesh disposes — governance is a property of the command path, never an API to call or skip. Retrieval answers carry provenance (document ids, content hashes, index version and event watermark). Source storage keeps the current bytes per tenant and logical path; a changed re-upload replaces them. Retained index versions preserve chunk text and source hashes for historical retrieval, while ledger `as_of_seq` pins facts. Retirement reclaims chunks for inactive versions beyond the newest configured count. A retired version cannot be rebuilt from current sources if their bytes have changed; retain the matching source revisions or backups when reconstruction is required. No proprietary service is required in the path — every managed cloud service is a substitution at a protocol seam, never a dependency.
 
 ---
 
@@ -201,7 +201,7 @@ Range partitioning by `tenant_seq` keeps indexes small, vacuum local, and archiv
 
 ### 4.3 Durability and recovery
 
-CNPG can archive WAL to object storage (the Barman Cloud plugin) for point-in-time recovery per cell — **the chart does not configure a backup target**, so a chart install has a replica and no PITR until you add one; a managed service brings its own continuous backup. Either way the procedure, and what a database restore does and does not cover, is [ops/backup-restore.md](ops/backup-restore.md). Object storage also holds content-addressed source documents, sealed evidence and search artifacts, so **any derived store is rebuildable from ledger + sources** — the production form of "rebuild, don't migrate."
+CNPG can archive WAL to object storage (the Barman Cloud plugin) for point-in-time recovery per cell — **the chart does not configure a backup target**, so a chart install has a replica and no PITR until you add one; a managed service brings its own continuous backup. Either way the procedure, and what a database restore does and does not cover, is [ops/backup-restore.md](ops/backup-restore.md). Object storage can hold current source documents, sealed evidence and search artifacts. Rebuilding a historical index requires its matching source revisions; current source bytes do not preserve overwritten revisions.
 
 ---
 
@@ -227,13 +227,13 @@ index_version = hash(shape_id@version, chunker@version, embedder(provider, model
 
 Building a new index never mutates the serving one. The pipeline (executed by runbooks, §7):
 
-1. **Ingest** — sources land in object storage under their **logical path** (the caller-supplied filename), which is also their identity: collections bind by `filenamePrefix`, so the same bytes staged at two paths are two independently bindable, rebuildable, retirable sources. The content hash is verified before commit and travels with the source as *integrity*, not identity. An `ingest.recorded` event enters the ledger with hash, media type, and shape binding.
+1. **Ingest** — sources land in object storage under their **logical path** (the caller-supplied filename), which is also their identity: collections bind by `filenamePrefix`, so the same bytes staged at two paths are independently bindable and retirable sources. A declared content hash is verified before commit and travels with the source as *integrity*, not identity. An `ingest.recorded` event enters the ledger with hash, media type, and shape binding.
 2. **Extract & chunk** — binary formats are extracted to text first: DOCX and PDF text layers locally and deterministically, with an OPTIONAL, off-by-default document-intelligence escalation (`munarium-core::docintel::DocumentIntelligence`) for scans local extraction cannot read; the per-shape chunker (deterministic, versioned) then produces chunk records keyed by `(source_id, chunker_version, chunk_ordinal)`.
 3. **Embed** — via the tenant's own provider credentials through the Provider Gateway (§9); embedding calls are batched, cached by request hash (invocation provenance), and recorded with provider/model/dimension in the manifest.
 4. **Load & verify** — chunks and vectors load into a new index version; verification must pass before the version is eligible.
 5. **Cutover** — an atomic pointer flip (`POST /v1/collections/{id}/activate-index`, a compare-and-swap on the active version); the old version is retained per retention policy for reproduction of past answers.
 
-**Re-indexing** is the same pipeline with a different trigger — new chunker version, new embedding model, corrected sources, or an explicit operator runbook — and always builds side-by-side then flips. A re-index never makes previously issued provenance envelopes unverifiable: old index manifests remain resolvable for as long as retention holds.
+**Re-indexing** is the same pipeline with a different trigger — new chunker version, new embedding model, corrected sources, or an explicit operator runbook — and always builds side-by-side then flips. Retained index chunks support historical retrieval; retirement can reclaim those chunks while leaving the manifest resolvable.
 
 ---
 
@@ -454,7 +454,7 @@ Versioned, gRPC-first with a JSON/HTTP twin; the protos in `proto/` and the gene
 | **Command** | `AppendEvents` (idempotent, optimistic head), `ProposeClaim`, `AcceptClaim`, `SupersedeClaim`, `OpenPromise`, `FulfillPromise`, `LockAnchor` |
 | **Query** | `GetHead`, `GetClaim`, `SliceFacts` (current or `as_of_seq`), `GetLineage`, `ComposeContext` (budget-bounded) |
 | **Retrieval** | `HybridSearch` → results + ProvenanceEnvelope; collections; index activation |
-| **Ingest** | single, batch and bulk-session ingest (verify-then-commit, content-addressed) |
+| **Ingest** | single, batch and bulk-session ingest (verify-then-commit, tenant/path identity) |
 | **Shapes/Runbooks** | apply, validate, run, approve; sessions and turns over a runbook; guided authoring |
 | **Providers** | apply config, health, complete, embed (governed; tenant-scoped); token budgets |
 | **Evidence** | sealed evidence artifacts, findings, research profiles (the evidence hierarchy) |

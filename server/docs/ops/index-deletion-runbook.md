@@ -82,7 +82,7 @@ Do **not** delete these — provenance must keep resolving:
 | `collections` row (status `retired`) | the id is referenced by manifests, sessions, interactions |
 | `index_versions` rows + manifests | every past ProvenanceEnvelope names an index version |
 | `collection_sources` rows | the audit of what fed the collection |
-| `sources` rows | content-addressed; may feed OTHER collections |
+| `sources` rows | identified by tenant and logical path; may feed OTHER collections |
 | `sessions` / `session_turns` / `interactions` | the uid-attributed audit trail |
 | ledger events | append-only by design |
 

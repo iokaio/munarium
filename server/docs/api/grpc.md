@@ -19,7 +19,7 @@ JSON bodies and handlers as REST. See the
 | `mmp.v1.CommandService` | writes through the gates: CreateVersion, ProposeClaim, AppendEvents, OpenPromise, FulfillPromise, LockAnchor, RecordCounts, UpsertDigest |
 | `mmp.v1.QueryService` | GetHead, GetClaim, SliceFacts, GetLineage, ListAnchors, ListPromises, ComposeContext, CounterTotals, ListDigests — every read takes `as_of_seq` |
 | `mmp.v1.RetrievalService` | HybridSearch (+ ProvenanceEnvelope), GetIndexVersion; collection twins: CreateCollection, ListCollections, GetCollection |
-| `mmp.v1.IngestService` | PutSource (client-streaming, content-addressed), RecordIngest; REST twin: IngestFiles (1..500, native bytes, per-item outcomes) |
+| `mmp.v1.IngestService` | PutSource (client-streaming, hash-verified, current bytes per tenant/path), RecordIngest; REST twin: IngestFiles (1..500, native bytes, per-item outcomes) |
 | `mmp.v1.RunbookService` | ApplyShape, ApplyRunbook, RunRunbook, GetRun, ApproveStep; REST twins: ListRunbooks, GetRunbookInfo, ValidateRunbook, RequestRemoval, ConfirmRemoval |
 | `mmp.v1.ProviderService` | ApplyProviderConfig, ProviderHealth, Complete, Embed |
 | `mmp.v1.SessionService` | CreateSession / Turn / GetSession / CloseSession — data-plane auth (capability JWT + `munarium-uid`). Streaming turns use `ServerApiService/TurnStream`. |

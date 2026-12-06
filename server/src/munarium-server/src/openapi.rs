@@ -454,7 +454,7 @@ impl Modify for SecurityAddon {
         (name = "command", description = "Writes through the deterministic gates; Idempotency-Key required"),
         (name = "query", description = "Point-in-time reads; every route accepts as_of_seq"),
         (name = "shapes", description = "Declarative shape publication (YAML); violations record disputed claims"),
-        (name = "ingest", description = "Content-addressed source upload + ingest events"),
+        (name = "ingest", description = "Hash-verified source upload by tenant and path + ingest events"),
         (name = "retrieval", description = "Hybrid search + versioned immutable indexes; every answer carries a ProvenanceEnvelope. Postgres store only"),
         (name = "providers", description = "BYOK provider gateway; invocations recorded as ledger events when a version is named"),
         (name = "runbooks", description = "Checkpointed step machines with approval gates; every transition is a ledger event. Postgres store only"),
