@@ -53,7 +53,6 @@ link for its release history and subsequent updates.
 | Server | .NET | [Ioka.Munarium.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.1) | 1.5.1 | [.NET](dotnet/README.md#install) |
 | Server | Java | [io.ioka.munarium:munarium-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.1) | 1.5.1 | [Java](java/README.md#install) |
 
-
 Matrix client 1.5.1 is published separately as
 [munarium-matrix on PyPI](https://pypi.org/project/munarium-matrix/1.5.1/),
 [Ioka.Munarium.Matrix.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Matrix.Client/1.5.1),

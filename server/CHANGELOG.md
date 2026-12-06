@@ -5,7 +5,7 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
-## 1.5.1 — Unreleased
+## 1.5.1 — 2026-12-06
 
 This maintenance release is the first Server image published from this
 repository's signed workflow. Its cosign certificate identity is

@@ -124,6 +124,12 @@ receipts, completed replay, unresolved handler failure, source hold and denial,
 process reopen and a compatible database restore passed. These are synthetic
 recovery checks, not certification of a production restore.
 
+Certification covers the default configuration only. Opt-in inference, MCP and
+scale-out are covered by source tests, not image qualification. Cluster and
+Azure qualification is deferred. Migrations 0043–0090 prevent an image-only
+downgrade; take a backup before upgrading and follow the
+[1.5 upgrade and rollback guide](docs/guides/server-1.5.md).
+
 ```console
 docker pull iokaio/munarium@sha256:e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc
 cosign verify --certificate-identity https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com docker.io/iokaio/munarium@sha256:e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc
