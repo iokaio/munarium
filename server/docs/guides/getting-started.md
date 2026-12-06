@@ -1,6 +1,6 @@
 # Getting started with Munarium Server
 
-This guide uses the published **1.5.0** image; Server 1.5.1 is being prepared. Before upgrading an older installation, follow
+This guide uses the published **1.5.1** image. Before upgrading an older installation, follow
 the [1.5 release guide](server-1.5.md).
 
 This guide takes you from the Docker image to a small, persistent
@@ -32,7 +32,7 @@ optional completion asks a configured model to turn that evidence into an answer
 ## 2. Start a persistent local Server
 
 You need PowerShell 7.3 or later and Docker Desktop running Linux containers.
-The published `iokaio/munarium:1.5.0` image supports AMD64 and ARM64 and includes
+The published `iokaio/munarium:1.5.1` image supports AMD64 and ARM64 and includes
 the Server and `/mmctl` CLI. Matrix and your application UI are separate
 deployments. No source checkout or Rust toolchain is required.
 
@@ -73,7 +73,7 @@ services:
       timeout: 3s
       retries: 20
   server:
-    image: iokaio/munarium:1.5.0
+    image: iokaio/munarium:1.5.1
     depends_on:
       postgres:
         condition: service_healthy
@@ -131,7 +131,7 @@ and `http://localhost:18080/docs` for the API documentation. Direct gRPC is
 available on port 15051; this walkthrough uses REST. If a host port is busy,
 change the left-hand port in Compose and update `$base` accordingly.
 
-`1.5.0` is immutable; `1.5` and `latest` can advance. For deployments you need
+`1.5.1` is immutable; `1.5` and `latest` can advance. For deployments you need
 to reproduce exactly, pin the verified image digest from the
 [publication record](../../CONTAINER.md#versions-and-verification).
 The [deployment walkthrough](dev-guide.md#deploy-the-published-docker-hub-image)

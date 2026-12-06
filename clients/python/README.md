@@ -1,7 +1,6 @@
 # munarium-client (Python)
 
-Client source **1.5.1** targets **Munarium Server 1.5.1**; the published client
-remains 1.5.0. The source declares support for
+Client **1.5.1** targets **Munarium Server 1.5.1** and declares support for
 Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
 
 Official Python client for munarium-server: the full ten-plane surface
@@ -15,14 +14,14 @@ Python ≥ 3.11 · fully typed (`py.typed`, mypy --strict clean).
 
 ## Install
 
-The registry example below pins the published **1.5.0** client release, which
+The registry example below pins the published **1.5.1** client release, which
 supports Server 1.5 and 1.4. Published 1.4.0 retains its Server 1.4/1.3 range.
 
 Install [munarium-client from PyPI](https://pypi.org/project/munarium-client/)
 with Python 3.11+:
 
 ```console
-python -m pip install munarium-client==1.5.0
+python -m pip install munarium-client==1.5.1
 ```
 
 Or install from the repository root of a complete checkout:
@@ -177,7 +176,7 @@ for each artifact. A refused read stops export before a file is published.
 
 Install the optional extra to add Word, Excel and PowerPoint output. From a
 source checkout, run `python -m pip install "./clients/python[office]"`.
-Once 1.5 is published, use `python -m pip install "munarium-client[office]"`.
+For the published package, use `python -m pip install "munarium-client[office]"`.
 Add `--office` to the create command to include all three formats.
 
 ```python
