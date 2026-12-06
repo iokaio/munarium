@@ -1,8 +1,9 @@
 # Munarium clients — release notes
 
-## 1.5.2 — prepared, Server 1.5.2 clients
+## 1.5.2 — 2026-12-06, Server 1.5.2 clients
 
-- Prepare all four clients and the Rust wire crates for 1.5.2 publication.
+- Publish all four clients and the Rust wire crates at 1.5.2 through
+  `iokaio/munarium-clients-publish`.
 - Exercise 64-, 768- and 4,096-dimension semantic bindings through the complete
   API, and JSON pass-through of index dimensions at those values and 1,024.
   Server 1.5.2 supports 64–4,096 dimensions; earlier Servers refuse bindings

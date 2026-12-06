@@ -30,10 +30,10 @@ and is not supported is in [SUPPORT.md](../SUPPORT.md); conduct is the Contribut
 
 ## Server 1.5 clients
 
-The prepared Server client packages **1.5.2** target **Server 1.5.2** and declare support
+Server client packages **1.5.2** target **Server 1.5.2** and declare support
 for Server minors **1.5 and 1.4**, as recorded in
-[`compatibility.json`](compatibility.json). The Rust package will use the 1.5.2
-wire crates from crates.io after publication; checkout builds use the adjacent Server tree.
+[`compatibility.json`](compatibility.json). The Rust package uses the 1.5.2
+wire crates from crates.io; checkout builds use the adjacent Server tree.
 The complete API carries semantic bindings as JSON. Server 1.5.2 accepts endpoint
 dimensions from 64 through 4,096, including Lens at 768; Server 1.5.1 accepts
 1,024 for semantic indexing. See the [inference guide](../server/docs/guides/inference-endpoints.md).
@@ -43,7 +43,7 @@ Server 1.4/1.3 range. See the
 
 ## Installation and publication
 
-All four Server client libraries are published at **1.5.1**. Published 1.4.0
+All four Server client libraries are published at **1.5.2**. Published 1.4.0
 retains its Server 1.4/1.3 range, and historical Server client 1.1.1 retains its
 Server 1.2/1.1 compatibility.
 Registry versions verified on **2026-12-06 UTC** are listed below; follow each package
@@ -51,10 +51,10 @@ link for its release history and subsequent updates.
 
 | Service | Language | Published package | Latest verified version | Installation guide |
 |---|---|---|---|---|
-| Server | Rust | [munarium-client on crates.io](https://crates.io/crates/munarium-client/1.5.1) | 1.5.1 | [Rust](rust/README.md#install) |
-| Server | Python | [munarium-client on PyPI](https://pypi.org/project/munarium-client/1.5.1/) | 1.5.1 | [Python](python/README.md#install) |
-| Server | .NET | [Ioka.Munarium.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.1) | 1.5.1 | [.NET](dotnet/README.md#install) |
-| Server | Java | [io.ioka.munarium:munarium-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.1) | 1.5.1 | [Java](java/README.md#install) |
+| Server | Rust | [munarium-client on crates.io](https://crates.io/crates/munarium-client/1.5.2) | 1.5.2 | [Rust](rust/README.md#install) |
+| Server | Python | [munarium-client on PyPI](https://pypi.org/project/munarium-client/1.5.2/) | 1.5.2 | [Python](python/README.md#install) |
+| Server | .NET | [Ioka.Munarium.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.2) | 1.5.2 | [.NET](dotnet/README.md#install) |
+| Server | Java | [io.ioka.munarium:munarium-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.2) | 1.5.2 | [Java](java/README.md#install) |
 
 Matrix client 1.5.1 is published separately as
 [munarium-matrix on PyPI](https://pypi.org/project/munarium-matrix/1.5.1/),
@@ -63,9 +63,9 @@ and [munarium-matrix-client on Maven Central](https://central.sonatype.com/artif
 
 The first public Server client release was **1.1.0** on 2026-09-15. The
 **1.1.1** release added the Rust package README, with no API changes.
-The 1.5.1 Rust client's wire dependencies are published as
-[munarium-proto 1.5.1](https://crates.io/crates/munarium-proto/1.5.1) and
-[munarium-api-types 1.5.1](https://crates.io/crates/munarium-api-types/1.5.1).
+The 1.5.2 Rust client's wire dependencies are published as
+[munarium-proto 1.5.2](https://crates.io/crates/munarium-proto/1.5.2) and
+[munarium-api-types 1.5.2](https://crates.io/crates/munarium-api-types/1.5.2).
 [`compatibility.json`](compatibility.json) records source versions, registries
 and supported services; use the registry links above to check availability.
 
@@ -75,8 +75,8 @@ references, Rust path dependencies and Java Gradle composite builds); record the
 commit for reproducibility. Server client builds from a checkout need the
 sibling `server/` tree for wire types or protobufs.
 
-The `server-crates-v1.5.1` and `clients-v1.5.1` tags identify source
-`e53516572f098a64534c41715f9215c040a300cc`. Their packages are published
+The `server-crates-v1.5.2` and `clients-v1.5.2` tags identify source
+`1d21c9a9f8583de82ada355447960363a393ae53`. Their packages are published
 in the registries above, including Maven Central.
 
 Earlier 1.5.0 packages were published on 2026-12-05 through
@@ -118,7 +118,7 @@ the four Server client package versions are aligned with Server 1.3.0 for clarit
 `clients/check_compatibility.py` fails CI if `compatibility.json`'s recorded version for a
 language ever drifts from what that language's own manifest declares.
 
-The four prepared Server client packages are **1.5.2**, targeting **Server 1.5.2**,
+The four Server client packages are **1.5.2**, targeting **Server 1.5.2**,
 with supported Server minors **1.5 and 1.4** recorded in
 `compatibility.json`.
 `ServerApiClient` provides every documented operation over REST and native gRPC,
