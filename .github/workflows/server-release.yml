@@ -407,7 +407,7 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.evidence.result == 'success' && needs.publish-candidate.result == 'success' && needs.verify-pulled.result == 'success' && inputs.publish == true && github.ref == 'refs/heads/main' }}
     needs: [plan, assemble, evidence, publish-candidate, verify-pulled]
     runs-on: ubuntu-24.04
-    environment: release-promote
+    environment: release
     permissions:
       contents: read
     steps:

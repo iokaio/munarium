@@ -132,7 +132,7 @@ def inspect(path):
             environment = job.get('environment')
             if isinstance(environment, dict):
                 environment = environment.get('name')
-            if environment not in {'release', 'release-promote'}:
+            if environment != 'release':
                 raise ValueError(f'{path}: {name} requires an approved environment')
             condition = condition_text(job)
             needs = dependencies(job)
