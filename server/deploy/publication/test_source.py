@@ -1,5 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import urllib.error
 import unittest
+from unittest.mock import patch
+from pathlib import Path
+
+import source
 
 from source import REQUIRED, validate_checks
 
@@ -23,6 +34,53 @@ class SourceTest(unittest.TestCase):
         later = dict(self.runs[0], id=999, conclusion='failure')
         with self.assertRaises(ValueError):
             validate_checks(self.runs + [later], self.revision)
+
+    def test_github_token_header_and_anonymous_access(self):
+        for token in (None, 'fixture-token-value'):
+            def response(request, timeout):
+                self.assertEqual(request.get_header('Authorization'), 'Bearer ' + token if token else None)
+                return io.BytesIO(json.dumps({'check_runs': []}).encode())
+            environment = {'GITHUB_TOKEN': token} if token else {}
+            with self.subTest(authenticated=bool(token)), patch.dict(os.environ, environment, clear=True), \
+                 patch.object(source.urllib.request, 'urlopen', side_effect=response), \
+                 patch.object(source, 'validate_checks', return_value=[]):
+                self.assertEqual(source.get_checks(self.revision), [])
+
+    def test_rate_limit_errors_do_not_disclose_token(self):
+        for status in (403, 429):
+            for token in (None, 'fixture-token-value'):
+                error = urllib.error.HTTPError('https://example.invalid', status, 'fixture-token-value', {}, None)
+                environment = {'GITHUB_TOKEN': token} if token else {}
+                with self.subTest(status=status, authenticated=bool(token)), patch.dict(os.environ, environment, clear=True), \
+                     patch.object(source.urllib.request, 'urlopen', side_effect=error), self.assertRaises(ValueError) as caught:
+                    source.get_checks(self.revision)
+                self.assertIn(str(status), str(caught.exception))
+                self.assertIn('authenticated' if token else 'anonymous', str(caught.exception))
+                self.assertNotIn('fixture-token-value', str(caught.exception))
+
+    def test_token_not_written_to_evidence_or_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'checks.json'
+            args = ['source.py', '--version', '1.5.1', '--revision', self.revision, '--output', str(output)]
+            manifest = '[workspace.package]\nversion = "1.5.1"\n'
+            result = subprocess.CompletedProcess([], 0, stdout=manifest)
+            with patch.dict(os.environ, {'GITHUB_TOKEN': 'fixture-token-value'}, clear=True), \
+                 patch.object(sys, 'argv', args), patch.object(source, 'tag_on_main'), \
+                 patch.object(source.subprocess, 'run', return_value=result), \
+                 patch.object(source, 'get_checks', return_value=[]), \
+                 patch('sys.stdout', new_callable=io.StringIO) as stdout, \
+                 patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                self.assertEqual(source.main(), 0)
+            self.assertNotIn('fixture-token-value', output.read_text(encoding='utf-8'))
+            self.assertNotIn('fixture-token-value', stdout.getvalue() + stderr.getvalue())
+
+    def test_transport_error_does_not_disclose_token(self):
+        with patch.dict(os.environ, {'GITHUB_TOKEN': 'fixture-token-value'}, clear=True), \
+             patch.object(source.urllib.request, 'urlopen', side_effect=OSError('fixture-token-value')), \
+             self.assertRaises(ValueError) as caught:
+            source.get_checks(self.revision)
+        self.assertNotIn('fixture-token-value', str(caught.exception))
+        self.assertIn('authenticated', str(caught.exception))
 
     def test_untrusted_app_or_non_main_not_accepted(self):
         for field, value in [('app', {'slug': 'other'}), ('check_suite', {'head_branch': 'branch'})]:

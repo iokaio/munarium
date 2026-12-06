@@ -2,9 +2,11 @@
 """Check the annotated release tag, source version, and exact-commit main CI."""
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tomllib
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -31,10 +33,20 @@ def validate_checks(runs, revision):
 def get_checks(revision):
     require(REVISION.fullmatch(revision) is not None, 'invalid revision')
     headers = {'Accept': 'application/vnd.github+json', 'User-Agent': 'munarium-release-verifier', 'X-GitHub-Api-Version': '2022-11-28'}
+    token = os.environ.get('GITHUB_TOKEN')
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
     def api(path):
         request = urllib.request.Request('https://api.github.com/repos/iokaio/munarium/' + path, headers=headers)
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            authentication = 'authenticated' if token else 'anonymous'
+            raise ValueError(f'GitHub API HTTP {error.code} ({authentication})') from None
+        except OSError:
+            authentication = 'authenticated' if token else 'anonymous'
+            raise ValueError(f'GitHub API request failed ({authentication})') from None
     runs = []
     for page in range(1, 21):
         batch = api(f'commits/{revision}/check-runs?per_page=100&page={page}')['check_runs']

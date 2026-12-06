@@ -52,6 +52,7 @@ jobs:
       - name: Validate tag, reviewed baseline and exact source CI
         id: validate
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           CANDIDATE: ${{ inputs.candidate }}
           BASELINE: ${{ inputs.baseline }}
@@ -306,6 +307,7 @@ jobs:
           name: release-evidence
       - name: Recheck source, archive and complete certification
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
           REVISION: ${{ needs.plan.outputs.revision }}
         run: |
@@ -322,6 +324,7 @@ jobs:
       - name: Import unchanged, sign and verify the candidate
         id: publish
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
           REVISION: ${{ needs.plan.outputs.revision }}
           CANDIDATE: ${{ needs.plan.outputs.candidate }}
@@ -438,6 +441,7 @@ jobs:
           merge-multiple: true
       - name: Recheck source and evidence before authentication
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
           REVISION: ${{ needs.plan.outputs.revision }}
         run: |
@@ -453,6 +457,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Reverify and move release tags
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
           REVISION: ${{ needs.plan.outputs.revision }}
           CANDIDATE: ${{ needs.plan.outputs.candidate }}
