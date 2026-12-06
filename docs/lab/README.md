@@ -53,6 +53,7 @@ side, and the worked example grades both.
 | [03-grading.md](03-grading.md) | Write the key, understand the graded kinds, run the grader keyless and then with a model, read the scorecard, iterate and release |
 | [04-memory-governance.md](04-memory-governance.md) | Walk a planted contradiction through the ledger: disputed, reviewed, corrected, read at a point in time |
 | [example/README.md](example/README.md) | The complete sequence over a fictional equipment-support corpus, with the files and scripts |
+| [integration/README.md](integration/README.md) | Matrix PostgreSQL and landing records, Server retrieval, Lens CPU and the recorded local pilot |
 
 ## Prerequisites
 
@@ -84,6 +85,7 @@ side, and the worked example grades both.
 
 ## Scope
 
-This guide covers Munarium Server. A lab that also measures structured evidence from Munarium
-Matrix uses the same loop with `mmctl matrix verify` for the contract side; start from the
+This guide covers Munarium Server. The [integration pilot](integration/README.md)
+adds Matrix materialization and Lens retrieval. A lab that also measures structured evidence
+from Munarium Matrix uses the same loop with `mmctl matrix verify` for the contract side; start from the
 [Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/docs/README.md) for that half.

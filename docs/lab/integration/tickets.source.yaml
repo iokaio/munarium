@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata: {name: tickets, version: 1}
+spec:
+  adapter: postgres
+  connection: {host: source-db, database: source, schema: public, sslmode: disable}
+  credentialRef: source-reader
+  egress: {allowHosts: [source-db]}
+  role:
+    mustBe: {readOnly: true, subjectToRowSecurity: true, notOwner: true}
+  authorization: {strategy: source_native}
+  limits: {maxRows: 10000, maxBytes: 8388608, statementTimeoutMs: 8000, budgetPerHour: 500}
+  snapshot: {kind: pg_snapshot, replayLevel: sealed_result}
+  schemaFingerprint: {onDrift: refuse}
+  sync:
+    mode: cdc
+    entity: {table: support_tickets, key: [id]}
+    projection: [id, customer_id, topic, resolution]

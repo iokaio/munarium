@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: Runbook
+metadata: {name: integration-governance, version: 1}
+spec:
+  sources: {container: sources, prefix: ""}
+  collections:
+    - name: integration-restricted
+      shape: integration-documents@1
+      accessLevel: 1
+      compartments: [support]
+      sources: {filenamePrefix: "tickets/", mediaTypes: [text/markdown]}
+  retrieval: {topK: 6, rrfK: 60, candidateN: 50}
+  models:
+    default: {provider: lab-ollama, tier: fast}
+    tasks:
+      completion: {provider: lab-ollama, tier: fast}
+    allowOverrides: [lab-ollama]
+  steps:
+    - resolveSources: {}
+    - buildIndex: {}
+    - verify: {}
+    - cutover: {approval: required}
+    - retireOld: {keep_versions: 2}

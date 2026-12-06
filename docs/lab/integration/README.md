@@ -1,0 +1,302 @@
+# Matrix, Server and Lens integration pilot
+
+This lab materializes fictional PostgreSQL rows and documents authored in a
+synced folder, builds a hash index, then measures Lens CPU retrieval against
+the same evidence key. It exercises the Matrix 1.5.1 and Server 1.5.2 wire
+boundary on a disposable local stack. It is a small pilot, not a benchmark.
+See [the recorded run](RECORDED-RUN.md) for results and unresolved limitations.
+
+The stock Matrix document sources do not accept MinIO or Azurite endpoints.
+This lab therefore converts document text into a versioned JSONL landing export:
+Matrix materializes **records**, not native document files. A OneDrive-synced
+folder is optional and is read from disk; this is not the unregistered Microsoft
+Graph OneDrive connector. The answer key never enters the export or a mount.
+
+```mermaid
+flowchart LR
+    D[(Source PostgreSQL)] --> M[Matrix]
+    F[Synced document folder] --> E[JSONL landing export]
+    E --> M
+    M --> S[Server]
+    S --> P[(Server PostgreSQL)]
+    M --> MP[(Matrix PostgreSQL)]
+    S --> L[Lens CPU]
+    G[Grader and answer key] --> S
+```
+
+```mermaid
+flowchart LR
+    D[Source rows] --> M[Matrix Mode A]
+    F[Folder text] --> X[Versioned JSONL export] --> M
+    M --> U[Server source uploads]
+    U --> I[Hash or semantic index]
+    Q[Question] --> I
+    I --> R[Ranked evidence and citations]
+    L[Lens embeddings and reranking] --> I
+    R --> G[External evidence grade]
+    H[Server ledger and sequence pins] -. separate history .-> R
+```
+
+```mermaid
+sequenceDiagram
+    participant O as Operator
+    participant M as Matrix
+    participant S as Server sources
+    participant L as Server ledger
+    O->>M: Sync initial snapshot
+    M->>S: Upload source paths
+    O->>M: Change rows and publish next snapshot
+    M->>S: Update paths and upload CDC tombstone
+    O->>L: Write and correct a separate fact
+    O->>L: Read at earlier sequence
+    L-->>O: Earlier fact at that sequence
+    Note over S,L: A ledger pin does not establish prior source bytes
+```
+
+## Prerequisites
+
+- Docker Desktop in Linux-container mode, Compose v2 and Python 3.11 or later.
+  Allow at least 20 GB free for images, build cache and disposable data. The
+  lab uses CPU Lens; a GPU is optional and is not used by this Compose file.
+- A local Server 1.5.2 image built from the intended Server revision. From the
+  repository root, `docker build -t munarium-server:lab ./server` is the
+  documented source build. Ensure the build context contains no private local
+  files; a clean checkout is recommended.
+- PowerShell 7 for the commands below. Docker must be permitted to read the
+  selected document and export folders. Use a fresh folder containing only
+  the fictional files in [corpus](corpus/).
+
+## 1. Create a private configuration and publish the first snapshot
+
+From this directory, copy `.env.example` to `.env`, set `LAB_SERVER_IMAGE` to
+your local image tag and `LAB_EXPORT_HOST_DIR` to the absolute path of the
+`exports` directory. Fill each remaining value with a different long random
+alphanumeric test-only value. The signing secret must be at least 32 bytes.
+Use no production credentials. `.env` and `exports/` are ignored by Git.
+The example file contains no usable secrets. Inspect the image label and record
+its ID and source revision before running.
+
+```powershell
+cd docs/lab/integration
+Copy-Item .env.example .env
+# Edit .env privately. Choose a new local or OneDrive-synced folder below.
+$docs = '<absolute path to a new empty folder>'
+New-Item -ItemType Directory -Path $docs
+Copy-Item -Path corpus/* -Destination $docs
+python export.py $docs exports synced-v1 --activate
+docker compose -p lens3-lab config --quiet
+docker compose -p lens3-lab up -d
+```
+
+`export.py` rejects a nonempty snapshot name already in use, symlinks and
+non-text entries. Its immutable snapshot contains a manifest and a checksum;
+`exports/manifest.json` is the stable pointer used by Matrix. The Server and
+Matrix host ports are assigned by Docker on loopback. Find them with
+`docker compose -p lens3-lab port server 8080` and
+`docker compose -p lens3-lab port matrix 8180`. Wait for Server `/readyz`
+and for all three PostgreSQL services to become healthy.
+
+## 2. Apply sources and sync
+
+Load the private environment into the current PowerShell process without
+printing it, then set the two URLs from the port commands above:
+
+```powershell
+$cfg = @{}
+Get-Content .env | ForEach-Object { $p = $_ -split '=', 2; if ($p.Count -eq 2) { $cfg[$p[0]] = $p[1] } }
+$matrix = 'http://127.0.0.1:<matrix-port>'
+$server = 'http://127.0.0.1:<server-port>'
+$mxrw = @{Authorization = 'Bearer ' + $cfg.LAB_MATRIX_RW}
+$srw = @{Authorization = 'Bearer ' + $cfg.LAB_SERVER_RW; 'X-Munarium-Uid' = 'lab-operator'}
+$smgmt = @{Authorization = 'Bearer ' + $cfg.LAB_SERVER_MGMT; 'X-Munarium-Uid' = 'lab-operator'}
+foreach ($f in @('tickets.source.yaml','documents.source.yaml')) {
+  Invoke-RestMethod "$matrix/v1/assets" -Method Post -Headers $mxrw -ContentType text/yaml -InFile $f
+}
+foreach ($s in @('tickets','policies')) {
+  Invoke-RestMethod "$matrix/v1/datasources/$s/introspect" -Method Post -Headers $mxrw
+  Invoke-RestMethod "$matrix/v1/datasources/$s/sync" -Method Post -Headers $mxrw
+}
+```
+
+Introspection must report a passing posture. Sync only queues jobs. Inspect
+Matrix's `sync_jobs` and `sync_runs` in its disposable database and wait for
+both jobs to finish; the initial counts should be 8 tickets and 12 policies:
+
+```powershell
+docker compose -p lens3-lab exec -T matrix-db psql -U lab -d matrix -c 'SELECT source_name,state,records_read,documents_uploaded,refusal_json FROM matrix.sync_runs ORDER BY started_at;'
+```
+
+The source reader has `SELECT` and `REPLICATION`, no DML or table ownership.
+Its publication row filter mirrors its row-security policy because logical
+decoding bypasses RLS. A deletion is rendered as a tombstone at the row path,
+not an absence. Refer to the [Matrix Mode A guide](https://github.com/iokaio/munarium-matrix/blob/main/docs/guides/mode-a-materialize.md)
+and [PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/main/docs/adapters/build-matrix.md#postgres).
+
+## 3. Change and resync
+
+Capture the initial source IDs, hashes and any evidence needed for comparison.
+Change the fictional source and folder, then publish a second immutable snapshot:
+
+```powershell
+docker compose -p lens3-lab exec -T source-db psql -v ON_ERROR_STOP=1 -U lab -d source -c "INSERT INTO support_tickets VALUES (209,1,'Refund status','Confirmed the refund was issued.'); UPDATE support_tickets SET resolution='Sent an amended invoice.' WHERE id=201; DELETE FROM support_tickets WHERE id=208;"
+$file = Join-Path $docs '01-returns.md'
+$text = Get-Content -LiteralPath $file -Raw
+if (-not $text.Contains('30 calendar days')) { throw 'Unexpected starting document' }
+[IO.File]::WriteAllText($file, $text.Replace('30 calendar days','45 calendar days'), [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $docs '13-refunds.md'), "# Refund status`n`nBilling confirms completed refunds to the customer.`n", [Text.UTF8Encoding]::new($false))
+python export.py $docs exports synced-v2 --activate
+foreach ($s in @('tickets','policies')) {
+  Invoke-RestMethod "$matrix/v1/datasources/$s/sync" -Method Post -Headers $mxrw
+}
+```
+
+Wait for completion and inspect the run records. The recorded run processed
+three CDC changes and uploaded two changed/new landing records, skipping 11
+unchanged records. Inspect Server's source paths and current bytes, including
+the tombstone. Upload receipts and changed hashes are not proof that an as-of
+read of old source bytes exists. The standalone ledger sequence below does
+prove a separate ledger fact's point-in-time behavior.
+
+## 4. Build and grade hash retrieval
+
+```powershell
+docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/shape.yaml
+docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/provider-ollama.yaml
+docker compose -p lens3-lab exec -T server /mmctl runbook validate -f /lab/runbook.yaml
+docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/runbook.yaml
+docker compose -p lens3-lab exec -T server /mmctl run integration-lab --watch
+```
+
+The run stops at each cutover. Inspect the build and verify results, then use
+the printed run ID and each awaiting ordinal in `docker compose -p lens3-lab
+exec -T server /mmctl approve <run-id> <ordinal>`. Verify the run reaches `done`.
+The Ollama provider is only a runbook declaration; no completion is requested.
+
+```powershell
+$env:LAB_SERVER_MGMT = $cfg.LAB_SERVER_MGMT
+python grade.py --base-url $server --out results-hash.json
+```
+
+The grader opens a fresh session per question, measures session plus turn, and
+checks whether the expected source path appears in the top six. Exit 1 means at
+least one case failed. It reports evidence, not answer correctness; no text
+completion model is used. Results can contain corpus text or identifiers and
+are ignored by Git. The nearest-rank p50 and p95 over ten cases are descriptive
+only. The key assumes the changes in step 3 have been applied.
+
+## 5. Probe, bind, shadow, enroll and compare Lens
+
+Follow [the Server Lens guide](../../../server/docs/guides/lens.md) and its
+[inference endpoint procedure](../../../server/docs/guides/inference-endpoints.md)
+for the exact request bodies and current revisions. Apply [lens.yaml](lens.yaml)
+with `POST /v1/providers` using `$srw`, and probe `/v1/providers/lens/inference-probe`
+using `$smgmt`. It must pass discovery, embedding and reranking at 768
+dimensions. The isolated local Lens container uses the explicit unauthenticated
+development override; use authenticated private transport outside this lab.
+
+Bind both `integration-records` and `integration-policies` with the CPU model
+names in `lens.yaml`, no instructions, and both shadow switches enabled. Queue
+one semantic build per collection with the `rw` token. Wait for `succeeded`
+and complete vector coverage. Run the grader in shadow and inspect the shadow
+receipts before deciding whether to enroll. The recorded run observed overloaded
+and timed-out shadow reranks; those are failures, not successful comparisons.
+Enrollment is an explicit operator action. Use the current binding revision,
+enroll each collection, verify its active and prior index and stage receipts,
+then run `python grade.py --base-url $server --out results-lens.json`. Compare
+the rank and elapsed time fields with the hash results. A 10-case sample is not
+enough to estimate production latency or retrieval quality.
+
+The following commands implement that sequence. Read each response and stop on
+any refusal. The IDs returned by binding, the job states and binding revisions
+are per run; do not substitute IDs from the recorded pilot.
+
+```powershell
+Invoke-RestMethod "$server/v1/providers" -Method Post -Headers $srw -ContentType text/yaml -InFile lens.yaml
+Invoke-RestMethod "$server/v1/providers/lens/inference-probe" -Method Post -Headers $smgmt
+$names = @('integration-records', 'integration-policies')
+$binding = @{expected_revision=0; provider_config='lens'; embedding=@{model='gte-modernbert-base-int8'}; rerank=@{model='gte-reranker-modernbert-base-int8'; max_candidates=20}; shadow=@{semantic_index=$true; rerank=$true}; timeout_ms=5000} | ConvertTo-Json -Depth 6
+$jobs = @()
+foreach ($name in $names) {
+  $state = Invoke-RestMethod "$server/v1/collections/$name/inference" -Method Put -Headers $smgmt -ContentType application/json -Body $binding
+  $body = @{kind='semantic'; collection_id=$state.collection_id} | ConvertTo-Json
+  $jobs += (Invoke-RestMethod "$server/v1/index-build-jobs" -Method Post -Headers $srw -ContentType application/json -Body $body).job_id
+}
+foreach ($job in $jobs) { Invoke-RestMethod "$server/v1/index-build-jobs/$job" -Headers $srw }
+# Poll the preceding line until both jobs succeed and report complete coverage.
+python grade.py --base-url $server --pause 1 --out results-shadow.json
+docker compose -p lens3-lab exec -T server-db psql -U lab -d lab -c "SELECT kind,outcome,reason,count(*) FROM inference_shadow_comparisons GROUP BY kind,outcome,reason;"
+```
+
+After reviewing the comparison, optionally switch off shadow and increase the
+timeout as in the recorded run. This changes the binding revision, so reread it
+before each update and before enrollment:
+
+```powershell
+foreach ($name in $names) {
+  $state = Invoke-RestMethod "$server/v1/collections/$name/inference" -Headers $smgmt
+  $body = @{expected_revision=$state.revision; provider_config='lens'; embedding=@{model='gte-modernbert-base-int8'}; rerank=@{model='gte-reranker-modernbert-base-int8'; max_candidates=20}; shadow=@{semantic_index=$false; rerank=$false}; timeout_ms=30000} | ConvertTo-Json -Depth 6
+  Invoke-RestMethod "$server/v1/collections/$name/inference" -Method Put -Headers $smgmt -ContentType application/json -Body $body
+  $state = Invoke-RestMethod "$server/v1/collections/$name/inference" -Headers $smgmt
+  $body = @{expected_revision=$state.revision} | ConvertTo-Json
+  Invoke-RestMethod "$server/v1/collections/$name/inference/enroll" -Method Post -Headers $smgmt -ContentType application/json -Body $body
+  Invoke-RestMethod "$server/v1/collections/$name/inference" -Headers $smgmt
+}
+python grade.py --base-url $server --pause 1 --out results-lens.json
+```
+
+## 6. Governance and rollback
+
+Apply [governance.yaml](governance.yaml), run `integration-governance`, inspect
+and approve its cutover. Its collection requires level 1 **and** the `support`
+compartment. Mint scoped capabilities with the `mgmt` token and try a level-0
+caller, a level-1 caller without the compartment and a level-1 caller with it;
+the first two must be refused and the last must retrieve authorized evidence.
+Use `LAB_OTHER_TENANT_RW` to verify the other tenant cannot read this tenant's
+source or collection. Query `/v1/reports/audit?uid=grader-q01` with `mgmt` to
+check the per-user turn record. Inspect returned source paths and provenance
+envelopes; a path points to a materialized record, not a Graph item.
+
+```powershell
+docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/governance.yaml
+docker compose -p lens3-lab exec -T server /mmctl run integration-governance --watch
+# Inspect and approve the printed cutover ordinal as in step 4.
+$env:LAB_OTHER_TENANT_RW = $cfg.LAB_OTHER_TENANT_RW
+python governance.py --base-url $server
+Remove-Item Env:LAB_OTHER_TENANT_RW
+```
+
+For a separate ledger example, run `python ../example/lab.py ledger --base-url
+$server --rw-token <rw-token> --key ../example/answer-key.json` and inspect the
+head and `as_of_seq=1` results. The supplied CLI takes a token argument; protect
+your local process list and shell history. This does not establish source-file
+history for the Matrix uploads.
+
+Roll each enrolled collection back using the current revision and the rollback
+endpoint in the inference guide. Confirm the active IDs match the prior hash
+indexes and rerun the grader. Remove `$env:LAB_SERVER_MGMT` from the shell.
+
+```powershell
+foreach ($name in $names) {
+  $state = Invoke-RestMethod "$server/v1/collections/$name/inference" -Headers $smgmt
+  $body = @{expected_revision=$state.revision} | ConvertTo-Json
+  Invoke-RestMethod "$server/v1/collections/$name/inference/rollback" -Method Post -Headers $smgmt -ContentType application/json -Body $body
+}
+python grade.py --base-url $server --out results-rollback.json
+Remove-Item Env:LAB_SERVER_MGMT
+```
+
+## Troubleshooting and cleanup
+
+- `cdc_publication_bypasses_row_policy`: the publication must explicitly mirror
+  the source policy; do not remove the policy or weaken the posture check.
+- `schema_drift` on a new landing snapshot: keep the manifest **path** stable;
+  the snapshot ID and data filename change while the declared columns stay fixed.
+- A sync acceptance is not a completed job; inspect its terminal state and
+  refusal. Lens readiness alone is not a Server inference probe.
+- If a test or prerequisite fails, record it as failed or unrun. Do not treat
+  a partial grade, a shadow timeout or an unexecuted historical read as a pass.
+
+When finished, remove only this project's containers, network and volumes:
+`docker compose -p lens3-lab down --volumes`. Delete only the folder you created
+for this run after verifying its absolute path. Keep or securely remove the
+ignored `.env`, exports and results according to your local data policy.

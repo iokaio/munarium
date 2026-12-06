@@ -74,6 +74,7 @@ and API references when applying them to a new deployment.
 | [guides/source-stores.md](guides/source-stores.md) | Where document bytes live: Azure Blob / S3 / GCS / file / pg / mem, per-backend setup and credentials |
 | [guides/ollama.md](guides/ollama.md) | Local Ollama chat and embeddings, Docker Desktop setup, model routing, credential-free endpoints and integration checks |
 | [guides/lens.md](guides/lens.md) | Semantic search with Lens: deployment, indexing, shadow comparison, enrollment, security and rollback |
+| [Matrix, Server and Lens pilot](../../docs/lab/integration/README.md) | Disposable local materialization and retrieval comparison, with a recorded run and limitations |
 | [guides/inference-endpoints.md](guides/inference-endpoints.md) | **ClearView IR-0 to IR-4**: semantic indexing and reranking through a self-hosted inference endpoint such as Munarium Lens: probe, bind, queued semantic build, shadow comparison, enrollment, outage policy, rollback, budgets and the wire protocol Server speaks |
 | [tokenbudgets.md](tokenbudgets.md) | **Token budgets (2026-09-02)**: the eight per-call `max_tokens` ceilings, their built-ins, the `MUNARIUM_MAX_TOKENS_*` environment, runbook precedence, and `GET`/`POST /v1/max-tokens` (whole-object replace, no partial update) with the client calls |
 | [guides/document-intelligence.md](guides/document-intelligence.md) | The paid OCR escalation: why it is off by default, and how to turn it on deliberately; also the opt-in isolated PDF extraction profile |
