@@ -80,6 +80,10 @@ class EvidenceTest(unittest.TestCase):
             lambda x: x['source_ci']['checks'].pop(),
             lambda x: x['source_ci']['checks'][0].update(conclusion='failure'),
             lambda x: x['upgrade']['checks'].pop('process-reopen'),
+            lambda x: x['upgrade']['checks'].pop('legacy-1024-fixture-searchable-after-upgrade'),
+            lambda x: x['upgrade']['checks'].update({'semantic-768-fixture-searchable-after-upgrade': False}),
+            lambda x: x['upgrade']['checks'].pop('legacy-1024-fixture-searchable-after-restore'),
+            lambda x: x['upgrade']['checks'].update({'semantic-768-fixture-searchable-after-restore': False}),
             lambda x: x['platforms']['arm64'].update(index_digest='sha256:' + '0' * 64),
         ]
         for change in changes:

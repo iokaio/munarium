@@ -9,10 +9,38 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import upgrade
-from upgrade import verify_active
+from upgrade import verify_active, verify_semantic_search
 
 
 class UpgradeTest(unittest.TestCase):
+    def test_published_port_waits_and_requires_loopback(self):
+        transient = subprocess.CompletedProcess([], 1, stdout='', stderr='')
+        valid = subprocess.CompletedProcess([], 0, stdout='127.0.0.1:1234\n', stderr='')
+        with patch.object(upgrade.subprocess, 'run', side_effect=[transient, valid]), patch.object(upgrade.time, 'sleep'):
+            self.assertEqual(upgrade.published_loopback_port('fixture'), '127.0.0.1:1234')
+        public = subprocess.CompletedProcess([], 0, stdout='0.0.0.0:1234\n', stderr='')
+        with patch.object(upgrade.subprocess, 'run', return_value=public), patch.object(upgrade.time, 'sleep'), self.assertRaises(ValueError):
+            upgrade.published_loopback_port('fixture')
+
+    def test_semantic_search_requires_index_fingerprint_and_vector_hit(self):
+        result = {'envelope': {'index_version': 'fixture',
+                               'provider_fingerprint': 'endpoint/sem-1234/768'},
+                  'hits': [{'text': 'semantic upgrade fixture', 'vector_distance': 0.0}]}
+        def call(_base, path, *args, **kwargs):
+            return {'semantic_index_id': 'fixture'} if path.endswith('/inference') else result
+        with patch.object(upgrade, 'request', side_effect=call):
+            verify_semantic_search('http://fixture', 'fixture', 768)
+        for changed in (
+            {'envelope': {'index_version': 'other', 'provider_fingerprint': 'endpoint/sem-1234/768'}, 'hits': result['hits']},
+            {'envelope': {'index_version': 'fixture', 'provider_fingerprint': 'endpoint/sem-1234/1024'}, 'hits': result['hits']},
+            {'envelope': result['envelope'], 'hits': []},
+            {'envelope': result['envelope'], 'hits': [{'text': 'semantic upgrade fixture'}]},
+        ):
+            def call_bad(_base, path, *args, **kwargs):
+                return {'semantic_index_id': 'fixture'} if path.endswith('/inference') else changed
+            with self.subTest(changed=changed), patch.object(upgrade, 'request', side_effect=call_bad), self.assertRaises(ValueError):
+                verify_semantic_search('http://fixture', 'fixture', 768)
+
     def test_failed_upgrade_never_writes_a_success_receipt(self):
         archive = MagicMock()
         archive.__enter__.return_value.extractfile.return_value = io.BytesIO(
