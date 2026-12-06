@@ -143,6 +143,10 @@ def inspect(path):
             for step in job.get('steps', []):
                 if not isinstance(step, dict):
                     continue
+                command = str(step.get('run', ''))
+                checks_source = re.search(r'\bsource\.py\b|\bregistry\.py\s+(?:candidate|promote|tag-signed)\b', command)
+                if checks_source and step.get('env', {}).get('GITHUB_TOKEN') != '${{ github.token }}':
+                    raise ValueError(f'{path}: source check requires a step-scoped GITHUB_TOKEN')
                 for value in (step.get('run', ''), *step.get('with', {}).values()):
                     for expression in re.findall(r'\$\{\{(.*?)\}\}', str(value), re.DOTALL):
                         if FORBIDDEN_EXPRESSION.search(expression):

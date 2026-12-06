@@ -127,6 +127,26 @@ class ReleaseWorkflowTest(unittest.TestCase):
             self.check(text.replace('    permissions:', '    environment: release\n    permissions:'))
         self.check(text.replace('secrets.DOCKER_TOKEN', 'secrets.GITHUB_TOKEN'))
 
+    def test_source_checks_require_step_scoped_github_token(self):
+        path = Path(__file__).resolve().parents[1] / '.github/workflows/server-release.yml'
+        text = path.read_text(encoding='utf-8')
+        self.check(text)
+        for name in ('Validate tag, reviewed baseline and exact source CI',
+                     'Recheck source, archive and complete certification',
+                     'Import unchanged, sign and verify the candidate',
+                     'Recheck source and evidence before authentication',
+                     'Reverify and move release tags'):
+            start = text.index('      - name: ' + name)
+            end = text.find('\n      - ', start + 1)
+            end = len(text) if end < 0 else end
+            block = text[start:end]
+            token = '          GITHUB_TOKEN: ${{ github.token }}\n'
+            self.assertEqual(block.count(token), 1, name)
+            for replacement in ('', '          GITHUB_TOKEN: unavailable\n'):
+                mutated = text[:start] + block.replace(token, replacement) + text[end:]
+                with self.subTest(step=name, missing=not replacement), self.assertRaisesRegex(ValueError, 'step-scoped GITHUB_TOKEN'):
+                    self.check(mutated)
+
     def test_dockerhub_token_requires_guarded_environment(self):
         token = '      - run: echo configured\n        env:\n          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}\n'
         guarded = BASE.replace('      - uses:', token + '      - uses:')
