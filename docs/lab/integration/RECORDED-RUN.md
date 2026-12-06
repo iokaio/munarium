@@ -226,7 +226,7 @@ The maintainer identified the Matrix source as `integration/matrix-1.5.2` at
 | Class logins | Pass: class `a` returned row 1 and class `b` returned row 2 using their respective PostgreSQL logins. A multi-class Mode A sync to a shared destination was refused with `sync_destination_not_isolated`. |
 | Governance | Pass: level and compartment checks, another tenant's 404 responses, provenance retrieval and a per-user turn audit passed. |
 | Rollback | Pass for both query-document collections: the active index IDs returned to the preceding hash indexes. |
-| Native folder changes | Partial: a read-only initial scan indexed 13 files; an edit and addition were synchronized. Hash and Lens searches each ranked the changed and added documents first for their respective queries. A real host deletion was blocked by automatic command review and awaits the operator. |
+| Native folder changes | Pass for synchronization and deletion detection: a read-only initial scan indexed 13 files; an edit and addition were synchronized. Hash and Lens searches each ranked the changed and added documents first before deletion. The operator deleted a file on the host; a completed scan queued its `deleted` denial, which was applied and acknowledged. Post-denial search and rebuild failed as described below. |
 | Version and pin | Pass for the tested wire bundle: the candidate source export and Server source at the image revision both specify contract 0.1.0 and bundle digest `2f35a515db4501a0320f51335e3d212796f757f06af6f309f8b3f639305ced96`. Matrix sealed and published through Server 1.5.2. Its startup check initially reported `unknown`; after restarting Matrix with Server ready, `/version` reported both versions 1.5.2 and compatibility `exact`. Server pins publisher revision `67074b7692ed0e80553aba2c735a378932966a95`; the candidate image label does not independently establish its source revision. |
 
 For the two PostgreSQL paths, the first expected document ranked first and the
@@ -246,3 +246,19 @@ Current source-store bytes contained the new text. The new semantic index had
 succeeded. The history result lasts only while the old index chunks are retained;
 raw bytes for a source path remain current-only. The ledger `as_of_seq` check
 above is separate.
+
+After the operator deleted the fictional warranty file from the host folder, a
+completed Matrix scan queued its `deleted` denial. Server returned HTTP 200 for
+the source before the operator applied that denial and 410 afterward; Matrix
+acknowledged the event. This was a real host deletion. The earlier incomplete
+scan negative control remains the one described in the native-folder section.
+
+**Server product finding — post-denial collection usability:** after the denial,
+searches for `returns`, `exchange window` and `warranty` in the existing folder
+collection all returned HTTP 410 `source-denied`. Starting the same prefix-bound
+runbook to rebuild the index returned HTTP 500; the Server log identified
+`source is denied by retention policy`. To reproduce, ingest two files under a
+prefix, build and activate a collection over that prefix, deny one source with
+`POST /v1/source-retention`, then search the collection and rerun the runbook.
+The post-denial collection cannot be considered successfully rebuilt or searched
+in this pilot. The prior hash and Lens ranks were recorded before the denial.

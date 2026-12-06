@@ -155,8 +155,9 @@ On this disposable rig, inspect the event and apply `POST /v1/source-retention`
 with `$smgmt`, `{"path":"<event serverPath>","action":"deny"}`. Verify the
 source returns 410, then acknowledge the Matrix denial. Denial is permanent for
 that Server path and may require an index rebuild. Never apply it to an unrelated
-source. The recorded test used a reversible move out of the folder because
-automatic command review blocked the requested filesystem deletion.
+source. In the combined-candidate run, a real host deletion queued the denial.
+After denial, searches against the existing folder collection returned 410 and
+a prefix-bound rebuild returned 500; see [the product finding](RECORDED-RUN.md).
 
 The old index demonstrates retained chunk text and source hash, not historical
 raw source bytes; inactive chunks remain available only until retired. The
