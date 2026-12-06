@@ -64,7 +64,7 @@ docker run -d --rm --name munarium-server-local --network munarium-lens-eval \
 The unauthenticated Lens override is for this isolated evaluation only. Server
 is on host loopback; PostgreSQL and Lens have no host ports.
 For service deployments use a Lens bearer and private TLS as described in the
-[Lens serving guide](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/ops/serving.md).
+[Lens serving guide](https://github.com/iokaio/munarium-lens/blob/main/docs/ops/serving.md).
 Configure Server's
 provider endpoint as `http://munarium-lens-local:8787/v1`, then follow the
 [probe, bind and enrollment steps](https://github.com/iokaio/munarium/blob/v1.5.2/server/docs/guides/inference-endpoints.md).

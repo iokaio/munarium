@@ -156,7 +156,7 @@ and signature verification.
 
 ## Preparing for 1.5.2
 
-[Munarium Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/v1.5.2/README.md)
+[Munarium Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/main/README.md)
 is the recommended companion for semantic search; see the [Lens guide](lens.md).
 
 To switch a collection to gte, configure and probe the 768-dimension endpoint,

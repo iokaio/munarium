@@ -144,7 +144,7 @@ Lens 1.5.2 supplies learned 768-dimensional gte-modernbert-base embeddings
 and an optional gte-reranker-modernbert-base cross-encoder. It receives plain
 text without instructions. Server preserves citations when reranking; neither
 semantic retrieval nor reranking guarantees relevance. The [Lens runtime
-record](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/design/model-runtime.md)
+record](https://github.com/iokaio/munarium-lens/blob/main/docs/design/model-runtime.md)
 identifies the models and their served names.
 
 ## Deploy Lens
@@ -178,8 +178,8 @@ flowchart LR
   runtime. Restrict outbound traffic using your network controls; no-download
   behavior alone does not enforce a network policy.
 
-The images are signed. Verify them using the pinned [Lens release
-instructions](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/guides/release.md).
+The images are signed. Verify them using the [Lens release
+instructions](https://github.com/iokaio/munarium-lens/blob/main/docs/guides/release.md).
 Lens releases are distributed as Docker Hub images. For memory, storage and
 exact-scan planning, start with [retrieval sizing](retrieval-sizing.md); measure
 CPU or GPU latency and throughput under your own load before sharing capacity.
@@ -189,7 +189,7 @@ CPU or GPU latency and throughput under your own load before sharing capacity.
 Lens defaults to a loopback listener. For service use, configure a pool bearer
 through `LENS_SERVICE_BEARER_FILE`, set Server's provider `credentialRef` to
 that same value, and protect remote traffic with private TLS. The Lens
-[serving guide](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/ops/serving.md)
+[serving guide](https://github.com/iokaio/munarium-lens/blob/main/docs/ops/serving.md)
 explains file format, readiness authentication, TLS, rotation and container
 binding. The unauthenticated non-loopback override is for isolated local
 experiments; do not expose it to an untrusted network. Configure network policy
