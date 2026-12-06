@@ -1,0 +1,52 @@
+# Munarium for AI agents
+
+> Munarium Server is a governed-memory service for AI applications: an append-only fact ledger
+> with governance in the write path, document retrieval that returns provenance with every
+> answer, declarative shapes and runbooks, and bring-your-own-key model providers. It is one
+> container image, `docker.io/iokaio/munarium`, with REST on port 8080 and gRPC on port 50051,
+> backed by PostgreSQL 16 with pgvector. Client libraries exist for Rust, Python, .NET and Java.
+
+These pages are written for an AI agent that has been asked to build software that uses
+Munarium, or to work in this repository. They are short, factual and cite the files they were
+checked against. Paths are relative to the repository root of
+[iokaio/munarium](https://github.com/iokaio/munarium) unless a page says otherwise.
+
+**Versions.** The pages describe the published **Server 1.5.1** and **client libraries 1.5.1**,
+checked against the source on 6 December 2026. Server 1.5.2 is in progress on unmerged branches
+and is not released; do not assume any 1.5.2 behavior. When a page and the code disagree, the
+code and the references linked from each page are right.
+
+**If you will change this repository,** read [AGENTS.md](../../AGENTS.md) first. It holds the
+rules for commits, checks and protected files, and it takes precedence over these pages.
+
+## Pages
+
+- [overview.md](overview.md): what Munarium is, why it exists, its components and the invariants
+  it guarantees.
+- [architecture.md](architecture.md): the parts of the Server, how a write and a question flow
+  through it, and where the source of truth for each behavior lives in the code.
+- [docker.md](docker.md): how to run the published image in another project, with a minimal
+  Compose file, ports, volumes, health checks, authentication and image tags.
+- [configuration.md](configuration.md): the environment variables you are most likely to set,
+  with defaults, and where the complete table is.
+- [api.md](api.md): the REST and gRPC entry points, authentication headers, and common tasks
+  with exact commands.
+- [integrations.md](integrations.md): how Server works with Matrix and Lens, the MCP endpoint
+  for agents, and the client SDKs with install commands.
+- [limits.md](limits.md): limits, known gaps and things that are easy to get wrong.
+
+## Authoritative references
+
+Use these when you need more than a summary.
+
+- [REST guide and route map](../../server/docs/api/rest.md)
+- [OpenAPI document](../../server/docs/api/openapi.json), also served by a running Server at
+  `GET /openapi.json`
+- [gRPC guide](../../server/docs/api/grpc.md) and
+  [generated gRPC reference](../../server/docs/api/grpc-reference.md)
+- [Error registry](../../server/docs/api/errors.md)
+- [Configuration table](../../server/README.md#configuration-env-vars)
+- [Container guide and publication record](../../server/CONTAINER.md)
+- [Getting started](../../server/docs/guides/getting-started.md)
+- [Client libraries](../../clients/README.md)
+- [Index of all documentation](../README.md)
