@@ -35,10 +35,9 @@ This workflow does not create tags, release notes, or a GitHub release.
   approved publication, and revoking the old token. When `munarium-int` retires,
   remove its obsolete Docker Hub publishing secrets and revoke any token used
   only by that repository; retain this repository's active token.
-- Review the previous-release baseline input. For the first run it is the
-  immutable 1.5.0 digest recorded in the workflow; changing it requires a code
-  review and matching updates to the verifier and its reviewed target version.
-  The first target is 1.5.1. Do not infer a baseline from a mutable registry tag.
+- Review the previous-release baseline input. For 1.5.2 it is the
+  immutable 1.5.1 digest recorded in the workflow; changing it requires a code
+  review and matching updates to the verifier and its reviewed target version. Do not infer a baseline from a mutable registry tag.
 
 ## Rehearse and review
 

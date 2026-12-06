@@ -5,6 +5,14 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
+## 1.5.2 — Unreleased
+
+- Support semantic embedding dimensions from 64 through 4,096, including
+  768-dimension gte endpoints. Existing 1,024-dimension indexes keep their
+  storage and identities. Switching dimensions requires a new index version.
+- The wire API is unchanged. Rollback across the additive migration requires
+  restoring a pre-upgrade backup.
+
 ## 1.5.1 — Unreleased
 
 This maintenance release is prepared as the first Server image release from

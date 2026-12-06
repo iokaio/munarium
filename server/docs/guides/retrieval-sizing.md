@@ -291,3 +291,13 @@ patents 3/6, intel 6/6, support 3–4/6, dataroom 6/6, every out-of-corpus
 control still declining. The experiment behind these numbers also found three
 defects in its own check script, which had been reporting GREEN over wrong
 answers — one more reason the out-of-corpus control question is not optional.
+
+## Semantic vector dimensions
+
+Semantic vectors use four bytes per dimension, plus PostgreSQL row, vector and
+index overhead. For one million chunks the vector components alone require
+about 1.54 GB at 384 dimensions, 3.07 GB at 768, 4.10 GB at 1,024 and
+16.38 GB at 4,096 (decimal GB). Allow extra capacity for indexes, backups and
+parallel index versions. Queries perform an exact scan of the chosen index
+version; work grows with both chunk count and dimension. Measure latency and
+resource use at expected concurrency before enrollment.

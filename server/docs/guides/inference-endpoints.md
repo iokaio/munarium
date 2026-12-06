@@ -34,8 +34,8 @@ below.
 - The PostgreSQL store. Bindings, probes, attempts and semantic vectors are
   tables (migration `0080_inference_stages.sql`; the binding's placement
   requirement is migration `0081_inference_placement.sql`).
-- An endpoint serving an embedding model at **1,024 dimensions** (the one
-  semantic dimension this release stores), a reranking model, or both.
+- An endpoint serving an embedding model at **64 through 4,096 dimensions**,
+  a reranking model, or both. A semantic binding outside this range is refused.
 - A management (`mgmt`) token for the operations below and an `rw` token for
   the build job.
 - A builder process (`MUNARIUM_DATASTORE_BUILDER=enabled`) to run the queued
@@ -65,10 +65,10 @@ spec:
   endpoint: https://lens.internal.example/v1   # /v1 is applied once
   credentialRef: {env: MUNARIUM_SECRET_LENS}   # optional bearer credential
   models:
-    embed: [qwen3-embedding-0.6b-fp16-1024d]
-    rerank: [qwen3-reranker-0.6b-fp16]
+    embed: [Alibaba-NLP/gte-modernbert-base]
+    rerank: [gte-reranker]
   inference:
-    embedDimensions: 1024      # required with models.embed
+    embedDimensions: 768       # required with models.embed
     maxBatch: 32               # inputs per embedding request
     maxRequestBytes: 65536     # serving refuses over limit, builds split between inputs, no truncation
     maxAttempts: 2             # physical attempts per call within one deadline (1-3)
@@ -116,6 +116,27 @@ drift, including a revert to an earlier text, and the stages report
 `probe_failed` (`no_current_probe`) until a new probe passes. Re-applying
 identical text is not a change. A failed probe changes nothing else.
 
+### Lens gte configuration
+
+For a Lens endpoint serving Alibaba-NLP/gte-modernbert-base, configure
+`models.embed: [Alibaba-NLP/gte-modernbert-base]` and
+`inference.embedDimensions: 768`, with the gte reranker in `models.rerank`.
+Use the names advertised by the endpoint. The binding can omit all instructions:
+
+```json
+{
+  "expected_revision": 0,
+  "provider_config": "lens",
+  "embedding": {"model": "Alibaba-NLP/gte-modernbert-base"},
+  "rerank": {"model": "gte-reranker", "max_candidates": 20},
+  "shadow": {"semantic_index": true, "rerank": true},
+  "timeout_ms": 5000
+}
+```
+
+The endpoint's advertised reranker name must match the binding. The Qwen3
+configuration and instructions below are an alternative for that model pair.
+
 ## Bind a collection
 
 ```console
@@ -123,10 +144,8 @@ curl -X PUT -H "Authorization: Bearer $MGMT" -H "Content-Type: application/json"
   https://server.example/v1/collections/handbook/inference -d '{
     "expected_revision": 0,
     "provider_config": "lens",
-    "embedding": {"model": "qwen3-embedding-0.6b-fp16-1024d",
-                  "query_instruction": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"},
-    "rerank": {"model": "qwen3-reranker-0.6b-fp16", "max_candidates": 20,
-               "instruction": "Given a web search query, retrieve relevant passages that answer the query"},
+    "embedding": {"model": "Alibaba-NLP/gte-modernbert-base"},
+    "rerank": {"model": "gte-reranker", "max_candidates": 20},
     "shadow": {"semantic_index": true, "rerank": true},
     "timeout_ms": 5000
   }'
@@ -155,7 +174,20 @@ A binding in state `bound` serves nothing: reads stay on the hash path.
 
 ### Qwen3 instruction settings
 
-The recommended model pair is Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B.
+As an alternative, configure the Qwen3 embedding model at 1,024 dimensions
+and the Qwen3 reranker. A binding can use the following model and instruction
+fields instead of the gte example:
+
+```json
+{
+  "embedding": {"model": "qwen3-embedding-0.6b-fp16-1024d",
+                "query_instruction": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"},
+  "rerank": {"model": "qwen3-reranker-0.6b-fp16", "max_candidates": 20,
+             "instruction": "Given a web search query, retrieve relevant passages that answer the query"}
+}
+```
+
+An alternative model pair is Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B.
 Under hub ADR 0029 (instruction-prefix ownership), Server owns retrieval
 instructions and records them in the identity they affect; Lens, like any
 endpoint, applies none. The settings take two forms:
