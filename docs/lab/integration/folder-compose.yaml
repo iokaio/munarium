@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+services:
+  matrix:
+    image: ${LAB_FOLDER_MATRIX_IMAGE:?set LAB_FOLDER_MATRIX_IMAGE}
+    environment:
+      MUNARIUM_MATRIX_FOLDER_ROOT: /folder-root
+    volumes:
+      - type: bind
+        source: ${LAB_DOCS_HOST_DIR:?set LAB_DOCS_HOST_DIR}
+        target: /folder-root/documents
+        read_only: true

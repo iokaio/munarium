@@ -19,9 +19,11 @@ do not combine its scores or latencies with the Matrix landing run.
 The Matrix source review also inspected `origin/main` revision
 `db9eb6a5603ae7e65d59f58721a1a18cb66ee143`.
 
-The native local-folder document source is being developed for Matrix 1.5.2.
-This record predates that source and does not establish its behavior; the
-folder-source run and image identity are pending.
+The separate native folder-source run used Matrix 1.5.2 local image ID
+`sha256:d1bde72bb58d6e303cfa747d6a784567d7d8ce4f7e64b2096783fcda901da91d`,
+built from Matrix `feat/local-folder-source` revision
+`f7d72258b9c6019f8f4baff45844d6ab8a1a2100`. This is a development image;
+the original landing comparison below used Matrix 1.5.1.
 The planned multi-table query-result document test is also pending the combined
 Matrix 1.5.2 image. Its two captures, searches, evidence resolution and negative
 backfill check have not run.
@@ -127,7 +129,51 @@ pinned and active `/v1/search` responses returned HTTP 200, the expected text
 and the hash shown. The final source metadata hash matched the active semantic
 result, and the source-store bytes contained the shipping-fee text. The semantic
 cutover rolled back to the prior hash index before enrolling the new semantic
-index. The folder-source history test remains pending the Matrix 1.5.2 image.
+index. The separate folder-source history check is recorded below.
+
+## Native local-folder source
+
+Matrix 1.5.2 read a OneDrive-synced folder through a read-only bind mount.
+The initial completed scan uploaded 13 fictional Markdown files and Matrix's
+management status recorded source-item identity, path and SHA-256 version.
+The first Server hash index contained 13 chunks. This used the native local
+filesystem connector, not Microsoft Graph; the folder connector does not map
+per-file ACLs.
+
+One document changed from 45 to 60 calendar days and a fictional warranty
+document was added. Matrix recorded a new SHA-256 version for the edited file;
+Server's two bulk receipts had different content hashes at the same source ID.
+This is a replacement at that source path, not a demonstrated ledger
+supersession chain. A different file was moved out of the source folder to
+exercise absence: the requested filesystem deletion was blocked by automatic
+command review, so this run does not claim that it deleted the host file.
+
+A completed automatic scan queued a `deleted` denial for the absent item.
+For a negative control, a selected fictional `.partial` marker was present while
+a second file was temporarily absent. The incomplete scan recorded the marker
+as `temporary`, kept the second item present and produced no denial for it.
+The second file was restored and the marker moved out before the next complete
+scan. The first absent file's Server source still returned 200 until the
+operator applied its pending denial; it then returned 410, and the Matrix denial
+was acknowledged. This denial is permanent for that disposable Server path.
+
+After the change, the new hash index returned the edited and added files at
+rank 1 for their respective test queries. A semantic build covered 14/14
+chunks, two shadow searches each recorded semantic and reranking comparisons,
+and Lens enrollment returned both files at rank 1 with embedding and reranking
+stages applied. The 14-chunk build occurred before the operator applied the
+pending denial, so it included the still-authorized removed source; this is
+not a post-denial rebuild measurement. Rollback restored the preceding hash
+index before the denial was applied.
+
+For the edited document, a search pinned to old hash index
+`idx-3c970d1765054f47` returned the 45-day text and source hash
+`9a44d1cb9c545806995489ba2d35da4c9a88d07ed1c83d61a0122963c1a658d0`.
+The active new hash index `idx-38e25e72b47252ab` returned the 60-day text and
+hash `1d4955e25a4aa39324ab3f2b351fee0e75c93de58d9dddf62f4b3eaaff9b3bd4`.
+Current source metadata had the new hash. The old text and hash remain
+available only while that index version's chunks are retained; source bytes
+at the logical path are current-only.
 
 ## Separate Server–Lens CPU pilot
 

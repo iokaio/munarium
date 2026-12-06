@@ -2,27 +2,29 @@
 
 This lab materializes fictional PostgreSQL rows and documents authored in a
 synced folder, builds a hash index, then measures Lens CPU retrieval against
-the same evidence key. It exercises the Matrix 1.5.1 and Server 1.5.2 wire
-boundary on a disposable local stack. It is a small pilot, not a benchmark.
+the same evidence key. It exercises Matrix 1.5.2's folder source and the earlier
+Matrix 1.5.1 landing path with Server 1.5.2 on a disposable local stack. It is a
+small pilot, not a benchmark.
 See [the recorded run](RECORDED-RUN.md) for results and unresolved limitations.
 It also summarizes a separate authored Server–Lens CPU and CUDA pilot; its
 12 questions and results are distinct from this lab's ten-question landing run.
 
-Matrix 1.5.2's native local-folder document source is in development. This
-guide currently describes the earlier Matrix 1.5.1 landing pilot; the native
-folder procedure and its recorded run are pending the local 1.5.2 image.
+Matrix 1.5.2 adds the native local-folder document source. Use the procedure
+below to index a OneDrive-synced folder through a read-only mount. The recorded
+run used a locally built development image; publication is not implied. The
+numbered procedure following it retains the earlier Matrix 1.5.1 landing pilot.
 
-The stock Matrix document sources do not accept MinIO or Azurite endpoints.
-This lab therefore converts document text into a versioned JSONL landing export:
-Matrix materializes **records**, not native document files. A OneDrive-synced
-folder is optional and is read from disk; this is not the unregistered Microsoft
-Graph OneDrive connector. The answer key never enters the export or a mount.
+The native source reads files from disk; it is not the unregistered Microsoft
+Graph OneDrive connector. Matrix's 1.5.1 S3 and Azure document sources do not
+accept MinIO or Azurite endpoints. The older numbered procedure instead uses
+JSONL landing records. Keep the answer key outside every mount and export.
 
 ```mermaid
 flowchart LR
     D[(Source PostgreSQL)] --> M[Matrix]
-    F[Synced document folder] --> E[JSONL landing export]
-    E --> M
+    F[Synced document folder] -->|Read-only mount| M
+    F -. Earlier pilot .-> E[JSONL landing export]
+    E -.-> M
     M --> S[Server]
     S --> P[(Server PostgreSQL)]
     M --> MP[(Matrix PostgreSQL)]
@@ -33,7 +35,8 @@ flowchart LR
 ```mermaid
 flowchart LR
     D[Source rows] --> M[Matrix Mode A]
-    F[Folder text] --> X[Versioned JSONL export] --> M
+    F[Folder files] -->|Native document source| M
+    F -. Earlier pilot .-> X[Versioned JSONL export] -.-> M
     M --> U[Server source uploads]
     U --> I[Hash or semantic index]
     Q[Question] --> I
@@ -75,6 +78,92 @@ sequenceDiagram
 - PowerShell 7 for the commands below. Docker must be permitted to read the
   selected document and export folders. Use a fresh folder containing only
   the fictional files in [corpus](corpus/).
+
+## Native local-folder source in Matrix 1.5.2
+
+Use this path for a OneDrive-synced folder or another local folder. The Matrix
+[folder-source guide](https://github.com/iokaio/munarium-matrix/blob/f7d72258b9c6019f8f4baff45844d6ab8a1a2100/docs/adapters/local-folder.md)
+describes confinement, offline availability, polling and the absence of
+per-file ACL mapping. Make synced files available offline. The mounted folder
+must contain only the fictional corpus and must not contain the answer key.
+Copy `.env.example` to `.env` and fill it with fresh test-only values as
+described in step 1 below. Set `LAB_DOCS_HOST_DIR` to the absolute path of a new
+fictional folder and `LAB_FOLDER_MATRIX_IMAGE` to a Matrix 1.5.2 image
+containing the folder source. Do not start the earlier 1.5.1 stack first.
+Until release, use the supplied local image. The overlay mounts only that folder
+read-only beneath `MUNARIUM_MATRIX_FOLDER_ROOT`.
+
+```powershell
+# From docs/lab/integration, after filling .env with disposable values:
+$cfg = @{}
+Get-Content .env | ForEach-Object { $p = $_ -split '=', 2; if ($p.Count -eq 2) { $cfg[$p[0]] = $p[1] } }
+$docs = $cfg.LAB_DOCS_HOST_DIR
+New-Item -ItemType Directory -Path $docs
+Copy-Item -Path corpus/* -Destination $docs
+# Set LAB_EXPORT_HOST_DIR to a separate empty directory for the base Compose
+# configuration; it is not the folder source or an answer-key mount.
+New-Item -ItemType Directory -Path $cfg.LAB_EXPORT_HOST_DIR -Force | Out-Null
+$env:LAB_DOCS_HOST_DIR = $docs
+$env:LAB_FOLDER_MATRIX_IMAGE = $cfg.LAB_FOLDER_MATRIX_IMAGE
+docker compose -p lens3-lab -f compose.yaml -f folder-compose.yaml config --quiet
+docker compose -p lens3-lab -f compose.yaml -f folder-compose.yaml up -d
+# Set $matrix and $server from the loopback ports, and $mxrw, $srw and $smgmt
+# as shown in step 2 below. $mxmgmt uses LAB_MATRIX_MGMT.
+$mxmgmt = @{Authorization = 'Bearer ' + $cfg.LAB_MATRIX_MGMT}
+Invoke-RestMethod "$matrix/v1/assets" -Method Post -Headers $mxrw -ContentType text/yaml -InFile folder.source.yaml
+Invoke-RestMethod "$matrix/v1/document-sources/folder-demo/sync" -Method Post -Headers $mxrw
+```
+
+Wait for the job to finish, then read item status with `$mxmgmt`, for example
+`GET $matrix/v1/document-sources/folder-demo/status?itemId=01-returns.md`.
+Record its `serverPath` and `provenance.sourceVersion`. The folder's SHA-256
+version and source provenance are recorded by Matrix; Server bulk ingest does
+not persist those free-form provenance fields. Apply the Server assets and
+build the first index. The isolated fixture reuses its Server `rw` token for the
+folder upload; it does not demonstrate a dedicated least-privilege ingest
+identity. Provision one for a real deployment as the Matrix guide directs.
+
+```powershell
+docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/shape.yaml
+docker compose -p lens3-lab exec -T server /mmctl apply -f /lab/provider-ollama.yaml
+Invoke-RestMethod "$server/v1/runbooks" -Method Post -Headers $srw -ContentType text/yaml -InFile folder-runbook.yaml
+docker compose -p lens3-lab exec -T server /mmctl run integration-folder --watch
+```
+
+Inspect the build and verify results, and approve its cutover as in step 2.
+Save the active index ID and the item's Server path before editing.
+
+Edit `01-returns.md` from 30 to 60 calendar days, add a fictional Markdown
+document and remove a different fictional file. Use a new file name for the
+addition. Request another folder sync and wait for completion; compare item
+status versions and Server source hashes. Build and approve the new folder
+index. Run [history.py](history.py) with the recorded old index, `integration-folder`,
+the Server path from Matrix status, `--query 'return days'`,
+`--old-text '30 calendar days'` and `--new-text '60 calendar days'`; set
+`LAB_SERVER_MGMT` and `LAB_SERVER_RW` in the process environment as in step 3.
+Search the edited and added paths in the active hash index. Then follow step 5
+with `$names = @('integration-folder')` and search again after Lens enrollment.
+Inspect the returned paths, hashes and stage receipts.
+
+Only a completed enumeration can infer an omitted file. To test the negative
+case, first place a fictional `pending.md.partial` in the folder, then remove
+the test file and sync. Confirm the partial file is reported as a temporary
+skip and the missing item's deletion denial is not created. Remove the partial
+marker and sync again; inspect `GET /v1/document-denials` with `$mxmgmt` for the
+`deleted` event. Matrix does not automatically delete or deny the Server copy.
+On this disposable rig, inspect the event and apply `POST /v1/source-retention`
+with `$smgmt`, `{"path":"<event serverPath>","action":"deny"}`. Verify the
+source returns 410, then acknowledge the Matrix denial. Denial is permanent for
+that Server path and may require an index rebuild. Never apply it to an unrelated
+source. The recorded test used a reversible move out of the folder because
+automatic command review blocked the requested filesystem deletion.
+
+The old index demonstrates retained chunk text and source hash, not historical
+raw source bytes; inactive chunks remain available only until retired. The
+separate ledger `as_of_seq` test is unchanged. Query-document and NoSQL tests
+remain pending the combined Matrix image.
+
+## Earlier Matrix 1.5.1 landing pilot
 
 ## 1. Create a private configuration and publish the first snapshot
 
