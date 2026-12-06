@@ -10,16 +10,18 @@ for registry availability, digests and public signing instructions. The detailed
 - Add a [Lens guide](docs/guides/lens.md) for semantic search, deployment and enrollment.
 - Support semantic embedding dimensions from 64 through 4,096, including
   768-dimension gte endpoints. Existing 1,024-dimension indexes keep their
-  storage and identities. Switching dimensions requires a new index version.
+  storage and identities. Add migration `0091_semantic_dimensions.sql` for
+  other dimensions. Switching dimensions requires a new index version.
 - The wire API is unchanged. Rollback across the additive migration requires
   restoring a pre-upgrade backup.
 
-## 1.5.1 — 2026-12-06
+## 1.5.1 — 2026-12-05 (source release)
 
 This maintenance release is the first Server image published from this
 repository's signed workflow. Its cosign certificate identity is
 `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main`.
-See the [publication record](CONTAINER.md#last-published-image-151) for the
+The image was published on 2026-12-06 UTC. See the
+[publication record](CONTAINER.md#last-published-image-151) for the
 digest and qualification evidence.
 
 - Native AMD64 and ARM64 image certification passed, followed by approved

@@ -8,7 +8,7 @@
   earlier Servers refuse bindings outside their supported dimension.
 - The binding uses the existing JSON API; no client wire schema change is needed.
 
-## 1.5.1 — 2026-12-05, Server 1.5 maintenance clients
+## 1.5.1 — 2026-12-05 (source release), Server 1.5 maintenance clients
 
 - Publish the four Server client packages and Rust wire crates at 1.5.1 through
   `iokaio/munarium-clients-publish`.

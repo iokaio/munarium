@@ -321,8 +321,9 @@ response always carries `execution.stages`, one receipt per configured stage:
  "state": "ready", "reason": null, "fallback": null, "identity": "sem-…", "scored": null}
 ```
 
-For the 1,024-dimensional Qwen alternative, `envelope.index_version` names the semantic index and
-`envelope.provider_fingerprint` is `endpoint/sem-…/1024` (the 1,024-dimensional Qwen alternative). Reranking reorders
+`envelope.index_version` names the semantic index. For the 768-dimensional gte
+binding, `envelope.provider_fingerprint` is `endpoint/sem-…/768`; for the
+1,024-dimensional Qwen alternative, it ends in `/1024`. Reranking reorders
 the head only and keeps every hit, score and citation identity. On a
 single-collection read (`POST /v1/search`, v1.2 search and answers) it
 reorders the collection's fused head.

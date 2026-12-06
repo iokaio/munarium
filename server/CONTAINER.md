@@ -374,7 +374,8 @@ licenses. [License](https://github.com/iokaio/munarium/blob/v1.5.2/LICENSE) and
 
 ## Building from source
 
-Migrations 0043–0091 prevent an image-only rollback from 1.5.2 to 1.5.1; restore a compatible pre-upgrade backup.
+Migration 0091 prevents an image-only rollback from 1.5.2 to 1.5.1. Restore a
+compatible pre-upgrade backup instead.
 
 Source **1.5.2 is being prepared**. To reproduce a local candidate, build from a
 clean, recorded source commit whose Server workspace version is 1.5.2. The OCI
