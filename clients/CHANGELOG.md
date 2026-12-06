@@ -1,5 +1,13 @@
 # Munarium clients — release notes
 
+## 1.5.2 — prepared, Server 1.5.2 clients
+
+- Prepare all four clients and the Rust wire crates for 1.5.2 publication.
+- Exercise semantic binding and index metadata with 768 dimensions and range
+  boundaries through the complete API. Server 1.5.2 supports 64–4,096 dimensions;
+  earlier Servers refuse bindings outside their supported dimension.
+- The binding uses the existing JSON API; no client wire schema change is needed.
+
 ## 1.5.1 — 2026-12-05, Server 1.5 maintenance clients
 
 - Publish the four Server client packages and Rust wire crates at 1.5.1 through

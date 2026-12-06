@@ -41,13 +41,11 @@ This workflow does not create tags, release notes, or a GitHub release.
 
 ## Rehearse and review
 
-Server 1.5.2's image builds from this source tree and does not require publishing
-new client packages or wire crates. The published Rust client 1.5.1 permits the
-existing crates.io `munarium-proto` and `munarium-api-types` 1.5.1 releases;
-the workspace lockfile's 1.5.2 path dependencies do not change that package.
-Do not create `server-crates-v1.5.2` or `clients-v1.5.2` unless a separate
-package release is required. The separate clients publisher uses those tags
-only when its corresponding family is deliberately dispatched.
+Server 1.5.2's image builds from this source tree. The maintainer also plans to
+publish the 1.5.2 wire crates and clients through the separate clients publisher:
+use `server-crates-v1.5.2` first, then `clients-v1.5.2`, on the verified merged
+source commit. The currently published Rust client 1.5.1 continues to use its
+compatible 1.5.1 crates.io wire dependencies.
 
 Dispatch from `main` with the version, candidate number and reviewed baseline.
 Leave `publish` false for a rehearsal. The plan checks the baseline and target

@@ -30,10 +30,13 @@ and is not supported is in [SUPPORT.md](../SUPPORT.md); conduct is the Contribut
 
 ## Server 1.5 clients
 
-Server client packages **1.5.1** target **Server 1.5.1** and declare support
+The prepared Server client packages **1.5.2** target **Server 1.5.2** and declare support
 for Server minors **1.5 and 1.4**, as recorded in
-[`compatibility.json`](compatibility.json). The Rust package uses the 1.5.1
-wire crates from crates.io; checkout builds use the adjacent Server tree.
+[`compatibility.json`](compatibility.json). The Rust package will use the 1.5.2
+wire crates from crates.io after publication; checkout builds use the adjacent Server tree.
+The complete API carries semantic bindings as JSON. Server 1.5.2 accepts endpoint
+dimensions from 64 through 4,096, including Lens at 768; Server 1.5.1 accepts
+1,024 for semantic indexing. See the [inference guide](../server/docs/guides/inference-endpoints.md).
 The earlier 1.5.0 packages remain available, and 1.4.0 packages retain their
 Server 1.4/1.3 range. See the
 [1.5 compatibility and upgrade guide](../server/docs/guides/server-1.5.md).
@@ -115,7 +118,7 @@ the four Server client package versions are aligned with Server 1.3.0 for clarit
 `clients/check_compatibility.py` fails CI if `compatibility.json`'s recorded version for a
 language ever drifts from what that language's own manifest declares.
 
-The four Server client packages are **1.5.1**, targeting **Server 1.5.1**,
+The four prepared Server client packages are **1.5.2**, targeting **Server 1.5.2**,
 with supported Server minors **1.5 and 1.4** recorded in
 `compatibility.json`.
 `ServerApiClient` provides every documented operation over REST and native gRPC,
@@ -449,6 +452,14 @@ Run a server from [server/](../server/) — `docker compose up --build` is the w
 evaluation — and point any client at it. Without a server you can still run every offline
 unit test in every language here, and the conformance scenarios against a local server
 build (above).
+
+To exercise the 768-dimension inference binding in the Python REST and gRPC
+conformance suite, enable inference on the disposable Server and set
+`MUNARIUM_SEMANTIC_ENDPOINT` to a disposable OpenAI-compatible fixture that
+advertises `fixture-768` and returns 768-dimensional embeddings. The suite
+skips those two checks when the endpoint is unset. The repository's
+[`semantic_stub.py`](../server/deploy/publication/semantic_stub.py) implements
+that fixture; bind it to loopback or an isolated test network.
 
 Questions go to GitHub Discussions, defects to Issues, and suspected
 vulnerabilities to the private channel [SECURITY.md](../SECURITY.md) names; the support
