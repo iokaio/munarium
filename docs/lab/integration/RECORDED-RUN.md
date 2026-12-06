@@ -250,8 +250,15 @@ above is separate.
 After the operator deleted the fictional warranty file from the host folder, a
 completed Matrix scan queued its `deleted` denial. Server returned HTTP 200 for
 the source before the operator applied that denial and 410 afterward; Matrix
-acknowledged the event. This was a real host deletion. The earlier incomplete
-scan negative control remains the one described in the native-folder section.
+acknowledged the event. This was a real host deletion.
+
+A separate fresh stack repeated the incomplete-scan control with the combined
+candidate. After a completed baseline, a second fictional document was moved
+temporarily out of the folder and a selected `.partial` file was added. Matrix
+recorded the marker as `temporary` and queued no deletion. Once the marker was
+moved out, the next completed scan queued `deleted` for the absent control
+document. The control document was restored. This checks scan completeness;
+the preceding warranty-file test is the real host deletion.
 
 **Server product finding — post-denial collection usability:** after the denial,
 searches for `returns`, `exchange window` and `warranty` in the existing folder

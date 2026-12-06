@@ -145,12 +145,25 @@ Search the edited and added paths in the active hash index. Then follow step 5
 with `$names = @('integration-folder')` and search again after Lens enrollment.
 Inspect the returned paths, hashes and stage receipts.
 
-Only a completed enumeration can infer an omitted file. To test the negative
-case, first place a fictional `pending.md.partial` in the folder, then remove
-the test file and sync. Confirm the partial file is reported as a temporary
-skip and the missing item's deletion denial is not created. Remove the partial
-marker and sync again; inspect `GET /v1/document-denials` with `$mxmgmt` for the
-`deleted` event. Matrix does not automatically delete or deny the Server copy.
+Only a completed enumeration can infer an omitted file. For the negative
+control, apply a new version of the source with a broader include pattern and
+complete one baseline scan before testing. The original `**/*.md` pattern does
+not select a `.partial` suffix.
+
+```powershell
+$control = (Get-Content folder.source.yaml -Raw).Replace('name: folder-demo, version: 1', 'name: folder-demo, version: 2').Replace('"**/*.md"', '"**/*"')
+Invoke-RestMethod "$matrix/v1/assets" -Method Post -Headers $mxrw -ContentType text/yaml -Body $control
+Invoke-RestMethod "$matrix/v1/document-sources/folder-demo/sync" -Method Post -Headers $mxrw
+# Wait for the baseline scan to complete before proceeding.
+```
+
+Place a fictional `pending.md.partial` in the folder, temporarily move a
+separate fictional test file out of the folder, and sync. Confirm the partial
+file is reported as a temporary skip and the missing item's deletion denial is
+not created. Move the marker out and sync again; inspect
+`GET /v1/document-denials` with `$mxmgmt` for the `deleted` event after the
+completed scan, then restore the test file. Matrix does not automatically
+delete or deny the Server copy.
 On this disposable rig, inspect the event and apply `POST /v1/source-retention`
 with `$smgmt`, `{"path":"<event serverPath>","action":"deny"}`. Verify the
 source returns 410, then acknowledge the Matrix denial. Denial is permanent for
