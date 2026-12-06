@@ -466,8 +466,8 @@ architect should **take from it**, and whether a **diagram** helps. Diagrams liv
 ### [#45](https://github.com/iokaio/munarium/pull/45) docs: publish Server lessons and implementation roadmap — merged 2026-09-23
 
 - **What**
-  - Published [lessons-from-vcp.md](../lessons-from-vcp.md) (recommendations) and
-    [lessons-from-vcp-impl.md](../lessons-from-vcp-impl.md) (plan). Stable IDs R01–R34 map to
+  - Published [lessons-from-vcp.md](../design/lessons-from-vcp.md) (recommendations) and
+    [lessons-from-vcp-impl.md](../design/lessons-from-vcp-impl.md) (plan). Stable IDs R01–R34 map to
     delivery slices P01–P16, with dependencies, owner decisions D1–D8, regression matrices and
     rollout criteria.
   - The companion analysis was rewritten for public readers using only repository-local

@@ -1,6 +1,6 @@
 # Panic boundaries: production policy and P15 record
 
-P15 (R32 in [the implementation plan](lessons-from-vcp-impl.md#132-incremental-panic-boundary-audit--r32))
+P15 (R32 in [the implementation plan](design/lessons-from-vcp-impl.md#132-incremental-panic-boundary-audit--r32))
 inventoried every production `unwrap`, `expect`, `panic!`, `unreachable!`,
 `todo!` and `unimplemented!` in the Server workspace at `4e79d69` (Server 1.2.1),
 fixed each site by category, and then denied those shortcuts crate by crate. This
@@ -157,7 +157,7 @@ that are legitimately empty.
 
 Each behavioural fix has a test written before the fix, recorded failing on the
 pre-fix code, with an adjacent valid control. The run results are in
-[§13.4 of the implementation plan](lessons-from-vcp-impl.md#134-p15-implementation-and-local-qualification).
+[§13.4 of the implementation plan](design/lessons-from-vcp-impl.md#134-p15-implementation-and-local-qualification).
 
 | Behaviour | Test |
 |---|---|

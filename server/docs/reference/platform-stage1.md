@@ -25,8 +25,8 @@ artifact carries `schema_version=1`, `bindings`, `retire_bootstrap` and
 human subject, action `install-governance`, exact artifact digest, expected revision
 and head, epoch, nonce, and a validity interval of at most 300 seconds. The protected
 header uses `alg=Ed25519`, enrolled `kid`, and `typ=munarium-authority+jws`.
-See the [authority types](../src/munarium-core/src/platform_authority.rs) for exact
-required fields and the [live test](../../clients/python/tests/test_platform_authority_live.py)
+See the [authority types](../../src/munarium-core/src/platform_authority.rs) for exact
+required fields and the [live test](../../../clients/python/tests/test_platform_authority_live.py)
 for a complete ceremony with newly generated disposable keys and certificates.
 
 PostgreSQL commits the new authority state, immutable artifact/receipt and nonce
@@ -54,10 +54,10 @@ checks do not establish human acceptance or production qualification.
 
 ## Decision records
 
-The internal [platform module](../src/munarium-core/src/platform.rs) stores Stage 1
+The internal [platform module](../../src/munarium-core/src/platform.rs) stores Stage 1
 proposal, decision and refusal events and immutable replay bundles over the existing
 `StorageBackend`. It uses the unchanged proposed
-[hub candidate](../contract/platform-stage1/README.md). The platform profile exposes
+[hub candidate](../../contract/platform-stage1/README.md). The platform profile exposes
 `POST /v1/platform/{tenant}/records` through REST and the equivalent named gRPC/SDK
 operation. Its closed body contains original signed `chain` and `action`: `append`
 with canonical event bytes, `source-head`, `lookup` with operation ID, `archive`
@@ -89,7 +89,7 @@ cargo test --offline --locked -p munarium-store-pg --test platform -- --ignored
 
 Run from `server/`. The explicitly ignored PostgreSQL test requires an isolated
 `MUNARIUM_TEST_DATABASE_URL`; without it the selected test fails rather than passing
-vacuously. Use the pgvector image pinned in [docker-compose.yml](../docker-compose.yml),
+vacuously. Use the pgvector image pinned in [docker-compose.yml](../../docker-compose.yml),
 fictional credentials and a unique loopback port/container. The live test exercises
 concurrent duplicate appends, reconnect persistence, changed-content conflict and tenant
 isolation. Harness's Stage 1 composition also exercises actual Gate/Warden/Registry

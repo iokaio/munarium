@@ -28,20 +28,20 @@ A suspected defect that cannot be reproduced remains an investigation.
 
 A successful answer does not establish that its provider reported complete usage.
 Zero observed tokens and missing counts require different accounting treatment.
-The [provider types](../src/munarium-core/src/provider.rs) now distinguish those
+The [provider types](../../src/munarium-core/src/provider.rs) now distinguish those
 cases without changing existing response structs or required provider methods.
 
 The first correction merged in PR #44. Complete observed counts settle their
 checked sum, including explicit zero. Missing, partial, malformed, or legacy
 unverified usage retains at least the reservation and available subtotal. Ollama
 continues to require valid counts. The
-[current architecture](architecture.md#93-invocation-provenance) documents the
+[current architecture](../concepts/architecture.md#93-invocation-provenance) documents the
 remaining reporting and rollout limits.
 
 R01 follow-ups concern durable evidence, better estimates, and reconciliation.
 R15 audits the scope of admission that already exists in the
-[memory budget store](../src/munarium-store-mem/src/budget.rs) and
-[PostgreSQL budget store](../src/munarium-store-pg/src/budget.rs). Embeddings,
+[memory budget store](../../src/munarium-store-mem/src/budget.rs) and
+[PostgreSQL budget store](../../src/munarium-store-pg/src/budget.rs). Embeddings,
 health probes, retries, and completion calls must each have an explicit policy
 before making broader accounting claims. Optional money reporting (R16) depends
 on reliable usage evidence and versioned prices; unknown amounts cannot become
@@ -53,8 +53,8 @@ A process returning successfully is only one part of validation. A requested
 check may lack a prerequisite, return before exercising its target, or produce a
 successful transport response containing a failed semantic result.
 
-Review [test.ps1](../test.ps1), [gates.ps1](../gates.ps1), and the configured
-[Server CI](../../.github/workflows/server-ci.yml) together. R02 proposes explicit
+Review [test.ps1](../../test.ps1), [gates.ps1](../../gates.ps1), and the configured
+[Server CI](../../../.github/workflows/server-ci.yml) together. R02 proposes explicit
 step outcomes, source identity, and completion records. A failed or interrupted
 run must retain its original result; a waiver cannot turn it into a pass.
 
@@ -69,8 +69,8 @@ A serializer risk needs a fixture through a real write and reopen path. R09
 covers supported JSON values in PostgreSQL, typed transport values, and datastore
 artifacts under default and explicitly selected serializer features.
 
-The [datastore canonicalizer](../src/munarium-datastore/src/canonical.rs) and
-[round-trip fixtures](../src/munarium-datastore/tests/round_trip.rs) describe a
+The [datastore canonicalizer](../../src/munarium-datastore/src/canonical.rs) and
+[round-trip fixtures](../../src/munarium-datastore/tests/round_trip.rs) describe a
 bounded format, not arbitrary JSON everywhere. Preserve supported values, reject
 unsupported inputs before acknowledging a write, and keep stable artifact hashes.
 A dependency update or decoder replacement requires a reproduced failure and a
@@ -79,44 +79,44 @@ compatibility rationale.
 ## 4. Measure governance and retrieval before changing them
 
 R07 introduces controlled clock and identity inputs where the
-[memory store](../src/munarium-store-mem/src/lib.rs) owns nondeterminism. Existing
+[memory store](../../src/munarium-store-mem/src/lib.rs) owns nondeterminism. Existing
 production constructors and defaults should remain available.
 
-R10 separates the cost of [gate evaluation](../src/munarium-core/src/gates.rs),
+R10 separates the cost of [gate evaluation](../../src/munarium-core/src/gates.rs),
 snapshot construction, store work, and adapter replay. R11 characterizes sparse
 eligible sets and candidate work in
-[PostgreSQL collection search](../src/munarium-retrieval-pg/src/collections.rs)
+[PostgreSQL collection search](../../src/munarium-retrieval-pg/src/collections.rs)
 and the datastore. An end-to-end delay alone cannot identify which layer needs an
 optimization. Bounded approximate search must report its actual recall and work
 limits rather than promise complete recall unconditionally.
 
 R08 is a separate compatibility design. The
-[existing value comparison](../src/munarium-core/src/ledger.rs) folds whitespace
+[existing value comparison](../../src/munarium-core/src/ledger.rs) folds whitespace
 and case. Exact comparison must have a policy identity and historical replay
 rules before it can replace that interpretation for any history.
 
 R12 qualifies filesystem permissions independently for each supported platform.
 Artifact immutability does not imply that opening an index needs no writable
-scratch space; inspect the [lexical engine](../src/munarium-datastore/src/lexical.rs)
+scratch space; inspect the [lexical engine](../../src/munarium-datastore/src/lexical.rs)
 and test the actual serving identity and directory permissions.
 
 ## 5. Name recovery and retention guarantees
 
-R13 extends existing [mirror fault tests](../src/munarium-retrieval/tests/mirror_integration.rs)
+R13 extends existing [mirror fault tests](../../src/munarium-retrieval/tests/mirror_integration.rs)
 with process termination at named barriers followed by reopened-state assertions.
 Application-process recovery, database restart, host failure, and backup restore
 are separate guarantees. A durable result receipt also needs a stated relationship
 to the mutation it records; a handler-level lock cannot establish cross-replica
 atomicity.
 
-R19 audits construction and use of [AccessCtx](../src/munarium-access/src/lib.rs)
+R19 audits construction and use of [AccessCtx](../../src/munarium-access/src/lib.rs)
 while preserving verified claims and current authorization. R20 extends tests of
-[checked answer evidence](../src/munarium-server/src/answers_api.rs): retrieved
+[checked answer evidence](../../src/munarium-server/src/answers_api.rs): retrieved
 passages provide data and citations, never permission to mutate or approve.
 
 R21 inventories retained data before introducing stronger deletion promises.
-The current [soft-removal workflow](guides/platform-features.md) and
-[physical deletion procedure](ops/index-deletion-runbook.md) have different
+The current [soft-removal workflow](../guides/platform-features.md) and
+[physical deletion procedure](../ops/index-deletion-runbook.md) have different
 contracts. New erasure behavior would need a design covering derived content,
 caches, holds, shared sources, recovery, and restored backups.
 
@@ -132,14 +132,14 @@ histories, fair baseline updates, independent grading controls, and immutable
 results. Authorization remains mandatory in every comparison arm. A rejected or
 inconclusive result is valid evidence; a revised grader creates a new result
 instead of overwriting the original one. The
-[public example grader](../../docs/lab/example/grade.py) and
-[performance guide](guides/measuring-performance.md) provide existing starting
+[public example grader](../../../docs/lab/example/grade.py) and
+[performance guide](../guides/measuring-performance.md) provide existing starting
 points. R22 adds latency reporting before any calibrated performance gate.
 
 Embedded library support (R31), optional monetary reporting (R16), and stronger
 recovery or erasure guarantees are decisions, not consequences of publishing this
 agenda. P15 took the first: only the datastore is a supported embedded library
-([embedded-support.md](embedded-support.md)). The public [capability table](../README.md#what-is-built-and-what-is-not)
+([embedded-support.md](../embedded-support.md)). The public [capability table](../../README.md#what-is-built-and-what-is-not)
 remains the starting point for what Server supports.
 
 ## Recommendation index
@@ -179,8 +179,8 @@ assigns each recommendation to a slice and acceptance criteria.
 | R28 | Review visibility before adding operator credential aliases |
 | R29 | Audit release inputs in the workflow that owns releases |
 | R30 | Include unresolved liability in separately authorized campaign budgets |
-| R31 | Decide embedded library support and qualify the selected API/MSRV; decided in P15 (datastore only, [embedded-support.md](embedded-support.md)) |
-| R32 | Audit production panic boundaries before tightening lints; completed in P15 ([panic-boundaries.md](panic-boundaries.md)) |
+| R31 | Decide embedded library support and qualify the selected API/MSRV; decided in P15 (datastore only, [embedded-support.md](../embedded-support.md)) |
+| R32 | Audit production panic boundaries before tightening lints; completed in P15 ([panic-boundaries.md](../panic-boundaries.md)) |
 | R33 | Record waivers separately from successful qualification |
 | R34 | Check environment availability before dependent qualification |
 

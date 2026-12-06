@@ -80,7 +80,7 @@ digest and qualification evidence.
   64-bit Linux.
   The worker checks grids, records and expanded values before parsing.
   Build jobs preserve committed results when coverage cannot be read.
-  See the [citation locator guide](docs/citation-locators.md).
+  See the [citation locator guide](docs/reference/citation-locators.md).
 - Add an opt-in P13 ledger diagnostic for disputed claims, corrections, pinned
   source replay and revoked access. It records native checks and five mandatory
   negative controls alongside the scripted answer and citation results.

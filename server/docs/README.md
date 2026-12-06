@@ -20,20 +20,20 @@ and API references when applying them to a new deployment.
 
 | Document | What it is |
 |---|---|
-| [platform-stage1.md](platform-stage1.md) | Experimental platform event/replay storage, persistence checks and privileged adapter boundary |
-| [platform-stage2.md](platform-stage2.md) | Experimental action/activation archives and events, exact acknowledgements and bounded recovery admission |
-| [governance-baseline.md](governance-baseline.md) | Injectable memory-store dependencies and separate governance, snapshot, serialization and growing-write measurements |
-| [architecture.md](architecture.md) | The architecture of what ships: layers, crate boundaries, the data and retrieval tiers, shapes and runbooks, the deployment shapes, and the design targets the code does not yet reach. Read this before making structural decisions |
+| [platform-stage1.md](reference/platform-stage1.md) | Experimental platform event/replay storage, persistence checks and privileged adapter boundary |
+| [platform-stage2.md](reference/platform-stage2.md) | Experimental action/activation archives and events, exact acknowledgements and bounded recovery admission |
+| [governance-baseline.md](design/governance-baseline.md) | Injectable memory-store dependencies and separate governance, snapshot, serialization and growing-write measurements |
+| [architecture.md](concepts/architecture.md) | The architecture of what ships: layers, crate boundaries, the data and retrieval tiers, shapes and runbooks, the deployment shapes, and the design targets the code does not yet reach. Read this before making structural decisions |
 | [security-posture.md](security-posture.md) | Why the API-management layer is the security boundary; the uid contract, capability JWTs, and credential posture |
-| [authority-audit.md](authority-audit.md) | Authority construction, transport checks, retained contexts and effect-denial coverage |
-| [Compliance readiness](compliance-readiness.md) | Candidate control topics, repository evidence and operating receipts to collect |
-| [model-evidence.md](model-evidence.md) | Model-only evidence envelopes, citation validation and adversarial boundary fixtures |
-| [Citation locators](citation-locators.md) | Precision and gaps for document hits, answer references, session citations and sealed evidence |
-| [wire-compatibility.md](wire-compatibility.md) | Integer carriers and store limits, unknown-field/presence policy, SDK boundaries and P11 compatibility evidence |
+| [authority-audit.md](security/authority-audit.md) | Authority construction, transport checks, retained contexts and effect-denial coverage |
+| [Compliance readiness](security/compliance-readiness.md) | Candidate control topics, repository evidence and operating receipts to collect |
+| [model-evidence.md](concepts/model-evidence.md) | Model-only evidence envelopes, citation validation and adversarial boundary fixtures |
+| [Citation locators](reference/citation-locators.md) | Precision and gaps for document hits, answer references, session citations and sealed evidence |
+| [wire-compatibility.md](reference/wire-compatibility.md) | Integer carriers and store limits, unknown-field/presence policy, SDK boundaries and P11 compatibility evidence |
 | [panic-boundaries.md](panic-boundaries.md) | The production panic policy: the enforced lints and their two exemptions, lock-poisoning decisions, and the P15 inventory of fixed sites and silent defaults |
 | [embedded-support.md](embedded-support.md) | Which crates are supported Rust libraries (D5): the embedded datastore's declared surface, feature sets, minimum compiler and how its isolated consumer qualifies them; every other crate is internal |
-| [lessons-from-vcp.md](lessons-from-vcp.md) | Public engineering recommendations prompted by downstream use, grounded in Server sources and mapped to the implementation plan |
-| [lessons-from-vcp-impl.md](lessons-from-vcp-impl.md) | Proposed Server improvements from the VCP lessons: source analysis, implementation slices, compatibility constraints, regression coverage, and rollout criteria |
+| [lessons-from-vcp.md](design/lessons-from-vcp.md) | Public engineering recommendations prompted by downstream use, grounded in Server sources and mapped to the implementation plan |
+| [lessons-from-vcp-impl.md](design/lessons-from-vcp-impl.md) | Proposed Server improvements from the VCP lessons: source analysis, implementation slices, compatibility constraints, regression coverage, and rollout criteria |
 | [v1.5 ClearView implementation plan](design/README.md) | v1.4 compatibility, delivery phases and release gates for Server, Matrix, Lens and MCP. [Decision register](design/README.md#decision-register) · [Open items](design/README.md#open-items) · [Qualification environments](design/README.md#qualification-environments) |
 | [Competitive alignment](design/competitive-alignment.md) | Proposed comparison with the comparable analyst platform, Server/Matrix evidence, integration ownership and the superseded Matrix submodule decision |
 | [Indexing alignment](design/indexing-alignment.md) | Proposed AIRK/Server indexing comparison, existing ClearView work, and prioritized speed and accuracy improvements with acceptance gates |

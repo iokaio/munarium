@@ -5,18 +5,18 @@ A citation can identify an indexed chunk, quote text in it or name a row in a
 sealed result. Display the precision the response supplies and leave finer
 positions unknown. Document index builds can opt into `exact@1` for citations
 that preserve format-specific coordinates.
-[Document file references](guides/collection-vocabularies.md#mapping-references-to-original-files) ·
-[Model evidence](model-evidence.md) · [Matrix publisher pin](../src/munarium-core/src/matrix_pin.rs)
+[Document file references](../guides/collection-vocabularies.md#mapping-references-to-original-files) ·
+[Model evidence](../concepts/model-evidence.md) · [Matrix publisher pin](../../src/munarium-core/src/matrix_pin.rs)
 
 ## Current precision by surface
 
 | Surface | What a reference resolves to | Where precision ends |
 |---|---|---|
-| Native document search, including vocabulary-aware search | The response envelope identifies the index version. A hit carries chunk ID, source ID, logical path, indexed source hash and optional location metadata. PostgreSQL records the metadata for the pinned chunk. Both direct and mirrored Datastore builds carry it into their artifacts. [Search hit type](../src/munarium-core/src/retrieval.rs) · [PostgreSQL provenance](../src/munarium-retrieval-pg/src/provenance.rs) · [Direct build](../src/munarium-retrieval/src/direct.rs) · [Mirror export](../src/munarium-retrieval-pg/src/export.rs) · [Mirror build](../src/munarium-retrieval/src/mirror.rs) | A chunk ordinal identifies a chunk within the pinned index. A missing or null location leaves offsets and page or paragraph positions unknown. |
-| Checked answers and governed collection queries (`/v1.2/answers`, `/v1.2/query` and their named gRPC operations) | A citation supplies an exact quote checked against the cited passage. Its reference supplies the pinned collection/index, source identity, indexed hash, chunk ID and optional **chunk** location. [Answer validation and reference type](../src/munarium-server/src/answers_api.rs) · [Collection query](../src/munarium-server/src/query_api.rs) · [API and file references](guides/collection-vocabularies.md) | Neither the position of a claim within the generated answer nor the position of a particular quote occurrence within the source is returned. A repeated quote can match multiple positions in a cited passage. |
-| Runbook session turns and transcripts | The document citation label is `collection/chunk_id`. The turn records chunk text, source ID, path and indexed hash, with per-collection retrieval envelopes. Runbooks can request quote and citation checks against the content served to the turn. [Session turn producer](../src/munarium-server/src/sessions_api.rs) · [Model evidence](model-evidence.md) · [Citation checks](../src/munarium-server/src/verification.rs) | The public turn-hit projection omits search-hit location metadata. A turn can identify the chunk without returning extracted offsets or coordinates in the answer. |
-| Sealed structured evidence | Matrix defines row identity from declared keys or a declared positional rule and assigns stable column IDs within the contract. The sealed manifest identifies the artifact and typed columns. Session citations and typed assertions use `evidence/<id>#<row_id>` to identify a served row. [Matrix result types](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/src/munarium-matrix-core/src/result.rs) · [Matrix sealer](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/src/munarium-matrix-workers/src/evidence.rs) | The public citation label has row precision. For an assertion with one row reference, Server checks for a verbatim match in any cell of that row after trimming surrounding whitespace. Assertions have no column binding. For multi-row derivations, Server validates the row references only. Arithmetic verification is unavailable. The Server row reader pages canonical CSV by zero-based position in the sealed artifact, which is distinct from a keyed row ID. Parquet is replayed byte-for-byte and has no row decoding on that route. A truncated result covers only the retained rows. [Server citation and assertion checks](../src/munarium-server/src/verification.rs) · [Server row reader](../src/munarium-server/src/evidence_routes.rs) · [Matrix coverage rules](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/docs/architecture.md#seven-guarantees) |
-| MCP | Server's `search`, `ask`, and session and evidence tools inherit the precision of their native results or bounded projections. A keyed recovery receipt carries outcome identifiers. Matrix's separate MCP profile exposes its sealed evidence ID and rows. [Server tool catalog and results](ops/mcp.md#tools) · [Server recovery receipts](ops/mcp.md#interrupted-calls-and-operation-keys-53) · [Matrix MCP implementation](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/src/munarium-matrix-server/src/mcp.rs) | A recovery receipt carries no cited text or new locator. Apply the document, session or sealed-row limits to the underlying result. |
+| Native document search, including vocabulary-aware search | The response envelope identifies the index version. A hit carries chunk ID, source ID, logical path, indexed source hash and optional location metadata. PostgreSQL records the metadata for the pinned chunk. Both direct and mirrored Datastore builds carry it into their artifacts. [Search hit type](../../src/munarium-core/src/retrieval.rs) · [PostgreSQL provenance](../../src/munarium-retrieval-pg/src/provenance.rs) · [Direct build](../../src/munarium-retrieval/src/direct.rs) · [Mirror export](../../src/munarium-retrieval-pg/src/export.rs) · [Mirror build](../../src/munarium-retrieval/src/mirror.rs) | A chunk ordinal identifies a chunk within the pinned index. A missing or null location leaves offsets and page or paragraph positions unknown. |
+| Checked answers and governed collection queries (`/v1.2/answers`, `/v1.2/query` and their named gRPC operations) | A citation supplies an exact quote checked against the cited passage. Its reference supplies the pinned collection/index, source identity, indexed hash, chunk ID and optional **chunk** location. [Answer validation and reference type](../../src/munarium-server/src/answers_api.rs) · [Collection query](../../src/munarium-server/src/query_api.rs) · [API and file references](../guides/collection-vocabularies.md) | Neither the position of a claim within the generated answer nor the position of a particular quote occurrence within the source is returned. A repeated quote can match multiple positions in a cited passage. |
+| Runbook session turns and transcripts | The document citation label is `collection/chunk_id`. The turn records chunk text, source ID, path and indexed hash, with per-collection retrieval envelopes. Runbooks can request quote and citation checks against the content served to the turn. [Session turn producer](../../src/munarium-server/src/sessions_api.rs) · [Model evidence](../concepts/model-evidence.md) · [Citation checks](../../src/munarium-server/src/verification.rs) | The public turn-hit projection omits search-hit location metadata. A turn can identify the chunk without returning extracted offsets or coordinates in the answer. |
+| Sealed structured evidence | Matrix defines row identity from declared keys or a declared positional rule and assigns stable column IDs within the contract. The sealed manifest identifies the artifact and typed columns. Session citations and typed assertions use `evidence/<id>#<row_id>` to identify a served row. [Matrix result types](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/src/munarium-matrix-core/src/result.rs) · [Matrix sealer](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/src/munarium-matrix-workers/src/evidence.rs) | The public citation label has row precision. For an assertion with one row reference, Server checks for a verbatim match in any cell of that row after trimming surrounding whitespace. Assertions have no column binding. For multi-row derivations, Server validates the row references only. Arithmetic verification is unavailable. The Server row reader pages canonical CSV by zero-based position in the sealed artifact, which is distinct from a keyed row ID. Parquet is replayed byte-for-byte and has no row decoding on that route. A truncated result covers only the retained rows. [Server citation and assertion checks](../../src/munarium-server/src/verification.rs) · [Server row reader](../../src/munarium-server/src/evidence_routes.rs) · [Matrix coverage rules](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/docs/architecture.md#seven-guarantees) |
+| MCP | Server's `search`, `ask`, and session and evidence tools inherit the precision of their native results or bounded projections. A keyed recovery receipt carries outcome identifiers. Matrix's separate MCP profile exposes its sealed evidence ID and rows. [Server tool catalog and results](../ops/mcp.md#tools) · [Server recovery receipts](../ops/mcp.md#interrupted-calls-and-operation-keys-53) · [Matrix MCP implementation](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/src/munarium-matrix-server/src/mcp.rs) | A recovery receipt carries no cited text or new locator. Apply the document, session or sealed-row limits to the underlying result. |
 
 ## Enable exact document locators
 
@@ -30,7 +30,7 @@ explicit `max_chars` when supplied. The located extraction profile is
 also records `exact@1` and its effective limit in `BuildSpec.chunker`.
 Cached coordinates are rebound to the source path and identity in the new
 index. Follow the scope's verification and activation steps to publish new
-metadata. [Recipe enrollment](guides/datastore.md#enroll-builds-in-the-reuse-recipe)
+metadata. [Recipe enrollment](../guides/datastore.md#enroll-builds-in-the-reuse-recipe)
 
 Each chunk is a contiguous slice of the pinned extraction. In
 `metadata.location`, `utf8_start` and `utf8_length` use bytes.
@@ -64,7 +64,7 @@ blocks and code line endings between chunks. PDF page coordinates refer to the t
 after per-page hard-wrap normalization. Document Intelligence escalation
 can recover text without page boundaries. See the extraction profile
 for format coverage and limits.
-[Extraction guide](guides/document-intelligence.md#exact-span-extraction)
+[Extraction guide](../guides/document-intelligence.md#exact-span-extraction)
 
 ## Verify locator coverage
 
@@ -77,7 +77,7 @@ approval rules. If the post-commit coverage read fails, the job result
 records `unavailable` and a reason while preserving the build result.
 Legacy indexes report `granularity unavailable` in this
 check. A legacy hit can still carry its original optional locator.
-[PostgreSQL provenance](../src/munarium-retrieval-pg/src/provenance.rs)
+[PostgreSQL provenance](../../src/munarium-retrieval-pg/src/provenance.rs)
 
 ## Interpret a legacy document locator
 
@@ -85,40 +85,40 @@ check. A legacy hit can still carry its original optional locator.
   index's **extracted text**. `utf8_start` and `utf8_length` count bytes.
   `character_start` and `character_length` count Unicode scalar values. Byte
   offsets into the original binary, Word page numbers and page geometry remain
-  unknown. [Offset and block calculation](../src/munarium-retrieval-pg/src/provenance.rs)
+  unknown. [Offset and block calculation](../../src/munarium-retrieval-pg/src/provenance.rs)
 - Only DOCX extraction and the feature-gated local `OcrExtractor` populate
   `numbers`. DOCX records one-based extracted paragraph numbers with
   `unit: "paragraph"`. Local OCR records one-based raster page numbers with
   `unit: "page"`. The list contains the blocks that overlap the chunk's span.
-  [DOCX extractor](../src/munarium-extract/src/docx.rs) ·
-  [Local OCR extractor](../src/munarium-extract/src/ocr.rs) ·
-  [Extractor feature and registry](../src/munarium-extract/src/lib.rs)
+  [DOCX extractor](../../src/munarium-extract/src/docx.rs) ·
+  [Local OCR extractor](../../src/munarium-extract/src/ocr.rs) ·
+  [Extractor feature and registry](../../src/munarium-extract/src/lib.rs)
 - When a location is available for inline `PdfTextExtractor`,
   `IsolatedPdfExtractor`, Document Intelligence escalation, or plain or
   caller-extracted text, it carries offsets with `unit: "page"` and an empty
   `numbers` list. Page position is unknown for these paths.
-  [Inline PDF extractor](../src/munarium-extract/src/pdf.rs) ·
-  [Isolated PDF extractor](../src/munarium-extract/src/isolated/mod.rs) ·
-  [Document Intelligence escalation](../src/munarium-retrieval-pg/src/lib.rs) ·
-  [Plain text extraction](../src/munarium-extract/src/lib.rs)
+  [Inline PDF extractor](../../src/munarium-extract/src/pdf.rs) ·
+  [Isolated PDF extractor](../../src/munarium-extract/src/isolated/mod.rs) ·
+  [Document Intelligence escalation](../../src/munarium-retrieval-pg/src/lib.rs) ·
+  [Plain text extraction](../../src/munarium-extract/src/lib.rs)
 - Preserve the index pin and its extraction identity when reproducing the text.
   `metadata.extraction_method` names the method, while the extractor registry
   identity participates in the index identity. The locator mapper uses ordered
   exact substring matches. If normalization prevents a match it leaves the
   location null and stops mapping later chunks. Older indexes may lack location
   metadata. A rebuild obtains the new index's provenance under its own identity.
-  [Extractor identity](../src/munarium-extract/src/lib.rs) ·
-  [Provenance mapping and tests](../src/munarium-retrieval-pg/src/provenance.rs) ·
-  [Legacy file reference behavior](guides/collection-vocabularies.md#mapping-references-to-original-files)
+  [Extractor identity](../../src/munarium-extract/src/lib.rs) ·
+  [Provenance mapping and tests](../../src/munarium-retrieval-pg/src/provenance.rs) ·
+  [Legacy file reference behavior](../guides/collection-vocabularies.md#mapping-references-to-original-files)
 - Resolve a document reference through the ingesting application's immutable
   file mapping. For a governed publication, use its parent collection and
   publication ID to recheck current Server authorization. The application also
   checks its own file permissions and compares the retained original's hash to
   the indexed hash. If the original is denied, absent or replaced, treat it as
-  unavailable for that reference. [Original-file resolution](guides/collection-vocabularies.md#mapping-references-to-original-files)
+  unavailable for that reference. [Original-file resolution](../guides/collection-vocabularies.md#mapping-references-to-original-files)
 
 - Workbook, sheet and cell or range identity are unknown for legacy document
   citations. A flattened CSV or a Matrix row materialized as document text
   supplies text for chunking. Use sealed Matrix results for structured row
-  identity. [Extractor registry](../src/munarium-extract/src/lib.rs) ·
+  identity. [Extractor registry](../../src/munarium-extract/src/lib.rs) ·
   [Matrix materialization](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/docs/architecture.md#three-modes)

@@ -52,7 +52,7 @@ semantic versioning ([embedded-support.md](../embedded-support.md)).
 
 This guide teaches you to develop **with** Munarium in both senses of the
 phrase. The rest of `server/docs/` tells you what the system is
-([architecture.md](../architecture.md)), what it exposes
+([architecture.md](../concepts/architecture.md)), what it exposes
 ([api/rest.md](../api/rest.md), [api/grpc.md](../api/grpc.md)), and how to
 operate it (`README.md`).
 
@@ -737,7 +737,7 @@ PostgreSQL is the system of record for the ledger and its projections.
 Document bytes live behind a source-store seam with six backends. Model calls
 go through a BYOK provider gateway to your own accounts.
 
-The workspace is library-first by design ([architecture.md §3](../architecture.md)):
+The workspace is library-first by design ([architecture.md §3](../concepts/architecture.md)):
 the server binary is a thin shell over crates that form the canonical SDK.
 Most code you will change therefore lives in a library crate. Most of what
 `munarium-server` itself does is wiring.
@@ -999,7 +999,7 @@ lead you to ask the wrong one:
 
 1. **This guide, §1–§3** covers vocabulary, doctrine, and the loop. You are
    nearly done with the first of those.
-2. **[architecture.md](../architecture.md)** contains the normative GA design:
+2. **[architecture.md](../concepts/architecture.md)** contains the normative GA design:
    the four scaling layers, the crate plan, the deployment profiles, the
    design tenets ("rebuild, don't migrate"; "no proprietary service in the
    path"). Read it before making any *structural* decision. It is the
@@ -12457,7 +12457,7 @@ In either design, the boundary has practical effects. Your API manager
 holds one `mgmt` token per tenant. Ingest prefixes and reports never
 collide. "Delete customer X" becomes a tenant-scoped operation with a clear
 blast radius. For scale, the documented posture
-([architecture.md](../architecture.md)) is **database-per-tenant cells**
+([architecture.md](../concepts/architecture.md)) is **database-per-tenant cells**
 using CNPG-operated Postgres. Each cell has one primary plus replicas.
 You scale by adding cells, with no state spanning them. The logical
 isolation boundary is also the sharding model. A shared database is the
@@ -14267,7 +14267,7 @@ from the precedent closest to your *corpus shape*, not just your pattern.
 
 Platform authority: `GET` / `POST /v1/platform/{tenant}/authority` requires the
 explicit mTLS profile and separate signed governance transition described in
-[platform authority](../platform-stage1.md).
+[platform authority](../reference/platform-stage1.md).
 
 Platform records: `POST /v1/platform/{tenant}/records` requires mTLS plus a current
 recipient-bound signed principal. Append/archive require `propose`; lookup/replay
@@ -14275,7 +14275,7 @@ require `read`, with the exact `records:<tenant>` resource.
 
 Platform activation: `POST /v1/platform/{tenant}/activation` requires an enrolled
 peer and current signed coordinator/reader policy. Its apply, lookup and head
-operations are described in [Stage 2](../platform-stage2.md).
+operations are described in [Stage 2](../reference/platform-stage2.md).
 
 Every path the server serves, from the served OpenAPI document, with the
 chapter that teaches it. **Generated** by `docs/route-index.py` (2026-09-02)

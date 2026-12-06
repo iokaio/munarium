@@ -3,7 +3,7 @@
 Server's S2-A implementation consumes the unchanged hub candidate at
 `2fb118909633264fad23ede2e7c9942aba374312`, bundle
 `8aca66588c87107a0c7a7720c68f921dfd2bdcaecf6433728afa4b1c51420aa6`.
-The [exported candidate](../contract/platform-stage2-v1/README.md) remains proposed;
+The [exported candidate](../../contract/platform-stage2-v1/README.md) remains proposed;
 this implementation is not contract acceptance or production qualification.
 [ADR 0013](https://github.com/iokaio/munarium-platform/blob/implement/stage2-packets/docs/decisions/0013-action-record-admission.md)
 records the admission and recovery choices. Stage 1 bytes and behavior are unchanged.
@@ -14,7 +14,7 @@ Use the existing [platform enrollment and mTLS profile](platform-stage1.md).
 The current independently ratified authority artifact must contain both
 `identity:<audience>` and `action-records:<audience>` bindings. The former supplies
 Warden identity verification; the latter deserializes to the closed
-[`ActionPolicy`](../src/munarium-core/src/platform_actions/mod.rs):
+[`ActionPolicy`](../../src/munarium-core/src/platform_actions/mod.rs):
 
 | Field | Meaning |
 |---|---|
@@ -176,7 +176,7 @@ Rust independently consumes all 19 canonical candidate records/digests and verif
 the exported file and aggregate hashes. It does not claim to reproduce every
 contextual case in the hub's fixture oracle.
 
-The [live transport test](../../clients/python/tests/test_platform_actions_live.py)
+The [live transport test](../../../clients/python/tests/test_platform_actions_live.py)
 uses temporary synthetic signing keys/certificates and actual memory/PostgreSQL
 Server processes, testing REST/gRPC parity, producer roles, resource separation,
 current binding removal and immutable retries. Set `MUNARIUM_PLATFORM_TEST_BINARY`
@@ -184,12 +184,12 @@ and an isolated `MUNARIUM_PLATFORM_TEST_DATABASE_URL`, then run it from
 `clients/python/` with pytest. CI selects both the live PostgreSQL test and transport
 test explicitly. An omitted live environment is skipped, never reported as success.
 
-The [CI inventory baseline](../tools/gate-ci-baseline.json) includes the two
+The [CI inventory baseline](../../tools/gate-ci-baseline.json) includes the two
 Stage 2 path triggers, Rust memory/vector and explicit PostgreSQL commands, and
 the combined Stage 1/Stage 2 transport command. Its fingerprint was audited against
 the pre-Stage 2 workflow at `7cc0c97fe124d446064bb8cf0dfcb6d868d04987`: removing
 only those additions restores the previous pinned workflow. The
-[catalog regression controls](../tools/test_gate_catalog.py) refuse removal of
+[catalog regression controls](../../tools/test_gate_catalog.py) refuse removal of
 either transport suite, the new triggers or Rust coverage, and removal of the
 PostgreSQL `--ignored` selection. Run the complete CI formatting entry point from
 `server/` when changing orchestration:

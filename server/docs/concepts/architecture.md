@@ -23,18 +23,18 @@ Server 1.2/1.2.1 adds a collection application path alongside runbook sessions:
 - `ServerApiService` exposes every documented REST operation through named native
   RPCs using the same handlers, with generated methods in all four Server SDKs.
 
-The [collection guide](guides/collection-vocabularies.md) documents policy defaults,
+The [collection guide](../guides/collection-vocabularies.md) documents policy defaults,
 model routing, authorization and migrations 0032–0034. The
-[complete API guide](../../clients/docs/guides/server-1.2.md) specifies transport
+[complete API guide](../../../clients/docs/guides/server-1.2.md) specifies transport
 payloads and the boundary with older typed services.
 
 Three artifacts make up a release:
 
-1. **The container** — a static Rust binary in a distroless OCI image ([`Dockerfile`](../Dockerfile)).
-2. **The deployment code** — the Helm chart ([`deploy/helm/munarium`](../deploy/helm/munarium/README.md)), the compose profiles ([`docker-compose.yml`](../docker-compose.yml)), and an illustrative Terraform module for AKS ([`deploy/terraform/example-aks`](../deploy/terraform/example-aks/README.md)).
-3. **The runbook system** — declarative, versioned definitions of data shapes and their indexing pipelines ([`runbooks/`](../runbooks/README.md)), applied to a running server without code changes to the core.
+1. **The container** — a static Rust binary in a distroless OCI image ([`Dockerfile`](../../Dockerfile)).
+2. **The deployment code** — the Helm chart ([`deploy/helm/munarium`](../../deploy/helm/munarium/README.md)), the compose profiles ([`docker-compose.yml`](../../docker-compose.yml)), and an illustrative Terraform module for AKS ([`deploy/terraform/example-aks`](../../deploy/terraform/example-aks/README.md)).
+3. **The runbook system** — declarative, versioned definitions of data shapes and their indexing pipelines ([`runbooks/`](../../runbooks/README.md)), applied to a running server without code changes to the core.
 
-Out of scope for this document: the client libraries (they live in [`clients/`](../../clients/) and speak to the server only through the Munarium Protocol), [Munarium Matrix](https://github.com/iokaio/munarium-matrix) (the structured-evidence plane, with its own image and repository; the two never share a crate), and a Kubernetes operator (nothing here needs CRD-driven provisioning).
+Out of scope for this document: the client libraries (they live in [`clients/`](../../../clients/) and speak to the server only through the Munarium Protocol), [Munarium Matrix](https://github.com/iokaio/munarium-matrix) (the structured-evidence plane, with its own image and repository; the two never share a crate), and a Kubernetes operator (nothing here needs CRD-driven provisioning).
 
 ---
 
@@ -79,7 +79,7 @@ The system is four layers plus one cross-cutting gateway. Each layer scales by a
 A single Cargo workspace, library-first. The server is a thin shell; the library is the product and the canonical SDK.
 The Rust API promise is narrower than that phrase: `munarium-datastore` is the one supported embedded library,
 with a declared surface under semantic versioning and a measured minimum compiler. Every other crate is internal,
-and applications integrate through the wire contract and the client libraries ([embedded-support.md](embedded-support.md)).
+and applications integrate through the wire contract and the client libraries ([embedded-support.md](../embedded-support.md)).
 
 ```
 server/
@@ -162,7 +162,7 @@ Toolchain and technology choices:
 | Async | tokio | ecosystem default |
 | Serialization | serde + prost | MMP is gRPC-first with a JSON/HTTP twin |
 | OpenAPI | utoipa, generated from code | `docs/api/openapi.json` is generated and CI drift-checked |
-| Errors | thiserror (lib) / typed problem+json (API) | machine-actionable rejections incl. policy citations ([api/errors.md](api/errors.md)) |
+| Errors | thiserror (lib) / typed problem+json (API) | machine-actionable rejections incl. policy citations ([api/errors.md](../api/errors.md)) |
 | Telemetry | tracing (JSON lines) + hand-rolled Prometheus exposition | vendor-neutral; no OTel export yet (§12) |
 | Build | cargo + musl static link | distroless image, < 30 MB |
 
@@ -197,11 +197,11 @@ CREATE TABLE ledger_events (
 
 Range partitioning by `tenant_seq` keeps indexes small, vacuum local, and archival of cold partitions trivial. Migrations are **additive-only**: new columns nullable/defaulted, new tables, new partitions — never destructive DDL against the ledger. CI greps for it. Derived tables (claims-current, retrieval chunks, embeddings) are regenerable and may be rebuilt rather than migrated.
 
-> **Implemented today: N-instance correctness on one database.** Multiple identical `munarium-server` instances against one PostgreSQL are correct and black-box proven (the `-Cluster` conformance tier: registry convergence within `MUNARIUM_REGISTRY_TTL_SECS`, table-backed idempotency across instances, interleaved seq allocation under the `lineage_heads` FOR UPDATE mutex, and advisory-locked single-executor runbook runs). Instances handle SIGTERM with a readiness-drain window; `ledger_events` partition maintenance runs as an advisory-locked daily sweep in every instance; provider rate budgets divide by `MUNARIUM_REPLICA_COUNT`; every audit row carries its instance id. The operator contract is [ops/clustering.md](ops/clustering.md). **Connection pooling and replica-read routing remain design-only** — each instance pools directly to the primary (`MUNARIUM_DB_MAX_CONNS`). The design is a transaction-pooling proxy with read/write routing, where watermark-satisfied reads (`as_of_seq` ≤ replica replay position) go to replicas and the provenance envelope's event watermark is the read-your-writes proof. The named follow-up for scale-out throughput is moving runbook execution off the request path.
+> **Implemented today: N-instance correctness on one database.** Multiple identical `munarium-server` instances against one PostgreSQL are correct and black-box proven (the `-Cluster` conformance tier: registry convergence within `MUNARIUM_REGISTRY_TTL_SECS`, table-backed idempotency across instances, interleaved seq allocation under the `lineage_heads` FOR UPDATE mutex, and advisory-locked single-executor runbook runs). Instances handle SIGTERM with a readiness-drain window; `ledger_events` partition maintenance runs as an advisory-locked daily sweep in every instance; provider rate budgets divide by `MUNARIUM_REPLICA_COUNT`; every audit row carries its instance id. The operator contract is [ops/clustering.md](../ops/clustering.md). **Connection pooling and replica-read routing remain design-only** — each instance pools directly to the primary (`MUNARIUM_DB_MAX_CONNS`). The design is a transaction-pooling proxy with read/write routing, where watermark-satisfied reads (`as_of_seq` ≤ replica replay position) go to replicas and the provenance envelope's event watermark is the read-your-writes proof. The named follow-up for scale-out throughput is moving runbook execution off the request path.
 
 ### 4.3 Durability and recovery
 
-CNPG can archive WAL to object storage (the Barman Cloud plugin) for point-in-time recovery per cell — **the chart does not configure a backup target**, so a chart install has a replica and no PITR until you add one; a managed service brings its own continuous backup. Either way the procedure, and what a database restore does and does not cover, is [ops/backup-restore.md](ops/backup-restore.md). Object storage also holds content-addressed source documents, sealed evidence and search artifacts, so **any derived store is rebuildable from ledger + sources** — the production form of "rebuild, don't migrate."
+CNPG can archive WAL to object storage (the Barman Cloud plugin) for point-in-time recovery per cell — **the chart does not configure a backup target**, so a chart install has a replica and no PITR until you add one; a managed service brings its own continuous backup. Either way the procedure, and what a database restore does and does not cover, is [ops/backup-restore.md](../ops/backup-restore.md). Object storage also holds content-addressed source documents, sealed evidence and search artifacts, so **any derived store is rebuildable from ledger + sources** — the production form of "rebuild, don't migrate."
 
 ---
 
@@ -213,7 +213,7 @@ Lexical search via `tsvector`/`tsquery` with per-shape text configurations; vect
 
 ### 5.2 The datastore tier: immutable search artifacts
 
-`munarium-datastore` builds **immutable, content-verified search artifacts** from the same logical index version — the `artifact@1` contract in [../contract/datastore/README.md](../contract/datastore/README.md) fixes how a manifest is canonicalized and hashed, so an `artifact_id` is a content address that a reader built years later can still verify. A collection or shape is **rolled out** to serve from artifacts (`PUT /v1/retrieval-rollout`, gated on every serving-required version being complete) and rolled back to Postgres with the same route, never gated. Direct builds with vectors choose exact search below `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` and DiskANN at or above it when the `vector-diskann` feature is compiled in (on by default in the shipped image); `off` forces exact. The setting does not change existing artifacts or mirror plans. A replica that agreed to serve a scope from the datastore and cannot leaves the traffic pool (`datastore-unavailable`) rather than silently answering from PostgreSQL, so the two engines can never be confused for each other. The `munarium-retrieval` coordinator picks the engine per request; nothing above the trait changes. The [Datastore guide](guides/datastore.md) covers deployment, all settings, validation and rollback; [ops/mmctl.md](ops/mmctl.md) is the command reference.
+`munarium-datastore` builds **immutable, content-verified search artifacts** from the same logical index version — the `artifact@1` contract in [../contract/datastore/README.md](../../contract/datastore/README.md) fixes how a manifest is canonicalized and hashed, so an `artifact_id` is a content address that a reader built years later can still verify. A collection or shape is **rolled out** to serve from artifacts (`PUT /v1/retrieval-rollout`, gated on every serving-required version being complete) and rolled back to Postgres with the same route, never gated. Direct builds with vectors choose exact search below `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` and DiskANN at or above it when the `vector-diskann` feature is compiled in (on by default in the shipped image); `off` forces exact. The setting does not change existing artifacts or mirror plans. A replica that agreed to serve a scope from the datastore and cannot leaves the traffic pool (`datastore-unavailable`) rather than silently answering from PostgreSQL, so the two engines can never be confused for each other. The `munarium-retrieval` coordinator picks the engine per request; nothing above the trait changes. The [Datastore guide](../guides/datastore.md) covers deployment, all settings, validation and rollback; [ops/mmctl.md](../ops/mmctl.md) is the command reference.
 
 An external search cluster behind the same `RetrievalBackend` trait remains a possible substitution and is not built.
 
@@ -274,12 +274,12 @@ spec:
 `$ref` to a sibling file is not resolved), `spec.fact.supersession.identity`,
 `spec.chunking.{strategy, max_chars}` (strategy is a plain version string, e.g.
 `para@1`), `spec.indexing.{rrf_k, candidate_n}`, and `spec.evidence` (see
-[guides/evidence-hierarchy.md](guides/evidence-hierarchy.md)). The `document:`
+[guides/evidence-hierarchy.md](../guides/evidence-hierarchy.md)). The `document:`
 block and the structured `chunking.strategy` / `indexing.lexical|vector|hybrid` /
 `fixtures:` blocks above are the design target; unknown keys parse but are
 ignored, so a copy of this example runs on the built-in defaults. A working
-minimal shape is in [guides/platform-features.md](guides/platform-features.md)
-§3.1; thirteen worked ones are under [`runbooks/shapes/`](../runbooks/shapes/).
+minimal shape is in [guides/platform-features.md](../guides/platform-features.md)
+§3.1; thirteen worked ones are under [`runbooks/shapes/`](../../runbooks/shapes/).
 
 Rules of the registry:
 
@@ -292,7 +292,7 @@ Rules of the registry:
 
 ## 7. Runbooks: Declarative, Deployable Operations
 
-A **runbook** is a versioned, declarative definition of an operational pipeline over one shape (v1) or a set of collections (v2) — ingest, index, re-index, verify, archive — executed by the built-in runbook executor (`munarium-runbooks`) with durable, resumable steps recorded in the ledger. No external workflow engine is required; the executor is a checkpointed step machine whose state is (of course) events. An external workflow engine remains the documented substitution seam if a deployment's pipelines outgrow it. Step checkpoints and their required ledger transitions now share a PostgreSQL transaction; no-version runs remain checkpoint-only. Effects occur outside that transaction, legacy missing events are not reconstructed, and process restart does not automatically resume execution. See [crash-orphaned runs](ops/clustering.md#diagnosing-a-crash-orphaned-run) for recovery and mixed-version limits.
+A **runbook** is a versioned, declarative definition of an operational pipeline over one shape (v1) or a set of collections (v2) — ingest, index, re-index, verify, archive — executed by the built-in runbook executor (`munarium-runbooks`) with durable, resumable steps recorded in the ledger. No external workflow engine is required; the executor is a checkpointed step machine whose state is (of course) events. An external workflow engine remains the documented substitution seam if a deployment's pipelines outgrow it. Step checkpoints and their required ledger transitions now share a PostgreSQL transaction; no-version runs remain checkpoint-only. Effects occur outside that transaction, legacy missing events are not reconstructed, and process restart does not automatically resume execution. See [crash-orphaned runs](../ops/clustering.md#diagnosing-a-crash-orphaned-run) for recovery and mixed-version limits.
 
 ```yaml
 # runbooks/pipelines/cuad-reindex@2.yaml
@@ -320,8 +320,8 @@ only step option besides `approval` the parser reads). `trigger:`,
 parse but are ignored. `spec.shape` is the v1 single-shape pipeline; the
 shipped platform form is `spec.collections` (v2), with `spec.sources`,
 `retrieval:`, `completion:`, `models:` and `researchProfiles:` — see
-[guides/platform-features.md](guides/platform-features.md) §3 and the
-thirteen samples under [`runbooks/applications/`](../runbooks/applications/).
+[guides/platform-features.md](../guides/platform-features.md) §3 and the
+thirteen samples under [`runbooks/applications/`](../../runbooks/applications/).
 
 Deployment of shapes and runbooks is a CLI/API operation, GitOps-friendly:
 
@@ -358,12 +358,12 @@ deploy/
 Principles the deployment code follows:
 
 - **Configuration lives in values, not in the image.** Environment, identities and roles are declared in Helm values (or your overlay) and in Terraform. A new image may require newly declared configuration, so configuration changes roll **with or before** the image they belong to, never after.
-- **Updates are image-tag changes.** A new image → `image.tag` bumped → `helm upgrade` performs a rolling deployment behind the real-Postgres readiness probe. Migrations run at startup and are additive-only, so N replicas on two adjacent versions are correct together ([ops/clustering.md](ops/clustering.md)).
+- **Updates are image-tag changes.** A new image → `image.tag` bumped → `helm upgrade` performs a rolling deployment behind the real-Postgres readiness probe. Migrations run at startup and are additive-only, so N replicas on two adjacent versions are correct together ([ops/clustering.md](../ops/clustering.md)).
 - **Rollback is a tag revert.** Because the schema never has to go backward, `helm rollback` (or the previous tag) runs correctly against a newer schema. There is no down-migration and none is needed.
 - **BYO-cluster is first-class.** The chart installs on any cluster with the CNPG operator; with `sourceStore.account` empty, document bytes live in Postgres (`MUNARIUM_SOURCE_STORE=pg`) and no cloud account is involved at all; with `workloadIdentity.clientId` empty, no Azure annotation is rendered. The `s3` / `gcs` / `file` backends are set through raw environment overrides until they get first-class values.
-- **What the chart does not wire, stated plainly:** `MUNARIUM_TOKEN_SECRET` and the `MUNARIUM_SECRET_*` provider keys ([chart README](../deploy/helm/munarium/README.md) has the workaround), a CNPG backup target (§4.3), and TLS on the gateway listener (provisioned out of band).
+- **What the chart does not wire, stated plainly:** `MUNARIUM_TOKEN_SECRET` and the `MUNARIUM_SECRET_*` provider keys ([chart README](../../deploy/helm/munarium/README.md) has the workaround), a CNPG backup target (§4.3), and TLS on the gateway listener (provisioned out of band).
 
-Status, stated plainly: the chart's first install was validated on kind (the chart README carries the evidence and what remains unexercised); the example AKS module is authored and `terraform fmt`/`validate`-checked in CI, not yet applied end to end. The operator's procedure is [ops/deployment-runbook.md](ops/deployment-runbook.md).
+Status, stated plainly: the chart's first install was validated on kind (the chart README carries the evidence and what remains unexercised); the example AKS module is authored and `terraform fmt`/`validate`-checked in CI, not yet applied end to end. The operator's procedure is [ops/deployment-runbook.md](../ops/deployment-runbook.md).
 
 ---
 
@@ -387,7 +387,7 @@ that the installation is offline; that depends on the endpoint and environment.
 
 ### 9.2 Credential handling
 
-Provider configurations are declarative and applied like any other asset (`mmctl apply -f`; samples under [`runbooks/providers/`](../runbooks/providers/)):
+Provider configurations are declarative and applied like any other asset (`mmctl apply -f`; samples under [`runbooks/providers/`](../../runbooks/providers/)):
 
 ```yaml
 apiVersion: munarium.ioka.io/v1
@@ -447,7 +447,7 @@ Every model call is recorded (request hash, provider, model, endpoint fingerprin
 
 ## 10. API Surface
 
-Versioned, gRPC-first with a JSON/HTTP twin; the protos in `proto/` and the generated `docs/api/openapi.json` are normative, and the human guides are [api/rest.md](api/rest.md), [api/grpc.md](api/grpc.md) and [api/errors.md](api/errors.md). Representative surface:
+Versioned, gRPC-first with a JSON/HTTP twin; the protos in `proto/` and the generated `docs/api/openapi.json` are normative, and the human guides are [api/rest.md](../api/rest.md), [api/grpc.md](../api/grpc.md) and [api/errors.md](../api/errors.md). Representative surface:
 
 | API | Operations |
 |---|---|
@@ -460,17 +460,17 @@ Versioned, gRPC-first with a JSON/HTTP twin; the protos in `proto/` and the gene
 | **Evidence** | sealed evidence artifacts, findings, research profiles (the evidence hierarchy) |
 | **Admin** | capability-token issuance and revocation; reports; the `/admin` operator console. Tenant lifecycle is declared and answers `UNIMPLEMENTED` — tenancy is provisioned out of band |
 
-Cross-cutting: idempotency keys on all command paths (stateless replicas require it); policy rejections return problem+json with the policy citation and are themselves ledger events; end-user identity is asserted by the API-management layer in front of the server (`X-Munarium-Uid` / capability JWTs — [security-posture.md](security-posture.md)), which is where an platform IdP is integrated.
+Cross-cutting: idempotency keys on all command paths (stateless replicas require it); policy rejections return problem+json with the policy citation and are themselves ledger events; end-user identity is asserted by the API-management layer in front of the server (`X-Munarium-Uid` / capability JWTs — [security-posture.md](../security-posture.md)), which is where an platform IdP is integrated.
 
 ---
 
 ## 11. Container and Runtime
 
-- **Image:** the [Dockerfile](../Dockerfile) cross-builds static `munarium-server`
+- **Image:** the [Dockerfile](../../Dockerfile) cross-builds static `munarium-server`
   and `mmctl` binaries for `linux/amd64` (`x86_64-unknown-linux-musl`) and
   `linux/arm64` (`aarch64-unknown-linux-musl`) into distroless static nonroot.
   `build.ps1 -Image` uses this Dockerfile. Build support alone is not native
-  runtime qualification: the [container verification record](../CONTAINER.md#versions-and-verification)
+  runtime qualification: the [container verification record](../../CONTAINER.md#versions-and-verification)
   distinguishes native AMD64 execution from emulated ARM64 execution. Image size,
   startup latency and vulnerability findings depend on the build and measurement.
 - **Supply chain:** `cargo deny` runs in this repository's CI as the license and advisory gate. Signed release images, with SBOM and provenance attestations, are cut by Ioka outside this repository; pin them by digest.
@@ -483,9 +483,9 @@ Cross-cutting: idempotency keys on all command paths (stateless replicas require
 
 ## 12. Observability and Security
 
-**Observability.** *Implemented today:* the ops plane (:9090) serves `GET /metrics` in Prometheus text format — RED metrics per plane/route/status-class, request-latency and provider-call histograms, DB-pool and audit-writer gauges, runbook step-transition and load-shed counters (hand-rolled exposition; cardinality rules in `munarium-server/src/metrics.rs`: no tenant/uid/instance labels — per-tenant analytics live in the interactions table and the reports API, and the scraper assigns `instance` per target). The ops `/readyz` really probes the store. Built-in server-rendered dashboards live at `/admin` on the REST plane (mgmt auth; inline SVG, zero JS), backed by the `/v1/reports/*` views over the interactions/sessions/runbook tables, which aggregate across every instance sharing the database. Any scrape stack works against `/metrics`; the chart carries `prometheus.io/*` scrape annotations. *Stated plainly:* there is no OTel trace export and no Grafana JSON ships — structured tracing logs (`MUNARIUM_LOG_FORMAT=json`) plus `/metrics` plus the reports API are the observability surface. Per-tenant RED metrics and span-per-runbook-step remain design targets. The full treatment is [observability.md](observability.md).
+**Observability.** *Implemented today:* the ops plane (:9090) serves `GET /metrics` in Prometheus text format — RED metrics per plane/route/status-class, request-latency and provider-call histograms, DB-pool and audit-writer gauges, runbook step-transition and load-shed counters (hand-rolled exposition; cardinality rules in `munarium-server/src/metrics.rs`: no tenant/uid/instance labels — per-tenant analytics live in the interactions table and the reports API, and the scraper assigns `instance` per target). The ops `/readyz` really probes the store. Built-in server-rendered dashboards live at `/admin` on the REST plane (mgmt auth; inline SVG, zero JS), backed by the `/v1/reports/*` views over the interactions/sessions/runbook tables, which aggregate across every instance sharing the database. Any scrape stack works against `/metrics`; the chart carries `prometheus.io/*` scrape annotations. *Stated plainly:* there is no OTel trace export and no Grafana JSON ships — structured tracing logs (`MUNARIUM_LOG_FORMAT=json`) plus `/metrics` plus the reports API are the observability surface. Per-tenant RED metrics and span-per-runbook-step remain design targets. The full treatment is [observability.md](../observability.md).
 
-**Security model.** The API-management layer in front of the server is the security boundary; the server enforces data compartments (levels + compartments on every collection and token) and records the evidence. Tenant isolation today is logical — every row is tenant-scoped and every credential is bound to one tenant; database-per-tenant placement is the design target. Provider keys and the token secret are injected, never stored. All data is encrypted in transit at the ingress and in-cluster where a mesh provides it, and at rest by the storage layer. The ledger's append-only property plus event-recorded policy rejections give a tamper-evident audit trail by construction rather than by add-on. The full treatment, including the residual risks, is [security-posture.md](security-posture.md).
+**Security model.** The API-management layer in front of the server is the security boundary; the server enforces data compartments (levels + compartments on every collection and token) and records the evidence. Tenant isolation today is logical — every row is tenant-scoped and every credential is bound to one tenant; database-per-tenant placement is the design target. Provider keys and the token secret are injected, never stored. All data is encrypted in transit at the ingress and in-cluster where a mesh provides it, and at rest by the storage layer. The ledger's append-only property plus event-recorded policy rejections give a tamper-evident audit trail by construction rather than by add-on. The full treatment, including the residual risks, is [security-posture.md](../security-posture.md).
 
 ---
 
@@ -512,4 +512,4 @@ Named here so they are not mistaken for shipped behaviour:
 4. The structured `document:` / `chunking` / `indexing` / `fixtures:` shape blocks (§6) and the `trigger:` / `concurrency:` / `observability:` runbook blocks (§7).
 5. An external search cluster behind `RetrievalBackend` (§5.2).
 6. OTel export, per-tenant RED metrics, span-per-runbook-step (§12); autoscaling and disruption budgets in the chart (§11).
-7. OIDC/JWKS verification in the server — today capability tokens are HS256 against one server-held secret, by design ([security-posture.md](security-posture.md)).
+7. OIDC/JWKS verification in the server — today capability tokens are HS256 against one server-held secret, by design ([security-posture.md](../security-posture.md)).

@@ -126,7 +126,7 @@ limitations; the complete API client closes those gaps on Server 1.2. Matrix
 client compatibility is recorded in its
 [standalone repository](https://github.com/iokaio/munarium-matrix).
 
-For Server's [platform authority profile](../server/docs/platform-stage1.md), the
+For Server's [platform authority profile](../server/docs/reference/platform-stage1.md), the
 complete API clients accept application-configured mTLS transports. Use Python's
 `http_client=` or `channel=`, Rust's `rest_with_client` or `grpc_with_channel`, .NET's
 `Rest(options, HttpClient)` or `Grpc(options, GrpcChannel)`, and Java's
@@ -138,7 +138,7 @@ retain existing behavior. A client certificate authenticates the peer; governanc
 still requires the separately signed, enrolled operator attestation.
 
 Integer JSON fields retain their numeric wire format. The
-[wire inventory and evolution policy](../server/docs/wire-compatibility.md)
+[wire inventory and evolution policy](../server/docs/reference/wire-compatibility.md)
 records their exact ranges and the offline boundary fixtures. Python validates
 sequence, watermark, byte-length and counter models as unsigned 64-bit integers;
 float, boolean and string coercions are rejected for those fields. Java's typed

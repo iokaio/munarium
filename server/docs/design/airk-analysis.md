@@ -4,7 +4,7 @@
 
 **Status.** v1.5 design and acceptance record, 19 November 2026. R identifies Server work, IR the Server inference integration and U the operator console. The release plan owns the implementation order and outstanding assignments. [Implementation plan](README.md) · [Open items](README.md#open-items)
 
-Use the published v1.4 Server and SDKs for compatibility fixtures. The roadmap records the separate implementation snapshot and both AIRK revisions used in this comparison. [Source baselines](README.md#source-baselines) · [Wire evolution policy](../wire-compatibility.md)
+Use the published v1.4 Server and SDKs for compatibility fixtures. The roadmap records the separate implementation snapshot and both AIRK revisions used in this comparison. [Source baselines](README.md#source-baselines) · [Wire evolution policy](../reference/wire-compatibility.md)
 
 ## 1. Summary
 
