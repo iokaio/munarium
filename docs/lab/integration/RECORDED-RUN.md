@@ -22,6 +22,9 @@ The Matrix source review also inspected `origin/main` revision
 The native local-folder document source is being developed for Matrix 1.5.2.
 This record predates that source and does not establish its behavior; the
 folder-source run and image identity are pending.
+The planned multi-table query-result document test is also pending the combined
+Matrix 1.5.2 image. Its two captures, searches, evidence resolution and negative
+backfill check have not run.
 
 In a fresh stack prepared for the folder-source run, Matrix 1.5.1 again
 materialized 8 ticket rows, then processed the 3 insert, update and delete

@@ -281,6 +281,60 @@ foreach ($name in $names) {
 python grade.py --base-url $server --pause 1 --out results-lens.json
 ```
 
+## Planned: query-result documents across two slices
+
+This section is a test plan, not a runnable procedure yet. The combined Matrix
+1.5.2 image, query-document API and its history declaration are pending. Record
+the supplied image tag, image ID and Matrix revision before running; use the
+published feature documentation and exact request shapes from that build.
+Retain the separate folder-source test and its own version-history checks.
+
+1. Use the fictional `customers` and `contracts` tables in [seed.sql](seed.sql).
+   Declare a reviewed `QueryContract` that joins `contracts.customer_id` to
+   `customers.id` and returns stable customer and contract identifiers, customer
+   name, service and effective dates in a declared deterministic order. Its
+   `reads` and typed result must cover every referenced column; verify its
+   questions before executing. The existing source reader can read only
+   `support_tickets`, so prepare narrowly scoped `SELECT` grants and explicit
+   RLS policies for the two joined tables in the disposable source. Do not grant
+   DML, ownership or an RLS bypass. Recheck Matrix's source posture and the
+   authorized rows before running the contract.
+2. Capture **slice 1** while contract 101 belongs to Alder Bakery and has
+   `Priority support`. Save its actual slice identifier, dated document path,
+   `evidence_id`, returned rows and result status outside the searchable corpus.
+   Verify the sealed evidence resolves to those rows through Server with the
+   appropriate tenant and clearance. Treat a truncated or refused result as a
+   failure, not as a complete slice.
+3. Change contract 101's service to `Standard support` in the disposable
+   source and commit the transaction. Capture **slice 2** at a later distinct
+   slice, then verify its sealed rows contain the new service. Both captures
+   represent observations made at their respective times; the seed does not
+   establish historical source snapshots or a valid earlier backfill.
+4. Verify that both resulting documents exist at different dated paths and
+   each links to its own `evidence_id`. Resolve each document's citation to
+   its own sealed evidence and compare the returned row with that slice's
+   independently recorded expected value. Confirm neither citation resolves to
+   the other slice's evidence. Build and explicitly activate a Server hash
+   index containing both documents; search for each slice and confirm the
+   correct path, text and evidence link. Probe and bind Lens, build and review
+   a semantic index in shadow, enroll it, then repeat both searches and citation
+   resolutions. Record returned ranks and any refusals; indexing or HTTP 200
+   alone does not prove that the correct evidence was retrieved.
+5. Request a backfill for a time before these observations without declaring
+   or providing source history. The operation must refuse; record the actual
+   refusal code and verify that it created no dated document or sealed result
+   presented as historical evidence. Do not substitute a current snapshot for
+   the missing history. Preserve the refusal and the two positive receipts in
+   the run record without copying credentials, local paths or raw private data.
+
+After the feature is available, replace this plan with tested commands and add
+the results to [RECORDED-RUN.md](RECORDED-RUN.md). Until then, this lab makes
+no claim that query-result documents, backfill refusal or their citations have
+been exercised. Matrix's existing
+[Mode B guide](https://github.com/iokaio/munarium-matrix/blob/db9eb6a5603ae7e65d59f58721a1a18cb66ee143/docs/guides/mode-b-query.md)
+describes reviewed query contracts and sealed evidence, not the forthcoming
+query-document operation.
+
 ## 6. Governance and rollback
 
 Apply [governance.yaml](governance.yaml), run `integration-governance`, inspect
