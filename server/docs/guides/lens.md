@@ -21,6 +21,102 @@ share with the corpus. Any endpoint implementing the same routes can be used;
 Lens is the reference endpoint and the only one tested for this integration.
 The Lens release describes production qualification as pending.
 
+## How Lens changes retrieval
+
+When an operator builds a semantic index, Server splits the collection into
+chunks and sends each passage to Lens. Lens turns each passage into a learned
+vector: a list of numbers that represents features of its meaning. At query
+time it creates a vector for the question. Server searches for nearby passage
+vectors alongside its lexical search and fuses the two ranked lists. A passage
+can therefore become a candidate even when it shares no words with the
+question; lexical matches still contribute to the fused ranking. Neither leg
+guarantees a match or a particular position.
+
+If reranking is enabled, Server sends the fused candidates to Lens. Its
+cross-encoder reads the question and each candidate passage together and
+scores their relevance. Server uses those scores to reorder the candidate
+head, so a passage that directly answers the question can move above one
+that merely mentions its terms. Reranking cannot recover a passage that
+neither search leg retrieved. It keeps the hits' scores and citation identities;
+see [enrollment and reranking](inference-endpoints.md#enroll-and-verify).
+
+This ranking matters downstream. A search, agent or runbook may use only the
+top few results, and a completion's context budget can exclude lower-ranked
+hits even when they appear in the response. Better candidates and ordering
+can reduce missed evidence and put useful passages inside that budget; they
+do not guarantee an answer. The [retrieval sizing guide](retrieval-sizing.md)
+explains `topK`, candidate pools and the context character budget.
+
+Governance, access levels, compartments, tenant isolation, point-in-time pins,
+provenance and citations remain in force. Lens does not grant access: Server
+still authorizes the caller and collection before dispatch, and the endpoint
+processes the permitted text it receives. Enroll collections separately and
+review shadow comparisons before enrollment; [shadow](inference-endpoints.md#compare-in-shadow)
+is optional in the implementation. Each collection can be rolled back to its
+prior approved index. See [placement and authorization](inference-endpoints.md#shared-and-dedicated-placement).
+
+## When it helps
+
+The following outcomes are fictional illustrations, not recorded results.
+Actual results depend on the corpus, candidate limits and model.
+
+| Situation | Hash-only retrieval | What Lens can change | Most useful stage |
+|---|---|---|---|
+| An employee asks “How do I get reimbursed?”; the policy says “submit a travel expense claim.” | It favors shared words, so the policy can rank low when the vocabulary differs. | A semantic match can bring the claim instructions into the candidate list. | Embeddings |
+| One team asks about a “service outage”; another records an “availability incident” in its runbook. | A runbook using different terms may lose to pages that repeat “service.” | The semantic leg can find the incident procedure despite the different wording. | Embeddings |
+| A long compliance manual mentions “retention” throughout, but one buried passage explains when records may be deleted. | Many chunks share the query words and the answer can be below the selected head. | Semantic search can find the passage; reranking can lift it above general mentions if it is a candidate. | Both |
+| An agent has room for only a few passages and asks how to restore a failed service. | General failure reports can occupy the first results and crowd out recovery instructions. | The cross-encoder can move a retrieved recovery procedure into the small context. | Reranking |
+| A support user asks “Why can't I sign in?” while an article describes an expired session. | Pages repeating “sign in” may outrank the actual session-expiry fix. | Embeddings can retrieve the differently worded fix; reranking can compare it with the other candidates. | Both |
+| A developer asks how to retry an interrupted job; the code calls it `resume_claim`. | A literal search may miss the identifier and return unrelated retry examples. | A semantic candidate can surface the relevant documentation or code, then reranking can prioritize it. | Both |
+
+The [gte model card](https://huggingface.co/Alibaba-NLP/gte-modernbert-base/blob/e7f32e3c00f91d699e8c43b53106206bcc72bb22/README.md)
+identifies English as its primary language. Do not assume multilingual
+retrieval works for your languages without separate evaluation.
+
+Hash-only retrieval can be sufficient for an exact incident code in logs, a
+part number copied from a label, or a small curated collection whose users
+already know its terms. Test representative questions before adding a model.
+
+## Worked example: finding a travel policy
+
+The same fictional question takes two paths below. The displayed top results
+and their order are illustrative, not measurements or a promised outcome.
+
+```mermaid
+flowchart LR
+    Q[How do I get reimbursed for a trip?] --> H[Lexical and hash search]
+    Q --> L[Lexical and Lens vector search]
+    H --> HR[1. Trip planning guide<br/>2. General reimbursement page<br/>3. Expense claim policy]
+    L --> F[Fuse candidates]
+    F --> R[Lens reranks candidate passages]
+    R --> LR[1. Expense claim policy<br/>2. General reimbursement page<br/>3. Trip planning guide]
+```
+
+In this example, hash-only search ranks a page sharing “trip” highly. The
+semantic leg finds the differently worded expense-claim policy, while the
+lexical leg still contributes exact matches. Given that policy in the fused
+candidate list, the reranker scores it as a more direct answer and moves it
+above the planning guide. A different corpus or model can produce a different
+order.
+
+The Lens [reranker evaluation](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/design/reranker-eval.md)
+records a CPU-indicative pilot on authored, non-held-out queries using BM25
+candidates, not Server retrieval. It is exploratory, not production
+qualification or a measurement of the example above.
+
+## Is Lens right for my deployment?
+
+1. If exact terms and known identifiers answer your representative questions,
+   start with **hash-only** retrieval and measure the results.
+2. If wording differences or candidate ordering cause misses, evaluate
+   **Lens CPU** in shadow against your corpus and latency budget.
+3. If the measured workload needs more capacity and you have a supported GPU,
+   evaluate **Lens CUDA** on that hardware. The GPU path has a single-host
+   pilot and still needs production qualification.
+
+Choose a path using held-out questions, authorization requirements, latency,
+capacity and cost; a model is not a substitute for that evaluation.
+
 ## Retrieval paths
 
 The diagram shows the normal hash path and the enrolled semantic path; semantic

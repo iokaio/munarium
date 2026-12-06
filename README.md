@@ -63,10 +63,10 @@ compatibility and experimental Governance Platform support; see the
 
 For questions that use different words from the source material, add
 [Munarium Lens](server/docs/guides/lens.md), the recommended self-hosted
-embedding and reranking companion. Server 1.5.2 supports its 768-dimensional
-semantic vectors; the existing hash-based retrieval path remains available.
-The [guide](server/docs/guides/lens.md#retrieval-paths) shows both pipelines
-and how to compare and enroll a collection. Lens production qualification is pending.
+embedding and reranking companion. Server combines its semantic matches with
+lexical search, then can rerank the candidates so useful evidence is more
+likely to reach the top results. See the [scenarios](server/docs/guides/lens.md#when-it-helps)
+and enrollment guide; inference is opt-in and Lens production qualification is pending.
 
 ## Guides
 

@@ -33,11 +33,10 @@ deterministically rebuilt under a pin; every retrieval answer carries a provenan
 ## Semantic search with Lens
 
 [Munarium Lens](docs/guides/lens.md) is the recommended companion when search
-must bridge different wording and vocabulary. Server 1.5.2 can use its learned
-768-dimensional embeddings and optional reranking after an operator builds,
-compares and enrolls a collection. See the [retrieval paths](docs/guides/lens.md#retrieval-paths)
-and deployment guide. Inference is opt-in; Server works without Lens. Lens
-production qualification remains pending.
+must bridge different wording and vocabulary. Server combines learned semantic
+matches with lexical search and can rerank the candidates to bring useful
+evidence closer to the top. See the [scenarios](docs/guides/lens.md#when-it-helps)
+and enrollment guide; inference is opt-in and Lens production qualification is pending.
 
 ## About this repository
 
