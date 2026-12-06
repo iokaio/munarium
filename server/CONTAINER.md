@@ -27,6 +27,26 @@ and `/version`. Authenticated `/v1` requests need both
 The example credential is public and intended only for loopback evaluation.
 Memory storage disappears when the container stops.
 
+## Local Lens companion
+
+For a local-only evaluation beside a Server 1.5.2 source build, start the Lens
+CPU image on loopback:
+
+```sh
+docker run --rm --name munarium-lens-local \
+  -p 127.0.0.1:8787:8787 -e LENS_HOST=0.0.0.0 \
+  -e LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=1 \
+  docker.io/iokaio/munarium-lens:1.5.2
+```
+
+This development override permits unauthenticated access inside the container;
+the published host port is loopback-only. A Server on the host can connect to
+`http://127.0.0.1:8787/v1`. A containerized Server needs a route to the host
+(for example, `host.docker.internal` on Docker Desktop) or an authenticated
+private container network. For service deployments use a bearer and TLS. The
+[Lens guide](docs/guides/lens.md) covers verification, configuration, build,
+shadow comparison and enrollment. Starting Lens alone does not enable inference.
+
 ## Persistent deployment
 
 Use PostgreSQL 16 with the pgvector extension. Configure secrets through your

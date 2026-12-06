@@ -155,6 +155,9 @@ and signature verification.
 
 ## Preparing for 1.5.2
 
+[Munarium Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/v1.5.2/README.md)
+is the recommended companion for semantic search; see the [Lens guide](lens.md).
+
 To switch a collection to gte, configure and probe the 768-dimension endpoint,
 then bind it and build a new semantic index version. Verify coverage and search
 quality before approving and enrolling it. Existing vectors are never converted;

@@ -7,6 +7,8 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.5.2 — Unreleased
 
+- Add a [Lens guide](docs/guides/lens.md) for semantic search, deployment and enrollment.
+
 - Support semantic embedding dimensions from 64 through 4,096, including
   768-dimension gte endpoints. Existing 1,024-dimension indexes keep their
   storage and identities. Switching dimensions requires a new index version.

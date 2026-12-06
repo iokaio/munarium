@@ -25,10 +25,8 @@ provides six working applications and bundled datasets for evaluation.
 
 Server **1.5.0** and its client libraries **1.5.0** were published on
 **2026-12-05**; see the [1.5 release and upgrade guide](server/docs/guides/server-1.5.md).
-Inference is opt-in and defaults to disabled. [Munarium Lens](https://github.com/iokaio/munarium-lens), the
-self-hosted embedding and reranking endpoint for that option, is coming: it is
-developed in its own repository, is not yet released and is not required for
-Server 1.5. Matrix **1.5.0** is published
+Inference is opt-in and defaults to disabled; Server works without Lens.
+Matrix **1.5.0** is published
 separately as `docker.io/iokaio/munarium-matrix:1.5.0` and `:latest` for
 AMD64 and ARM64. The signed image index digest is
 `sha256:e779be9f447b1b0bb4e4947e045a03651df89ca3151b7a5d9339100c80607fc7`.
@@ -60,6 +58,15 @@ inference endpoint, an opt-in MCP endpoint, scale-out build jobs, format-specifi
 citation locators and revocable console sessions. Server **1.4.0** added Haiku 5.5
 compatibility and experimental Governance Platform support; see the
 [1.4 release and upgrade guide](server/docs/guides/server-1.4.md).
+
+## Semantic search with Lens
+
+For questions that use different words from the source material, add
+[Munarium Lens](server/docs/guides/lens.md), the recommended self-hosted
+embedding and reranking companion. Server 1.5.2 supports its 768-dimensional
+semantic vectors; the existing hash-based retrieval path remains available.
+The [guide](server/docs/guides/lens.md#retrieval-paths) shows both pipelines
+and how to compare and enroll a collection. Lens production qualification is pending.
 
 ## Guides
 

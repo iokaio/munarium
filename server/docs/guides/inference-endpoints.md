@@ -1,12 +1,13 @@
 # Semantic indexing and reranking through an inference endpoint
 
-**ClearView IR-0 to IR-4, I1, I2, SC2 (Server 1.5).** Server can send an enrolled
-collection's query and passage embeddings, and the reranking of its fused
-candidates, to a self-hosted inference endpoint. [Munarium Lens](https://github.com/iokaio/munarium-lens) is the
-reference endpoint. It is developed in its own repository and is not yet
-released; Server 1.5 does not require it and does not wait for it. Any server
-implementing the same routes and passing the probe can be used. The design is in
-[airk-analysis.md §8](../design/airk-analysis.md#8-semantic-embedding-and-reranking-through-an-inference-endpoint).
+**ClearView IR-0 to IR-4, I1, I2, SC2 (Server 1.5).**
+[Munarium Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/v1.5.2/README.md)
+is the recommended self-hosted endpoint for semantic search and reranking.
+See [Semantic search with Lens](lens.md) for deployment and enrollment. Inference
+is opt-in and Server works without Lens. Any endpoint implementing the same
+routes can be used; Lens is the reference endpoint and the only one tested for
+this integration. Lens production qualification remains pending. The design is
+in [airk-analysis.md §8](../design/airk-analysis.md#8-semantic-embedding-and-reranking-through-an-inference-endpoint).
 
 Nothing changes on upgrade. Installation alone downloads no model, makes no
 inference call, rebuilds no corpus and changes no index id. Every collection
@@ -65,8 +66,8 @@ spec:
   endpoint: https://lens.internal.example/v1   # /v1 is applied once
   credentialRef: {env: MUNARIUM_SECRET_LENS}   # optional bearer credential
   models:
-    embed: [Alibaba-NLP/gte-modernbert-base]
-    rerank: [gte-reranker]
+    embed: [gte-modernbert-base-int8]
+    rerank: [gte-reranker-modernbert-base-int8]
   inference:
     embedDimensions: 768       # required with models.embed
     maxBatch: 32               # inputs per embedding request
@@ -118,8 +119,8 @@ identical text is not a change. A failed probe changes nothing else.
 
 ### Lens gte configuration
 
-For a Lens endpoint serving Alibaba-NLP/gte-modernbert-base, configure
-`models.embed: [Alibaba-NLP/gte-modernbert-base]` and
+For a CPU Lens endpoint, configure
+`models.embed: [gte-modernbert-base-int8]` and
 `inference.embedDimensions: 768`, with the gte reranker in `models.rerank`.
 Use the names advertised by the endpoint. The binding can omit all instructions:
 
@@ -127,14 +128,16 @@ Use the names advertised by the endpoint. The binding can omit all instructions:
 {
   "expected_revision": 0,
   "provider_config": "lens",
-  "embedding": {"model": "Alibaba-NLP/gte-modernbert-base"},
-  "rerank": {"model": "gte-reranker", "max_candidates": 20},
+  "embedding": {"model": "gte-modernbert-base-int8"},
+  "rerank": {"model": "gte-reranker-modernbert-base-int8", "max_candidates": 20},
   "shadow": {"semantic_index": true, "rerank": true},
   "timeout_ms": 5000
 }
 ```
 
-The endpoint's advertised reranker name must match the binding. The Qwen3
+These served names are for CPU INT8. For CUDA FP16 use the advertised
+`gte-modernbert-base-f16` and `gte-reranker-modernbert-base-f16` names.
+The endpoint's advertised model names must match the binding. The Qwen3
 configuration and instructions below are an alternative for that model pair.
 
 ## Bind a collection
@@ -144,8 +147,8 @@ curl -X PUT -H "Authorization: Bearer $MGMT" -H "Content-Type: application/json"
   https://server.example/v1/collections/handbook/inference -d '{
     "expected_revision": 0,
     "provider_config": "lens",
-    "embedding": {"model": "Alibaba-NLP/gte-modernbert-base"},
-    "rerank": {"model": "gte-reranker", "max_candidates": 20},
+    "embedding": {"model": "gte-modernbert-base-int8"},
+    "rerank": {"model": "gte-reranker-modernbert-base-int8", "max_candidates": 20},
     "shadow": {"semantic_index": true, "rerank": true},
     "timeout_ms": 5000
   }'
