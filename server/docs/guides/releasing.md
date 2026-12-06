@@ -14,27 +14,28 @@ This workflow does not create tags, release notes, or a GitHub release.
   Create the annotated `vX.Y.Z` tag at that commit through the
   maintainer-controlled tag policy. The workflow checks the tag, main ancestry,
   workspace version and the required main CI checks on that exact commit.
-- Configure the `release` and `release-promote` environments with a maintainer
+- Configure the `release` environment with a maintainer
   reviewer, selected deployment branch `main`, no administrator bypass, and
   self-review allowed while there is one maintainer. Protect `main` and release
   tags with the repository's rulesets, and enforce organization two-factor
   authentication. These settings are external to this repository.
 - Create a Docker Hub organisation access token scoped to **Image Push** for
-  `iokaio/munarium`. Store the token as an environment secret in each protected
-  environment, never as a repository secret. Set the Docker Hub login name as a
+  `iokaio/munarium`. Store the token as an environment secret in `release`,
+  never as a repository secret. Set the Docker Hub login name as a
   repository variable. These commands prompt for the values without putting the
   token in shell history:
 
   ```console
   gh secret set DOCKERHUB_TOKEN -R iokaio/munarium --env release
-  gh secret set DOCKERHUB_TOKEN -R iokaio/munarium --env release-promote
   gh variable set DOCKERHUB_USERNAME -R iokaio/munarium
   ```
 
-  Rotate the token by updating both environment secrets, verifying the next
+  Rotate the token by updating the environment secret, verifying the next
   approved publication, and revoking the old token. When `munarium-int` retires,
   remove its obsolete Docker Hub publishing secrets and revoke any token used
   only by that repository; retain this repository's active token.
+  Once the single-environment workflow change merges, the old `release-promote`
+  environment and its secret can be deleted.
 - Review the previous-release baseline input. For the first run it is the
   immutable 1.5.0 digest recorded in the workflow; changing it requires a code
   review and matching updates to the verifier and its reviewed target version.
@@ -56,15 +57,18 @@ after correcting the cause. A rehearsal does not create a candidate tag.
 ## Publish and promote
 
 For the approved release, dispatch the same version with `publish` true and
-review the evidence before approving `release`. The candidate job checks the
-archive and source again, imports the certified index as `X.Y.Z-rc.N`, signs the digest with keyless
-cosign, verifies the signature, and only then adds `sha-<revision>`. If signing
+review the evidence before approving the candidate job in `release`. GitHub
+requests approval for each job targeting the protected environment, so the
+maintainer approves twice using the same environment and secret. The candidate
+job checks the archive and source again, imports the certified index as
+`X.Y.Z-rc.N`, signs the digest with keyless cosign, verifies the signature, and
+only then adds `sha-<revision>`. If signing
 fails, the candidate tag can remain visible without a signature; do not use it
 until a retry has signed and verified its digest.
 Each architecture then anonymously pulls and tests the signed digest.
 
-Review the pulled-image receipts before approving `release-promote`. Promotion
-rechecks source CI, evidence, candidate tags, both pulled receipts and the
+Review the pulled-image receipts before approving the promotion job in
+`release`. Promotion rechecks source CI, evidence, candidate tags, both pulled receipts and the
 signature. It moves `X.Y.Z`, `X.Y` and `latest` to the certified digest and
 checks that earlier numeric tags retain their original digests. Inspect the
 promotion receipt. To recover an interrupted publish or promotion, re-run the failed jobs in

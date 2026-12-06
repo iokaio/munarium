@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -93,9 +94,23 @@ class ReleaseWorkflowTest(unittest.TestCase):
         command = jobs['publish-candidate']['steps'][-1]['run']
         self.assertLess(command.index('cosign sign'), command.index('registry.py tag-signed'))
         self.assertEqual(jobs['publish-candidate']['environment'], 'release')
-        self.assertEqual(jobs['promote']['environment'], 'release-promote')
+        self.assertEqual(jobs['promote']['environment'], 'release')
         self.assertIn("needs.plan.outputs.source_ci_passed == 'true'", jobs['build']['if'])
         self.assertIn("needs.gates.result == 'skipped'", jobs['build']['if'])
+
+    def test_credentialed_jobs_reject_other_environments(self):
+        path = Path(__file__).resolve().parents[1] / '.github/workflows/server-release.yml'
+        source = path.read_text(encoding='utf-8')
+        for name in ('publish-candidate', 'promote'):
+            start = source.index(f'  {name}:\n')
+            next_job = re.search(r'\n  [\w-]+:\n', source[start + 1:])
+            end = start + 1 + next_job.start() if next_job else len(source)
+            block = source[start:end]
+            self.assertIn('    environment: release\n', block)
+            for environment in ('release-promote', 'renamed'):
+                mutated = source[:start] + block.replace('    environment: release\n', f'    environment: {environment}\n') + source[end:]
+                with self.subTest(job=name, environment=environment), self.assertRaisesRegex(ValueError, "requires the 'release' environment"):
+                    self.check(mutated)
 
     def test_conditional_ancestor_requires_status_function(self):
         path = Path(__file__).resolve().parents[1] / '.github/workflows/server-release.yml'
