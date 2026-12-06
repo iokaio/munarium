@@ -1435,6 +1435,17 @@ pub async fn op_probe(
     })
 }
 
+fn validate_semantic_dimensions(dims: Option<usize>) -> Result<()> {
+    if dims.is_some_and(|d| SEMANTIC_DIMENSIONS.contains(&d)) {
+        return Ok(());
+    }
+    Err(KernelError::InvalidInput(format!(
+        "semantic indexes require inference.embedDimensions between {} and {}",
+        SEMANTIC_DIMENSIONS.start(),
+        SEMANTIC_DIMENSIONS.end()
+    )))
+}
+
 /// IR-2: create or change a collection's binding (compare-and-set).
 pub async fn op_bind(
     state: &AppState,
@@ -1478,13 +1489,7 @@ pub async fn op_bind(
             ));
         }
         let dims = spec.inference.as_ref().and_then(|p| p.embed_dimensions);
-        if !dims.is_some_and(|d| SEMANTIC_DIMENSIONS.contains(&d)) {
-            return Err(KernelError::InvalidInput(format!(
-                "semantic indexes require inference.embedDimensions between {} and {}",
-                SEMANTIC_DIMENSIONS.start(),
-                SEMANTIC_DIMENSIONS.end()
-            )));
-        }
+        validate_semantic_dimensions(dims)?;
         for i in [&e.query_instruction, &e.passage_instruction]
             .into_iter()
             .flatten()
@@ -2134,6 +2139,26 @@ pub async fn rollback_inference(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binding_dimensions_have_matching_rest_and_grpc_errors() {
+        for dims in [64, 768, 1024, 4096] {
+            assert!(validate_semantic_dimensions(Some(dims)).is_ok());
+        }
+        for dims in [None, Some(63), Some(4097)] {
+            let error = validate_semantic_dimensions(dims).unwrap_err();
+            assert_eq!(crate::error::slug(&error), "invalid-input");
+            assert_eq!(
+                crate::error::to_problem(&error).0,
+                axum::http::StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                crate::error::to_status(&error).code(),
+                tonic::Code::InvalidArgument
+            );
+            assert!(error.to_string().contains("between 64 and 4096"));
+        }
+    }
 
     #[test]
     fn the_switch_is_off_unless_enabled_and_refuses_unknown_values() {
