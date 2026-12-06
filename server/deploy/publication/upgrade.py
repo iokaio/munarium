@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Rehearse a synthetic 1.5.0 backup, upgrade, and compatible restore."""
+"""Rehearse a synthetic 1.5.1 backup, upgrade, and compatible restore."""
 import argparse
 import hashlib
 import json
@@ -57,7 +57,7 @@ def verify_active(call, profile_version, replay, source_id):
 def rehearse(archive, version, revision, output):
     require(not output.exists(), 'upgrade receipt already exists')
     require(platform.machine() == 'x86_64', 'upgrade rehearsal requires native amd64')
-    require(BASELINE.endswith('2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2'), 'baseline not reviewed')
+    require(BASELINE.endswith('e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc'), 'baseline not reviewed')
     index, manifests = audit_archive(archive, version, revision)
     prefix = 'munarium-upgrade-' + uuid.uuid4().hex[:16]
     pg = prefix + '-db'
@@ -91,6 +91,34 @@ def rehearse(archive, version, revision, output):
         docker('exec', pg, 'dropdb', '-U', 'fixture', '--force', 'fixture')
         docker('exec', pg, 'createdb', '-U', 'fixture', 'fixture')
         docker('exec', pg, 'pg_restore', '-U', 'fixture', '-d', 'fixture', '--exit-on-error', '/tmp/' + name)
+    def semantic_fixture(dims, seed=False):
+        # Use the actual exact-search join and storage path, before or after restore.
+        require(dims in (768, 1024), 'unexpected fixture dimension')
+        name = f'semantic-upgrade-{dims}'
+        table = 'semantic_chunk_vectors' if dims == 1024 else 'semantic_chunk_vectors_any'
+        vector = f"('[' || array_to_string(array_prepend(1::real, array_fill(0::real, ARRAY[{dims - 1}])), ',') || ']')::vector"
+        if seed:
+            extra_column = '' if dims == 1024 else ',dims'
+            extra_value = '' if dims == 1024 else f',{dims}'
+            statements = (
+                f"CREATE TABLE semantic_upgrade_chunks_{dims} PARTITION OF collection_chunks FOR VALUES IN ('{name}'); "
+                "INSERT INTO index_versions (tenant_id,id,shape_ref,collection_id,manifest) VALUES "
+                f"('fixture','{name}','fixture','{name}',"
+                f"'{{\"semantic\":{{\"identity\":\"fixture-{dims}\",\"dims\":{dims}}}}}'::jsonb); "
+                "INSERT INTO collection_chunks (tenant_id,collection_id,index_version_id,chunk_id,source_id,source_hash,ordinal,text) VALUES "
+                f"('fixture','{name}','{name}','fixture-chunk','fixture-source','fixture-hash',0,'semantic upgrade fixture'); "
+                f"INSERT INTO {table} (tenant_id,collection_id,index_version_id,chunk_id,embedding{extra_column}) VALUES "
+                f"('fixture','{name}','{name}','fixture-chunk'," + vector + extra_value + ");"
+            )
+            docker('exec', pg, 'psql', '-U', 'fixture', '-d', 'fixture', '-v', 'ON_ERROR_STOP=1', '-c', statements)
+        sql = (f"SELECT c.text FROM {table} v JOIN collection_chunks c "
+               "ON c.tenant_id=v.tenant_id AND c.collection_id=v.collection_id "
+               "AND c.index_version_id=v.index_version_id AND c.chunk_id=v.chunk_id "
+               "JOIN index_versions i ON i.tenant_id=v.tenant_id AND i.id=v.index_version_id "
+               f"WHERE v.tenant_id='fixture' AND v.collection_id='{name}' "
+               f"AND v.index_version_id='{name}' AND i.manifest->'semantic'->>'dims'='{dims}' "
+               "ORDER BY v.embedding <=> " + vector + " LIMIT 1")
+        require(docker('exec', pg, 'psql', '-U', 'fixture', '-d', 'fixture', '-tAc', sql) == 'semantic upgrade fixture', 'semantic search changed')
     def marker(base, version_id):
         facts = request(base, f'/v1/versions/{version_id}/facts')['facts']
         require(any(x.get('subject') == 'fixture' and x.get('key') == 'marker' and x.get('value') == 'before-upgrade' for x in facts), 'baseline data missing')
@@ -115,20 +143,24 @@ def rehearse(archive, version, revision, output):
             raise ValueError('database not ready')
         docker('pull', BASELINE)
         old = prefix + '-old'
-        base = launch(old, BASELINE, '1.5.0')
+        base = launch(old, BASELINE, '1.5.1')
         version_id = request(base, '/v1/versions', {})['version_id']
         request(base, f'/v1/versions/{version_id}/claims', {'claim_type': 'fact', 'subject': 'fixture', 'key': 'marker', 'value': 'before-upgrade'})
+        semantic_fixture(1024, seed=True)
         docker('stop', old)
         pre_hash = backup('pre.dump')
         checks['pre-upgrade-backup'] = True
         current = prefix + '-new'
         base = launch(current, candidate, version)
         marker(base, version_id)
+        semantic_fixture(1024)
+        checks['legacy-semantic-search'] = True
         checks['upgrade-preservation'] = True
         docker('stop', current)
         restore('pre.dump')
         previous = prefix + '-restored-old'
-        marker(launch(previous, BASELINE, '1.5.0'), version_id)
+        marker(launch(previous, BASELINE, '1.5.1'), version_id)
+        semantic_fixture(1024)
         checks['previous-release-restore'] = True
         docker('stop', previous)
         active = prefix + '-active'
@@ -166,12 +198,16 @@ def rehearse(archive, version, revision, output):
         marker(base, version_id)
         checks['process-reopen'] = True
         docker('stop', reopened)
+        semantic_fixture(768, seed=True)
         active_hash = backup('active.dump')
         restore('active.dump')
         restored = prefix + '-restored-new'
         base = launch(restored, candidate, version)
         verify_active(lambda path, body=None, **kw: request(base, path, body, **kw), profile, replay, source_id)
         marker(base, version_id)
+        semantic_fixture(1024)
+        semantic_fixture(768)
+        checks['semantic-any-restore'] = True
         checks['compatible-restore'] = True
         require(set(checks) == UPGRADE_CHECKS and all(checks.values()), 'upgrade coverage incomplete')
         receipt = {'revision': revision, 'index_digest': index, 'baseline': BASELINE, 'backup_sha256': pre_hash, 'activated_backup_sha256': active_hash, 'checks': checks}

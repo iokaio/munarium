@@ -16,7 +16,7 @@ on:
       baseline:
         description: Reviewed immutable previous release
         required: true
-        default: docker.io/iokaio/munarium@sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2
+        default: docker.io/iokaio/munarium@sha256:e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc
         type: string
       publish:
         description: Publish the certified candidate after approval
@@ -60,7 +60,7 @@ jobs:
           set -euo pipefail
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ ]]
-          test "$BASELINE" = 'docker.io/iokaio/munarium@sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2'
+          test "$BASELINE" = 'docker.io/iokaio/munarium@sha256:e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc'
           revision=$(git rev-parse "refs/tags/v${VERSION}^{commit}")
           python3 server/deploy/publication/source.py --version "$VERSION" --revision "$revision" --output source-ci.json
           printf 'revision=%s\nversion=%s\ncandidate=%s\nsource_ci_passed=true\n' "$revision" "$VERSION" "$CANDIDATE" >> "$GITHUB_OUTPUT"
@@ -75,7 +75,7 @@ jobs:
           set -euo pipefail
           python3 server/deploy/publication/registry_tool.py --arch amd64 --output regctl
           digest=$(./regctl image digest "$BASELINE" --require-list)
-          test "$digest" = 'sha256:2444c8454898705bb11fed085157896c988d8debfc0e5adf0f5a06319a16d8c2'
+          test "$digest" = 'sha256:e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc'
           args=()
           if [ "$PUBLISH" = true ]; then args+=(--publish-run); fi
           python3 server/deploy/publication/registry.py plan --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl" "${args[@]}"

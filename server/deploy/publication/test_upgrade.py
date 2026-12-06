@@ -27,7 +27,7 @@ class UpgradeTest(unittest.TestCase):
              patch.object(upgrade.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
             output = Path(directory) / 'upgrade.json'
             with self.assertRaises(subprocess.CalledProcessError):
-                upgrade.rehearse(Path('fixture.tar'), '1.5.1', 'c' * 40, output)
+                upgrade.rehearse(Path('fixture.tar'), '1.5.2', 'c' * 40, output)
             self.assertFalse(output.exists())
             self.assertTrue(any('oci:layout:candidate' in call.args[0] and any(arg.startswith('docker-archive:') for arg in call.args[0]) for call in run.call_args_list))
             self.assertTrue(any(call.args[0][:3] == ['docker', 'load', '--input'] for call in run.call_args_list))

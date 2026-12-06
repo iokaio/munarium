@@ -28,7 +28,7 @@ class EvidenceTest(unittest.TestCase):
         self.manifests = {}
         for arch in ('amd64', 'arm64'):
             config = descriptor({'architecture': arch, 'os': 'linux', 'config': {'Labels': {
-                'org.opencontainers.image.version': '1.5.1',
+                'org.opencontainers.image.version': '1.5.2',
                 'org.opencontainers.image.revision': self.revision, 'org.opencontainers.image.source': 'https://github.com/iokaio/munarium', 'org.opencontainers.image.licenses': 'Apache-2.0'}, 'User': 'nonroot', 'Entrypoint': ['/munarium-server']}})
             manifest = descriptor({'schemaVersion': 2, 'config': config, 'layers': [descriptor({'synthetic': 'layer'})]})
             self.manifests[arch] = manifest['digest']
@@ -52,9 +52,9 @@ class EvidenceTest(unittest.TestCase):
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
         self.doc = {
-            'version': '1.5.1', 'revision': self.revision, 'baseline': evidence.BASELINE,
+            'version': '1.5.2', 'revision': self.revision, 'baseline': evidence.BASELINE,
             'archive_sha256': evidence.hash_file(self.archive), 'index_digest': self.digest,
-            'source_ci': {'revision': self.revision, 'version': '1.5.1', 'checks': [{'name': name, 'id': i + 1, 'conclusion': 'success'} for i, name in enumerate(evidence.REQUIRED_CI)]},
+            'source_ci': {'revision': self.revision, 'version': '1.5.2', 'checks': [{'name': name, 'id': i + 1, 'conclusion': 'success'} for i, name in enumerate(evidence.REQUIRED_CI)]},
             'platforms': {arch: {'revision': self.revision, 'index_digest': self.digest,
                 'manifest_digest': self.manifests[arch], 'architecture': arch, 'stage': 'local',
                 'checks': dict.fromkeys(evidence.PLATFORM_CHECKS, True)} for arch in ('amd64', 'arm64')},
@@ -63,7 +63,7 @@ class EvidenceTest(unittest.TestCase):
         }
 
     def check(self, document):
-        evidence.validate(document, self.archive, '1.5.1', self.revision)
+        evidence.validate(document, self.archive, '1.5.2', self.revision)
 
     def test_complete(self):
         self.check(self.doc)
@@ -76,7 +76,7 @@ class EvidenceTest(unittest.TestCase):
             lambda x: x['platforms']['arm64'].update(architecture='amd64'),
             lambda x: x['platforms']['amd64']['checks'].update({'cli': False}),
             lambda x: x['upgrade'].update(baseline='wrong'),
-            lambda x: x.update(version='1.5.2'),
+            lambda x: x.update(version='1.5.3'),
             lambda x: x['source_ci']['checks'].pop(),
             lambda x: x['source_ci']['checks'][0].update(conclusion='failure'),
             lambda x: x['upgrade']['checks'].pop('process-reopen'),
@@ -95,7 +95,7 @@ class EvidenceTest(unittest.TestCase):
                                subprocess.CompletedProcess([], 0, self.revision + '\n'),
                                subprocess.CalledProcessError(1, 'git')]
             with self.assertRaises(subprocess.CalledProcessError):
-                evidence.tag_on_main('v1.5.1', self.revision)
+                evidence.tag_on_main('v1.5.2', self.revision)
 
 
 if __name__ == '__main__':

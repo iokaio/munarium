@@ -61,8 +61,8 @@ class SourceTest(unittest.TestCase):
     def test_token_not_written_to_evidence_or_output(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'checks.json'
-            args = ['source.py', '--version', '1.5.1', '--revision', self.revision, '--output', str(output)]
-            manifest = '[workspace.package]\nversion = "1.5.1"\n'
+            args = ['source.py', '--version', '1.5.2', '--revision', self.revision, '--output', str(output)]
+            manifest = '[workspace.package]\nversion = "1.5.2"\n'
             result = subprocess.CompletedProcess([], 0, stdout=manifest)
             with patch.dict(os.environ, {'GITHUB_TOKEN': 'fixture-token-value'}, clear=True), \
                  patch.object(sys, 'argv', args), patch.object(source, 'tag_on_main'), \

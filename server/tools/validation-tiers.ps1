@@ -7,7 +7,7 @@ function Start-ValidationPostgres {
     $images = @(Invoke-ValidationCommand docker @('image','ls','--digests','--format','{{.Repository}}@{{.Digest}}','--filter','reference=pgvector/pgvector') -Capture)
     if (($image -replace ':pg16@','@') -notin $images) { throw 'missing_image' }
     $name = 'munarium-validation-' + $script:Validation.Receipt.run_id
-    $id = (Invoke-ValidationCommand docker @('create','--name',$name,'--label',"munarium.validation=$name",'--publish','127.0.0.1::5432','-e','POSTGRES_USER=munarium','-e','POSTGRES_PASSWORD=munarium-test','-e','POSTGRES_DB=munarium',$image) -Capture) -join ''
+    $id = (Invoke-ValidationCommand docker @('create','--rm','--name',$name,'--label',"munarium.validation=$name",'--publish','127.0.0.1::5432','-e','POSTGRES_USER=munarium','-e','POSTGRES_PASSWORD=munarium-test','-e','POSTGRES_DB=munarium',$image) -Capture) -join ''
     if ($id -notmatch '^[a-f0-9]{64}$') { throw 'malformed_output' }
     $script:Validation.Container = $id
     $script:Validation.Receipt.resources += [ordered]@{ kind = 'container'; id = $id; name = $name; cleanup = 'pending' }
