@@ -1,13 +1,233 @@
-# Munarium guides that span components
+# Munarium documentation
 
-Documentation for each component lives beside its code:
-[server/docs](../server/docs/README.md), [Matrix docs](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/docs/README.md) and
-[clients/docs](../clients/README.md#documentation). This directory holds the guides that do not
-belong to one component because they teach a practice that uses several of them together.
+This is the index of all documentation in the `iokaio/munarium` repository. It is organized by
+what a reader wants to do, not by where a file sits. Documentation for each component lives
+beside its code under `server/` and `clients/`; this directory holds what spans them. Matrix and
+Lens document themselves in their own repositories:
+[munarium-matrix](https://github.com/iokaio/munarium-matrix) and
+[munarium-lens](https://github.com/iokaio/munarium-lens).
 
-| Guide | What it is |
+The current published versions are Server 1.5.1 and client libraries 1.5.1. Server 1.5.2 is in
+progress and is not described here as released.
+
+**AI agents:** read [ai/README.md](ai/README.md). It is a compact, structured description of the
+product, its APIs, its configuration and how to run the Docker image inside another project.
+
+## Start here, by role
+
+| You are | Read, in this order |
 |---|---|
-| [lab/README.md](lab/README.md) | **Build your own AI memory governance lab**: a disposable Server, a slice of your documents, an answer key held by a grader, and the loop that grades every shape and runbook before it reaches production. Runnable, with a worked example. |
+| **Evaluating the product** | The [root README](../README.md) for what Munarium is and a one-command trial. [What is built and what is not](../server/README.md#what-is-built-and-what-is-not) for the capability record. [Getting started](../server/docs/guides/getting-started.md) for a first corpus. [SUPPORT.md](../SUPPORT.md) for what is supported |
+| **Operating a service** | [The container guide](../server/CONTAINER.md), then the [configuration table](../server/README.md#configuration-env-vars), [deployment](../server/docs/ops/deployment-runbook.md), [backup and restore](../server/docs/ops/backup-restore.md), [clustering](../server/docs/ops/clustering.md) and [troubleshooting](../server/docs/ops/troubleshooting.md). Before an upgrade, the [1.5 guide](../server/docs/guides/server-1.5.md) |
+| **Building an application or integration** | [Client concepts](../clients/docs/concepts/README.md), the [client libraries](../clients/README.md) and your language's README, then [getting started](../server/docs/guides/getting-started.md), the [platform walkthrough](../server/docs/guides/platform-features.md) and the [REST reference](../server/docs/api/rest.md) |
+| **Reviewing security** | [SECURITY.md](../SECURITY.md) for reporting, then [security posture](../server/docs/security-posture.md), the [authority audit](../server/docs/security/authority-audit.md), [keys and secrets](../server/docs/guides/managing-key-and-secrets.md), the [retention inventory](../server/docs/ops/retention-inventory.md) and the [compliance worklist](../server/docs/security/compliance-readiness.md) |
+| **Reviewing a release** | [The release guide](../server/docs/guides/releasing.md), the [publication record](../server/CONTAINER.md#versions-and-verification), the [Server changelog](../server/CHANGELOG.md), the [client changelog](../clients/CHANGELOG.md), the [1.5 guide](../server/docs/guides/server-1.5.md) and [validation](../server/docs/guides/validation.md) |
+| **Contributing** | [CONTRIBUTING.md](../CONTRIBUTING.md), the [developer guide](../server/docs/guides/dev-guide.md), the [architecture](../server/docs/concepts/architecture.md) and [AGENTS.md](../AGENTS.md) if you work with a coding agent |
 
-Every page under this directory is listed from the `README.md` of its own directory, and every
-relative link is checked by `scripts/docs_linkcheck.py` in the repository-wide hygiene workflow.
+## In this directory
+
+| Document | What it is |
+|---|---|
+| [HISTORY.md](HISTORY.md) | The current state of the repository and a dated history of its releases and significant efforts |
+| [reorg-map.md](reorg-map.md) | The move map for the reorganization of 6 December 2026: what moved, what stayed and why |
+| [ai/README.md](ai/README.md) | Documentation written for AI agents |
+| [lab/README.md](lab/README.md) | Build your own AI memory governance lab: a disposable Server, a slice of your documents, an answer key held by a grader, and a worked example that runs |
+
+## Getting started
+
+The shortest routes from nothing to a running Server with a searchable corpus.
+
+| Document | What it is |
+|---|---|
+| [Root README](../README.md#run-with-docker) | A one-command in-memory trial and a persistent Compose file with PostgreSQL |
+| [Getting started](../server/docs/guides/getting-started.md) | From the published image to a persistent corpus application: writes, a shape, a runbook, ingestion, index approval and retrieval |
+| [Container guide](../server/CONTAINER.md) | The image, its ports, persistent deployment and building from source |
+| [Local Ollama](../server/docs/guides/ollama.md) | Chat and embeddings from a local model, with no cloud provider key |
+| [Client quickstarts](../clients/README.md#quickstarts) | A first call in Rust, Python, .NET and Java |
+
+## Guides
+
+How to carry out a task. Server guides are in `server/docs/guides/`, client guides in
+`clients/docs/guides/`, and the governance lab guide is in `docs/lab/`.
+
+### Corpora, retrieval and evaluation
+
+| Document | What it is |
+|---|---|
+| [Loading corpora](../server/docs/guides/loading-corpora.md) | Getting documents in: filenames as identity, upload prefixes, extraction expectations |
+| [Source stores](../server/docs/guides/source-stores.md) | Where document bytes live: Azure Blob, S3, GCS, file, PostgreSQL or memory |
+| [Retrieval sizing](../server/docs/guides/retrieval-sizing.md) | The arithmetic to do before writing a `retrieval:` block |
+| [Collection vocabularies](../server/docs/guides/collection-vocabularies.md) | Versioned vocabularies, scoped search, collection queries, publication governance and checked answers |
+| [Evidence hierarchy](../server/docs/guides/evidence-hierarchy.md) | Research profiles: how a turn reads documents, a governed Matrix table and pinned facts in declared order |
+| [Document intelligence](../server/docs/guides/document-intelligence.md) | The paid OCR escalation and the isolated PDF extraction profile |
+| [Inference endpoints](../server/docs/guides/inference-endpoints.md) | Semantic indexing and reranking through a self-hosted endpoint such as Lens |
+| [Datastore](../server/docs/guides/datastore.md) | Derived search artifacts: configuration, builds, rollout and rollback |
+| [Creating a lab](../server/docs/guides/creating-a-lab.md) | Designing a corpus laboratory, without code examples |
+| [The governance lab](lab/README.md) | The runnable companion, in four parts: [rig and corpus](lab/01-rig-and-corpus.md), [shape, runbook, index](lab/02-shape-runbook-index.md), [grading](lab/03-grading.md) and [memory governance](lab/04-memory-governance.md), with a [worked example](lab/example/README.md) |
+| [Frozen evaluation](../server/docs/guides/frozen-evaluation.md) | Frozen manifests, immutable outcomes and the retrieval-quality runner |
+| [Measuring performance](../server/docs/guides/measuring-performance.md) | Metrics, repeatable benchmarks and bottleneck diagnosis |
+
+### Platform, providers and accounting
+
+| Document | What it is |
+|---|---|
+| [Platform features](../server/docs/guides/platform-features.md) | The walkthrough: uid, capability tokens, collections, runbook v2, sessions, reports |
+| [Managing keys and secrets](../server/docs/guides/managing-key-and-secrets.md) | Provider keys, Docker secrets, PostgreSQL passwords, rotation and revocation |
+| [Monetary accounting](../server/docs/guides/monetary-accounting.md) | Optional monetary reports: tariffs, attempts, coverage and reconciliation |
+| [Sample runbooks](../server/runbooks/README.md) | The runbooks shipped under `server/runbooks/` |
+
+### Developing and validating Server
+
+| Document | What it is |
+|---|---|
+| [Developer guide](../server/docs/guides/dev-guide.md) | Developing Server itself and building corpus applications: setup, test tiers, crate map, recipes, CI |
+| [Validation](../server/docs/guides/validation.md) | Validation profiles, truthful exits and source receipts |
+| [Conformance scenarios](../server/conformance/SCENARIOS.md) | The wire scenarios that define correct behavior, and their [recorded results](../server/conformance/results/README.md) |
+
+### Client guides
+
+Each has snippets in all four languages.
+
+| Document | What it is |
+|---|---|
+| [Write loop](../clients/docs/guides/write-loop.md) | `expected_head`, the retry helper, idempotency keys, and why a disputed claim is a success |
+| [Pins](../clients/docs/guides/pins.md) | Point-in-time reads and supersession |
+| [Ingest](../clients/docs/guides/ingest.md) | Streamed content-addressed uploads and ingest events |
+| [Ingest v2](../clients/docs/guides/ingest-v2.md) | The file and batch plane, collection auto-binding and bulk upload sessions |
+| [Retrieval](../clients/docs/guides/retrieval.md) | Hybrid search and rendering the provenance envelope |
+| [Evidence](../clients/docs/guides/evidence.md) | Reading evidence citations and manifests |
+| [Runbooks](../clients/docs/guides/runbooks.md) | Shapes, runbook runs and the approval flow |
+| [Sessions](../clients/docs/guides/sessions.md) | Multiturn sessions, streaming turns, model overrides, transcripts |
+| [Providers](../clients/docs/guides/providers.md) | The bring-your-own-key provider gateway |
+| [Tokens and reports](../clients/docs/guides/tokens-and-reports.md) | Capability tokens, the uid contract and the management reports |
+| [Authoring](../clients/docs/guides/authoring.md) | Guided runbook authoring |
+
+## Concepts
+
+Why the system behaves as it does.
+
+| Document | What it is |
+|---|---|
+| [Architecture](../server/docs/concepts/architecture.md) | The architecture of what ships: layers, crate boundaries, data and retrieval tiers, deployment shapes |
+| [Model evidence](../server/docs/concepts/model-evidence.md) | How document text reaches a model as data, and how citations are validated |
+| [Client concepts](../clients/docs/concepts/README.md) | The observable behavior of the API, in seven pages: [fact ledger](../clients/docs/concepts/fact-ledger.md), [sessions and turns](../clients/docs/concepts/sessions-and-turns.md), [runbooks and access](../clients/docs/concepts/runbooks-and-access.md), [capability tokens](../clients/docs/concepts/capability-tokens.md), [evidence](../clients/docs/concepts/evidence.md), [conformance as specification](../clients/docs/concepts/conformance-as-spec.md) and [compatibility and errors](../clients/docs/concepts/compatibility-and-errors.md) |
+
+## Reference
+
+Material to look up. The generated files are checked for drift in CI and are never edited by
+hand.
+
+| Document | What it is |
+|---|---|
+| [REST](../server/docs/api/rest.md) | Authentication, uid, idempotency and the route map |
+| [gRPC](../server/docs/api/grpc.md) | Connections, metadata, plane parity and transport gaps |
+| [gRPC reference](../server/docs/api/grpc-reference.md) | Generated from the protos |
+| [OpenAPI](../server/docs/api/openapi.json) | Generated from the Server's wire types |
+| [Errors](../server/docs/api/errors.md) | The problem-slug registry: slug, HTTP status and gRPC code |
+| [Configuration](../server/README.md#configuration-env-vars) | Every `MUNARIUM_*` variable and its default |
+| [Token budgets](../server/docs/tokenbudgets.md) | The eight per-call output ceilings |
+| [Citation locators](../server/docs/reference/citation-locators.md) | The precision each response surface gives a citation |
+| [Wire compatibility](../server/docs/reference/wire-compatibility.md) | Integer carriers, unknown-field policy and SDK boundaries |
+| [Platform Stage 1](../server/docs/reference/platform-stage1.md) | The experimental `platform-v1` authority profile |
+| [Platform Stage 2](../server/docs/reference/platform-stage2.md) | Experimental action records |
+| [Embedded library support](../server/docs/embedded-support.md) | Which crates are supported as Rust libraries |
+| [The `mmctl` CLI](../server/docs/ops/mmctl.md) | Runbook apply, list, info, validate; token issuance |
+| [Contracts](../server/contract/README.md) | The published and vendored contract bundles |
+| [Wire crates](../server/src/munarium-api-types/README.md) | `munarium-api-types` and [`munarium-proto`](../server/src/munarium-proto/README.md) |
+| Client READMEs | [Rust](../clients/rust/README.md), [Python](../clients/python/README.md), [.NET](../clients/dotnet/README.md), [Java](../clients/java/README.md) |
+
+## Operations
+
+Running Server in production. These are in `server/docs/ops/`, with deployment assets documented
+beside their code under `server/deploy/`.
+
+| Document | What it is |
+|---|---|
+| [Deployment runbook](../server/docs/ops/deployment-runbook.md) | Gate, build, install or upgrade the chart, verify, roll back |
+| [Helm chart](../server/deploy/helm/munarium/README.md) | The chart and its values |
+| [Example AKS module](../server/deploy/terraform/example-aks/README.md) | An illustrative Terraform module that consumes the chart |
+| [Local Ollama evaluation](../server/deploy/ollama/README.md) | An isolated local stack with a pinned model |
+| [Backup and restore](../server/docs/ops/backup-restore.md) | What a database restore covers, and the point-in-time procedure |
+| [Clustering](../server/docs/ops/clustering.md) | Running several instances on one PostgreSQL |
+| [Admission](../server/docs/ops/admission.md) | Request ceilings, the control reserve and the heavy bound |
+| [Observability](../server/docs/observability.md) | How the service reveals health and change over time |
+| [Troubleshooting](../server/docs/ops/troubleshooting.md) | Symptom, check, fix |
+| [MCP endpoint](../server/docs/ops/mcp.md) | Enabling and operating the opt-in MCP endpoint, and [qualifying clients](../server/docs/ops/mcp-client-qualification.md) |
+| [Command recovery](../server/docs/ops/command-recovery.md) | Guarded command activation and unresolved outcomes |
+| [Artifact damage](../server/docs/ops/artifact-damage.md) | Opt-in durable artifact damage handling |
+| [Governance policy upgrade](../server/docs/ops/governance-policy-upgrade.md) | Moving to durable governance policies |
+| [Index deletion](../server/docs/ops/index-deletion-runbook.md) | Physical deletion of a collection's data, for database administrators |
+| [Retention inventory](../server/docs/ops/retention-inventory.md) | Declared retention by schema and artifact |
+| [Source retention](../server/docs/ops/source-retention.md) | Source denial, holds and cleanup |
+
+## Security
+
+| Document | What it is |
+|---|---|
+| [SECURITY.md](../SECURITY.md) | How to report a vulnerability privately |
+| [Security posture](../server/docs/security-posture.md) | The trust model: the API-management layer as the boundary, the uid contract, capability tokens |
+| [Authority audit](../server/docs/security/authority-audit.md) | How authority is constructed and rechecked, and the limits |
+| [Compliance readiness](../server/docs/security/compliance-readiness.md) | A worklist for planning an assessment |
+| [Panic boundaries](../server/docs/panic-boundaries.md) | The production panic policy and its enforced lints |
+| [Platform identity](../server/src/munarium-platform-identity/README.md) | The identity crate used by the experimental platform profile |
+
+## Release
+
+| Document | What it is |
+|---|---|
+| [Releasing](../server/docs/guides/releasing.md) | The maintainer's procedure: rehearsal, certification, approval, promotion |
+| [Publication record](../server/CONTAINER.md#versions-and-verification) | Image digests, signing identities and qualification for each release |
+| [Server changelog](../server/CHANGELOG.md), [client changelog](../clients/CHANGELOG.md) | Source release notes |
+| [Server 1.5](../server/docs/guides/server-1.5.md) | Changes since 1.4.0, migrations 0043 to 0090, upgrade and rollback |
+| [Server 1.4](../server/docs/guides/server-1.4.md) | Haiku 5.5, Governance Platform changes, upgrade |
+| [Server 1.3](../server/docs/guides/server-1.3.md), [1.3.0 release notes](../server/docs/guides/release-notes-1.3.0.md) | Changes since 1.2.1, and all 42 pull requests in detail |
+| [Clients for Server 1.2](../clients/docs/guides/server-1.2.md), [for Server 1.1.1](../clients/docs/guides/server-1.1.1.md) | Client alignment notes for older Server versions |
+| [Client compatibility](../clients/README.md#compatibility) | Which client versions support which Server versions |
+| Third-party notices | [Server](../server/THIRD_PARTY_NOTICES.md), [clients](../clients/THIRD_PARTY_NOTICES.md), [Python client](../clients/python/THIRD_PARTY_NOTICES.md) |
+
+## Design
+
+Dated design records. They explain decisions and are not the current reference; where one
+disagrees with the code or the reference pages, the code is right.
+
+| Document | What it is |
+|---|---|
+| [ClearView implementation plan](../server/docs/design/README.md) | The Server 1.5 plan: compatibility, phases, release gates, decision register |
+| [Implementation ledger](../server/docs/design/implementation-ledger.md) | Each planned task, its progress and its evidence |
+| [Design review](../server/docs/design/design-review.md) | The consolidated 1.5 design review |
+| [AIRK analysis](../server/docs/design/airk-analysis.md) | Indexing and retrieval patterns, including the inference-endpoint design |
+| [MCP analysis](../server/docs/design/mcp-analysis.md) | Hosting MCP tools in Server |
+| [Scale-out](../server/docs/design/scale-out.md) | Scaling Server and Lens |
+| [Console sessions](../server/docs/design/console-sessions.md) | Revocable console sessions |
+| [Artifact damage](../server/docs/design/artifact-damage.md) | Verifier identities, damage findings and repair clearance |
+| [PDF isolation measurements](../server/docs/design/pdf-isolation-measurements.md) | Isolated PDF extraction measurements and the frozen defaults |
+| [Repository handoffs](../server/docs/design/repository-handoffs.md) | Matrix reconciliation and Lens delivery |
+| [Matrix switch receipts](../server/docs/design/matrix-switch-receipts.md), [Matrix packaging analysis](../server/docs/design/matrix-packaging-analysis.md) | Records of the move to the separate Matrix repository |
+| [Competitive alignment](../server/docs/design/competitive-alignment.md), [indexing alignment](../server/docs/design/indexing-alignment.md) | Proposed comparisons and prioritized improvements |
+| [Cluster qualification plan](../server/docs/design/cluster-qualification-plan.md) | The plan for deferred cluster qualification |
+| [v1.4 baseline](../server/docs/design/v14-baseline.md), [compatibility receipts](../server/docs/design/compat-local-receipts.md), [Phase 3 inventory](../server/docs/design/phase3-inventory.md), [workstation handoff](../server/docs/design/handoff-128.md) | Working records of the 1.5 delivery |
+| [Lessons from downstream use](../server/docs/design/lessons-from-vcp.md) | The engineering recommendations of September 2026 |
+| [Implementation plan from the lessons](../server/docs/design/lessons-from-vcp-impl.md) | The slices P01 to P16 that became Server 1.3 |
+| [Governance baseline](../server/docs/design/governance-baseline.md) | Injectable store dependencies and baseline measurements |
+
+## History
+
+| Document | What it is |
+|---|---|
+| [HISTORY.md](HISTORY.md) | Current state and the history of releases and significant efforts |
+| [Pull-request history](../server/docs/history/README.md) | The merged history through #46 with diagrams, and its [outline](../server/docs/history/outline.md) |
+
+## For AI agents
+
+| Document | What it is |
+|---|---|
+| [ai/README.md](ai/README.md) | The index of the agent documentation |
+| [llms.txt](../llms.txt) | The pointer at the repository root |
+| [AGENTS.md](../AGENTS.md) | Rules for agents that change this repository |
+
+## How this documentation is checked
+
+`scripts/docs_linkcheck.py` checks that every relative link in the root Markdown files and under
+`docs/` resolves, and that every page under `docs/` is listed from an index. The Server's
+`docs_coverage` tests check every relative link under `server/docs/` and that the REST and error
+references cover what the Server serves. Both run in CI.

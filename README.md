@@ -55,6 +55,18 @@ citation locators and revocable console sessions. Server **1.4.0** added Haiku 5
 compatibility and experimental Governance Platform support; see the
 [1.4 release and upgrade guide](server/docs/guides/server-1.4.md).
 
+## Documentation
+
+**[docs/README.md](docs/README.md)** is the index of all documentation in this repository:
+getting started, guides, concepts, reference, operations, security, release, design and
+history, with a reading path for evaluators, operators, developers, security reviewers and
+release reviewers. [docs/HISTORY.md](docs/HISTORY.md) records the releases and significant
+efforts so far.
+
+**AI agents:** read [docs/ai/README.md](docs/ai/README.md) (also reachable from
+[llms.txt](llms.txt)). It describes how Munarium works, why it exists, and how to use the
+Docker image and client libraries in code you are asked to build.
+
 ## Guides
 
 - **[Getting started](server/docs/guides/getting-started.md)** — deploy the published
