@@ -6,6 +6,8 @@ questions use different words from the documents. Lens is the recommended
 self-hosted companion for semantic search. Server also works without it:
 inference is disabled by default, and enrollment is per collection.
 
+Lens 768-dimensional embeddings require Server 1.5.2 or later; earlier Servers refuse that binding, while Lens reranking works from Server 1.5.1.
+
 Without an endpoint, Server combines lexical retrieval with its
 `LocalHashEmbedder`, a 256-dimensional hashed bag of words. It is useful for
 names, identifiers and known terms, but does not learn meanings. For example,
@@ -234,21 +236,21 @@ sequenceDiagram
    approval action, not a separate automated approval state.
 
 The lifecycle below is a conceptual checklist, not a list of stored binding
-states; a provider probe can precede binding and shadow comparison is optional.
+states; the provider probe precedes binding here and shadow comparison is optional.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Unbound
-    Unbound --> Bound: bind collection
-    Bound --> Probed: current provider probe passes
-    Probed --> Built: build complete index
+    Unbound --> Probed: provider probe passes
+    Probed --> Bound: bind collection
+    Bound --> Built: build complete index
     Built --> Shadow: optional comparison
     Built --> Enrolled: review and enroll
     Shadow --> Enrolled: review and enroll
     Enrolled --> Verified: verify search and receipts
     Enrolled --> RolledBack: rollback
     Verified --> RolledBack: rollback
-    RolledBack --> Bound: configure another attempt
+    RolledBack --> Probed: probe another configuration
 ```
 
 ## Operate and roll back

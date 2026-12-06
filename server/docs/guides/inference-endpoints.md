@@ -9,6 +9,8 @@ routes can be used; Lens is the reference endpoint and the only one tested for
 this integration. Lens production qualification remains pending. The design is
 in [airk-analysis.md §8](../design/airk-analysis.md#8-semantic-embedding-and-reranking-through-an-inference-endpoint).
 
+Lens 768-dimensional embeddings require Server 1.5.2 or later; earlier Servers refuse that binding, while Lens reranking works from Server 1.5.1.
+
 Nothing changes on upgrade. Installation alone downloads no model, makes no
 inference call, rebuilds no corpus and changes no index id. Every collection
 keeps the v1.4 hash path until an operator completes all of the steps
@@ -33,7 +35,7 @@ below.
 ## What you need
 
 - The PostgreSQL store. Bindings, probes, attempts and semantic vectors are
-  tables (migration `0080_inference_stages.sql`; the binding's placement
+  tables (migrations `0080_inference_stages.sql` and `0091_semantic_dimensions.sql`; the binding's placement
   requirement is migration `0081_inference_placement.sql`).
 - An endpoint serving an embedding model at **64 through 4,096 dimensions**,
   a reranking model, or both. A semantic binding outside this range is refused.
@@ -307,8 +309,8 @@ response always carries `execution.stages`, one receipt per configured stage:
  "state": "ready", "reason": null, "fallback": null, "identity": "sem-…", "scored": null}
 ```
 
-`envelope.index_version` names the semantic index and
-`envelope.provider_fingerprint` is `endpoint/sem-…/1024`. Reranking reorders
+For the 1,024-dimensional Qwen alternative, `envelope.index_version` names the semantic index and
+`envelope.provider_fingerprint` is `endpoint/sem-…/1024` (the 1,024-dimensional Qwen alternative). Reranking reorders
 the head only and keeps every hit, score and citation identity. On a
 single-collection read (`POST /v1/search`, v1.2 search and answers) it
 reorders the collection's fused head.
@@ -393,7 +395,8 @@ serving, shadow, build and every retry, because each of them obtains its
 client through the same check. With neither a declaration nor a requirement,
 nothing is checked, exactly as before.
 
-Declare the pool in the configuration's `inference` block:
+Declare the pool in the configuration's `inference` block. This example uses
+the 1,024-dimensional Qwen alternative:
 
 ```yaml
   inference:
@@ -548,9 +551,9 @@ Server matches the Munarium Lens LENS-1 profile.
 
 ## Limitations
 
-- One semantic dimension (1,024). The vector leg over semantic vectors is an
-  exact scan of one index version; an approximate index awaits I3
-  measurements.
+- Semantic dimensions range from 64 through 4,096. The vector leg performs an
+  exact scan of one index version; cost grows with dimension and chunk count.
+  An approximate index awaits I3 measurements.
 - Semantic indexes are served from PostgreSQL only. In `datastore` retrieval
   mode an enrolled semantic read reports `unconfigured` (`engine_unsupported`).
 - A turn with collection selection searches its probe and its deep search

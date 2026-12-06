@@ -41,6 +41,14 @@ This workflow does not create tags, release notes, or a GitHub release.
 
 ## Rehearse and review
 
+Server 1.5.2's image builds from this source tree and does not require publishing
+new client packages or wire crates. The published Rust client 1.5.1 permits the
+existing crates.io `munarium-proto` and `munarium-api-types` 1.5.1 releases;
+the workspace lockfile's 1.5.2 path dependencies do not change that package.
+Do not create `server-crates-v1.5.2` or `clients-v1.5.2` unless a separate
+package release is required. The separate clients publisher uses those tags
+only when its corresponding family is deliberately dispatched.
+
 Dispatch from `main` with the version, candidate number and reviewed baseline.
 Leave `publish` false for a rehearsal. The plan checks the baseline and target
 tags with anonymous registry reads and rejects versions older than a published
@@ -49,6 +57,11 @@ and job logs: the native builds and OCI audit, platform container and pinned
 Ollama tests, scans,
 source CI, and the amd64 pre-upgrade backup, prior-release restore and activated
 policy recovery checks. A missing or failed check is not release evidence.
+The upgrade rehearsal prepares synthetic collection and source rows with SQL;
+the 1.5.1 Server builds and enrolls the 1,024-dimension index through its
+semantic job API. The 768-dimension vector fixture is seeded with SQL. The
+candidate Server must return vector hits for both fixtures after upgrade and
+compatible restore. These fixtures do not qualify a production recovery.
 The runners measure the actual hosted resource limits; repeat a failed rehearsal
 after correcting the cause. A rehearsal does not create a candidate tag.
 

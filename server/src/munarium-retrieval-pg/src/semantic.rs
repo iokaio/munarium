@@ -2,8 +2,10 @@
 //! Semantic index storage (ClearView IR-2).
 //!
 //! A semantic index is an ordinary collection index version whose identity
-//! also names a semantic embedding space, plus one companion vector per chunk
-//! in `semantic_chunk_vectors` (migration 0080). The existing `VECTOR(256)`
+//! also names a semantic embedding space, plus one companion vector per chunk.
+//! Migration 0080 stores 1,024-dimensional vectors in `semantic_chunk_vectors`;
+//! migration 0091 stores other supported dimensions in `semantic_chunk_vectors_any`.
+//! The existing `VECTOR(256)`
 //! columns, their HNSW indexes and the hash embedder are untouched: the
 //! semantic index is a NEW index id built beside the existing one and
 //! activated by the same pointer swap, so rollback is the reverse swap.

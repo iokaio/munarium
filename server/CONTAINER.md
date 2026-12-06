@@ -29,17 +29,18 @@ Memory storage disappears when the container stops.
 
 ## Semantic search with Munarium Lens
 
-When questions use different words from the documents, Lens can find passages
-by meaning. Server combines those semantic matches with lexical search and can
-rerank the candidates, helping useful evidence reach the top results. Inference
-is opt-in: Server works without Lens and keeps its hash-based retrieval path.
+Lens 768-dimensional embeddings require Server 1.5.2 or later; earlier Servers refuse that binding, while Lens reranking works from Server 1.5.1.
+
+Lens finds passages by meaning when questions use different words. Server fuses
+those matches with lexical search and can rerank the candidates. Inference is
+opt-in; Server works without Lens using hash-based retrieval.
 See the [Lens guide](https://github.com/iokaio/munarium/blob/v1.5.2/server/docs/guides/lens.md)
 for examples, security, sizing, enrollment and rollback. Lens is distributed
 as Docker Hub images; production qualification remains pending.
 
-For a disposable local evaluation, build a Server 1.5.2 candidate from this
-source checkout, then run it beside PostgreSQL and the Lens CPU image. These
-commands use local-only test credentials and an isolated Docker network:
+For local evaluation, clone https://github.com/iokaio/munarium at tag `v1.5.2`.
+From the checkout, build Server and run it beside PostgreSQL and Lens using
+these local-only credentials and an isolated Docker network:
 
 ```sh
 docker build -t munarium-server:local-1.5.2 ./server
@@ -60,8 +61,8 @@ docker run -d --rm --name munarium-server-local --network munarium-lens-eval \
   munarium-server:local-1.5.2
 ```
 
-The unauthenticated Lens override is for this isolated evaluation only. The
-Server is published on host loopback; PostgreSQL and Lens have no host ports.
+The unauthenticated Lens override is for this isolated evaluation only. Server
+is on host loopback; PostgreSQL and Lens have no host ports.
 For service deployments use a Lens bearer and private TLS as described in the
 [Lens serving guide](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/ops/serving.md).
 Configure Server's
@@ -372,6 +373,8 @@ licenses. [License](https://github.com/iokaio/munarium/blob/v1.5.2/LICENSE) and
 [support policy](https://github.com/iokaio/munarium/blob/v1.5.2/SUPPORT.md).
 
 ## Building from source
+
+Migrations 0043–0091 prevent an image-only rollback from 1.5.2 to 1.5.1; restore a compatible pre-upgrade backup.
 
 Source **1.5.2 is being prepared**. To reproduce a local candidate, build from a
 clean, recorded source commit whose Server workspace version is 1.5.2. The OCI
