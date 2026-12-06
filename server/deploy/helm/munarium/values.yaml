@@ -2,7 +2,7 @@ image:
   # Select iokaio/munarium or a qualified private build. The default tag tracks
   # the published image; an empty repository fails before image pull.
   repository: ""
-  tag: "1.5.0"
+  tag: "1.5.1"
 
 replicas: 2
 

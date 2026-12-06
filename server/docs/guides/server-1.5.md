@@ -32,7 +32,7 @@ v1.4 response. The new wire fields are release ready by maintainer decision of
 ## API and SDK compatibility
 
 MMP remains major 1; existing paths, protobuf tags and defaults are unchanged.
-SDK packages and their version-handshake targets are published at **1.5.0**,
+SDK packages and their version-handshake targets are published at **1.5.1**,
 declaring the N/N-1 range **1.5/1.4**: `munarium-client` on crates.io and PyPI,
 `Ioka.Munarium.Client` on NuGet, `io.ioka.munarium:munarium-client` on Maven
 Central, and the `munarium-proto` and `munarium-api-types` wire crates on
@@ -122,12 +122,13 @@ Do not delete migration history, and do not hand-edit `_sqlx_migrations` to
 make 1.4.0 start: the 1.4.0 binary does not understand the new tables or
 columns, and fenced build state written by 1.5.0 is unsafe for a v1.4 builder.
 
-## Preparing 1.5.1
+## Server 1.5.1
 
-Server 1.5.1 is a maintenance release in preparation. Its image has not yet
-been published; retain the 1.5.0 image and a verified backup until the new
-image is published and qualified. The release workflow rehearses an upgrade
-from the immutable 1.5.0 digest and restore of its pre-upgrade backup.
+Server 1.5.1 is a published maintenance release. Its release workflow rehearsed
+an upgrade from the immutable 1.5.0 image and restored a pre-upgrade backup
+into 1.5.0. Take and verify your own backup before upgrading. The
+[publication record](../../CONTAINER.md#last-published-image-151) gives the
+image digest, qualification and signing identity.
 
 ## Testing and release
 
