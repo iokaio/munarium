@@ -34,6 +34,7 @@ fn test_config(max_concurrency: usize, auth: AuthMode) -> Config {
         token_revocation_check: false,
         matrix_base_url: None,
         matrix_admin_url: None,
+        outbound: munarium_providers::outbound::OutboundPolicy::required(),
         max_concurrency,
         db_max_conns: 2,
         idempotency_ttl_secs: 86_400,

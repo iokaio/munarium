@@ -149,11 +149,14 @@ pub struct InferenceRuntime {
     /// (tenant, configuration, text hash) -> client. A changed configuration
     /// text is a new key, so no client outlives the text it was built from.
     clients: std::sync::Mutex<HashMap<(String, String, String), Arc<OpenAiCompatibleEndpoint>>>,
+    /// The outbound rule every inference client is built under (S-22).
+    outbound: munarium_providers::outbound::OutboundPolicy,
 }
 
 impl InferenceRuntime {
     pub fn new(
         settings: InferenceSettings,
+        outbound: munarium_providers::outbound::OutboundPolicy,
         pool: Option<PgPool>,
         budgets: Arc<dyn BudgetStore>,
     ) -> Self {
@@ -163,6 +166,7 @@ impl InferenceRuntime {
             pool,
             budgets,
             clients: Default::default(),
+            outbound,
         }
     }
 
@@ -199,8 +203,22 @@ impl InferenceRuntime {
         if let Some(c) = clients.get(&key) {
             return Ok(c.clone());
         }
+        // A plain http:// endpoint stored before the upgrade, under
+        // MUNARIUM_OUTBOUND_TLS=required: refused here, before any client or
+        // connection exists, with its own reason (S-22).
+        if munarium_providers::openai_compatible::check_endpoint_policy(
+            &config.doc.spec,
+            &self.outbound,
+        )
+        .is_err()
+        {
+            return Err(InferenceFailure::new(
+                FailureKind::Unconfigured,
+                munarium_providers::outbound::TlsReason::PlaintextRefused.code(),
+            ));
+        }
         let client = Arc::new(
-            OpenAiCompatibleEndpoint::new(&config.doc.spec)
+            OpenAiCompatibleEndpoint::new(&config.doc.spec, &self.outbound)
                 .map_err(|_| InferenceFailure::new(FailureKind::Unconfigured, "config_invalid"))?,
         );
         // Bounded by the number of configurations; drop superseded texts.

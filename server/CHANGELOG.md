@@ -8,6 +8,16 @@ for registry availability, digests and public signing instructions. The detailed
 ## Unreleased
 
 - Update `serde_json` to 1.0.157.
+- Outbound calls to Matrix and to `openai-compatible` inference endpoints
+  require HTTPS by default (`MUNARIUM_OUTBOUND_TLS=required`). An `http://`
+  `MUNARIUM_MATRIX_BASE_URL` stops startup, `POST /v1/providers` refuses an
+  `http://` inference endpoint, and a stored one is refused before any
+  connection. `MUNARIUM_OUTBOUND_TLS=optional` is the explicit opt-out.
+  `MUNARIUM_CA_BUNDLE_FILE` adds trust anchors to the built-in public roots.
+  TLS failures are reported with a fixed reason (certificate not trusted,
+  name mismatch, expired, not yet valid, handshake failed, plaintext
+  refused). **Breaking for deployments that call Matrix or an inference
+  endpoint over plain HTTP:** set the opt-out or move the peer to HTTPS.
 
 ## 1.5.3 — unreleased
 

@@ -174,6 +174,8 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_HTTP_ADDR` | `0.0.0.0:8080` | REST + /docs + health |
 | `MUNARIUM_GRPC_ADDR` | `0.0.0.0:50051` | direct gRPC listener; literal `disabled` turns it off (ACA fallback) |
 | `MUNARIUM_OPS_ADDR` | `0.0.0.0:9090` | ops plane: `/healthz`, `/readyz` (real store probe), `/metrics` (Prometheus text). Never exposed via ingress |
+| `MUNARIUM_OUTBOUND_TLS` | `required` | outbound rule for Server's calls to Matrix (`MUNARIUM_MATRIX_BASE_URL`) and to `openai-compatible` inference endpoints: `required` refuses every `http://` target (a Matrix URL stops startup with exit status 2; an endpoint is refused by `POST /v1/providers`, and a stored one at call time before any connection) and never follows a redirect to `http://`. `optional` is the explicit plaintext opt-out: `http://` targets are accepted and a warning is logged once; `https://` targets are still verified in full. There is no setting that skips certificate verification |
+| `MUNARIUM_CA_BUNDLE_FILE` | unset | PEM file of extra trust anchors (a generated or corporate CA), added to the compiled-in public roots for the clients above. Set but missing, unreadable or empty stops startup. Read once at startup; to rotate, replace the file and restart |
 | `MUNARIUM_STORE` | `postgres` | `postgres` \| `memory` |
 | `MUNARIUM_DATABASE_URL` | — | Postgres connection string |
 | `MUNARIUM_DB_MAX_CONNS` | `10` | sqlx pool size per instance (floor 2). Cluster math: N × this + in-flight runbook locks < postgres max_connections |

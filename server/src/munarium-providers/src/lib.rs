@@ -41,6 +41,7 @@ pub use anthropic_policy::{AnthropicModelPolicy, AnthropicPolicy, Effort, Thinki
 mod ollama;
 pub use ollama::OllamaProvider;
 pub mod openai_compatible;
+pub mod outbound;
 pub use openai_compatible::{InferenceProfile, OpenAiCompatibleEndpoint};
 
 // ---------------------------------------------------------------------------
@@ -599,7 +600,10 @@ const PROVIDER_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
     reason = "TLS backend initialisation failure is a broken binary; a default client would drop the timeouts"
 )]
 fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    // Outside the outbound rule in 1.6.0 (Ollama and the cloud provider APIs):
+    // the installed bundle adds trust, and no scheme rule applies.
+    outbound::installed()
+        .trust_builder()
         .connect_timeout(PROVIDER_CONNECT_TIMEOUT)
         .timeout(PROVIDER_REQUEST_TIMEOUT)
         .build()

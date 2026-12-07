@@ -741,14 +741,30 @@ impl AppState {
         let admission = crate::admission::Admission::new(admission);
         let inference = Arc::new(crate::inference::InferenceRuntime::new(
             crate::inference::InferenceSettings::from_env().map_err(KernelError::InvalidInput)?,
+            config.outbound.clone(),
             match &stores {
                 StoreRegistry::Pg(base) => Some(base.pool().clone()),
                 StoreRegistry::Mem(_) => None,
             },
             budgets.clone(),
         ));
-        let matrix_http =
-            crate::evidence_providers::MatrixProvider::client(std::time::Duration::from_secs(5))?;
+        // The outbound rule (1.6.0, S-22), installed at composition. The
+        // governed clients take it explicitly; the provider kinds outside the
+        // rule read only its trust anchors from the installed copy.
+        munarium_providers::outbound::install(config.outbound.clone());
+        if config.outbound.allows_plaintext() {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    setting = munarium_providers::outbound::OUTBOUND_TLS_ENV,
+                    "outbound TLS is optional by explicit setting: plain http:// Matrix and                      openai-compatible addresses are accepted and their credentials travel                      unencrypted; https:// targets are still verified in full"
+                );
+            });
+        }
+        let matrix_http = crate::evidence_providers::MatrixProvider::client(
+            std::time::Duration::from_secs(5),
+            &config.outbound,
+        )?;
         let matrix_breaker = Arc::new(crate::evidence_providers::CircuitBreaker::default());
 
         // Resolved once, here, rather than read per request: a mode that could

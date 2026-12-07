@@ -261,8 +261,17 @@ impl MatrixProvider {
     /// and it fails startup (`AppState::new`) rather than panicking.
     /// `unwrap_or_default()` would have silently handed out a client with NO
     /// connect timeout, which is the one property this function exists for.
-    pub fn client(connect_timeout: Duration) -> Result<reqwest::Client> {
-        reqwest::Client::builder()
+    ///
+    /// Built by the outbound builder (1.6.0, S-22): the CA bundle's roots are
+    /// added to the built-in ones and, with `MUNARIUM_OUTBOUND_TLS=required`,
+    /// the client is HTTPS-only, so an `http://` base URL or a redirect to
+    /// one fails before any request is sent.
+    pub fn client(
+        connect_timeout: Duration,
+        outbound: &munarium_providers::outbound::OutboundPolicy,
+    ) -> Result<reqwest::Client> {
+        outbound
+            .client_builder()
             .connect_timeout(connect_timeout)
             .pool_idle_timeout(Duration::from_secs(90))
             .build()
@@ -831,6 +840,86 @@ mod tests {
         match parse_matrix_result(&body, "v") {
             EvidenceBlock::CompleteTable(t) => assert_eq!(t.row_ids, vec!["r0001"]),
             other => panic!("expected a table, got {}", other.kind_str()),
+        }
+    }
+
+    /// S-22: the data-plane client is the outbound builder's. Under the
+    /// default `required` it is HTTPS-only, so a plain `http://` Matrix gets
+    /// no request (and no bearer); `optional` reaches it as written.
+    #[tokio::test]
+    async fn the_matrix_client_refuses_plain_http_unless_optional() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = axum::Router::new().fallback(move || {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                "ok"
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let url = format!("http://{addr}/v1/data-contracts/x/execute");
+
+        let required = MatrixProvider::client(
+            Duration::from_secs(2),
+            &munarium_providers::outbound::OutboundPolicy::required(),
+        )
+        .unwrap();
+        let err = required
+            .post(&url)
+            .bearer_auth("matrix-token")
+            .send()
+            .await
+            .expect_err("an http:// Matrix is refused under required");
+        assert!(err.is_builder() || err.is_request(), "{err}");
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "no request reached Matrix");
+
+        let optional = MatrixProvider::client(
+            Duration::from_secs(2),
+            &munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
+        )
+        .unwrap();
+        let ok = optional
+            .post(&url)
+            .send()
+            .await
+            .expect("optional reaches it");
+        assert!(ok.status().is_success());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    /// S-22: no Matrix or inference client is built outside the outbound
+    /// builder. The production part of each file that builds one is read,
+    /// up to its test module; a `reqwest::Client` constructed there is the
+    /// regression.
+    #[test]
+    fn no_matrix_or_inference_client_is_built_outside_the_outbound_builder() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for file in [
+            root.join("src/evidence_providers.rs"),
+            root.join("src/runbooks_api.rs"),
+            root.join("src/state.rs"),
+            root.join("src/inference.rs"),
+            root.join("../munarium-providers/src/openai_compatible.rs"),
+        ] {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let production = text.split("#[cfg(test)]").next().unwrap_or_default();
+            for forbidden in [
+                ["reqwest::Client", "::builder("].concat(),
+                ["reqwest::Client", "::new("].concat(),
+                ["ClientBuilder", "::new("].concat(),
+            ] {
+                assert!(
+                    !production.contains(&forbidden),
+                    "{} builds a client outside the outbound builder ({forbidden})",
+                    file.display()
+                );
+            }
         }
     }
 

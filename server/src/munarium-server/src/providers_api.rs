@@ -68,6 +68,13 @@ const EMBED_CACHE_MAX_ENTRIES: usize = 10_000;
 impl ProviderRegistry {
     pub async fn apply(&self, state: &AppState, tenant: &str, yaml: &str) -> Result<String> {
         let doc = parse_provider_config(yaml).map_err(KernelError::InvalidInput)?;
+        // The outbound rule (1.6.0, S-22): a plain http:// openai-compatible
+        // endpoint is refused under MUNARIUM_OUTBOUND_TLS=required.
+        munarium_providers::openai_compatible::check_endpoint_policy(
+            &doc.spec,
+            &state.config.outbound,
+        )
+        .map_err(KernelError::InvalidInput)?;
         if doc.metadata.name == DEFAULT_SELECTOR {
             return Err(KernelError::InvalidInput(
                 "config name 'default' is reserved for the default-provider rule".into(),

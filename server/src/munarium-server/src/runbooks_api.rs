@@ -284,7 +284,7 @@ async fn verify_data_views(state: &AppState, doc: &RunbookDoc) -> Result<serde_j
         )));
     };
     let token = std::env::var("MUNARIUM_MATRIX_TOKEN").ok();
-    verify_data_views_against(&base, token.as_deref(), views).await
+    verify_data_views_against(&base, token.as_deref(), views, &state.config.outbound).await
 }
 
 /// The step's body, with its two inputs — where Matrix is and what bearer to
@@ -297,8 +297,16 @@ pub(crate) async fn verify_data_views_against(
     base: &str,
     token: Option<&str>,
     views: &[munarium_runbooks::DataViewSpec],
+    outbound: &munarium_providers::outbound::OutboundPolicy,
 ) -> Result<serde_json::Value> {
-    let http = reqwest::Client::builder()
+    // The outbound rule (1.6.0, S-22): a plain http:// Matrix under
+    // `required` is refused before any connection, with a message naming
+    // the setting and the opt-out; the client is the outbound builder's.
+    outbound
+        .check_target("MUNARIUM_MATRIX_BASE_URL", base)
+        .map_err(KernelError::InvalidInput)?;
+    let http = outbound
+        .client_builder()
         .connect_timeout(std::time::Duration::from_secs(5))
         .build()
         .map_err(|e| KernelError::Provider(format!("http client: {e}")))?;
@@ -1877,6 +1885,33 @@ mod tests {
         (format!("http://{addr}"), seen)
     }
 
+    /// The stand-ins speak plain HTTP on loopback, so these tests pass the
+    /// explicit opt-out; the default stays `required`.
+    fn plaintext() -> munarium_providers::outbound::OutboundPolicy {
+        munarium_providers::outbound::OutboundPolicy::plaintext_allowed()
+    }
+
+    /// S-22: under the default `required`, an `http://` Matrix is refused
+    /// before any connection, naming the setting and the opt-out, and the
+    /// stand-in records no request, so no bearer was sent.
+    #[tokio::test]
+    async fn a_plain_http_matrix_is_refused_before_any_request_when_tls_is_required() {
+        let (base, seen) =
+            stand_in_matrix(serde_json::json!({ "passed": 1, "failed": 0, "questions": [] })).await;
+        let err = verify_data_views_against(
+            &base,
+            Some("matrix-token"),
+            &views(),
+            &munarium_providers::outbound::OutboundPolicy::required(),
+        )
+        .await
+        .expect_err("plain http is refused under required");
+        let text = err.to_string();
+        assert!(text.contains("MUNARIUM_MATRIX_BASE_URL"), "{text}");
+        assert!(text.contains("MUNARIUM_OUTBOUND_TLS=optional"), "{text}");
+        assert!(seen.lock().unwrap().is_empty(), "no request reached Matrix");
+    }
+
     fn views() -> Vec<munarium_runbooks::DataViewSpec> {
         parse_runbook(
             "apiVersion: munarium.ioka.io/v1\nkind: Runbook\n\
@@ -1904,7 +1939,7 @@ mod tests {
     async fn verify_data_views_sends_the_bearer_and_the_uid() {
         let (base, seen) =
             stand_in_matrix(serde_json::json!({ "passed": 1, "failed": 0, "questions": [] })).await;
-        let out = verify_data_views_against(&base, Some("matrix-token"), &views())
+        let out = verify_data_views_against(&base, Some("matrix-token"), &views(), &plaintext())
             .await
             .expect("a passing verify is Ok");
         assert_eq!(out["verified"], 1, "{out}");
@@ -1929,7 +1964,7 @@ mod tests {
             "questions": [{ "ok": false, "question": "open pipeline as of 2026-06-30", "failures": ["rows: expected 1, got 3"] }]
         }))
         .await;
-        let err = verify_data_views_against(&base, Some("t"), &views())
+        let err = verify_data_views_against(&base, Some("t"), &views(), &plaintext())
             .await
             .expect_err("a failed question fails the step");
         let text = err.to_string();
@@ -1969,7 +2004,7 @@ mod tests {
             serde_json::json!("ok"),
         ] {
             let (base, _) = stand_in_matrix(answer.clone()).await;
-            let err = verify_data_views_against(&base, Some("t"), &views())
+            let err = verify_data_views_against(&base, Some("t"), &views(), &plaintext())
                 .await
                 .expect_err("a malformed 200 is not a pass");
             assert!(
@@ -1978,7 +2013,7 @@ mod tests {
             );
         }
         let base = stand_in_matrix_text("<html>maintenance</html>").await;
-        let err = verify_data_views_against(&base, Some("t"), &views())
+        let err = verify_data_views_against(&base, Some("t"), &views(), &plaintext())
             .await
             .expect_err("a non-JSON 200 is not a pass");
         assert!(
