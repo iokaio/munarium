@@ -264,7 +264,8 @@ checks every rendering for:
 A page in the console navigation without a case fails the coverage test.
 A page unit adds one case per state its page can show and a `view` case.
 
-The stubs live in `src/test_support/`. Their certificates are generated
+The stubs live in
+[`server/src/munarium-server/src/test_support/`](../../src/munarium-server/src/test_support/). Their certificates are generated
 for each run: a trusted CA, a second CA the client does not trust, and
 leaves that are valid, wrongly named, expired or not yet valid. A stub can
 also speak plain HTTP behind an `https://` URL, or plain HTTP at an

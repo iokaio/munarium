@@ -48,7 +48,7 @@ use crate::test_support::certs::RunPki;
 use crate::test_support::stubs::{self, Condition, Stub, Transport};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -554,13 +554,34 @@ pub(super) fn uncovered<'a>(
         .collect()
 }
 
-/// Run every case; return every failure, with the links each page offers
-/// checked against the router once per distinct target.
+/// The same-origin links on a rendered page that its own case's router
+/// does not serve. Each case is checked against the state it rendered in,
+/// so a link that exists only under that case's configuration (a peer
+/// configured, a stub running) is judged there. A signed-out page's links
+/// are followed with a `mgmt` credential, as the operator would after
+/// signing in.
+pub(super) async fn link_failures(case: &Case, rendered: &Rendered) -> Vec<String> {
+    let role = match case.role {
+        Role::SignedOut => Role::Mgmt,
+        r => r,
+    };
+    let mut out = Vec::new();
+    for link in local_links(&rendered.body) {
+        let (status, body) = fetch(&rendered.state, &link, role).await;
+        if !is_served(status, &body) {
+            out.push(format!(
+                "{}: link {link} is not a served route ({status})",
+                case.label()
+            ));
+        }
+    }
+    out
+}
+
+/// Run every case; return every failure.
 pub(super) async fn run_all(cases: &[Case]) -> Vec<String> {
     let pki = RunPki::generate();
     let mut failures = Vec::new();
-    let mut links: BTreeMap<String, (Role, String)> = BTreeMap::new();
-    let mut link_state = None;
     for case in cases {
         let rendered = match run_case(case, &pki).await {
             Ok(r) => r,
@@ -570,27 +591,7 @@ pub(super) async fn run_all(cases: &[Case]) -> Vec<String> {
             }
         };
         failures.extend(page_failures(case, rendered.status, &rendered.body));
-        for link in local_links(&rendered.body) {
-            links
-                .entry(link)
-                .or_insert_with(|| (case.role, case.label()));
-        }
-        link_state.get_or_insert_with(|| rendered.state.clone());
-    }
-    if let Some(state) = link_state {
-        for (link, (role, from)) in links {
-            let role = if role == Role::SignedOut {
-                Role::Mgmt
-            } else {
-                role
-            };
-            let (status, body) = fetch(&state, &link, role).await;
-            if !is_served(status, &body) {
-                failures.push(format!(
-                    "{from}: link {link} is not a served route ({status})"
-                ));
-            }
-        }
+        failures.extend(link_failures(case, &rendered).await);
     }
     failures
 }
@@ -654,6 +655,25 @@ mod tests {
             "GET on a POST-only route: {status}"
         );
         assert!(is_served(200, "<html>"));
+    }
+
+    /// Links are judged against the case's own state: the same rendered
+    /// page passes or fails by whether that case's router serves the link.
+    #[tokio::test]
+    async fn links_are_checked_against_the_cases_own_state() {
+        let pki = RunPki::generate();
+        let case = Case::page("/admin");
+        let mut r = run_case(&case, &pki).await.unwrap();
+        r.body = r##"<html><body><a href="/admin/health">h</a></body></html>"##.into();
+        assert!(link_failures(&case, &r).await.is_empty());
+        r.body = r##"<html><body><a href="/admin/no-such-page">x</a></body></html>"##.into();
+        let failures = link_failures(&case, &r).await;
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("/admin/no-such-page"), "{failures:?}");
+        // A signed-out page's links are followed as an operator.
+        let login = Case::page("/admin/login").role(Role::SignedOut);
+        r.body = r##"<html><body><a href="/admin/health">h</a></body></html>"##.into();
+        assert!(link_failures(&login, &r).await.is_empty());
     }
 
     /// The listener transport is refused, not ignored, until it can be

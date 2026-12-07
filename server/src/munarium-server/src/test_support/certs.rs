@@ -6,9 +6,10 @@
 //! address only, because stubs bind `127.0.0.1` and their URLs use the
 //! address literal, so host-name resolution never decides a test.
 //!
-//! Keys and certificates live in memory, or in a temporary directory when a
-//! test needs files (a CA bundle setting, a listener's certificate and key).
-//! None is committed: the private-material scan would flag one.
+//! Keys and certificates live in memory only: this module writes no file.
+//! A test that needs files, such as a CA bundle setting or a listener's
+//! certificate and key, writes the PEM strings to its own temporary
+//! directory. None is committed: the private-material scan would flag one.
 
 use rcgen::{
     date_time_ymd, BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair,
