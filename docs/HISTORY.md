@@ -283,7 +283,8 @@ repository stayed at Matrix 1.5.0's publisher revision. Docker Hub dates the Mat
 accepts from 1.5.2. Lens production qualification is pending, as the
 [Lens guide](../server/docs/guides/lens.md) states.
 
-**Documentation reorganization, 6 December.** Twelve loose Server documents moved into
+**Documentation reorganization, 6 December.** In [#98](https://github.com/iokaio/munarium/pull/98)
+(`ffd23a8`, merged 7 December UTC), twelve loose Server documents moved into
 `concepts/`, `reference/`, `security/` and `design/`; this history, the
 [documentation index](README.md) and the [pages for AI agents](ai/README.md) were added. The
 [move map](reorg-map.md) lists every move and every file that stayed. The branch was merged with
