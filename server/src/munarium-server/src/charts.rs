@@ -204,14 +204,59 @@ h3 { font-size: 14px; margin: 16px 0 6px; }
 h4 { font-size: 13px; margin: 12px 0 4px; color: var(--ink-2); }
 .secret { font-family: var(--mono); word-break: break-all; }
 pre { font-family: var(--mono); }
+svg.chart { display: block; width: 100%; height: 230px; padding: 10px 12px 26px 52px;
+            overflow: visible; }
+/* Phone width (pages.md "Phone width"): axis text is already a fixed 11 px
+   because the chart's text layer is unscaled; intermediate x labels drop.
+   Tables whose cells carry data-label become one labelled block per row.
+   Forms are one column and controls are at least 44 px high. */
+@media (max-width: 640px) {
+  main { padding: 16px; }
+  svg.chart .minor { display: none; }
+  table.data:has(td[data-label]), table.data:has(td[data-label]) tbody,
+  table.data:has(td[data-label]) tr, table.data td[data-label] { display: block; width: 100%; }
+  table.data:has(td[data-label]) thead, table.data:has(td[data-label]) tr:has(> th) { display: none; }
+  table.data:has(td[data-label]) tr { border-bottom: 1px solid var(--baseline); padding: 6px 0; }
+  table.data td[data-label] { display: grid; grid-template-columns: minmax(96px, 38%) 1fr; gap: 8px;
+                              border-bottom: 0; padding: 2px 0; overflow-wrap: anywhere; }
+  table.data td[data-label]::before { content: attr(data-label); color: var(--muted); font-weight: 500; }
+  table.kv td:first-child { width: auto; white-space: normal; }
+  pre { max-width: 100%; }
+  form.action, form.action.stack { display: block; max-width: none; margin: 8px 0; }
+  form.action label { display: block; margin: 0 0 8px; }
+  form.action input[type=text], form.action input[type=password], form.action input[type=number],
+  form.action select, form.login input[type=password] { display: block; width: 100%; min-height: 44px;
+                              margin: 3px 0 0; font-size: 16px; }
+  form.action button, form.login button, a.button { min-height: 44px; padding: 10px 16px; }
+  form.action button { width: 100%; }
+  a.button { display: inline-flex; align-items: center; }
+  form.login { margin: 24px auto; }
+}
 </style>"#;
 
-const W: f64 = 1000.0;
+// Chart geometry. The outer `<svg class="chart">` is sized by CSS (see
+// `svg.chart` in `STYLE`): 230 px tall with the padding below, so its content
+// box is the plot area. Coordinates inside it are real CSS pixels vertically
+// and percentages of the plot width horizontally, and there is no `viewBox`
+// on the text layer, so axis text stays at 11 px at every screen width
+// (F10). The padding holds the axis labels; the svg paints into it with
+// `overflow: visible`.
 const H: f64 = 230.0;
 const PAD_L: f64 = 52.0;
 const PAD_R: f64 = 12.0;
 const PAD_T: f64 = 10.0;
 const PAD_B: f64 = 26.0;
+/// Plot height in CSS pixels, the content box of `svg.chart`.
+const PLOT_H: f64 = H - PAD_T - PAD_B;
+/// Nominal plot width for the stretched mark layer of `stacked_bars`: the
+/// desktop column (1080 px `main`, less page and card padding and the
+/// chart's own side padding). Only the bar-width cap depends on it.
+const PLOT_W: f64 = 1000.0 - PAD_L - PAD_R;
+/// Radius of the visible marker drawn for a point with no neighbor (F1).
+const POINT_R: f64 = 3.5;
+/// At most this many x labels survive at phone width; the rest carry the
+/// `minor` class and are hidden under 640 px.
+const MAJOR_X_LABELS: usize = 3;
 
 fn fmt_num(v: f64) -> String {
     if v >= 1_000_000.0 {
@@ -243,6 +288,59 @@ fn short_bucket(label: &str, bucket_seconds: i64) -> String {
     }
 }
 
+/// The opening tag of every chart.
+fn chart_open() -> String {
+    format!(
+        r#"<svg class="chart" width="100%" height="{H}" role="img" xmlns="http://www.w3.org/2000/svg">"#
+    )
+}
+
+/// Hairline grid with four y labels in the left padding, and the baseline.
+fn grid_and_y_labels(svg: &mut String, y_max: f64) {
+    for g in 1..=4 {
+        let v = y_max * g as f64 / 4.0;
+        let y = PLOT_H * (1.0 - v / y_max);
+        svg.push_str(&format!(
+            r#"<line x1="0" y1="{y:.1}" x2="100%" y2="{y:.1}" stroke="var(--grid)" stroke-width="1"/><text x="-6" y="{:.1}" text-anchor="end" font-size="11" fill="var(--muted)">{}</text>"#,
+            y + 4.0,
+            fmt_num(v)
+        ));
+    }
+    svg.push_str(&format!(
+        r#"<line x1="0" y1="{PLOT_H:.1}" x2="100%" y2="{PLOT_H:.1}" stroke="var(--baseline)" stroke-width="1"/>"#
+    ));
+}
+
+/// About six evenly thinned x labels. At most `MAJOR_X_LABELS` of them stay
+/// at phone width; the others are `minor`. `x_pct` places label `i`.
+fn x_labels_svg(
+    svg: &mut String,
+    x_labels: &[String],
+    bucket_seconds: i64,
+    x_pct: impl Fn(usize) -> f64,
+) {
+    let n = x_labels.len();
+    let step = (n / 6).max(1);
+    let shown: Vec<usize> = (0..n).step_by(step).collect();
+    let every = shown.len().div_ceil(MAJOR_X_LABELS).max(1);
+    for (j, &i) in shown.iter().enumerate() {
+        let x = x_pct(i);
+        // A label near the right edge ends at its point instead of
+        // overflowing the card.
+        let anchor = if n > 1 && x > 92.0 { "end" } else { "middle" };
+        let class = if j % every == 0 {
+            String::new()
+        } else {
+            r#" class="minor""#.to_string()
+        };
+        svg.push_str(&format!(
+            r#"<text{class} x="{x:.2}%" y="{:.1}" text-anchor="{anchor}" font-size="11" fill="var(--muted)">{}</text>"#,
+            PLOT_H + 16.0,
+            esc(&short_bucket(&x_labels[i], bucket_seconds))
+        ));
+    }
+}
+
 /// One named series for `line_chart`.
 pub struct Series<'a> {
     pub name: &'a str,
@@ -253,6 +351,8 @@ pub struct Series<'a> {
 
 /// Multi-series line chart over shared x buckets. 2px lines, hairline grid,
 /// muted axis ink, legend for >= 2 series, native <title> hover targets.
+/// A point with no present neighbor (a single bucket, or a value between
+/// two gaps) has no segment to draw, so it gets a filled marker instead.
 pub fn line_chart(x_labels: &[String], bucket_seconds: i64, series: &[Series]) -> String {
     let n = x_labels.len();
     if n == 0 || series.iter().all(|s| s.points.iter().all(|p| p.is_none())) {
@@ -264,76 +364,75 @@ pub fn line_chart(x_labels: &[String], bucket_seconds: i64, series: &[Series]) -
         .fold(0.0_f64, |a, &b| a.max(b))
         .max(1.0)
         * 1.08;
+    // Percent of the plot width.
     let px = |i: usize| -> f64 {
         if n <= 1 {
-            PAD_L + (W - PAD_L - PAD_R) / 2.0
+            50.0
         } else {
-            PAD_L + (W - PAD_L - PAD_R) * i as f64 / (n - 1) as f64
+            100.0 * i as f64 / (n - 1) as f64
         }
     };
-    let py = |v: f64| -> f64 { H - PAD_B - (H - PAD_T - PAD_B) * (v / y_max) };
+    let py = |v: f64| -> f64 { PLOT_H * (1.0 - v / y_max) };
 
-    let mut svg = format!(
-        r#"<svg viewBox="0 0 {W} {H}" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">"#
-    );
-    // hairline grid: 4 horizontal lines + muted y labels
-    for g in 1..=4 {
-        let v = y_max * g as f64 / 4.0;
-        let y = py(v);
-        svg.push_str(&format!(
-            r#"<line x1="{PAD_L}" y1="{y:.1}" x2="{:.1}" y2="{y:.1}" stroke="var(--grid)" stroke-width="1"/><text x="{:.1}" y="{:.1}" text-anchor="end" font-size="11" fill="var(--muted)">{}</text>"#,
-            W - PAD_R,
-            PAD_L - 6.0,
-            y + 4.0,
-            fmt_num(v)
-        ));
-    }
-    // baseline + x labels (about 6, evenly thinned)
-    svg.push_str(&format!(
-        r#"<line x1="{PAD_L}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke="var(--baseline)" stroke-width="1"/>"#,
-        H - PAD_B,
-        W - PAD_R,
-        H - PAD_B
-    ));
-    let step = (n / 6).max(1);
-    for (i, label) in x_labels.iter().enumerate().step_by(step) {
-        svg.push_str(&format!(
-            r#"<text x="{:.1}" y="{:.1}" text-anchor="middle" font-size="11" fill="var(--muted)">{}</text>"#,
-            px(i),
-            H - PAD_B + 16.0,
-            esc(&short_bucket(label, bucket_seconds))
-        ));
-    }
-    // series lines + hover targets
+    let mut svg = chart_open();
+    grid_and_y_labels(&mut svg, y_max);
+    x_labels_svg(&mut svg, x_labels, bucket_seconds, px);
+    // The lines live in a nested svg stretched over the plot (a path cannot
+    // take percentages); `non-scaling-stroke` keeps them 2 px wide. Its
+    // x unit is 1/1000 of the plot width; y is pixels.
+    let mut lines = String::new();
     for s in series {
+        // One subpath per run of two or more present points. A lone point
+        // would be a move with nothing to stroke; it gets a marker below.
         let mut d = String::new();
-        let mut pen_down = false;
+        let mut run: Vec<(usize, f64)> = Vec::new();
+        let mut flush = |run: &mut Vec<(usize, f64)>| {
+            if run.len() >= 2 {
+                for (k, (i, v)) in run.iter().enumerate() {
+                    let cmd = if k == 0 { 'M' } else { 'L' };
+                    d.push_str(&format!("{cmd}{:.1} {:.1} ", px(*i) * 10.0, py(*v)));
+                }
+            }
+            run.clear();
+        };
         for (i, p) in s.points.iter().enumerate() {
             match p {
-                Some(v) => {
-                    let cmd = if pen_down { 'L' } else { 'M' };
-                    d.push_str(&format!("{cmd}{:.1} {:.1} ", px(i), py(*v)));
-                    pen_down = true;
-                }
-                None => pen_down = false,
+                Some(v) => run.push((i, *v)),
+                None => flush(&mut run),
             }
         }
+        flush(&mut run);
+        if !d.is_empty() {
+            lines.push_str(&format!(
+                r#"<path d="{}" fill="none" stroke="{}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>"#,
+                d.trim_end(),
+                s.color
+            ));
+        }
+    }
+    if !lines.is_empty() {
         svg.push_str(&format!(
-            r#"<path d="{}" fill="none" stroke="{}" stroke-width="2" stroke-linejoin="round"/>"#,
-            d.trim_end(),
-            s.color
+            r#"<svg x="0" y="0" width="100%" height="{PLOT_H:.0}" viewBox="0 0 1000 {PLOT_H:.0}" preserveAspectRatio="none" overflow="visible">{lines}</svg>"#
         ));
+    }
+    for s in series {
+        let present =
+            |i: Option<usize>| i.and_then(|i| s.points.get(i)).is_some_and(|p| p.is_some());
         for (i, p) in s.points.iter().enumerate() {
-            if let Some(v) = p {
+            let Some(v) = p else { continue };
+            let (cx, cy) = (px(i), py(*v));
+            if !present(i.checked_sub(1)) && !present(Some(i + 1)) {
                 svg.push_str(&format!(
-                    r#"<circle cx="{:.1}" cy="{:.1}" r="9" fill="transparent"><title>{} — {}: {}</title></circle>"#,
-                    px(i),
-                    py(*v),
-                    esc(&x_labels[i]),
-                    esc(s.name),
-                    fmt_num(*v)
+                    r#"<circle cx="{cx:.2}%" cy="{cy:.1}" r="{POINT_R}" fill="{}" stroke="var(--surface)" stroke-width="1"/>"#,
+                    s.color
                 ));
             }
+            svg.push_str(&format!(
+                r#"<circle cx="{cx:.2}%" cy="{cy:.1}" r="9" fill="transparent"><title>{} — {}: {}</title></circle>"#,
+                esc(&x_labels[i]),
+                esc(s.name),
+                fmt_num(*v)
+            ));
         }
     }
     svg.push_str("</svg>");
@@ -368,42 +467,23 @@ pub fn stacked_bars(x_labels: &[String], bucket_seconds: i64, series: &[Series])
     if n == 0 || y_max <= 1.081 && totals.iter().all(|t| *t == 0.0) {
         return r#"<div class="empty">no data in this window</div>"#.into();
     }
-    let plot_w = W - PAD_L - PAD_R;
-    let bw = (plot_w / n as f64 * 0.72).min(48.0);
-    let px = |i: usize| PAD_L + plot_w * (i as f64 + 0.5) / n as f64 - bw / 2.0;
-    let scale = |v: f64| (H - PAD_T - PAD_B) * (v / y_max);
+    // Bars are drawn in a nested svg stretched over the plot, in units of
+    // the nominal desktop plot width, so they keep their 48 px cap there
+    // and scale with the column elsewhere. Rectangles stretch cleanly.
+    let bw = (PLOT_W / n as f64 * 0.72).min(48.0);
+    let bx = |i: usize| PLOT_W * (i as f64 + 0.5) / n as f64 - bw / 2.0;
+    let scale = |v: f64| PLOT_H * (v / y_max);
 
-    let mut svg = format!(
-        r#"<svg viewBox="0 0 {W} {H}" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">"#
-    );
-    for g in 1..=4 {
-        let v = y_max * g as f64 / 4.0;
-        let y = H - PAD_B - scale(v);
-        svg.push_str(&format!(
-            r#"<line x1="{PAD_L}" y1="{y:.1}" x2="{:.1}" y2="{y:.1}" stroke="var(--grid)" stroke-width="1"/><text x="{:.1}" y="{:.1}" text-anchor="end" font-size="11" fill="var(--muted)">{}</text>"#,
-            W - PAD_R,
-            PAD_L - 6.0,
-            y + 4.0,
-            fmt_num(v)
-        ));
-    }
+    let mut svg = chart_open();
+    grid_and_y_labels(&mut svg, y_max);
+    x_labels_svg(&mut svg, x_labels, bucket_seconds, |i| {
+        100.0 * (i as f64 + 0.5) / n as f64
+    });
     svg.push_str(&format!(
-        r#"<line x1="{PAD_L}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke="var(--baseline)" stroke-width="1"/>"#,
-        H - PAD_B,
-        W - PAD_R,
-        H - PAD_B
+        r#"<svg x="0" y="0" width="100%" height="{PLOT_H:.0}" viewBox="0 0 {PLOT_W:.0} {PLOT_H:.0}" preserveAspectRatio="none" overflow="visible">"#
     ));
-    let step = (n / 6).max(1);
-    for (i, label) in x_labels.iter().enumerate().step_by(step) {
-        svg.push_str(&format!(
-            r#"<text x="{:.1}" y="{:.1}" text-anchor="middle" font-size="11" fill="var(--muted)">{}</text>"#,
-            px(i) + bw / 2.0,
-            H - PAD_B + 16.0,
-            esc(&short_bucket(label, bucket_seconds))
-        ));
-    }
     for (i, label) in x_labels.iter().enumerate() {
-        let mut y_cursor = H - PAD_B;
+        let mut y_cursor = PLOT_H;
         for s in series {
             let Some(v) = s.points[i] else { continue };
             if v <= 0.0 {
@@ -413,7 +493,7 @@ pub fn stacked_bars(x_labels: &[String], bucket_seconds: i64, series: &[Series])
             let y = y_cursor - h;
             svg.push_str(&format!(
                 r#"<rect x="{:.1}" y="{y:.1}" width="{bw:.1}" height="{:.1}" fill="{}"><title>{} — {}: {}</title></rect>"#,
-                px(i),
+                bx(i),
                 (h - 2.0).max(1.0), // 2px surface gap to the segment below
                 s.color,
                 esc(label),
@@ -423,7 +503,7 @@ pub fn stacked_bars(x_labels: &[String], bucket_seconds: i64, series: &[Series])
             y_cursor = y;
         }
     }
-    svg.push_str("</svg>");
+    svg.push_str("</svg></svg>");
 
     let items: String = series
         .iter()
@@ -460,9 +540,15 @@ pub fn hbar_rows(rows: &[(String, f64, String)]) -> String {
     out
 }
 
+/// Tables with more columns than this stack at phone width.
+pub const STACK_ABOVE_COLUMNS: usize = 4;
+
 /// The table view every chart card carries (accessibility + relief rule),
-/// collapsed by default.
+/// collapsed by default. A table with more than four columns labels each
+/// cell with its column name (`data-label`), so it becomes stacked records
+/// at phone width.
 pub fn data_table(headers: &[&str], rows: &[Vec<String>]) -> String {
+    let stack = headers.len() > STACK_ABOVE_COLUMNS;
     let mut out = String::from(
         r#"<details class="table"><summary>table view</summary><table class="data"><tr>"#,
     );
@@ -472,8 +558,15 @@ pub fn data_table(headers: &[&str], rows: &[Vec<String>]) -> String {
     out.push_str("</tr>");
     for row in rows {
         out.push_str("<tr>");
-        for cell in row {
-            out.push_str(&format!("<td>{}</td>", esc(cell)));
+        for (i, cell) in row.iter().enumerate() {
+            match headers.get(i).filter(|_| stack) {
+                Some(h) => out.push_str(&format!(
+                    r#"<td data-label="{}">{}</td>"#,
+                    esc(h),
+                    esc(cell)
+                )),
+                None => out.push_str(&format!("<td>{}</td>", esc(cell))),
+            }
         }
         out.push_str("</tr>");
     }
@@ -599,6 +692,238 @@ mod tests {
         );
         assert!(out.contains("<title>b1 — input: 10</title>"));
         assert!(out.contains("legend"));
+    }
+
+    fn labels(n: usize) -> Vec<String> {
+        (0..n)
+            .map(|i| format!("2026-08-17T{:02}:00:00Z", i % 24))
+            .collect()
+    }
+
+    /// The visible point markers in a chart: filled circles, not the
+    /// transparent hover targets.
+    fn markers(svg: &str) -> Vec<&str> {
+        svg.match_indices("<circle ")
+            .map(|(i, _)| &svg[i..i + svg[i..].find('>').unwrap()])
+            .filter(|c| !c.contains(r#"fill="transparent""#))
+            .collect()
+    }
+
+    /// The `[start, end)` byte ranges of the nested, stretched svgs.
+    fn stretched_layers(svg: &str) -> Vec<(usize, usize)> {
+        svg.match_indices(r#"<svg x="0""#)
+            .map(|(i, _)| (i, i + svg[i..].find("</svg>").unwrap()))
+            .collect()
+    }
+
+    /// F1: a series with one bucket has no segment to stroke. It must still
+    /// draw a filled mark in its series color.
+    #[test]
+    fn line_chart_marks_a_single_bucket() {
+        let out = line_chart(
+            &labels(1),
+            3600,
+            &[Series {
+                name: "turns",
+                color: "var(--s1)",
+                points: vec![Some(4.0)],
+            }],
+        );
+        let m = markers(&out);
+        assert_eq!(m.len(), 1, "{out}");
+        assert!(m[0].contains(r#"fill="var(--s1)""#), "{}", m[0]);
+        assert!(m[0].contains(r#"cx="50.00%""#), "{}", m[0]);
+        let r: f64 = m[0]
+            .split(r#"r=""#)
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(r >= 3.0, "marker radius {r}");
+        // No zero-length path is emitted for it.
+        assert!(!out.contains("<path"), "{out}");
+    }
+
+    /// F1: a value between two gaps is marked; values joined by a segment
+    /// are not, and the segments are still drawn.
+    #[test]
+    fn line_chart_marks_a_point_between_gaps_only() {
+        let out = line_chart(
+            &labels(7),
+            3600,
+            &[
+                Series {
+                    name: "a",
+                    color: "var(--s1)",
+                    points: vec![
+                        Some(2.0),
+                        Some(3.0),
+                        None,
+                        Some(5.0),
+                        None,
+                        Some(1.0),
+                        Some(1.0),
+                    ],
+                },
+                Series {
+                    name: "b",
+                    color: "var(--s2)",
+                    points: vec![None, None, None, None, None, None, Some(6.0)],
+                },
+            ],
+        );
+        let m = markers(&out);
+        assert_eq!(m.len(), 2, "{m:?}");
+        // Index 3 of 7 buckets is at 50% of the plot; index 6 at 100%.
+        assert!(
+            m[0].contains(r#"cx="50.00%""#) && m[0].contains("var(--s1)"),
+            "{}",
+            m[0]
+        );
+        assert!(
+            m[1].contains(r#"cx="100.00%""#) && m[1].contains("var(--s2)"),
+            "{}",
+            m[1]
+        );
+        // Series a keeps its two segments, as two subpaths, and the isolated
+        // point is not a dangling move in the path.
+        let path = &out[out.find("<path").unwrap()..];
+        let d = path
+            .split(r#"d=""#)
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        assert_eq!(d.matches('M').count(), 2, "{d}");
+        assert_eq!(d.matches('L').count(), 2, "{d}");
+        assert!(!d.contains("M500.0"), "{d}");
+        // Series b has no segment at all, so no path.
+        assert_eq!(out.matches("<path").count(), 1, "{out}");
+        // Every point keeps its hover target.
+        assert_eq!(out.matches(r#"fill="transparent""#).count(), 6);
+    }
+
+    /// F10: axis text lives in the unscaled layer, so it renders at a fixed
+    /// 11 px however wide the chart is; only marks are stretched.
+    #[test]
+    fn chart_text_is_never_inside_a_scaled_layer() {
+        let points = vec![Some(1.0), Some(5.0), None, Some(2.0)];
+        for out in [
+            line_chart(
+                &labels(4),
+                3600,
+                &[Series {
+                    name: "a",
+                    color: "var(--s1)",
+                    points: points.clone(),
+                }],
+            ),
+            stacked_bars(
+                &labels(4),
+                3600,
+                &[Series {
+                    name: "a",
+                    color: "var(--s1)",
+                    points,
+                }],
+            ),
+        ] {
+            let open = &out[out.find("<svg").unwrap()..];
+            let open = &open[..open.find('>').unwrap()];
+            assert!(open.contains(r#"class="chart""#), "{open}");
+            assert!(!open.contains("viewBox"), "{open}");
+            let layers = stretched_layers(&out);
+            assert_eq!(layers.len(), 1, "{out}");
+            let texts: Vec<usize> = out.match_indices("<text").map(|(i, _)| i).collect();
+            assert!(texts.len() >= 5, "{out}");
+            for t in texts {
+                assert!(
+                    layers.iter().all(|(a, b)| t < *a || t > *b),
+                    "text at {t} is inside a scaled layer: {out}"
+                );
+            }
+            for (a, b) in layers {
+                assert!(!out[a..b].contains("<circle"), "a marker would stretch");
+                for path in out[a..b].match_indices("<path").map(|(i, _)| &out[a + i..]) {
+                    let tag = &path[..path.find('>').unwrap()];
+                    assert!(
+                        tag.contains(r#"vector-effect="non-scaling-stroke""#),
+                        "{tag}"
+                    );
+                }
+            }
+            assert_eq!(
+                out.matches(r#"font-size="11""#).count(),
+                out.matches("<text").count()
+            );
+        }
+    }
+
+    /// F10: at most three x labels survive at phone width; the others are
+    /// `minor`, which the stylesheet hides under 640 px.
+    #[test]
+    fn intermediate_x_labels_are_minor() {
+        let series = |n| {
+            [Series {
+                name: "a",
+                color: "var(--s1)",
+                points: vec![Some(1.0); n],
+            }]
+        };
+        for (n, shown) in [(24, 6), (2, 2), (60, 6)] {
+            for out in [
+                line_chart(&labels(n), 3600, &series(n)),
+                stacked_bars(&labels(n), 3600, &series(n)),
+            ] {
+                let x_labels = out.matches(r#"y="210.0""#).count();
+                let minor = out.matches(r#"<text class="minor""#).count();
+                assert_eq!(x_labels, shown, "{n} buckets: {out}");
+                assert!(x_labels - minor <= MAJOR_X_LABELS, "{n} buckets: {out}");
+                assert!(x_labels - minor >= 1);
+                if n <= MAJOR_X_LABELS {
+                    assert_eq!(minor, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_stylesheet_has_phone_rules_for_charts_tables_and_forms() {
+        let css = STYLE;
+        assert_eq!(css.matches('{').count(), css.matches('}').count());
+        let phone = &css[css.find("@media (max-width: 640px)").expect("phone rules")..];
+        assert!(css.contains("svg.chart {") && css.contains("overflow: visible"));
+        assert!(phone.contains("svg.chart .minor { display: none; }"));
+        assert!(phone.contains("td[data-label]::before { content: attr(data-label)"));
+        assert!(phone.contains("min-height: 44px"));
+        // The dark palette is untouched by the new rules.
+        let dark = &css[css.find("prefers-color-scheme: dark").unwrap()..];
+        assert!(dark.find("--s1:").unwrap() < dark.find("svg.chart").unwrap());
+    }
+
+    #[test]
+    fn wide_table_views_carry_data_labels_and_narrow_ones_do_not() {
+        let wide = data_table(
+            &["bucket", "a", "b", "c", "<d>"],
+            &[vec![
+                "t".into(),
+                "1".into(),
+                "2".into(),
+                "3".into(),
+                "4".into(),
+            ]],
+        );
+        assert!(wide.contains(r#"<td data-label="bucket">t</td>"#), "{wide}");
+        assert!(
+            wide.contains(r#"<td data-label="&lt;d&gt;">4</td>"#),
+            "{wide}"
+        );
+        let narrow = data_table(&["a", "b", "c", "d"], &[vec!["1".into(); 4]]);
+        assert!(!narrow.contains("data-label"), "{narrow}");
     }
 
     #[test]

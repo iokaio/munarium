@@ -26,5 +26,5 @@ axum = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 # Certificates generated per test run for the outbound TLS tests; nothing is
 # committed. ring, never aws-lc or OpenSSL.
-rcgen = { version = "=0.14.12", default-features = false, features = ["ring", "pem"] }
-tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
+rcgen = { workspace = true }
+tokio-rustls = { workspace = true }

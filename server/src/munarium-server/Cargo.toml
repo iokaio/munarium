@@ -74,10 +74,13 @@ utoipa = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 async-trait = { workspace = true }
-tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { workspace = true }
 rustls-pemfile = "=2.2.0"
 
 [dev-dependencies]
 ed25519-dalek = { workspace = true }
 tempfile = "=3.27.0"
 syn = { version = "2", features = ["full"] }
+# Test-only certificates generated per run for the page harness's stub
+# services (S-18); the version is pinned once in [workspace.dependencies].
+rcgen = { workspace = true }
