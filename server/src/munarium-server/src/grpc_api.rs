@@ -180,7 +180,9 @@ fn request_uri(template: &str, input: &pb::ServerApiRequest) -> Result<String, S
 }
 
 fn problem_status(status: u16, body: &[u8]) -> Status {
-    let value: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let value = serde_json::from_slice::<munarium_api_types::json::LiteralValue>(body)
+        .map(|value| value.0)
+        .unwrap_or_default();
     let slug = value["type"]
         .as_str()
         .unwrap_or_default()
@@ -275,6 +277,30 @@ fn utf8_prefix(text: &str, limit: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_error_findings_keep_literal_json_members() {
+        let detail = serde_json::json!({
+            "$serde_json::private::RawValue": "ordinary text",
+            "watermark": u64::MAX,
+        });
+        let body = serde_json::to_vec(&serde_json::json!({
+            "type": "https://errors.example.invalid/policy-rejection",
+            "gate_findings": [{"rule_id":"fixture","severity":"warn","message":"fixture","detail":detail}]
+        }))
+        .unwrap();
+        let status = problem_status(422, &body);
+        let errors = status.get_error_details();
+        let info = errors.error_info().unwrap();
+        let findings = serde_json::from_str::<munarium_api_types::json::LiteralValue>(
+            &info.metadata["gate_findings"],
+        )
+        .unwrap();
+        let decoded: Vec<munarium_api_types::GateFindingDto> =
+            serde_json::from_value(findings.0).unwrap();
+        assert_eq!(decoded[0].detail, Some(detail));
+    }
+
     #[test]
     fn rich_errors_fit_trailers_without_changing_their_category() {
         let body = serde_json::to_vec(&serde_json::json!({

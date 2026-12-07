@@ -153,11 +153,9 @@ where
 pub(crate) use munarium_api_types::wire::none_if_empty;
 
 fn parse_json_opt(s: &str) -> Option<serde_json::Value> {
-    if s.is_empty() {
-        None
-    } else {
-        serde_json::from_str(s).ok()
-    }
+    serde_json::from_str::<munarium_api_types::json::LiteralValue>(s)
+        .ok()
+        .map(|value| value.0)
 }
 
 // -- CommandService --------------------------------------------------------
@@ -176,17 +174,15 @@ impl pb::command_service_server::CommandService for CommandSvc {
         ctx.require_rw()?;
         let key = idem_key(&req)?;
         let inner = req.into_inner();
-        if self.state.platform.is_some()
-            && !inner.metadata_json.is_empty()
-            && serde_json::from_str::<serde_json::Value>(&inner.metadata_json).is_err()
-        {
+        let metadata = parse_json_opt(&inner.metadata_json);
+        if self.state.platform.is_some() && !inner.metadata_json.is_empty() && metadata.is_none() {
             return Err(Status::invalid_argument("invalid version metadata"));
         }
         crate::platform_tls::ordinary_version(
             &self.state,
             ctx.store.as_ref(),
             none_if_empty(&inner.parent_version_id).as_deref(),
-            parse_json_opt(&inner.metadata_json).as_ref(),
+            metadata.as_ref(),
         )
         .await
         .map_err(|e| to_status(&e))?;
@@ -200,10 +196,7 @@ impl pb::command_service_server::CommandService for CommandSvc {
             || async move {
                 let id = ctx
                     .store
-                    .create_version(
-                        none_if_empty(&inner.parent_version_id).as_deref(),
-                        parse_json_opt(&inner.metadata_json),
-                    )
+                    .create_version(none_if_empty(&inner.parent_version_id).as_deref(), metadata)
                     .await
                     .map_err(|e| to_status(&e))?;
                 Ok(pb::CreateVersionResponse { version_id: id })
