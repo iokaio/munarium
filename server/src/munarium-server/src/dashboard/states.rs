@@ -27,7 +27,7 @@
 
 use super::{action, action_plan, admin_auth, csrf_field, csrf_ok, pill, plan_ok, AdminCtx, Tone};
 use super::{render, DOCS_BASE};
-use crate::charts::esc;
+use crate::charts::{esc, STACK_ABOVE_COLUMNS};
 use crate::state::AppState;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -243,8 +243,9 @@ impl Panel<'_> {
     pub(crate) fn render(&self) -> String {
         let state = self.state();
         let marker = self.marker();
-        // Amber states use the notice box (its warning edge); the others a
-        // plain card, so a grey state never reads as a fault.
+        // Amber states use the notice box (its warning edge); grey states a
+        // plain card, so they never read as a fault; a refusal a card with a
+        // red outline, and an error a red card (pages.md, "States").
         let boxed = |class: &str, body: String| {
             format!(
                 r#"<div class="{class}" data-state="{marker}">{} {body}</div>"#,
@@ -336,7 +337,7 @@ impl Panel<'_> {
                     None => format!("<code>{}</code>", esc(code)),
                 };
                 boxed(
-                    "card",
+                    "card refused",
                     format!(
                         r#"{} refused this: {code}. {}{seen} · request id <code>{}</code>"#,
                         esc(service),
@@ -349,7 +350,7 @@ impl Panel<'_> {
                 message,
                 request_id,
             } => boxed(
-                "card",
+                "card error",
                 format!(
                     "{} · request id <code>{}</code>",
                     esc(message),
@@ -413,15 +414,12 @@ pub(crate) async fn stub(
 // tables
 // ---------------------------------------------------------------------------
 
-/// Tables with more columns than this stack at phone width (pages.md,
-/// "Phone width"; the same threshold as `charts::data_table`).
-pub(crate) const STACK_ABOVE_COLUMNS: usize = 4;
-
 /// A data table whose cells are TRUSTED HTML (callers escape). A table of
-/// more than [`STACK_ABOVE_COLUMNS`] columns labels each cell with its
-/// column name in `data-label`, so the phone-width rule can stack the row
-/// into a record; a narrower table fits and carries no labels. An empty
-/// table renders `empty`, which should be a [`Panel::Empty`].
+/// more than [`STACK_ABOVE_COLUMNS`] columns (pages.md, "Phone width")
+/// labels each cell with its column name in `data-label`, so the
+/// phone-width rule can stack the row into a record; a narrower table fits
+/// and carries no labels, as in `charts::data_table`. An empty table
+/// renders `empty`, which should be a [`Panel::Empty`].
 pub(crate) fn stacked_table(headers: &[&str], rows: &[Vec<String>], empty: &str) -> String {
     if rows.is_empty() {
         return empty.to_string();
@@ -888,6 +886,24 @@ mod tests {
             super::super::tests::assert_status_cues_have_text(panel.state(), &html);
             super::super::html_checks::assert_operable(panel.state(), &page(&html));
             seen.insert(panel.state());
+        }
+        // A refusal has a red outline and an error is red; the grey states
+        // stay plain cards.
+        for (panel, _, _) in &cases {
+            let class = match panel {
+                Panel::Refused { .. } => "card refused",
+                Panel::Error { .. } => "card error",
+                Panel::Empty { .. } => "empty",
+                Panel::Unreachable { .. } | Panel::StaleSignIn { .. } => "notice",
+                _ => "card",
+            };
+            assert!(
+                panel
+                    .render()
+                    .starts_with(&format!(r#"<div class="{class}" data-state="#)),
+                "{}",
+                panel.state()
+            );
         }
         assert_eq!(
             Panel::Ok("<p>x</p>".into()).render(),
