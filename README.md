@@ -86,6 +86,8 @@ Docker image and client libraries in code you are asked to build.
 - **[Build your own AI memory governance lab](docs/lab/README.md)** — the runnable companion:
   a disposable Server, a corpus slice, a shape and runbook, a grader script with an answer key,
   and the ledger's handling of a contradiction, in a worked example that runs in fifteen minutes.
+- **[Matrix, Server and Lens pilot](docs/lab/integration/README.md)** — materialize fictional
+  source records, compare retrieval paths and inspect the pilot's limitations.
 - **[Managing keys and secrets](server/docs/guides/managing-key-and-secrets.md)** — configure
   AI providers, Docker secrets and PostgreSQL access; verify, rotate and revoke credentials.
 - **[Local Ollama](server/docs/guides/ollama.md)** — run a small local model in Docker

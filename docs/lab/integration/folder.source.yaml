@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: DocumentSource
+metadata: {name: folder-demo, version: 1}
+spec:
+  connector: folder
+  connection: {settings: {path: documents}}
+  egress: {allowHosts: []}
+  scope:
+    id: "folder:c1020630d73ff03cb4bc987ac8f6f6f9b01190e6317f5ae55964d904a0b69d75"
+    include: ["**/*.md"]
+    exclude: []
+    mediaTypes: [text/markdown]
+  maxBytes: 1048576
+  sourceClass: readers
+  serverTargets:
+    readers:
+      label: folder-demo
+      pathPrefix: uploads/folder-demo
+      principal: folder-loader
+      credentialRef: env:LAB_MATRIX_SERVER_TOKEN
+  unmapped: skip

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: Runbook
+metadata: {name: integration-folder, version: 1}
+spec:
+  sources: {container: sources, prefix: "uploads/folder-demo/"}
+  collections:
+    - name: integration-folder
+      shape: integration-documents@1
+      accessLevel: 0
+      sources: {filenamePrefix: "uploads/folder-demo/", mediaTypes: [text/markdown]}
+  retrieval: {topK: 10, rrfK: 60, candidateN: 50}
+  models:
+    default: {provider: lab-ollama, tier: fast}
+    tasks:
+      completion: {provider: lab-ollama, tier: fast}
+    allowOverrides: [lab-ollama]
+  steps:
+    - resolveSources: {}
+    - buildIndex: {}
+    - verify: {}
+    - cutover: {approval: required}
+    - retireOld: {keep_versions: 2}

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata: {name: policies, version: 1}
+spec:
+  adapter: landing
+  connection: {store: file, manifest: manifest.json}
+  egress: {allowHosts: [localhost]}
+  authorization:
+    strategy: per_class_principals
+    classes:
+      - {name: public, accessLevel: 0, credentialRef: source-reader}
+  sync:
+    mode: manifest
+    entity: {table: documents, key: [id]}
+    projection: [id, content]
