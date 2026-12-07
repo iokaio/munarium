@@ -49,6 +49,304 @@ fn native(token: &str, body: Value) -> tonic::Request<pb::ServerApiRequest> {
 }
 
 #[tokio::test]
+async fn post_denial_rebuild_has_rest_and_grpc_parity() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("UNAVAILABLE: isolated PostgreSQL required");
+        return;
+    };
+    let tenant = format!("post-denial-{}", uuid::Uuid::new_v4().simple());
+    let state = crate::providers_api::usage_tests::test_state_with_auth(
+        Some(url),
+        crate::config::AuthMode::Static(vec![
+            ("admin".into(), tenant.clone(), "mgmt".into()),
+            ("reader".into(), tenant.clone(), "ro".into()),
+            ("writer".into(), tenant.clone(), "rw".into()),
+        ]),
+    )
+    .await;
+    let router = crate::rest::router(state.clone());
+    let grpc = crate::grpc_api::ServerApiSvc::new(state.clone());
+    let pool = state.pg_pool().unwrap();
+    let retrieval = state.retrieval_for(&tenant).unwrap();
+    let shape = "apiVersion: munarium.ioka.io/v1\nkind: Shape\nmetadata: {name: articles, version: 1}\nspec:\n  fact:\n    schema: {type: object}\n";
+    crate::runbooks_api::op_apply_shape(&state, &tenant, shape, None, None)
+        .await
+        .unwrap();
+    for (path, text) in [
+        ("articles/denied.txt", "orchid warranty classifiedphrase"),
+        ("articles/permitted.txt", "orchid warranty exchange window"),
+    ] {
+        retrieval
+            .put_source("", "text/plain", path, None, text.as_bytes())
+            .await
+            .unwrap();
+    }
+    let book = "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {name: prefix, version: 1}\nspec:\n  collections:\n    - name: articles\n      shape: articles@1\n      sources: {filenamePrefix: articles/}\n  steps:\n    - resolveSources: {}\n    - buildIndex: {}\n    - verify: {}\n    - cutover: {}\n";
+    crate::runbooks_api::op_apply_runbook(&state, &tenant, book)
+        .await
+        .unwrap();
+    let prefix_run = "/v1/runbooks/prefix/runs";
+    let (status, run) = call(&router, "POST", prefix_run, "writer", Value::Null).await;
+    assert_eq!(status, 200, "{run}");
+    assert_eq!(run["state"], "done");
+    let col = retrieval.collection_by_name("articles").await.unwrap();
+    let prior = retrieval
+        .active_collection_index(&col.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let search = json!({"collection":"articles","query":"orchid warranty"});
+    let search_path = "/v1.2/search";
+    let (status, before) = call(&router, "POST", search_path, "reader", search.clone()).await;
+    assert_eq!(status, 200, "{before}");
+    assert_eq!(before["hits"].as_array().unwrap().len(), 2);
+    let denied_id = before["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hit| hit["source_path"] == "articles/denied.txt")
+        .unwrap()["source_id"]
+        .as_str()
+        .unwrap();
+    let source_hash = retrieval.source_info(denied_id).await.unwrap().content_hash;
+    let explicit_book = book
+        .replace("name: prefix", "name: explicit")
+        .replace("name: articles\n", "name: exact\n")
+        .replace(
+            "filenamePrefix: articles/",
+            &format!("contentHashes: ['{source_hash}']"),
+        );
+    crate::runbooks_api::op_apply_runbook(&state, &tenant, &explicit_book)
+        .await
+        .unwrap();
+    // An upgraded collection has its bindings but no recorded origins.
+    sqlx::query(
+        "DELETE FROM collection_source_binding_origins WHERE tenant_id=$1 AND collection_id=$2",
+    )
+    .bind(&tenant)
+    .bind(&col.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO collection_vocabularies(tenant_id,collection_id,vocabulary)
+                 VALUES($1,$2,$3)",
+    )
+    .bind(&tenant)
+    .bind(&col.id)
+    .bind(json!({"groups":[["orchid warranty","classifiedphrase"]],
+                     "origin":"generated","sampled_sources":[denied_id],"status":"ready"}))
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            "/v1/source-retention",
+            "admin",
+            json!({"path":"articles/denied.txt","action":"deny"})
+        )
+        .await
+        .0,
+        200
+    );
+
+    let run_request = |name: &str| {
+        let mut request = native("writer", Value::Null);
+        request
+            .get_mut()
+            .path_parameters
+            .insert("name".into(), name.into());
+        request
+    };
+    let assert_denied = |(status, body): (u16, Value)| {
+        assert_eq!(status, 410, "{body}");
+        assert!(
+            body["type"].as_str().unwrap().ends_with("/source-denied"),
+            "{body}"
+        );
+    };
+    assert_denied(call(&router, "POST", search_path, "reader", search.clone()).await);
+    assert_eq!(
+        grpc.search_collection(native("reader", search.clone()))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
+    assert_denied(
+        call(
+            &router,
+            "POST",
+            "/v1/runbooks/explicit/runs",
+            "writer",
+            Value::Null,
+        )
+        .await,
+    );
+    assert_eq!(
+        grpc.run_runbook(run_request("explicit"))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
+
+    let rebuilt = grpc
+        .run_runbook(run_request("prefix"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(rebuilt.status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&rebuilt.body).unwrap()["state"],
+        "done"
+    );
+    let (status, rerun) = call(&router, "POST", prefix_run, "writer", Value::Null).await;
+    assert_eq!(status, 200, "{rerun}");
+    assert_eq!(rerun["state"], "done");
+    let current = retrieval
+        .active_collection_index(&col.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(prior, current);
+    let (status, result) = call(&router, "POST", search_path, "reader", search.clone()).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(result["hits"][0]["source_path"], "articles/permitted.txt");
+    assert!(!result.to_string().contains("classifiedphrase"));
+    let vocabulary = crate::vocabulary_api::load(&state, &tenant, &col.id)
+        .await
+        .unwrap();
+    assert!(vocabulary.groups.is_empty());
+    assert!(vocabulary.sampled_sources.is_empty());
+    let source_path = format!("/v1/sources/{denied_id}");
+    assert_denied(call(&router, "GET", &source_path, "reader", Value::Null).await);
+    let mut denied_source = native("reader", Value::Null);
+    denied_source
+        .get_mut()
+        .path_parameters
+        .insert("source_id".into(), denied_id.into());
+    assert_eq!(
+        grpc.get_source(denied_source).await.unwrap_err().code(),
+        tonic::Code::FailedPrecondition
+    );
+    let grpc_result = grpc
+        .search_collection(native("reader", search.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(grpc_result.status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&grpc_result.body).unwrap()["hits"],
+        result["hits"]
+    );
+    let mut pin = search;
+    pin["index_version"] = json!(prior);
+    assert_denied(call(&router, "POST", search_path, "reader", pin.clone()).await);
+    assert_eq!(
+        grpc.search_collection(native("reader", pin))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
+
+    sqlx::query("INSERT INTO collection_inference_bindings
+                    (tenant_id,collection_id,revision,state,provider_config,timeout_ms,prior_index_id,updated_by)
+                 VALUES($1,$2,1,'enrolled','fixture',1000,$3,'fixture')")
+        .bind(&tenant).bind(&col.id).bind(&prior).execute(pool).await.unwrap();
+    let rollback = json!({"expected_revision":1});
+    assert_denied(
+        call(
+            &router,
+            "POST",
+            "/v1/collections/articles/inference/rollback",
+            "admin",
+            rollback.clone(),
+        )
+        .await,
+    );
+    let mut request = native("admin", rollback);
+    request
+        .get_mut()
+        .path_parameters
+        .insert("id".into(), "articles".into());
+    assert_eq!(
+        grpc.rollback_inference(request).await.unwrap_err().code(),
+        tonic::Code::FailedPrecondition
+    );
+    let activate = json!({"index_version_id":prior,"expected_active":current});
+    let activation_path = format!("/v1/collections/{}/activate-index", col.id);
+    assert_denied(
+        call(
+            &router,
+            "POST",
+            &activation_path,
+            "writer",
+            activate.clone(),
+        )
+        .await,
+    );
+    let mut request = native("writer", activate);
+    request
+        .get_mut()
+        .path_parameters
+        .insert("collection_id".into(), col.id.clone());
+    assert_eq!(
+        grpc.activate_collection_index(request)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
+    assert_eq!(
+        retrieval
+            .active_collection_index(&col.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(current.as_str())
+    );
+
+    sqlx::query(
+        "DELETE FROM collection_inference_bindings WHERE tenant_id=$1 AND collection_id=$2",
+    )
+    .bind(&tenant)
+    .bind(&col.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            "/v1/source-retention",
+            "admin",
+            json!({"path":"articles/permitted.txt","action":"deny"})
+        )
+        .await
+        .0,
+        200
+    );
+    let (status, empty_run) = call(&router, "POST", prefix_run, "writer", Value::Null).await;
+    assert_eq!(status, 200, "{empty_run}");
+    assert_eq!(empty_run["state"], "done");
+    let (status, empty) = call(
+        &router,
+        "POST",
+        search_path,
+        "reader",
+        json!({"collection":"articles","query":"orchid warranty"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{empty}");
+    assert_eq!(empty["hits"], json!([]));
+}
+
+#[tokio::test]
 async fn retention_authority_sessions_and_provider_effect_denial() {
     let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
         eprintln!("UNAVAILABLE: isolated PostgreSQL required");

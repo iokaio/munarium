@@ -496,7 +496,10 @@ async fn generate(
     let sampling = value.sampling.as_ref().unwrap_or(&config.sampling).clone();
     sampling.validate()?;
     let candidates: Vec<(String,String)> = sqlx::query_as("SELECT s.source_id,s.media_type FROM collection_sources cs JOIN sources s ON s.tenant_id=cs.tenant_id AND s.source_id=cs.source_id
-        WHERE cs.tenant_id=$1 AND cs.collection_id=$2 AND (cardinality($3::text[])=0 OR s.media_type=ANY($3)) ORDER BY s.source_id")
+        WHERE cs.tenant_id=$1 AND cs.collection_id=$2 AND (cardinality($3::text[])=0 OR s.media_type=ANY($3))
+          AND NOT EXISTS (SELECT 1 FROM source_retention r
+                           WHERE r.tenant_id=cs.tenant_id AND r.source_id=cs.source_id AND r.denied)
+        ORDER BY s.source_id")
         .bind(tenant).bind(collection).bind(&sampling.media_types).fetch_all(crate::runbooks_api::pool(state)?).await.map_err(storage)?;
     if selected.len() > sampling.document_count
         || selected.iter().collect::<HashSet<_>>().len() != selected.len()
@@ -545,6 +548,8 @@ async fn generate(
             }
         }
         if documents.is_empty() {return Err(invalid("sampled sources contained no extractable text"));}
+        retrieval.assert_scope_readable("collection", collection).await?;
+        retrieval.assert_sources_readable(&chosen).await?;
         let store=state.store_for(tenant).await?;
         let reply=crate::providers_api::op_complete_structured(state,tenant,store.as_ref(),provider,
             munarium_api_types::CompleteRequest {provider:None,model:None,tier:Some(tier.to_string()),system:Some(GENERATE.into()),
@@ -590,7 +595,10 @@ async fn corpus_fingerprint(state: &AppState, tenant: &str, collection: &str) ->
     // This is an inexpensive change detector, not an integrity commitment.
     // Each sampled file is independently verified by its SHA-256 before use.
     sqlx::query_scalar("SELECT COALESCE(md5(string_agg(s.source_id || ':' || s.content_hash, ',' ORDER BY s.source_id)),'')
-        FROM collection_sources cs JOIN sources s ON s.tenant_id=cs.tenant_id AND s.source_id=cs.source_id WHERE cs.tenant_id=$1 AND cs.collection_id=$2")
+        FROM collection_sources cs JOIN sources s ON s.tenant_id=cs.tenant_id AND s.source_id=cs.source_id
+        WHERE cs.tenant_id=$1 AND cs.collection_id=$2
+          AND NOT EXISTS (SELECT 1 FROM source_retention r
+                           WHERE r.tenant_id=cs.tenant_id AND r.source_id=cs.source_id AND r.denied)")
         .bind(tenant).bind(collection).fetch_one(crate::runbooks_api::pool(state)?).await.map_err(storage)
 }
 

@@ -89,6 +89,8 @@ impl PgRetrieval {
     where
         F: FnMut(ExportedChunk) -> Result<()>,
     {
+        self.assert_collection_version_readable(collection_id, index_version_id)
+            .await?;
         let mut after = String::new();
         let mut stats = ExportStats {
             chunks: 0,
@@ -171,11 +173,12 @@ impl PgRetrieval {
             }
         }
 
-        // A version with no chunks is not an empty artifact to build; it is a
-        // version that should not exist, and `verify_collection_index` already
-        // refuses it. Saying so here stops a mirror sealing an empty index that
-        // would answer every query with nothing.
-        if stats.chunks == 0 {
+        if stats.chunks == 0
+            && self
+                .retention_empty_exclusions(index_version_id, Some(collection_id))
+                .await?
+                .is_none()
+        {
             return Err(KernelError::InvalidInput(format!(
                 "index {index_version_id} of collection {collection_id} has no committed chunks; \
                  there is nothing to mirror"
@@ -323,6 +326,8 @@ impl PgRetrieval {
         collection_id: &str,
         index_version_id: &str,
     ) -> Result<Vec<ExportedSource>> {
+        self.assert_collection_version_readable(collection_id, index_version_id)
+            .await?;
         let rows = sqlx::query(
             "SELECT DISTINCT c.source_id, c.source_hash,
                     COALESCE(s.filename, c.source_id) AS logical_path,
@@ -421,6 +426,27 @@ pub struct VersionFacts {
 }
 
 impl PgRetrieval {
+    /// A recorded all-denied selection is the one valid zero-source index.
+    pub async fn retention_empty_exclusions(
+        &self,
+        index: &str,
+        collection: Option<&str>,
+    ) -> Result<Option<serde_json::Value>> {
+        sqlx::query_scalar(
+            "SELECT manifest->'retention_exclusions' FROM index_versions
+              WHERE tenant_id=$1 AND id=$2 AND collection_id IS NOT NULL
+                AND ($3::text IS NULL OR collection_id=$3)
+                AND jsonb_typeof(manifest->'retention_exclusions') = 'object'
+                AND manifest->'retention_exclusions' <> '{}' AND manifest->'source_set' = '[]'",
+        )
+        .bind(&self.tenant_id)
+        .bind(index)
+        .bind(collection)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(storage_err)
+    }
+
     /// Read what an index version recorded about itself.
     pub async fn version_facts(&self, index_version_id: &str) -> Result<VersionFacts> {
         let row = sqlx::query(

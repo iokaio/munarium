@@ -78,7 +78,7 @@ pub use rollout::{PlaneExpectations, RolloutSelector};
 pub use sources::PgSourceStore;
 
 pub(crate) fn storage_err(e: sqlx::Error) -> KernelError {
-    KernelError::Storage(e.to_string())
+    source_retention::storage_or_denied(e)
 }
 
 /// Persisted unsigned fields are bounded by PostgreSQL's signed BIGINT.

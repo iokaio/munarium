@@ -166,7 +166,7 @@ pub async fn backfill_one(
     let facts = pg.version_facts(index_version_id).await?;
     match target {
         MirrorTarget::Collection { collection_id } => {
-            pg.assert_scope_readable("collection", collection_id)
+            pg.assert_collection_version_readable(collection_id, index_version_id)
                 .await?
         }
         MirrorTarget::LegacyShape { shape_ref } => {
@@ -183,7 +183,7 @@ pub async fn backfill_one(
     let dims = facts
         .embedded
         .then_some(munarium_retrieval_pg::EMBED_DIMS as u32);
-    let spec = reconstructed_spec(
+    let mut spec = reconstructed_spec(
         target,
         &facts.shape_ref,
         facts.watermark_seq,
@@ -198,6 +198,19 @@ pub async fn backfill_one(
             .as_deref()
             .unwrap_or("unknown"),
     );
+    if let MirrorTarget::Collection { collection_id } = target {
+        if let Some(exclusions) = pg
+            .retention_empty_exclusions(index_version_id, Some(collection_id))
+            .await?
+        {
+            use munarium_datastore::model::{Param, RETENTION_EXCLUSIONS_SHA256};
+            use sha2::Digest as _;
+            spec.extractor.config.insert(
+                RETENTION_EXCLUSIONS_SHA256.into(),
+                Param::Text(hex::encode(sha2::Sha256::digest(exclusions.to_string()))),
+            );
+        }
+    }
     let plan = mirror_plan(facts.embedded);
     // ClearView R6: a queued rebuild selects its one version; inside a
     // backfill the set is already recorded and this is a no-op.

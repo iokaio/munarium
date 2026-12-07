@@ -16,6 +16,18 @@ pub fn denied() -> KernelError {
     ))
 }
 
+/// Migration 0040's trigger can still refuse a write after a caller's check.
+pub fn storage_or_denied(error: sqlx::Error) -> KernelError {
+    if error.as_database_error().is_some_and(|e| {
+        e.code().as_deref() == Some("23514")
+            && e.message() == "source is denied by retention policy"
+    }) {
+        denied()
+    } else {
+        KernelError::Storage(error.to_string())
+    }
+}
+
 /// Serialize source-derived cache access with denial and original cleanup.
 pub async fn lock_source(
     tx: &mut Transaction<'_, Postgres>,
@@ -60,8 +72,17 @@ pub async fn assert_session(pool: &PgPool, tenant: &str, session: &str) -> Resul
 /// vocabularies. Immutable artifacts and retained audit history are not erased.
 pub async fn assert_scope(pool: &PgPool, tenant: &str, kind: &str, id: &str) -> Result<()> {
     let found: bool = if kind == "collection" {
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_retention r JOIN collection_sources c ON c.tenant_id=r.tenant_id AND c.source_id=r.source_id WHERE r.tenant_id=$1 AND r.denied AND c.collection_id=$2)")
-            .bind(tenant).bind(id).fetch_one(pool).await.map_err(storage_err)?
+        sqlx::query_scalar(
+            "SELECT collection_retention_denied($1, $2, (
+            SELECT manifest->'retention_exclusions' FROM index_versions
+             WHERE tenant_id=$1 AND collection_id=$2 AND active
+        ))",
+        )
+        .bind(tenant)
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .map_err(storage_err)?
     } else {
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_retention r JOIN sources s ON s.tenant_id=r.tenant_id AND s.source_id=r.source_id WHERE r.tenant_id=$1 AND r.denied AND s.shape_ref=$2)")
             .bind(tenant).bind(id).fetch_one(pool).await.map_err(storage_err)?
@@ -71,6 +92,30 @@ pub async fn assert_scope(pool: &PgPool, tenant: &str, kind: &str, id: &str) -> 
     } else {
         Ok(())
     }
+}
+
+/// Check the selected version before reading any derived data or changing
+/// the active pointer. Callers keep their own missing-version handling.
+pub async fn assert_collection_version<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    tenant: &str,
+    collection: &str,
+    version: &str,
+) -> Result<()> {
+    let denied: Option<bool> = sqlx::query_scalar(
+        "SELECT collection_retention_denied($1, $2, manifest->'retention_exclusions')
+           FROM index_versions WHERE tenant_id=$1 AND collection_id=$2 AND id=$3",
+    )
+    .bind(tenant)
+    .bind(collection)
+    .bind(version)
+    .fetch_optional(db)
+    .await
+    .map_err(storage_err)?;
+    if denied == Some(true) {
+        return Err(self::denied());
+    }
+    Ok(())
 }
 
 pub struct GuardedSources {

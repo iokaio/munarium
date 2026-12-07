@@ -432,32 +432,20 @@ async fn sync_collection(
             None,
         )
         .await?;
+    let missing = sync_collection_sources(state, tenant, retrieval, &info.id, col).await?;
+    let count = retrieval.collection_source_count(&info.id).await?;
+    Ok((info, count, missing))
+}
+
+async fn sync_collection_sources(
+    state: &AppState,
+    tenant: &str,
+    retrieval: &munarium_retrieval::Retrieval,
+    collection: &str,
+    col: &munarium_runbooks::CollectionSpec,
+) -> Result<Vec<String>> {
     let mut missing = Vec::new();
     if let Some(binding) = &col.sources {
-        // Matcher-selected sources (prefix AND media-type when both present).
-        if binding.filename_prefix.is_some() || !binding.media_types.is_empty() {
-            // starts_with, NOT LIKE: a prefix is literal, so '_' and '%' in
-            // a filenamePrefix must not act as wildcards (this must match the
-            // ingest-plane matcher's `filename.starts_with(prefix)`).
-            let ids: Vec<(String,)> = sqlx::query_as(
-                "SELECT source_id FROM sources
-                  WHERE tenant_id = $1
-                    AND ($2::text IS NULL OR starts_with(filename, $2))
-                    AND (cardinality($3::text[]) = 0 OR media_type = ANY($3))",
-            )
-            .bind(tenant)
-            .bind(&binding.filename_prefix)
-            .bind(&binding.media_types)
-            .fetch_all(pool(state)?)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-            // One statement for the whole match set: this runs for every
-            // collection on every apply, and a per-source round trip was
-            // ~137k sequential queries per `POST /v1/runbooks` on a deployment
-            // with 68k sources.
-            let ids: Vec<String> = ids.into_iter().map(|(id,)| id).collect();
-            retrieval.bind_sources(&info.id, &ids, None).await?;
-        }
         // Explicitly listed content hashes resolve to source_ids first (two
         // paths holding identical bytes are two sources and both bind).
         // Absent hashes are reported, not fatal — the step detail carries
@@ -476,11 +464,17 @@ async fn sync_collection(
                 continue;
             }
             let ids: Vec<String> = ids.into_iter().map(|(id,)| id).collect();
-            retrieval.bind_sources(&info.id, &ids, None).await?;
+            retrieval.bind_sources(collection, &ids, None).await?;
         }
+        retrieval
+            .bind_matching_sources(
+                collection,
+                binding.filename_prefix.as_deref(),
+                &binding.media_types,
+            )
+            .await?;
     }
-    let count = retrieval.collection_source_count(&info.id).await?;
-    Ok((info, count, missing))
+    Ok(missing)
 }
 
 pub(crate) fn shape_build_recipe(
@@ -515,6 +509,11 @@ async fn execute(
     state.ensure_shapes_loaded(tenant).await?;
     let build_recipe =
         |shape_ref: &str| shape_build_recipe(state, tenant, shape_ref, retrieval.clone());
+    let resolves_sources = doc
+        .spec
+        .steps
+        .iter()
+        .any(|step| matches!(step, StepSpec::ResolveSources {}));
 
     // current step states
     let rows: Vec<(i32, String)> = sqlx::query_as(
@@ -590,12 +589,15 @@ async fn execute(
                     None => 0,
                 };
                 match retrieval.collection_by_name(&col.name).await {
-                    Ok(info) => {
+                    Ok(info) => async {
+                        if !resolves_sources {
+                            sync_collection_sources(state, tenant, &retrieval, &info.id, col).await?;
+                        }
                         let (retrieval, max_chars) = build_recipe(&col.shape);
                         retrieval.build_collection_index(&info.id, max_chars, watermark, false)
                             .await
                             .map(|iv| serde_json::json!({ "index_version": iv.id, "watermark": iv.event_watermark }))
-                    }
+                    }.await,
                     Err(e) => Err(e),
                 }
             }

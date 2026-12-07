@@ -136,6 +136,12 @@ HTTP 409 with problem type `head-conflict` — a normal, retryable outcome: re-r
 
 ## Point-in-time reads
 
+Source denial applies to pinned as well as active index versions. Affected
+versions return HTTP 410 `source-denied` on read, activation or rollback.
+From Server 1.5.3, rerunning a prefix- or media-bound collection's runbook
+builds a new version without denied matches. Search resumes after cutover.
+[Source retention](../ops/source-retention.md#read-and-rebuild-behavior)
+
 Ledger query routes accept `?as_of_seq=N`.
 One pin bounds everything: facts, anchors, promises (a promise fulfilled after the pin reads back
 **open**), counters — and digests are rebuilt deterministically at the pin, never served stored.

@@ -38,6 +38,7 @@ use munarium_core::{KernelError, Result};
 
 use munarium_store_pg::jobs::{lock_generation, BuildJobs, JobFence};
 
+pub use crate::collection_retention::RetentionExclusions;
 use crate::collections::{partition_name, ChunkBatch, CHUNK_INSERT_BATCH};
 use crate::index_build_metrics::{
     IndexBuildPhase, IndexBuildTimer, NoopSourceReadMetrics, SourceReadMetrics, SpoolWorker,
@@ -89,6 +90,7 @@ pub struct PreparedBuild {
     pub chunks: Vec<BuiltChunk>,
     pub outcomes: Vec<PreparedExtraction>,
     pub max_chars: usize,
+    exclusions: RetentionExclusions,
     exact: bool,
     tenant_id: String,
 }
@@ -99,6 +101,7 @@ pub struct PreparedSummary<'a> {
     pub sources: &'a [PreparedSource],
     pub outcomes: &'a [PreparedExtraction],
     pub max_chars: usize,
+    pub exclusions: &'a RetentionExclusions,
 }
 
 impl PreparedBuild {
@@ -108,6 +111,7 @@ impl PreparedBuild {
             sources: &self.sources,
             outcomes: &self.outcomes,
             max_chars: self.max_chars,
+            exclusions: &self.exclusions,
         }
     }
 }
@@ -730,7 +734,7 @@ impl PgRetrieval {
         F: FnMut(usize, usize) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
-        let (info, snapshot) = self.direct_snapshot(collection_id).await?;
+        let (info, snapshot, exclusions) = self.direct_snapshot(collection_id).await?;
         let max_chars = self.chunk_limit(max_chars);
         let exact = self.exact_max_chars.is_some();
         let sources: Vec<_> = snapshot.into_iter().map(|s| s.prepared).collect();
@@ -743,7 +747,7 @@ impl PgRetrieval {
             before_source(done, sources.len()).await?;
             timer.begin_source();
             let extracted = self
-                .read_collection_extraction(collection_id, s, None, stop, timer)
+                .read_collection_extraction((collection_id, &exclusions), s, None, stop, timer)
                 .await?;
             deferred.observe(&s.source_id, &extracted.extracted)?;
             timer.phase(IndexBuildPhase::Prepare);
@@ -767,6 +771,7 @@ impl PgRetrieval {
             chunks,
             outcomes,
             max_chars,
+            exclusions,
             exact,
             tenant_id: self.tenant_id.clone(),
         })
@@ -775,23 +780,10 @@ impl PgRetrieval {
     async fn direct_snapshot(
         &self,
         collection_id: &str,
-    ) -> Result<(CollectionInfo, Vec<SnapshotSource>)> {
-        self.assert_collection_build_readable(collection_id).await?;
+    ) -> Result<(CollectionInfo, Vec<SnapshotSource>, RetentionExclusions)> {
         let info = self.collection_by_id(collection_id).await?;
-        let rows = sqlx::query(
-            "SELECT s.source_id, s.filename, s.content_hash, s.media_type, s.bytes_len
-               FROM collection_sources cs
-               JOIN sources s
-                 ON s.tenant_id = cs.tenant_id AND s.source_id = cs.source_id
-              WHERE cs.tenant_id = $1 AND cs.collection_id = $2
-              ORDER BY s.source_id",
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .fetch_all(self.pool())
-        .await
-        .map_err(storage_err)?;
-        if rows.is_empty() {
+        let (rows, exclusions) = self.collection_build_sources(collection_id).await?;
+        if rows.is_empty() && exclusions.is_empty() {
             return Err(KernelError::InvalidInput(format!(
                 "no sources bound to collection '{}' — ingest or bind sources first",
                 info.name
@@ -810,7 +802,7 @@ impl PgRetrieval {
                 },
             })
             .collect();
-        Ok((info, sources))
+        Ok((info, sources, exclusions))
     }
 
     /// Prepare a claimed build outside the publication transaction. Each
@@ -870,7 +862,8 @@ impl PgRetrieval {
         if stop.is_cancelled() || !jobs.is_current(fence).await? {
             return Err(fence.stale());
         }
-        let (info, snapshot) = self.direct_snapshot(collection_id).await?;
+        let (info, snapshot, exclusions) = self.direct_snapshot(collection_id).await?;
+        let exclusions = std::sync::Arc::new(exclusions);
         let source_count = snapshot.len();
         timer.intended_sources(source_count);
         check_preparation_stop(stop, fence)?;
@@ -899,6 +892,7 @@ impl PgRetrieval {
                 let stop = stop.clone();
                 let fence = fence.clone();
                 let collection_id = collection_id.to_owned();
+                let exclusions = exclusions.clone();
                 let mut worker = window.as_ref().map(|window| window.worker(position));
                 tasks.spawn(async move {
                     let mut disabled = NoopSourceReadMetrics;
@@ -910,7 +904,7 @@ impl PgRetrieval {
                     };
                     let extracted = pg
                         .extract_snapshot_source(
-                            &collection_id,
+                            (&collection_id, &exclusions),
                             &source,
                             limits.slot_bytes(),
                             &stop,
@@ -1005,6 +999,7 @@ impl PgRetrieval {
                 chunks: Vec::new(),
                 outcomes,
                 max_chars,
+                exclusions: std::sync::Arc::unwrap_or_clone(exclusions),
                 exact,
                 tenant_id: self.tenant_id.clone(),
             }),
@@ -1017,7 +1012,7 @@ impl PgRetrieval {
 
     async fn extract_snapshot_source(
         &self,
-        collection_id: &str,
+        collection: (&str, &RetentionExclusions),
         source: &SnapshotSource,
         slot_bytes: usize,
         stop: &crate::Cancellation,
@@ -1035,7 +1030,7 @@ impl PgRetrieval {
         check_preparation_stop(stop, fence)?;
         let result = self
             .read_collection_extraction(
-                collection_id,
+                collection,
                 &source.prepared,
                 Some(SpoolSourceBudget {
                     expected_len: bytes_len,
@@ -1250,6 +1245,9 @@ impl PgRetrieval {
         // commit does — where a separate SELECT-then-INSERT turned the race
         // into a primary-key violation for a build that had in fact converged.
         let mut manifest = manifest.clone();
+        if !build.exclusions.is_empty() {
+            manifest["retention_exclusions"] = serde_json::json!(build.exclusions);
+        }
         if build.exact {
             manifest["chunker"] = serde_json::json!(crate::EXACT_CHUNKER_VERSION);
             manifest["max_chars"] = serde_json::json!(build.max_chars);
@@ -1272,6 +1270,8 @@ impl PgRetrieval {
         .map_err(storage_err)?
         .rows_affected();
         if inserted == 0 {
+            self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
+                .await?;
             // Dropping `tx` rolls the (empty) transaction back.
             timer.converged();
             return Ok(false);
@@ -1297,6 +1297,8 @@ impl PgRetrieval {
             self.insert_prepared_rows(&mut tx, collection_id, index_id, build)
                 .await?;
         }
+        self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
+            .await?;
 
         if fence.is_some() {
             self.record_direct_lexeme_frequency(&mut tx, collection_id, index_id)
@@ -1609,12 +1611,8 @@ impl PgRetrieval {
         // two concurrent CAS calls with `expected_active = None` would both
         // compare equal, both proceed, and both report `Ok(true)` while only
         // the last writer's version stayed active.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1 || ':activate:' || $2))")
-            .bind(&self.tenant_id)
-            .bind(collection_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_err)?;
+        self.lock_collection_activation(&mut tx, collection_id)
+            .await?;
         // Lock the collection's version rows so a concurrent activation
         // serializes against this comparison rather than racing it.
         let current: Option<String> = sqlx::query_scalar(
@@ -1630,6 +1628,8 @@ impl PgRetrieval {
         if current.as_deref() != expected_active {
             return Ok(false);
         }
+        self.prepare_collection_activation(&mut tx, collection_id, index_id)
+            .await?;
 
         sqlx::query(
             "UPDATE index_versions SET active = false, deactivated_at = now()

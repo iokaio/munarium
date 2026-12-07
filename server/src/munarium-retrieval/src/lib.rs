@@ -339,6 +339,16 @@ impl Retrieval {
         self.pg.assert_sources_readable(ids).await
     }
 
+    pub async fn assert_collection_version_readable(
+        &self,
+        collection: &str,
+        version: &str,
+    ) -> Result<()> {
+        self.pg
+            .assert_collection_version_readable(collection, version)
+            .await
+    }
+
     /// The letter-prefixed number lexemes the permitted collections' own
     /// indexes hold for these digit runs (2026-08-30, §13.5 entry 25).
     ///
@@ -499,9 +509,18 @@ impl Retrieval {
         prepared: &PreparedSearchQuery,
         index_version: Option<&str>,
     ) -> Result<(SearchResult, SearchExecution)> {
-        self.pg
-            .assert_scope_readable("collection", collection_id)
-            .await?;
+        match index_version {
+            Some(version) => {
+                self.pg
+                    .assert_collection_version_readable(collection_id, version)
+                    .await?
+            }
+            None => {
+                self.pg
+                    .assert_scope_readable("collection", collection_id)
+                    .await?
+            }
+        }
         if self.mode == RetrievalMode::Datastore {
             let Some(plane) = &self.serving else {
                 // Fail closed, not over to PostgreSQL: without the selector
@@ -683,7 +702,7 @@ impl Retrieval {
             .await
     }
 
-    /// Bind many sources in one statement; see `PgRetrieval::bind_sources`.
+    /// Bind many explicitly selected sources.
     pub async fn bind_sources(
         &self,
         collection_id: &str,
@@ -692,6 +711,29 @@ impl Retrieval {
     ) -> Result<u64> {
         self.pg
             .bind_sources(collection_id, source_ids, bound_by_uid)
+            .await
+    }
+
+    pub async fn bind_expanded_source(
+        &self,
+        collection: &str,
+        source: &str,
+        uid: &str,
+    ) -> Result<()> {
+        self.pg
+            .bind_sources_with_origin(collection, &[source.to_owned()], Some(uid), false)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn bind_matching_sources(
+        &self,
+        collection: &str,
+        prefix: Option<&str>,
+        media_types: &[String],
+    ) -> Result<()> {
+        self.pg
+            .bind_matching_sources(collection, prefix, media_types)
             .await
     }
 
@@ -787,6 +829,13 @@ impl Retrieval {
         scope_id: &str,
         index_id: &str,
     ) -> Result<()> {
+        if scope_kind == "collection" {
+            self.pg
+                .assert_collection_version_readable(scope_id, index_id)
+                .await?;
+        } else {
+            self.pg.assert_scope_readable(scope_kind, scope_id).await?;
+        }
         if !self.scope_is_datastore_served(scope_kind, scope_id).await? {
             return Ok(());
         }

@@ -29,6 +29,7 @@ pub const LEXICAL_INDEX: &str = "lexical/index.bin";
 pub const BUILD_SPEC: &str = "build-spec.canonical.json";
 pub const ARTIFACT_PLAN: &str = "artifact-plan.canonical.json";
 pub const MANIFEST: &str = "manifest.json";
+const EMPTY_RETENTION_PROBE: &str = "probe-records-empty-after-retention";
 
 /// Accumulates prepared chunks, then seals them into an artifact.
 pub struct ShardWriter {
@@ -120,13 +121,21 @@ impl ShardWriter {
         plan: &ArtifactBuildPlan,
         store: &dyn ArtifactStore,
     ) -> Result<SealedArtifact, Error> {
-        let Some(first_id) = self.records.iter().map(|r| r.chunk_id.as_str()).min() else {
+        let first_id = self.records.iter().map(|r| r.chunk_id.as_str()).min();
+        let intentionally_empty = spec.scope.kind == ScopeKind::Collection
+            && spec.sources.is_empty()
+            && spec.embedder.is_none()
+            && self.vectors.is_none()
+            && matches!(spec.extractor.config.get(RETENTION_EXCLUSIONS_SHA256),
+                Some(Param::Text(digest)) if digest.len() == 64
+                    && digest.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        if first_id.is_none() && !intentionally_empty {
             return Err(Error::Invalid(
                 "refusing to seal an artifact with no chunks; an empty index answers every \
                  query with nothing and looks identical to a broken one"
                     .into(),
             ));
-        };
+        }
 
         let mut components = Vec::new();
         let mut put = |path: &str, purpose: ComponentPurpose, bytes: &[u8], required: bool| {
@@ -278,7 +287,7 @@ impl ShardWriter {
                 vectors,
                 dimensions,
             },
-            first_id.to_string(),
+            first_id.map(str::to_owned),
         )
     }
 }
@@ -290,7 +299,7 @@ fn finish_seal(
     mut engines: Vec<EngineRef>,
     mut components: Vec<Component>,
     counts: Counts,
-    first_id: String,
+    first_id: Option<String>,
 ) -> Result<SealedArtifact, Error> {
     // Sorted so the manifest is a function of content, not of the order
     // this function happened to push in.
@@ -301,11 +310,15 @@ fn finish_seal(
     });
     components.sort_by(|a, b| a.path.cmp(&b.path));
     let probes = vec![Probe {
-        id: "probe-record-first".into(),
+        id: match first_id {
+            Some(_) => "probe-record-first",
+            None => EMPTY_RETENTION_PROBE,
+        }
+        .into(),
         kind: ProbeKind::Record,
         query: None,
         expect: ProbeExpectation {
-            chunk_ids: vec![first_id],
+            chunk_ids: first_id.into_iter().collect(),
             result_sha256: None,
         },
     }];
@@ -778,7 +791,7 @@ mod bounded {
                     vectors: dimensions.map(|_| chunks),
                     dimensions,
                 },
-                first_id,
+                Some(first_id),
             )?;
             // Publication writes this canonical manifest after the components.
             // The lexical archive no longer overlaps the Tantivy scratch here.
@@ -1270,6 +1283,26 @@ impl OpenShard {
     fn run_probes(&self) -> Result<(), Error> {
         for probe in &self.manifest.probes {
             match probe.kind {
+                ProbeKind::Record if probe.id == EMPTY_RETENTION_PROBE => {
+                    if !probe.expect.chunk_ids.is_empty()
+                        || !self.records.is_empty()
+                        || self.vectors.is_some()
+                    {
+                        return Err(Error::Integrity(
+                            "retention probe expects an empty shard".into(),
+                        ));
+                    }
+                    #[cfg(feature = "lexical-tantivy")]
+                    if self
+                        .lexical
+                        .as_ref()
+                        .is_none_or(|index| crate::lexical::LexicalIndex::num_docs(index) != 0)
+                    {
+                        return Err(Error::Integrity(
+                            "retention probe expects an empty lexical index".into(),
+                        ));
+                    }
+                }
                 ProbeKind::Record => {
                     for want in &probe.expect.chunk_ids {
                         if self.record(want).is_none() {
