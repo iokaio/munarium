@@ -34,18 +34,18 @@ This workflow does not create tags, release notes, or a GitHub release.
   approved publication, and revoking the old token. When `munarium-int` retires,
   remove its obsolete Docker Hub publishing secrets and revoke any token used
   only by that repository; retain this repository's active token.
-- Review the previous-release baseline input. For 1.5.2 it is the
-  immutable 1.5.1 digest recorded in the workflow; changing it requires code
-  review and matching updates to the verifier and its reviewed target version.
+- Review the previous-release baseline input. For 1.5.3 it is the
+  immutable [published 1.5.2 image digest](../../CONTAINER.md#last-published-image-152)
+  recorded in the workflow. Changing the baseline requires code review and
+  matching updates to the verifier and its reviewed target version.
   Do not infer a baseline from a mutable registry tag.
 
 ## Rehearse and review
 
-Server 1.5.2's image builds from this source tree. The maintainer also plans to
-publish the 1.5.2 wire crates and clients through the separate clients publisher:
-use `server-crates-v1.5.2` first, then `clients-v1.5.2`, on the verified merged
-source commit. The currently published Rust client 1.5.1 continues to use its
-compatible 1.5.1 crates.io wire dependencies.
+The Server 1.5.3 image builds from the existing annotated `v1.5.3` source tag.
+The workflow reads the reviewed release tooling from `main` and checks CI on
+the tagged source commit. The separate clients publisher uses the existing
+`server-crates-v1.5.3` tag first and then `clients-v1.5.3` on the same commit.
 
 Dispatch from `main` with the version, candidate number and reviewed baseline.
 Leave `publish` false for a rehearsal. The plan checks the baseline and target
@@ -55,11 +55,12 @@ and job logs: the native builds and OCI audit, platform container and pinned
 Ollama tests, scans,
 source CI, and the amd64 pre-upgrade backup, prior-release restore and activated
 policy recovery checks. A missing or failed check is not release evidence.
-The upgrade rehearsal prepares synthetic collection and source rows with SQL;
-the 1.5.1 Server builds and enrolls the 1,024-dimension index through its
-semantic job API. The 768-dimension vector fixture is seeded with SQL. The
-candidate Server must return vector hits for both fixtures after upgrade and
-compatible restore. These fixtures do not qualify a production recovery.
+The upgrade rehearsal prepares synthetic collection and source rows with SQL.
+The 1.5.2 Server builds and enrolls both the 1,024- and 768-dimension indexes
+through its semantic job API. The rehearsal verifies migration 0092 on the
+candidate and checks both indexes after the upgrade, the 1.5.2 backup restore,
+and the candidate backup restore. Use the separate production recovery
+procedures for a production database.
 The runners measure the actual hosted resource limits; repeat a failed rehearsal
 after correcting the cause. A rehearsal does not create a candidate tag.
 

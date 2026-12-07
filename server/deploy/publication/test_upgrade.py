@@ -71,6 +71,16 @@ class UpgradeTest(unittest.TestCase):
             with self.subTest(changed=changed), patch.object(upgrade, 'request', side_effect=call_bad), self.assertRaises(ValueError):
                 verify_semantic_search('http://fixture', 'fixture', 768)
 
+    def test_missing_or_unexpected_migration_fails_rehearsal(self):
+        for expected in (91, 92):
+            with patch.object(upgrade, 'docker', return_value=str(expected)) as docker:
+                upgrade.verify_migrations('fixture-db', expected)
+                self.assertIn('HAVING bool_and(success)', docker.call_args.args[-1])
+        for observed in ('', '91', '93'):
+            with self.subTest(observed=observed), patch.object(upgrade, 'docker', return_value=observed):
+                with self.assertRaisesRegex(ValueError, 'expected successful migrations through 0092'):
+                    upgrade.verify_migrations('fixture-db', 92)
+
     def test_failed_upgrade_never_writes_a_success_receipt(self):
         archive = MagicMock()
         archive.__enter__.return_value.extractfile.return_value = io.BytesIO(
@@ -85,7 +95,7 @@ class UpgradeTest(unittest.TestCase):
              patch.object(upgrade.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
             output = Path(directory) / 'upgrade.json'
             with self.assertRaises(subprocess.CalledProcessError):
-                upgrade.rehearse(Path('fixture.tar'), '1.5.2', 'c' * 40, output)
+                upgrade.rehearse(Path('fixture.tar'), '1.5.3', 'c' * 40, output)
             self.assertFalse(output.exists())
             self.assertTrue(any('oci:layout:candidate' in call.args[0] and any(arg.startswith('docker-archive:') for arg in call.args[0]) for call in run.call_args_list))
             self.assertTrue(any(call.args[0][:3] == ['docker', 'load', '--input'] for call in run.call_args_list))
