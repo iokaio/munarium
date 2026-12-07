@@ -1,6 +1,6 @@
 # munarium-client (Java)
 
-Client **1.5.2** targets **Munarium Server 1.5.2** and declares support for
+The prepared client **1.5.3** targets **Munarium Server 1.5.3** and declares support for
 Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
 
 The complete API carries inference bindings as JSON. Server 1.5.2 supports

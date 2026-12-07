@@ -116,7 +116,7 @@ class FictionalServer:
         assert request.headers["x-munarium-uid"] == "reader"
         route = request.url.path
         if route == "/version":
-            return httpx.Response(200, json={"name": "munarium", "version": "1.5.2"})
+            return httpx.Response(200, json={"name": "munarium", "version": "1.5.3"})
         if route == "/v1.2/query":
             assert request.method == "POST"
             assert json.loads(request.content)["collections"] == ["manuals"]
@@ -189,8 +189,8 @@ def test_package_matches_schema_and_rebuilds_byte_for_byte(server, tmp_path):
     assert schema == Manifest.model_json_schema()
     manifest = Manifest.model_validate_json(contents["manifest.json"])
     assert manifest.version == "v0"
-    assert manifest.generator_version == "1.5.2"
-    assert manifest.server_version == "1.5.2"
+    assert manifest.generator_version == "1.5.3"
+    assert manifest.server_version == "1.5.3"
     assert manifest.timestamp == "2026-12-04T17:30:05Z"
     assert manifest.parameters.evidence_ids == ["ev-1"]
     assert manifest.files == {

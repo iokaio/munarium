@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 #: The server version this client tracks (lockstep with the repo workspace).
-TARGET_SERVER_VERSION = "1.5.2"
+TARGET_SERVER_VERSION = "1.5.3"
 
 
 @dataclass(slots=True)
