@@ -1,6 +1,6 @@
 # Overview: what Munarium is and why it exists
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.2.
+Part of the [agent documentation](README.md). Describes published Server 1.5.3.
 
 ## What it is
 
@@ -84,7 +84,7 @@ Source: [README.md](../../README.md#the-invariants),
 
 Since 1.0.0 the project commits to a stable wire contract (the Munarium Memory Protocol under an
 N and N−1 policy), a stable `MUNARIUM_*` configuration contract and additive-only migrations.
-Client libraries support the current Server minor and the one before it; 1.5.2 clients support
+Client libraries support the current Server minor and the one before it; 1.5.3 clients support
 Server 1.5 and 1.4. Source: [server/CHANGELOG.md](../../server/CHANGELOG.md),
 [clients/compatibility.json](../../clients/compatibility.json).
 

@@ -5,7 +5,7 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
-## 1.5.3 — unreleased
+## 1.5.3 — 2026-12-07
 
 - Rebuilding a prefix- or media-bound collection skips denied sources and
   records each exclusion on the new index version. Search resumes after
@@ -14,7 +14,8 @@ for registry availability, digests and public signing instructions. The detailed
   [Upgrade notes](docs/guides/server-1.5.md#server-153)
 - Datastore backfill reports denied historical versions as
   `retention-unavailable` and continues with the current version.
-- Semantic indexing skips denied sources.
+- Semantic indexing skips denied chunks.
+- Migration 0092 is additive.
 
 Matrix 1.5.3 replaces declaration-order selection for interactive Mode B with
 a refusal when two or more permitted authorization classes tie at the highest

@@ -1,19 +1,19 @@
 # Integrations: Matrix, Lens, MCP and the client SDKs
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.2.
+Part of the [agent documentation](README.md). Describes published Server 1.5.3.
 
 ## Client SDKs
 
-Four official libraries, each with REST and gRPC transports. Version 1.5.2 supports Server 1.5
+Four official libraries, each with REST and gRPC transports. Version 1.5.3 supports Server 1.5
 and 1.4. Source: [clients/README.md](../../clients/README.md),
 [clients/compatibility.json](../../clients/compatibility.json).
 
 | Language | Package | Install | Requires |
 |---|---|---|---|
-| Python | `munarium-client` on PyPI (import `munarium_client`) | `python -m pip install munarium-client==1.5.2` | Python 3.11 or later |
-| Rust | `munarium-client` on crates.io | `munarium-client = "1.5.2"` under `[dependencies]` | Async, with tokio. Features `rest` and `grpc`, both on by default |
-| .NET | `Ioka.Munarium.Client` on NuGet | `dotnet add package Ioka.Munarium.Client --version 1.5.2` | .NET 10 |
-| Java | `io.ioka.munarium:munarium-client` on Maven Central | `implementation("io.ioka.munarium:munarium-client:1.5.2")` | Java 21 or later |
+| Python | `munarium-client` on PyPI (import `munarium_client`) | `python -m pip install munarium-client==1.5.3` | Python 3.11 or later |
+| Rust | `munarium-client` on crates.io | `munarium-client = "1.5.3"` under `[dependencies]` | Async, with tokio. Features `rest` and `grpc`, both on by default |
+| .NET | `Ioka.Munarium.Client` on NuGet | `dotnet add package Ioka.Munarium.Client --version 1.5.3` | .NET 10 |
+| Java | `io.ioka.munarium:munarium-client` on Maven Central | `implementation("io.ioka.munarium:munarium-client:1.5.3")` | Java 21 or later. The 1.5.3 artifact is pending on Maven Central |
 
 Python, from [clients/python/README.md](../../clients/python/README.md):
 
@@ -53,16 +53,18 @@ Per-language READMEs: [Rust](../../clients/rust/README.md),
 Matrix is a separate service in
 [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix). It reads PostgreSQL, MySQL,
 SQL Server or immutable file exports and returns governed result tables. It is published as
-`docker.io/iokaio/munarium-matrix`. Matrix 1.5.2 was published on 6 December 2026 with index
-digest `sha256:ca2ef662b4070eb619fe64497c90eda0d90baf23c86339f252eabc071b0cc4b0`; this
-repository's README still names Matrix 1.5.1. For how to run and configure Matrix, read the
-[Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/README.md), not this repository.
+`docker.io/iokaio/munarium-matrix`. Matrix 1.5.3 was published on 7 December 2026 with index
+digest `sha256:87f90cd6e427bc3fa136209ec796925295df48925a57d2cae09c27d7bdb93c2a`. For setup and configuration, read the
+[Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/README.md), not this repository.
 
-Matrix 1.5.2 added two things an integrating project may want:
+In interactive Mode B, Matrix 1.5.3 returns `class_selection_ambiguous` when
+permitted classes tie at the highest access level.
 
-- a [local folder source](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/adapters/local-folder.md), which syncs documents from a local
+Matrix 1.5.2 introduced these source options:
+
+- a [local folder source](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/adapters/local-folder.md), which syncs documents from a local
   or mounted folder;
-- [query documents](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/guides/query-documents.md): dated, point-in-time documents built
+- [query documents](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/guides/query-documents.md): dated, point-in-time documents built
   from reviewed SQL, DynamoDB and Cosmos queries.
 
 Neither changed the Server's wire contract, and the pin below did not move.
@@ -92,9 +94,9 @@ worked example: [the evidence hierarchy guide](../../server/docs/guides/evidence
 
 By default the Server builds indexes with its own local embedder and calls nothing external.
 Since 1.5.0 an operator can opt a collection into semantic embeddings and reranking served by a
-self-hosted endpoint. [Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/v1.5.2/README.md) is the recommended endpoint and the only one
+self-hosted endpoint. [Lens 1.5.3](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md) is the recommended endpoint and the only one
 tested for this integration. It is published on Docker Hub as
-`docker.io/iokaio/munarium-lens:1.5.2` (CPU, INT8 models) and `1.5.2-cuda` (Linux amd64, GPU).
+`docker.io/iokaio/munarium-lens:1.5.3` (CPU, INT8 models) and `1.5.3-cuda` (Linux amd64, GPU).
 Server works without it, and Lens production qualification is pending. Any server that
 implements the same three routes and passes the Server's probe can be used.
 
@@ -120,8 +122,8 @@ Steps to enable it, each of which is required:
 
 Use tokens for the same tenant, and send `X-Munarium-Uid` on every one of these requests.
 
-Server 1.5.2 accepts `embedDimensions` from 64 through 4,096 and refuses a binding outside that
-range. Server 1.5.1 and 1.5.0 accept only 1,024, so the 768-dimension Lens models need 1.5.2.
+Server 1.5.3 accepts `embedDimensions` from 64 through 4,096 and refuses a binding outside that
+range. Server 1.5.1 and 1.5.0 accept only 1,024, so the 768-dimension Lens models need 1.5.2 or later.
 Each index version holds one dimension; changing the model or the dimension needs a new index
 version, and existing vectors are never converted. Installing or upgrading enables none of
 this; until all the steps are done every collection keeps its existing behavior. The complete
@@ -138,7 +140,7 @@ deployment; it is this repository's example of the three together.
 | File | Use |
 |---|---|
 | [compose.yaml](../lab/integration/compose.yaml) | Server, Matrix, Lens CPU and three PostgreSQL services on loopback ports |
-| [folder-compose.yaml](../lab/integration/folder-compose.yaml) | Overlay for the Matrix 1.5.2 folder source, mounting one folder read-only |
+| [folder-compose.yaml](../lab/integration/folder-compose.yaml) | Overlay for the Matrix folder source, mounting one folder read-only |
 | [folder.source.yaml](../lab/integration/folder.source.yaml), [tickets.source.yaml](../lab/integration/tickets.source.yaml), [documents.source.yaml](../lab/integration/documents.source.yaml) | Matrix source declarations |
 | [lens.yaml](../lab/integration/lens.yaml) | The Server provider configuration for Lens at 768 dimensions |
 | [runbook.yaml](../lab/integration/runbook.yaml), [shape.yaml](../lab/integration/shape.yaml) | Server shape and runbook |

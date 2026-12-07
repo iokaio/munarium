@@ -1,14 +1,15 @@
 # Limits, known gaps and common mistakes
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.2. Each item names
+Part of the [agent documentation](README.md). Describes published Server 1.5.3. Each item names
 its source. The running record of limitations is the
 [Server changelog](../../server/CHANGELOG.md) and the capability table in
 [server/README.md](../../server/README.md#what-is-built-and-what-is-not).
 
 ## Version status
 
-- Published: Server 1.5.2 and client libraries 1.5.2, on 6 December 2026.
-- Matrix 1.5.2 and Lens 1.5.2 are published from their own repositories. Lens production
+- Server 1.5.3 was published on 7 December 2026. See the
+  [client registry status](../../clients/README.md#installation-and-publication) for 1.5.3 packages.
+- Matrix 1.5.3 and Lens 1.5.3 are published from their own repositories. Lens production
   qualification is pending.
 - Behavior that is new in 1.5.2 (semantic dimensions other than 1,024) is refused by Server
   1.5.1 and 1.5.0. Check `GET /version` before relying on it.
@@ -29,7 +30,7 @@ its source. The running record of limitations is the
 | Local extraction does not read every PDF | Pages in some scan encodings extract as empty. Paid OCR escalation is available and off by default | [changelog, 1.0.0 accepted limitations](../../server/CHANGELOG.md#accepted-limitations), [document intelligence](../../server/docs/guides/document-intelligence.md) |
 | Only `munarium-datastore` is a supported Rust library | Do not depend on other Server crates from application code. Use the client libraries | [embedded support](../../server/docs/embedded-support.md) |
 
-## Qualification limits of the 1.5.2 image
+## Qualification limits of the 1.5.3 image
 
 - Image certification covers the default configuration. Inference, MCP and scale-out build jobs
   are covered by source tests, not by image qualification.
@@ -38,7 +39,7 @@ its source. The running record of limitations is the
 - The Helm chart installs and probes on kind. The example AKS Terraform module validates and
   has not been applied end to end.
 
-Source: [the publication record](../../server/CONTAINER.md#last-published-image-152),
+Source: [the publication record](../../server/CONTAINER.md#last-published-image-153),
 [server/README.md](../../server/README.md#what-is-built-and-what-is-not).
 
 ## Experimental features
@@ -51,6 +52,9 @@ maintainer's direction. Source:
 
 ## Limits of the optional integrations
 
+- Interactive Matrix Mode B returns `class_selection_ambiguous` when permitted classes tie
+  at the highest access level. See the
+  [Matrix 1.5.3 changelog](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/CHANGELOG.md#153--unreleased).
 - Inference accepts semantic dimensions from 64 through 4,096, one per index version, and
   serves semantic indexes from PostgreSQL only. The vector search is an exact scan, so its cost
   grows with the dimension and the number of chunks. Lens is the only endpoint tested. Source:
@@ -79,7 +83,7 @@ maintainer's direction. Source:
    collection and is never indexed for it.
 8. **Changing a document's bytes and expecting new results.** Rebuild and approve the index.
 9. **Replacing a published shape or runbook version in place.** Publish a new version.
-10. **Using `latest` in generated configuration.** Pin `1.5.2` or the digest.
+10. **Using `latest` in generated configuration.** Pin `1.5.3` or the digest.
 11. **Putting a `curl` health check inside the Server container.** The image has no `curl`.
 12. **Running `docker compose down -v`.** It deletes the database volume.
 13. **Copying retrieval settings from an example.** The getting-started values are teaching

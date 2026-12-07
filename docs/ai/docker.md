@@ -1,6 +1,6 @@
 # Running the Docker image in another project
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.2. The authoritative
+Part of the [agent documentation](README.md). Describes published Server 1.5.3. The authoritative
 sources are [server/CONTAINER.md](../../server/CONTAINER.md), the root
 [README.md](../../README.md#run-with-docker) and [server/Dockerfile](../../server/Dockerfile).
 
@@ -9,15 +9,15 @@ sources are [server/CONTAINER.md](../../server/CONTAINER.md), the root
 | Fact | Value |
 |---|---|
 | Image | `docker.io/iokaio/munarium` |
-| Tags | `1.5.2` is immutable. `1.5` and `latest` can advance to later releases |
-| Digest of 1.5.2 | `sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89` (OCI index) |
+| Tags | `1.5.3` is immutable. `1.5` and `latest` can advance to later releases |
+| Digest of 1.5.3 | `sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb` (OCI index) |
 | Platforms | `linux/amd64`, `linux/arm64`. On Windows use Docker Desktop in Linux container mode |
 | Contents | `/munarium-server` (the entrypoint) and the `/mmctl` command-line client |
 | Base | Distroless static, user `nonroot`, UID 65532. There is no shell, `curl` or package manager in the image |
 | Requires | PostgreSQL 16 with the pgvector extension for persistent use |
 
-Pin `1.5.2` or the digest in anything you generate. Do not write `latest` into a project. Earlier
-immutable tags (`1.5.1`, `1.5.0`, `1.4.0`, `1.3.0`, `1.2.1`) remain available; their digests are in
+Pin `1.5.3` or the digest in anything you generate. Do not write `latest` into a project. Earlier
+immutable tags (`1.5.2`, `1.5.1`, `1.5.0`, `1.4.0`, `1.3.0`, `1.2.1`) remain available; their digests are in
 [the publication record](../../server/CONTAINER.md#versions-and-verification).
 
 ## Ports
@@ -33,7 +33,7 @@ immutable tags (`1.5.1`, `1.5.0`, `1.4.0`, `1.3.0`, `1.2.1`) remain available; t
 For tests and quick trials. All data is lost when the container stops.
 
 ```console
-docker run --rm --name munarium-evaluation -p 127.0.0.1:8080:8080 -p 127.0.0.1:50051:50051 -e MUNARIUM_STORE=memory -e MUNARIUM_SOURCE_STORE=mem -e MUNARIUM_AUTH_MODE=static -e MUNARIUM_STATIC_TOKENS=evaluation-token:evaluation:rw iokaio/munarium:1.5.2
+docker run --rm --name munarium-evaluation -p 127.0.0.1:8080:8080 -p 127.0.0.1:50051:50051 -e MUNARIUM_STORE=memory -e MUNARIUM_SOURCE_STORE=mem -e MUNARIUM_AUTH_MODE=static -e MUNARIUM_STATIC_TOKENS=evaluation-token:evaluation:rw iokaio/munarium:1.5.3
 ```
 
 Requests then use `Authorization: Bearer evaluation-token` and `X-Munarium-Uid: <any user id>`.
@@ -74,7 +74,7 @@ services:
       retries: 20
 
   server:
-    image: iokaio/munarium:1.5.2
+    image: iokaio/munarium:1.5.3
     restart: unless-stopped
     depends_on:
       postgres:
@@ -184,7 +184,7 @@ only for collections an operator has enrolled.
 | Fact | Value |
 |---|---|
 | Image | `docker.io/iokaio/munarium-lens` |
-| Tags | `1.5.2` (CPU) and `1.5.2-cuda` (Linux amd64 with a GPU; run with `--gpus all`) |
+| Tags | `1.5.3` (CPU) and `1.5.3-cuda` (Linux amd64 with a GPU; run with `--gpus all`) |
 | Port | 8787 |
 | Embedding dimensions | 768. Server accepts this from 1.5.2; earlier Servers refuse the binding |
 
@@ -192,7 +192,7 @@ Set `MUNARIUM_INFERENCE=enabled` on the Server, then apply a provider configurat
 at the Lens service and follow the probe, bind, build and enroll steps in
 [integrations.md](integrations.md#lens-an-inference-endpoint-for-embeddings-and-reranking). For
 the Lens container's own settings and authentication, read the
-[Lens README](https://github.com/iokaio/munarium-lens/blob/v1.5.2/README.md) and the
+[Lens README](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md) and the
 [Lens guide](../../server/docs/guides/lens.md); do not guess its environment variables. A
 working Compose file with Server, Matrix and Lens is in the
 [integration pilot](../lab/integration/README.md).
@@ -210,15 +210,15 @@ prints the command list (and exits with status 2). For authenticated commands se
 ## Verifying the image
 
 ```console
-docker pull iokaio/munarium@sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89
-cosign verify --certificate-identity https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com docker.io/iokaio/munarium@sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89
+docker pull iokaio/munarium@sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb
+cosign verify --certificate-identity https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com docker.io/iokaio/munarium@sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb
 ```
 
 ## Upgrades
 
 Take a database backup before changing the image tag, together with the source and artifact
 stores. Migrations 0043 to 0090 mean a database opened by 1.5 cannot be opened by 1.4, and
-migration 0091 means one opened by 1.5.2 cannot be rolled back to 1.5.1 by changing the tag;
+migration 0092 means one opened by 1.5.3 cannot be rolled back to 1.5.2 by changing the tag;
 rollback is by restoring the backup. Source:
 [the 1.5 guide](../../server/docs/guides/server-1.5.md),
 [backup and restore](../../server/docs/ops/backup-restore.md).
