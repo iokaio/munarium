@@ -201,6 +201,7 @@ disagrees with the code or the reference pages, the code is right.
 | [MCP analysis](../server/docs/design/mcp-analysis.md) | Hosting MCP tools in Server |
 | [Scale-out](../server/docs/design/scale-out.md) | Scaling Server and Lens |
 | [Console sessions](../server/docs/design/console-sessions.md) | Revocable console sessions |
+| [Operator console review and 1.5.4 UI plan](../server/docs/design/console-ui-1.5.4/README.md) | Screenshots of every console page in 1.5.3, defects, gaps and proposed improvements |
 | [Artifact damage](../server/docs/design/artifact-damage.md) | Verifier identities, damage findings and repair clearance |
 | [PDF isolation measurements](../server/docs/design/pdf-isolation-measurements.md) | Isolated PDF extraction measurements and the frozen defaults |
 | [Repository handoffs](../server/docs/design/repository-handoffs.md) | Matrix reconciliation and Lens delivery |
