@@ -27,6 +27,9 @@ for registry availability, digests and public signing instructions. The detailed
 - The Helm chart mounts a certificate Secret, probes over HTTPS, and has the
   gateway verify Server's certificate; `tls.enabled: false` is the opt-out.
   The dev Compose stack generates a set with a one-shot `tls-init` service.
+- Repository: `AGENTS.md` is now the only agent instruction file and points to
+  the AI documentation in `docs/ai/`. `CLAUDE.md` is removed, and the hygiene
+  and gate-equivalence checks reject it if it returns.
 
 ## 1.5.3 — unreleased
 
