@@ -5,7 +5,7 @@ import java.util.Base64;
 import java.util.List;
 
 /**
- * Wire models for the ingest plane: streamed content-addressed sources, the
+ * Wire models for the ingest plane: streamed hash-verified sources, the
  * file/batch plane, and bulk upload sessions.
  */
 public final class Ingesting {

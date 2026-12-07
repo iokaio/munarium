@@ -9,6 +9,23 @@ namespace Ioka.Munarium.Client.Tests;
 
 public class WireCompatibilityTests
 {
+    [Theory]
+    [InlineData(64)]
+    [InlineData(768)]
+    [InlineData(1024)]
+    [InlineData(4096)]
+    public void SemanticBindingAndIndexMetadataRoundTrip(int dims)
+    {
+        var request = ApiRequest.Json(new { index_version = "iv-fixture", manifest = new { semantic = new { dims } },
+            embedding = new { model = "gte" }, provider_config = "lens" });
+        var proto = (Mmp.V1.ServerApiRequest)typeof(ServerApiClient)
+            .GetMethod("Proto", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [request])!;
+        var response = new ApiResponse(200, "application/json", proto.Body.ToByteArray()).Json();
+        Assert.Equal(dims, response.GetProperty("manifest").GetProperty("semantic").GetProperty("dims").GetInt32());
+        Assert.Equal("gte", response.GetProperty("embedding").GetProperty("model").GetString());
+        Assert.Equal("iv-fixture", response.GetProperty("index_version").GetString());
+    }
+
     public static TheoryData<ulong> Boundaries => new()
     {
         0, (1UL << 53) - 1, 1UL << 53, (1UL << 53) + 1,

@@ -11,7 +11,7 @@ from semantic_stub import Handler
 
 
 class StubTest(unittest.TestCase):
-    def test_discovery_and_embedding_for_both_dimensions(self):
+    def test_discovery_and_embedding_for_supported_fixtures(self):
         server = HTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -22,8 +22,8 @@ class StubTest(unittest.TestCase):
         with urllib.request.urlopen(base + '/models') as response:
             models = json.load(response)['data']
         self.assertEqual({(m['id'], m['dimensions'], m['retrieval_model']) for m in models},
-                         {('fixture-768', 768, False), ('fixture-1024', 1024, False)})
-        for dims in (768, 1024):
+                         {(f'fixture-{dims}', dims, False) for dims in (64, 768, 1024, 4096)})
+        for dims in (64, 768, 1024, 4096):
             body = json.dumps({'model': f'fixture-{dims}', 'input': ['a', 'b']}).encode()
             req = urllib.request.Request(base + '/embeddings', data=body, headers={'Content-Type': 'application/json'})
             with urllib.request.urlopen(req) as response:

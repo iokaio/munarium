@@ -13,6 +13,36 @@ from upgrade import verify_active, verify_semantic_search
 
 
 class UpgradeTest(unittest.TestCase):
+    def test_cleanup_accepts_already_removed_containers_and_rejects_other_failures(self):
+        missing = subprocess.CompletedProcess([], 1, stdout='', stderr='Error: No such container: fixture')
+        ok = subprocess.CompletedProcess([], 0, stdout='', stderr='')
+        with patch.object(upgrade.subprocess, 'run', side_effect=[missing, ok, ok]) as run:
+            upgrade.cleanup_resources(['fixture'], 'network', True, 'image', True)
+            self.assertEqual(run.call_count, 3)
+        missing_image = subprocess.CompletedProcess([], 1, stdout='', stderr='Error: No such image: fixture')
+        with patch.object(upgrade.subprocess, 'run', return_value=missing_image):
+            upgrade.cleanup_resources([], 'network', False, 'image', True)
+        with patch.object(upgrade.subprocess, 'run', return_value=missing), self.assertRaisesRegex(ValueError, 'image'):
+            upgrade.cleanup_resources([], 'network', False, 'image', True)
+        denied = subprocess.CompletedProcess([], 1, stdout='', stderr='permission denied')
+        with patch.object(upgrade.subprocess, 'run', return_value=denied), self.assertRaisesRegex(ValueError, 'image'):
+            upgrade.cleanup_resources([], 'network', False, 'image', True)
+        with patch.object(upgrade.subprocess, 'run', return_value=denied), self.assertRaisesRegex(ValueError, 'container'):
+            upgrade.cleanup_resources(['fixture'], 'network', False, 'image', False)
+        with patch.object(upgrade.subprocess, 'run', side_effect=[OSError('docker unavailable'), ok]) as run, self.assertRaisesRegex(ValueError, 'container'):
+            upgrade.cleanup_resources(['fixture'], 'network', True, 'image', False)
+        self.assertEqual(run.call_count, 2)
+
+    def test_cleanup_does_not_mask_the_original_error(self):
+        denied = subprocess.CompletedProcess([], 1, stdout='', stderr='permission denied')
+        with patch.object(upgrade.subprocess, 'run', return_value=denied), patch('sys.stderr', new_callable=io.StringIO) as errors:
+            with self.assertRaisesRegex(RuntimeError, 'original failure'):
+                try:
+                    raise RuntimeError('original failure')
+                finally:
+                    upgrade.cleanup_resources(['fixture'], 'network', True, 'image', True)
+            self.assertIn('failed to clean up', errors.getvalue())
+
     def test_published_port_waits_and_requires_loopback(self):
         transient = subprocess.CompletedProcess([], 1, stdout='', stderr='')
         valid = subprocess.CompletedProcess([], 0, stdout='127.0.0.1:1234\n', stderr='')

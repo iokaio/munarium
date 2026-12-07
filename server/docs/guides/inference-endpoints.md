@@ -39,8 +39,11 @@ below.
   requirement is migration `0081_inference_placement.sql`).
 - An endpoint serving an embedding model at **64 through 4,096 dimensions**,
   a reranking model, or both. A semantic binding outside this range is refused.
-- A management (`mgmt`) token for the operations below and an `rw` token for
-  the build job.
+- An `rw` token to apply the provider configuration and start the build job,
+  and a management (`mgmt`) token to probe, bind, inspect, enroll and roll
+  back inference. Set `RW` and `MGMT` to tokens for the same tenant.
+- An acting user ID sent as `X-Munarium-Uid` with each request. Server requires
+  it by default; replace `alice` in the examples with the caller's user ID.
 - A builder process (`MUNARIUM_DATASTORE_BUILDER=enabled`) to run the queued
   semantic build.
 
@@ -56,8 +59,7 @@ the builders.
 
 ## Apply and probe the endpoint configuration
 
-Apply a provider configuration of kind `openai-compatible` with
-`POST /v1/providers`:
+Save the following provider configuration as `lens-provider.yaml`:
 
 ```yaml
 apiVersion: munarium.ioka.io/v1
@@ -79,6 +81,14 @@ spec:
   budgets:
     dailyTotalTokens: 2000000  # required: the tenant budget that pays
     shadowDailyTokens: 100000  # optional: the shadow allocation inside that cap
+```
+
+Apply it with the `rw` token:
+
+```console
+curl -X POST -H "Authorization: Bearer $RW" -H "X-Munarium-Uid: alice" \
+  -H "Content-Type: text/yaml" --data-binary @lens-provider.yaml \
+  https://server.example/v1/providers
 ```
 
 The kind requires an explicit HTTP(S) endpoint with no credentials, query or
@@ -104,7 +114,7 @@ rule): the probe with `inference-not-qualified`, the stages as `unconfigured`.
 Probe it:
 
 ```console
-curl -X POST -H "Authorization: Bearer $MGMT" \
+curl -X POST -H "Authorization: Bearer $MGMT" -H "X-Munarium-Uid: alice" \
   https://server.example/v1/providers/lens/inference-probe
 ```
 
@@ -145,7 +155,8 @@ configuration and instructions below are an alternative for that model pair.
 ## Bind a collection
 
 ```console
-curl -X PUT -H "Authorization: Bearer $MGMT" -H "Content-Type: application/json" \
+curl -X PUT -H "Authorization: Bearer $MGMT" -H "X-Munarium-Uid: alice" \
+  -H "Content-Type: application/json" \
   https://server.example/v1/collections/handbook/inference -d '{
     "expected_revision": 0,
     "provider_config": "lens",
@@ -288,7 +299,8 @@ is metered from the shadow allocation.
 ## Enroll and verify
 
 ```console
-curl -X POST -H "Authorization: Bearer $MGMT" -H "Content-Type: application/json" \
+curl -X POST -H "Authorization: Bearer $MGMT" -H "X-Munarium-Uid: alice" \
+  -H "Content-Type: application/json" \
   https://server.example/v1/collections/handbook/inference/enroll -d '{"expected_revision": 2}'
 ```
 
@@ -309,8 +321,9 @@ response always carries `execution.stages`, one receipt per configured stage:
  "state": "ready", "reason": null, "fallback": null, "identity": "sem-…", "scored": null}
 ```
 
-For the 1,024-dimensional Qwen alternative, `envelope.index_version` names the semantic index and
-`envelope.provider_fingerprint` is `endpoint/sem-…/1024` (the 1,024-dimensional Qwen alternative). Reranking reorders
+`envelope.index_version` names the semantic index. For the 768-dimensional gte
+binding, `envelope.provider_fingerprint` is `endpoint/sem-…/768`; for the
+1,024-dimensional Qwen alternative, it ends in `/1024`. Reranking reorders
 the head only and keeps every hit, score and citation identity. On a
 single-collection read (`POST /v1/search`, v1.2 search and answers) it
 reorders the collection's fused head.
@@ -473,7 +486,8 @@ ready but is not yet exported through the contract process.
 ## Roll back
 
 ```console
-curl -X POST -H "Authorization: Bearer $MGMT" -H "Content-Type: application/json" \
+curl -X POST -H "Authorization: Bearer $MGMT" -H "X-Munarium-Uid: alice" \
+  -H "Content-Type: application/json" \
   https://server.example/v1/collections/handbook/inference/rollback -d '{"expected_revision": 3}'
 ```
 

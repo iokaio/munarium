@@ -3,7 +3,7 @@
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-MODELS = {'fixture-1024': 1024, 'fixture-768': 768}
+MODELS = {'fixture-64': 64, 'fixture-768': 768, 'fixture-1024': 1024, 'fixture-4096': 4096}
 
 
 class Handler(BaseHTTPRequestHandler):

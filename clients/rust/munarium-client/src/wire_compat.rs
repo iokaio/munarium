@@ -13,6 +13,21 @@ const EXACT: [u64; 6] = [
     u64::MAX,
 ];
 
+#[test]
+fn semantic_binding_and_index_metadata_round_trip() {
+    for dims in [64, 768, 1024, 4096] {
+        let payload = json!({"index_version": "iv-fixture", "manifest": {"semantic": {"dims": dims}},
+            "embedding": {"model": "gte"}, "provider_config": "lens"});
+        let request = ApiRequest::json(&payload).unwrap();
+        let response = ApiResponse {
+            status: 200,
+            content_type: "application/json".into(),
+            body: request.body,
+        };
+        assert_eq!(response.json::<serde_json::Value>().unwrap(), payload);
+    }
+}
+
 // Frozen previous-release response model from clients-v1.1.0
 // (afd3eb7bfcea253ce7f48f7060c72c23e26920c0), server/src/munarium-api-types/src/lib.rs.
 // Source blob c17f221d4777182ed6df0a102c1fcd188a9f2d47 is also used by clients-v1.1.1.

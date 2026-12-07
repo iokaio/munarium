@@ -124,8 +124,9 @@ with the same request body returns the recorded response; the same key with a di
 rejected with problem type `idempotency-mismatch` (HTTP 422). Records are namespaced per
 transport plane: reusing one key for a REST command and its gRPC twin is a mismatch (422),
 never a cross-format replay. The un-keyed writes (shapes, sources,
-ingests, index build, providers, runbooks, approve) take no key — source upload is idempotent by
-content address instead — and `PUT /v1/versions/{id}/digests` (an upsert by definition) is exempt.
+ingests, index build, providers, runbooks, approve) take no key — repeating a
+source upload with the same tenant, path and bytes preserves the current source —
+and `PUT /v1/versions/{id}/digests` (an upsert by definition) is exempt.
 Full scope table: [errors.md](errors.md#idempotency-scope).
 
 ## Optimistic concurrency

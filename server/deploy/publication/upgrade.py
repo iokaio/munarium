@@ -27,6 +27,29 @@ def docker(*args, binary=False):
     return result.stdout if binary else result.stdout.strip()
 
 
+def cleanup_resources(containers, prefix, network, candidate, image_loaded):
+    """Remove owned resources; preserve an exception already being handled."""
+    failures = []
+    def remove(args, label, *, missing_message=None):
+        try:
+            result = subprocess.run(args, capture_output=True, text=True, check=False)
+            if result.returncode and not (missing_message and missing_message in result.stderr):
+                failures.append(label)
+        except OSError:
+            failures.append(label)
+    for name in reversed(containers):
+        remove(['docker', 'rm', '-f', name], 'container', missing_message='No such container')
+    if network:
+        remove(['docker', 'network', 'rm', prefix], 'network')
+    if image_loaded:
+        remove(['docker', 'image', 'rm', candidate], 'image', missing_message='No such image')
+    if failures:
+        if sys.exc_info()[0] is not None:
+            print('failed to clean up disposable upgrade resources: ' + ', '.join(failures), file=sys.stderr)
+        else:
+            raise ValueError('failed to clean up disposable upgrade resources: ' + ', '.join(failures))
+
+
 def published_loopback_port(name):
     for _ in range(60):
         result = subprocess.run(['docker', 'port', name, '8080/tcp'], capture_output=True, text=True)
@@ -207,8 +230,9 @@ def rehearse(archive, version, revision, output):
         with extracted_layout(archive, index) as layout, tempfile.TemporaryDirectory(prefix=prefix + '-docker-') as docker_dir:
             docker_archive = Path(docker_dir) / 'image.tar'
             subprocess.run(['skopeo', '--override-os', 'linux', '--override-arch', 'amd64', 'copy', 'oci:' + str(layout) + ':candidate', 'docker-archive:' + str(docker_archive) + ':' + candidate], check=True)
+            # Loading may create the tag before failing; attempt its removal even then.
+            image_loaded = True
             subprocess.run(['docker', 'load', '--input', str(docker_archive)], check=True)
-        image_loaded = True
         with tarfile.open(archive, 'r:*') as tar:
             manifest = json.load(tar.extractfile('blobs/sha256/' + manifests['amd64'][7:]))
         require(docker('image', 'inspect', '--format', '{{.Id}}', candidate) == manifest['config']['digest'], 'loaded image identity mismatch')
@@ -247,8 +271,9 @@ def rehearse(archive, version, revision, output):
         stop_container(current)
         restore('pre.dump')
         previous = prefix + '-restored-old'
-        marker(launch(previous, BASELINE, '1.5.1'), version_id)
-        semantic_fixture(1024)
+        base = launch(previous, BASELINE, '1.5.1')
+        marker(base, version_id)
+        semantic_fixture(1024, base)
         checks['previous-release-restore'] = True
         stop_container(previous)
         active = prefix + '-active'
@@ -301,13 +326,7 @@ def rehearse(archive, version, revision, output):
         require(set(checks) == UPGRADE_CHECKS and all(checks.values()), 'upgrade coverage incomplete')
         receipt = {'revision': revision, 'index_digest': index, 'baseline': BASELINE, 'backup_sha256': pre_hash, 'activated_backup_sha256': active_hash, 'checks': checks}
     finally:
-        cleanup = [subprocess.run(['docker', 'rm', '-f', name], capture_output=True).returncode for name in reversed(containers)]
-        if network:
-            cleanup.append(subprocess.run(['docker', 'network', 'rm', prefix], capture_output=True).returncode)
-        removed = subprocess.run(['docker', 'image', 'rm', candidate], capture_output=True, check=False)
-        if image_loaded:
-            cleanup.append(removed.returncode)
-        require(not any(cleanup), 'failed to clean up disposable upgrade resources')
+        cleanup_resources(containers, prefix, network, candidate, image_loaded)
     output.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
 
 

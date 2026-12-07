@@ -189,6 +189,9 @@ instructions](https://github.com/iokaio/munarium-lens/blob/main/docs/guides/rele
 Lens releases are distributed as Docker Hub images. For memory, storage and
 exact-scan planning, start with [retrieval sizing](retrieval-sizing.md); measure
 CPU or GPU latency and throughput under your own load before sharing capacity.
+In one integration observation on a 4 GB GPU, CUDA was slower per query
+than CPU and one CUDA search reached the default 5-second deadline; measure
+your deployment and raise the binding's `timeout_ms` if needed.
 
 ## Secure the connection
 
@@ -229,7 +232,9 @@ sequenceDiagram
 
 1. Start PostgreSQL and Server with inference and the datastore builder enabled;
    create a collection and load its sources. Start Lens and verify its image,
-   readiness, connectivity and credentials.
+   readiness, connectivity and credentials. Use an `rw` token to apply the
+   provider and build the index, an `mgmt` token for inference controls, and
+   include the caller's `X-Munarium-Uid` on Server requests by default.
 2. Follow [apply and probe](inference-endpoints.md#apply-and-probe-the-endpoint-configuration),
    then [bind](inference-endpoints.md#bind-a-collection) with the exact model
    names Lens advertises. Set `embedDimensions: 768`; omit all three instruction
