@@ -1,5 +1,21 @@
 # Agent guidance for Munarium
 
+## AI documentation
+
+[docs/ai/README.md](docs/ai/README.md) is the entry point to short, source-checked
+pages that explain Munarium to an agent using it from another project or working
+here. Read the page for your task before changing code. Where a page and this file
+disagree, this file governs; where a page and the code disagree, the code is right.
+
+- [docs/ai/README.md](docs/ai/README.md): purpose, covered versions, page index and authoritative references.
+- [docs/ai/overview.md](docs/ai/overview.md): what Munarium is, its components and the invariants it guarantees.
+- [docs/ai/architecture.md](docs/ai/architecture.md): Server parts, write and question flow, and where each behavior lives in the code.
+- [docs/ai/docker.md](docs/ai/docker.md): running the published image in another project.
+- [docs/ai/configuration.md](docs/ai/configuration.md): the commonly set environment variables and their defaults.
+- [docs/ai/api.md](docs/ai/api.md): REST and gRPC entry points, authentication and common tasks.
+- [docs/ai/integrations.md](docs/ai/integrations.md): Matrix, Lens, the MCP endpoint and the client SDKs.
+- [docs/ai/limits.md](docs/ai/limits.md): limits, known gaps and common mistakes.
+
 ## Scope and sources of truth
 
 This is the open-source Apache-2.0 Munarium repository, published at
@@ -7,9 +23,9 @@ This is the open-source Apache-2.0 Munarium repository, published at
 checkout also holds files that `.gitignore` deliberately keeps out of the public
 repository for security; the section "Ignored local files" below lists them and
 the rules that apply. These instructions apply to work throughout this checkout.
-`AGENTS.md` and `CLAUDE.md` are identical, tracked contributor instructions.
-Update both together and include them in public contributions when they change.
-Keep their contents suitable for public distribution.
+`AGENTS.md` is the single tracked contributor instruction file; there is no
+`CLAUDE.md`, and Claude Code reads this file directly. Include it in public
+contributions when it changes and keep its contents suitable for public distribution.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md), the affected component's README, and any
 more specific directory guidance before editing. Follow [SECURITY.md](SECURITY.md),
@@ -58,7 +74,7 @@ Use the validation commands below to choose useful checks. Record what ran, the
 results, and any unavailable checks in the PR. Do not claim skipped tests passed.
 Automatic CI retains its configured build and test suites; local checks supplement
 that coverage. Recreating every hosted integration environment or manually
-dispatching routine CI is not required. Keep AGENTS.md and CLAUDE.md aligned.
+dispatching routine CI is not required.
 
 ## Server CI changes: coupled files and required preflight
 
@@ -93,7 +109,7 @@ Treat them as a coupled change:
 
    Inspect its exit status and all selected results. A prerequisite or Git source
    identity failure is not a pass; resolve the environment or report the check as
-   unavailable. Keep `AGENTS.md` and `CLAUDE.md` byte-identical before running it.
+   unavailable. It also fails if a root `CLAUDE.md` exists.
 5. For a CI failure, reproduce the failed job's actual entry point, not just its
    underlying Cargo command. After the authorized fix is pushed, verify the
    previously failing job on the exact new PR head. A passing intermediate step

@@ -10,6 +10,9 @@ for registry availability, digests and public signing instructions. The detailed
 - Update `serde_json` to 1.0.157 and fix literal JSON decoding from
   `serde_json::Value` via `from_value`. With `preserve_order` enabled, literal
   object keys now follow the input order.
+- Repository: `AGENTS.md` is now the only agent instruction file and points to
+  the AI documentation in `docs/ai/`. `CLAUDE.md` is removed, and the hygiene
+  and gate-equivalence checks reject it if it returns.
 
 ## 1.5.3 — 2026-12-07
 
