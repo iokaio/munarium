@@ -39,8 +39,16 @@ def check(workflow, catalog, baseline):
         raise ValueError(
             "unmigrated CI inventory or orchestration changed; audit the baseline"
         )
-    if (ROOT / "AGENTS.md").read_bytes() != (ROOT / "CLAUDE.md").read_bytes():
-        raise ValueError("AGENTS.md and CLAUDE.md differ")
+    check_agent_guidance(ROOT)
+
+
+def check_agent_guidance(root):
+    # AGENTS.md is the single agent instruction file; a root CLAUDE.md would
+    # take precedence over it in Claude Code.
+    if not (root / "AGENTS.md").is_file():
+        raise ValueError("AGENTS.md is missing")
+    if (root / "CLAUDE.md").exists():
+        raise ValueError("remove CLAUDE.md; AGENTS.md is the agent guidance")
 
 
 def main():
@@ -55,7 +63,7 @@ def main():
         print(error, file=sys.stderr)
         return 1
     print(
-        "CI inventory preserved: identities, commands, features, dependencies, required status; agent guidance identical"
+        "CI inventory preserved: identities, commands, features, dependencies, required status; agent guidance is AGENTS.md only"
     )
     return 0
 
