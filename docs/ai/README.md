@@ -49,5 +49,7 @@ Use these when you need more than a summary.
 - [Container guide and publication record](../../server/CONTAINER.md)
 - [Getting started](../../server/docs/guides/getting-started.md)
 - [Semantic search with Lens](../../server/docs/guides/lens.md)
+- [Matrix, Server and Lens integration pilot](../lab/integration/README.md), a runnable Compose
+  example of the three together
 - [Client libraries](../../clients/README.md)
 - [Index of all documentation](../README.md)

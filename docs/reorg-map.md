@@ -88,6 +88,12 @@ branch was merged with it.
 | `server/docs/architecture.md` (changed) | The changes were carried into `server/docs/concepts/architecture.md`, with its links written for the new location |
 | Other changed documents | Already at their final paths; no link in them pointed at a moved file |
 
+The integration pilot ([#97](https://github.com/iokaio/munarium/pull/97)) landed next.
+
+| Path | Placement |
+|---|---|
+| `docs/lab/integration/**` (new) | Stays in `docs/lab/`, beside `docs/lab/example/`. Its README runs commands from `docs/lab/integration`, its Compose files and scripts use paths relative to that directory, it calls `../example/lab.py`, and the root `.gitignore` protects its `.env`, results and exports by this exact path. Moving it would break the commands and leave those local files unprotected |
+
 ## Re-applying the moves
 
 Run these from the repository root on a branch that still has the old layout.

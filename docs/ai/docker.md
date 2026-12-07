@@ -193,7 +193,9 @@ at the Lens service and follow the probe, bind, build and enroll steps in
 [integrations.md](integrations.md#lens-an-inference-endpoint-for-embeddings-and-reranking). For
 the Lens container's own settings and authentication, read the
 [Lens README](https://github.com/iokaio/munarium-lens/blob/v1.5.2/README.md) and the
-[Lens guide](../../server/docs/guides/lens.md); do not guess its environment variables.
+[Lens guide](../../server/docs/guides/lens.md); do not guess its environment variables. A
+working Compose file with Server, Matrix and Lens is in the
+[integration pilot](../lab/integration/README.md).
 
 ## Using the bundled CLI
 
