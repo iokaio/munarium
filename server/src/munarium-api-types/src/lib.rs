@@ -218,12 +218,16 @@ pub mod wire;
 /// JSON-boundary decoding that preserves literal object keys under Cargo feature
 /// unification. `serde_json::Value` interprets private number/raw-value marker
 /// keys when those serde_json features are enabled. Decode containers explicitly
-/// instead, using RawValue only to retain the original JSON token kind.
+/// so those keys stay literal in both JSON text and already-decoded values.
 ///
 /// This module is inline so the standalone wire-contract crate includes it.
 pub mod json {
+    use serde::de::{
+        DeserializeSeed, EnumAccess, Error, MapAccess, SeqAccess, VariantAccess, Visitor,
+    };
     use serde::{Deserialize, Deserializer, Serialize};
-    use serde_json::{value::RawValue, Value};
+    use serde_json::{Map, Number, Value};
+    use std::fmt;
 
     /// A JSON value for deserialization at JSON/JSONB boundaries. Serialization
     /// remains ordinary JSON; no new persisted format or marker is introduced.
@@ -233,40 +237,139 @@ pub mod json {
 
     impl<'de> Deserialize<'de> for LiteralValue {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            let raw = Box::<RawValue>::deserialize(deserializer)?;
-            parse(raw.get(), 0)
-                .map(Self)
-                .map_err(serde::de::Error::custom)
+            ValueVisitor(0).deserialize(deserializer).map(Self)
         }
     }
 
-    fn parse(text: &str, depth: usize) -> serde_json::Result<Value> {
-        if depth >= 128 {
-            return Err(serde::de::Error::custom("JSON nesting limit exceeded"));
+    struct ValueVisitor(usize);
+
+    impl<'de> DeserializeSeed<'de> for ValueVisitor {
+        type Value = Value;
+
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+            if self.0 >= 128 {
+                return Err(D::Error::custom("JSON nesting limit exceeded"));
+            }
+            deserializer.deserialize_any(self)
         }
-        match text.as_bytes().first() {
-            Some(b'{') => {
-                // Borrow child tokens from the one owned input buffer; deeply
-                // nested documents must not copy their payload at every level.
-                let entries: std::collections::BTreeMap<String, &RawValue> =
-                    serde_json::from_str(text)?;
-                entries
-                    .into_iter()
-                    .map(|(key, raw)| parse(raw.get(), depth + 1).map(|value| (key, value)))
-                    .collect::<serde_json::Result<serde_json::Map<_, _>>>()
-                    .map(Value::Object)
+    }
+
+    impl<'de> Visitor<'de> for ValueVisitor {
+        type Value = Value;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a JSON value")
+        }
+
+        fn visit_unit<E: Error>(self) -> Result<Value, E> {
+            Ok(Value::Null)
+        }
+
+        fn visit_bool<E: Error>(self, value: bool) -> Result<Value, E> {
+            Ok(Value::Bool(value))
+        }
+
+        fn visit_str<E: Error>(self, value: &str) -> Result<Value, E> {
+            Ok(Value::String(value.to_owned()))
+        }
+
+        fn visit_string<E: Error>(self, value: String) -> Result<Value, E> {
+            Ok(Value::String(value))
+        }
+
+        fn visit_i64<E: Error>(self, value: i64) -> Result<Value, E> {
+            Ok(Value::Number(value.into()))
+        }
+
+        fn visit_u64<E: Error>(self, value: u64) -> Result<Value, E> {
+            Ok(Value::Number(value.into()))
+        }
+
+        fn visit_i128<E: Error>(self, value: i128) -> Result<Value, E> {
+            Number::from_i128(value)
+                .map(Value::Number)
+                .ok_or_else(|| E::custom("JSON integer out of range"))
+        }
+
+        fn visit_u128<E: Error>(self, value: u128) -> Result<Value, E> {
+            Number::from_u128(value)
+                .map(Value::Number)
+                .ok_or_else(|| E::custom("JSON integer out of range"))
+        }
+
+        fn visit_f64<E: Error>(self, value: f64) -> Result<Value, E> {
+            Number::from_f64(value)
+                .map(Value::Number)
+                .ok_or_else(|| E::custom("non-finite JSON number"))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+            let mut values = Vec::new();
+            while let Some(value) = seq.next_element_seed(ValueVisitor(self.0 + 1))? {
+                values.push(value);
             }
-            Some(b'[') => {
-                let entries: Vec<&RawValue> = serde_json::from_str(text)?;
-                entries
-                    .into_iter()
-                    .map(|raw| parse(raw.get(), depth + 1))
-                    .collect::<serde_json::Result<Vec<_>>>()
-                    .map(Value::Array)
+            Ok(Value::Array(values))
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+            let mut values = Map::new();
+            while let Some(key) = map.next_key::<LiteralKey>()? {
+                match key {
+                    LiteralKey::String(key) => {
+                        values.insert(key, map.next_value_seed(ValueVisitor(self.0 + 1))?);
+                    }
+                    LiteralKey::Number if values.is_empty() => {
+                        let number = map.next_value::<String>()?;
+                        if map.next_key::<LiteralKey>()?.is_some() {
+                            return Err(A::Error::custom("invalid JSON number token"));
+                        }
+                        return number.parse().map(Value::Number).map_err(A::Error::custom);
+                    }
+                    LiteralKey::Number => {
+                        return Err(A::Error::custom("invalid JSON number token"))
+                    }
+                }
             }
-            // Scalar decoding cannot confuse a literal object with an internal
-            // marker. Retain serde_json's number/range semantics for this graph.
-            _ => serde_json::from_str(text),
+            Ok(Value::Object(values))
+        }
+    }
+
+    enum LiteralKey {
+        String(String),
+        Number,
+    }
+
+    impl<'de> Deserialize<'de> for LiteralKey {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct KeyVisitor;
+
+            impl<'de> Visitor<'de> for KeyVisitor {
+                type Value = LiteralKey;
+
+                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    formatter.write_str("a JSON member name")
+                }
+
+                fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<LiteralKey, A::Error> {
+                    let (key, variant) = data.variant()?;
+                    variant.unit_variant()?;
+                    Ok(LiteralKey::String(key))
+                }
+
+                fn visit_borrowed_str<E: Error>(self, key: &'de str) -> Result<LiteralKey, E> {
+                    if key == "$serde_json::private::Number" {
+                        Ok(LiteralKey::Number)
+                    } else {
+                        Err(E::custom("invalid JSON number token"))
+                    }
+                }
+            }
+
+            // Text, Value and Serde string map keys expose enum access when
+            // requested. serde_json's synthetic arbitrary-precision number
+            // key forwards to visit_borrowed_str. A literal key with that
+            // spelling still goes through visit_enum and stays a string.
+            deserializer.deserialize_enum("JsonMemberName", &[], KeyVisitor)
         }
     }
 
@@ -332,6 +435,62 @@ pub mod json {
                 let request: crate::CreateVersionRequest = serde_json::from_str(text).unwrap();
                 assert!(request.metadata.is_none());
             }
+        }
+
+        #[test]
+        fn json_feature_map_access_preserves_keys_and_numbers() {
+            use serde::de::value::MapDeserializer;
+
+            let members = [
+                ("$serde_json::private::Number", Value::String("123".into())),
+                (
+                    "$serde_json::private::RawValue",
+                    Value::String("null".into()),
+                ),
+                ("integer", Value::Number(u64::MAX.into())),
+                (
+                    "large",
+                    Value::Number("18446744073709551616".parse().unwrap()),
+                ),
+                (
+                    "negative",
+                    Value::Number("-9223372036854775809".parse().unwrap()),
+                ),
+                (
+                    "decimal",
+                    Value::Number("1.2345678901234567890123456789".parse().unwrap()),
+                ),
+            ];
+            let expected = Value::Object(
+                members
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), value.clone()))
+                    .collect(),
+            );
+            let mapped =
+                LiteralValue::deserialize(MapDeserializer::new(members.into_iter())).unwrap();
+            assert_eq!(mapped.0, expected);
+            let text = serde_json::to_string(&expected).unwrap();
+            assert_eq!(
+                serde_json::from_str::<LiteralValue>(&text).unwrap().0,
+                expected
+            );
+            assert_eq!(
+                serde_json::from_reader::<_, LiteralValue>(text.as_bytes())
+                    .unwrap()
+                    .0,
+                expected
+            );
+            assert_eq!(LiteralValue::deserialize(&expected).unwrap().0, expected);
+            assert_eq!(
+                serde_json::from_value::<LiteralValue>(expected.clone())
+                    .unwrap()
+                    .0,
+                expected
+            );
+
+            let deep = (0..128).fold(Value::Null, |value, _| Value::Array(vec![value]));
+            assert!(serde_json::from_value::<LiteralValue>(deep).is_err());
         }
     }
 }
@@ -984,9 +1143,8 @@ pub struct SearchLegDto {
 /// `execution` only when it was requested. Without it the bytes are exactly
 /// the v1.4 response's.
 ///
-/// Deserialization reads JSON text (as every exact-number member here does)
-/// and is implemented by hand: `#[serde(flatten)]` buffers members, which the
-/// exact-JSON readers of the base response cannot consume.
+/// Deserialization splits off the extension before applying the base response's
+/// exact JSON readers.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct DisclosedSearchResponse {
     #[serde(flatten)]
@@ -2034,8 +2192,7 @@ pub struct TurnResponse {
 /// The turn response on REST, SSE `done` and the native bridge: the v1.4
 /// [`TurnResponse`] members, plus `coverage` only when the request selected a
 /// `collection_availability` policy (ClearView C1). Without
-/// one the bytes are exactly the v1.4 response's. Deserialized from JSON
-/// text, like [`DisclosedSearchResponse`].
+/// one the bytes are exactly the v1.4 response's.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct CoveredTurnResponse {
     #[serde(flatten)]
@@ -2048,33 +2205,33 @@ pub struct CoveredTurnResponse {
     pub execution: Option<ReadExecutionDto>,
 }
 
-/// Split one optional extension member off a v1.4 response object, decoding
-/// the remainder with the base type's own (exact) readers. Requires a JSON
-/// text deserializer, as `json::LiteralValue` does.
-fn split_extension<'de, D, T, E>(deserializer: D, key: &str) -> Result<(T, Option<E>), D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
-    E: serde::de::DeserializeOwned,
-{
+fn response_members<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<serde_json::Map<String, serde_json::Value>, D::Error> {
     use serde::de::Error as _;
-    let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
-    let mut members: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
-        serde_json::from_str(raw.get()).map_err(D::Error::custom)?;
-    let extension = members
+    match json::LiteralValue::deserialize(deserializer)?.0 {
+        serde_json::Value::Object(members) => Ok(members),
+        _ => Err(D::Error::custom("expected a JSON response object")),
+    }
+}
+
+fn response_extension<E: serde::de::DeserializeOwned>(
+    members: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> serde_json::Result<Option<E>> {
+    members
         .remove(key)
-        .map(|value| serde_json::from_str::<Option<E>>(value.get()))
+        .map(serde_json::from_value::<Option<E>>)
         .transpose()
-        .map_err(D::Error::custom)?
-        .flatten();
-    let base = serde_json::to_string(&members).map_err(D::Error::custom)?;
-    let base = serde_json::from_str(&base).map_err(D::Error::custom)?;
-    Ok((base, extension))
+        .map(Option::flatten)
 }
 
 impl<'de> Deserialize<'de> for DisclosedSearchResponse {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let (result, execution) = split_extension(deserializer, "execution")?;
+        use serde::de::Error as _;
+        let mut members = response_members(deserializer)?;
+        let execution = response_extension(&mut members, "execution").map_err(D::Error::custom)?;
+        let result = serde_json::from_value(members.into()).map_err(D::Error::custom)?;
         Ok(Self { result, execution })
     }
 }
@@ -2082,18 +2239,10 @@ impl<'de> Deserialize<'de> for DisclosedSearchResponse {
 impl<'de> Deserialize<'de> for CoveredTurnResponse {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
-        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
-        let mut members: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
-            serde_json::from_str(raw.get()).map_err(D::Error::custom)?;
-        let execution = members
-            .remove("execution")
-            .map(|value| serde_json::from_str::<Option<ReadExecutionDto>>(value.get()))
-            .transpose()
-            .map_err(D::Error::custom)?
-            .flatten();
-        let rest = serde_json::to_string(&members).map_err(D::Error::custom)?;
-        let mut de = serde_json::Deserializer::from_str(&rest);
-        let (turn, coverage) = split_extension(&mut de, "coverage").map_err(D::Error::custom)?;
+        let mut members = response_members(deserializer)?;
+        let execution = response_extension(&mut members, "execution").map_err(D::Error::custom)?;
+        let coverage = response_extension(&mut members, "coverage").map_err(D::Error::custom)?;
+        let turn = serde_json::from_value(members.into()).map_err(D::Error::custom)?;
         Ok(Self {
             turn,
             coverage,

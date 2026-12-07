@@ -175,16 +175,22 @@ async fn json_feature_pg_ledger_reopens_from_validated_dto() {
     let store = state.store_for(&tenant).await.unwrap();
     let mut ids = Vec::new();
     for expected in values().into_iter().filter(|v| !v.is_null()) {
-        let request: dto::CreateVersionRequest =
-            serde_json::from_slice(&serde_json::to_vec(&json!({"metadata": expected})).unwrap())
-                .unwrap();
+        let payload = json!({"metadata": expected});
+        let text_request: dto::CreateVersionRequest =
+            serde_json::from_slice(&serde_json::to_vec(&payload).unwrap()).unwrap();
+        let request: dto::CreateVersionRequest = serde_json::from_value(payload).unwrap();
+        assert_eq!(text_request.metadata, request.metadata);
         assert_eq!(
             request.metadata,
             Some(expected.clone()),
             "decode must not silently change a value before write"
         );
         let version = store.create_version(None, request.metadata).await.unwrap();
-        let request: dto::ProposeClaimRequest = serde_json::from_slice(&serde_json::to_vec(&json!({"claim_type":"fact","subject":"fixture","key":"value","value":"documented","evidence":expected})).unwrap()).unwrap();
+        let payload = json!({"claim_type":"fact","subject":"fixture","key":"value","value":"documented","evidence":expected});
+        let text_request: dto::ProposeClaimRequest =
+            serde_json::from_slice(&serde_json::to_vec(&payload).unwrap()).unwrap();
+        let request: dto::ProposeClaimRequest = serde_json::from_value(payload).unwrap();
+        assert_eq!(text_request.evidence, request.evidence);
         let result = crate::service::append_events(
             store.as_ref(),
             &munarium_shapes::ShapeRegistry::default(),
@@ -302,6 +308,11 @@ async fn json_feature_pg_session_writer_and_reader_reopen() {
     assert_eq!(saved.turns[1].completion, Some(pre_fix_value()));
     let decoded: dto::SessionResponse =
         serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert_eq!(decoded.turns[1].hits, pre_fix_value());
+    assert_eq!(decoded.turns[1].envelope, pre_fix_value());
+    assert_eq!(decoded.turns[1].completion, Some(pre_fix_value()));
+    let decoded: dto::SessionResponse =
+        serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
     assert_eq!(decoded.turns[1].hits, pre_fix_value());
     assert_eq!(decoded.turns[1].envelope, pre_fix_value());
     assert_eq!(decoded.turns[1].completion, Some(pre_fix_value()));
