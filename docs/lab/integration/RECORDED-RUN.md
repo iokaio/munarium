@@ -272,6 +272,8 @@ in this pilot. The prior hash and Lens ranks were recorded before the denial.
 
 ## Rebuilt Matrix candidate follow-up
 
+The published Matrix 1.5.2 image supersedes the local candidate used below.
+
 A separate rerun used the published Server 1.5.2 OCI digest
 `sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89`,
 Lens 1.5.2 CPU digest listed above, and local Matrix image ID

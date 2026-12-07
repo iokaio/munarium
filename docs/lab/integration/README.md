@@ -11,7 +11,7 @@ It also summarizes a separate authored Server–Lens CPU and CUDA pilot; its
 
 Matrix 1.5.2 adds the native local-folder document source. Use the procedure
 below to index a OneDrive-synced folder through a read-only mount. The recorded
-run used a locally built development image; publication is not implied. The
+run used a locally built development image; its results predate the release. The
 numbered procedure following it retains the earlier Matrix 1.5.1 landing pilot.
 
 The native source reads files from disk; it is not the unregistered Microsoft
@@ -82,16 +82,16 @@ sequenceDiagram
 ## Native local-folder source in Matrix 1.5.2
 
 Use this path for a OneDrive-synced folder or another local folder. The Matrix
-[folder-source guide](https://github.com/iokaio/munarium-matrix/blob/f7d72258b9c6019f8f4baff45844d6ab8a1a2100/docs/adapters/local-folder.md)
+[folder-source guide](https://github.com/iokaio/munarium-matrix/blob/8e6d43dd9e409c3ff4b3762d51c3b94499278fdb/docs/adapters/local-folder.md)
 describes confinement, offline availability, polling and the absence of
 per-file ACL mapping. Make synced files available offline. The mounted folder
 must contain only the fictional corpus and must not contain the answer key.
 Copy `.env.example` to `.env` and fill it with fresh test-only values as
 described in step 1 below. Set `LAB_DOCS_HOST_DIR` to the absolute path of a new
-fictional folder and `LAB_FOLDER_MATRIX_IMAGE` to a Matrix 1.5.2 image
-containing the folder source. Do not start the earlier 1.5.1 stack first.
-Until release, use the supplied local image. The overlay mounts only that folder
-read-only beneath `MUNARIUM_MATRIX_FOLDER_ROOT`.
+fictional folder and `LAB_FOLDER_MATRIX_IMAGE` to the published image
+`docker.io/iokaio/munarium-matrix@sha256:ca2ef662b4070eb619fe64497c90eda0d90baf23c86339f252eabc071b0cc4b0`
+(Matrix 1.5.2). Do not start the earlier 1.5.1 stack first. The overlay mounts
+only that folder read-only beneath `MUNARIUM_MATRIX_FOLDER_ROOT`.
 
 ```powershell
 # From docs/lab/integration, after filling .env with disposable values:
@@ -389,8 +389,8 @@ python grade.py --base-url $server --pause 1 --out results-lens.json
 
 Matrix 1.5.2 can render reviewed query results as dated documents, with a
 separate sealed evidence ID for each section. Follow the
-[query-document guide at the candidate revision](https://github.com/iokaio/munarium-matrix/blob/9477d9f0b817d54406c9ba885f3264aebcfc23ea/docs/guides/query-documents.md)
-and the [PostgreSQL fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/9477d9f0b817d54406c9ba885f3264aebcfc23ea/fixtures/query-documents/README.md).
+[query-document guide](https://github.com/iokaio/munarium-matrix/blob/8e6d43dd9e409c3ff4b3762d51c3b94499278fdb/docs/guides/query-documents.md)
+and the [PostgreSQL fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/8e6d43dd9e409c3ff4b3762d51c3b94499278fdb/fixtures/query-documents/README.md).
 The fixture has an append-only event history and a joined account table. Run
 its first capture, add the second event, and capture the later slice. Build and
 approve the Server index, then search for `fictional event amounts`. Both
@@ -400,8 +400,15 @@ second sections have two. A changed republish of an already published slice is
 refused. Use the Lens procedure above to repeat the search after semantic
 index enrollment, and roll back afterward.
 
+For a past slice, declare `effectiveTimeFields` for every source table and
+bound each table reference directly against a slice-bound date. Statements
+must follow the guide's allowlisted grammar and contain no comments. Matrix
+permits only its documented leading DynamoDB scan annotation, which it removes
+before execution. A history declaration alone does not establish that source
+rows were retained or that the query reconstructs a past state.
+
 For capture-now NoSQL results, follow the
-[DynamoDB fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/9477d9f0b817d54406c9ba885f3264aebcfc23ea/fixtures/dynamodb-query-document/README.md).
+[DynamoDB fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/8e6d43dd9e409c3ff4b3762d51c3b94499278fdb/fixtures/dynamodb-query-document/README.md).
 It seeds two fictional balances, captures, changes one balance and captures
 again under a second document name. Check both paths, their distinct evidence
 IDs and the before/after rows. Backfill without declared history must be
@@ -414,7 +421,7 @@ Rust and Docker prerequisites apply. The candidate run used the actual Matrix
 service image and put the pinned DynamoDB Local and Cosmos Linux emulator
 containers in its network namespace, allowing their supported loopback endpoints
 to be reached without publishing emulator ports. The
-[Cosmos fixture](https://github.com/iokaio/munarium-matrix/blob/9477d9f0b817d54406c9ba885f3264aebcfc23ea/fixtures/cosmos-query/README.md)
+[Cosmos fixture](https://github.com/iokaio/munarium-matrix/blob/8e6d43dd9e409c3ff4b3762d51c3b94499278fdb/fixtures/cosmos-query/README.md)
 explains its capture semantics. See [RECORDED-RUN.md](RECORDED-RUN.md) for the
 scope and limitations of the observed run.
 
