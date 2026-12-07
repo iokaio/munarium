@@ -82,7 +82,7 @@ class RetentionInventoryTests(unittest.TestCase):
         self.assertTrue(any("every JSON column" in error for error in self.errors()))
 
     def test_origin_must_exist_inside_server(self):
-        self.inventory["tables"]["sources"]["origins"] = ["../CLAUDE.md"]
+        self.inventory["tables"]["sources"]["origins"] = ["../AGENTS.md"]
         self.assertTrue(any("missing/unsafe origin" in error for error in self.errors()))
 
     def test_malformed_objects_fail_cleanly(self):
