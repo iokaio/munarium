@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Rehearse a synthetic 1.5.1 backup, upgrade, and compatible restore."""
+"""Rehearse a synthetic 1.5.2 backup, 1.5.3 upgrade, and compatible restore."""
 import argparse
 import hashlib
 import json
@@ -20,6 +20,7 @@ from oci_layout import extracted_layout
 
 PYTHON = 'python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89'
 PG = 'pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b'
+BASELINE_VERSION = '1.5.2'
 
 
 def docker(*args, binary=False):
@@ -100,10 +101,16 @@ def verify_semantic_search(base, collection, dims):
                 for hit in result.get('hits', [])), 'semantic search fixture hit missing')
 
 
+def verify_migrations(pg, expected_latest):
+    sql = "SELECT max(version) FROM _sqlx_migrations HAVING bool_and(success)"
+    latest = docker('exec', pg, 'psql', '-U', 'fixture', '-d', 'fixture', '-v', 'ON_ERROR_STOP=1', '-tAc', sql)
+    require(latest == str(expected_latest), f'expected successful migrations through {expected_latest:04d}')
+
+
 def rehearse(archive, version, revision, output):
     require(not output.exists(), 'upgrade receipt already exists')
     require(platform.machine() == 'x86_64', 'upgrade rehearsal requires native amd64')
-    require(BASELINE.endswith('e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc'), 'baseline not reviewed')
+    require(BASELINE.endswith('c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89'), 'baseline not reviewed')
     index, manifests = audit_archive(archive, version, revision)
     prefix = 'munarium-upgrade-' + uuid.uuid4().hex[:16]
     pg = prefix + '-db'
@@ -141,15 +148,16 @@ def rehearse(archive, version, revision, output):
         docker('exec', pg, 'dropdb', '-U', 'fixture', '--force', 'fixture')
         docker('exec', pg, 'createdb', '-U', 'fixture', 'fixture')
         docker('exec', pg, 'pg_restore', '-U', 'fixture', '-d', 'fixture', '--exit-on-error', '/tmp/' + name)
-    def semantic_fixture(dims, base=None, seed=False, endpoint=None, via_server=False):
-        # SQL seeds synthetic legacy rows; the Server API must perform the read.
+    def semantic_fixture(dims, base, *, seed=False):
+        # The 1.5.2 baseline builds both dimensions. SQL seeds only the source,
+        # hash index and bound inference configuration for the fixture.
         require(dims in (768, 1024), 'unexpected fixture dimension')
         name = f'semantic-upgrade-{dims}'
         model = f'fixture-{dims}'
         table = 'semantic_chunk_vectors' if dims == 1024 else 'semantic_chunk_vectors_any'
         vector = f"('[' || array_to_string(array_prepend(1::real, array_fill(0::real, ARRAY[{dims - 1}])), ',') || ']')::vector"
         if seed:
-            endpoint = endpoint or f'http://{prefix}-embedding:8787/v1'
+            endpoint = f'http://{prefix}-embedding:8787/v1'
             yaml = (f'apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: {name}}}\n'
                     f'spec:\n  provider: openai-compatible\n  endpoint: {endpoint}\n'
                     f'  models: {{embed: [{model}]}}\n  inference: {{embedDimensions: {dims}, allowTestBackend: true}}\n'
@@ -162,18 +170,10 @@ def rehearse(archive, version, revision, output):
             require(probe.get('passed') is True, 'fixture inference probe failed')
             require(re.fullmatch(r'[0-9a-f]{16}', str(probe.get('endpoint_fingerprint', ''))) is not None,
                     'fixture endpoint fingerprint invalid')
-            descriptor = {'provider_config': name, 'endpoint': probe['endpoint_fingerprint'],
-                          'model': model, 'dims': dims, 'query_instruction': '', 'passage_instruction': '',
-                          'normalize': 'l2', 'truncation': 'refuse'}
-            canonical = json.dumps(descriptor, sort_keys=True, separators=(',', ':'))
-            identity = 'sem-' + hashlib.sha256(canonical.encode()).hexdigest()[:16]
-            manifest = json.dumps({'semantic': {'identity': identity, 'dims': dims, 'descriptor': descriptor}}, separators=(',', ':'))
             source = name + '-source'
             content = b'semantic upgrade fixture'
             source_hash = hashlib.sha256(content).hexdigest()
             embedding = json.dumps({'model': model, 'policy': 'require'}, separators=(',', ':'))
-            extra_column = '' if dims == 1024 else ',dims'
-            extra_value = '' if dims == 1024 else f',{dims}'
             statements = (
                 f"CREATE TABLE collection_chunks_p_semantic_upgrade_{dims} PARTITION OF collection_chunks FOR VALUES IN ('{name}'); "
                 "INSERT INTO collections (tenant_id,id,name,shape_ref) VALUES "
@@ -183,36 +183,24 @@ def rehearse(archive, version, revision, output):
                 f"INSERT INTO source_blobs (tenant_id,blob_name,bytes) VALUES ('fixture','fixture/{name}.txt',decode('{content.hex()}','hex')); "
                 f"INSERT INTO collection_sources (tenant_id,collection_id,source_id) VALUES ('fixture','{name}','{source}'); "
                 "INSERT INTO index_versions (tenant_id,id,shape_ref,collection_id,manifest,active) VALUES "
-                f"('fixture','{name}','fixture','{name}','{manifest}'::jsonb,true); "
-                "INSERT INTO collection_chunks (tenant_id,collection_id,index_version_id,chunk_id,source_id,source_hash,ordinal,text) VALUES "
-                f"('fixture','{name}','{name}','fixture-chunk','{source}','{source_hash}',0,'semantic upgrade fixture'); "
-                f"INSERT INTO {table} (tenant_id,collection_id,index_version_id,chunk_id,embedding{extra_column}) VALUES "
-                f"('fixture','{name}','{name}','fixture-chunk'," + vector + extra_value + "); "
-                "INSERT INTO collection_inference_bindings (tenant_id,collection_id,revision,state,provider_config,embedding,shadow,timeout_ms,semantic_index_id,updated_by) VALUES "
-                f"('fixture','{name}',1,'enrolled','{name}','{embedding}'::jsonb,'{{}}'::jsonb,5000,'{name}','fixture');"
+                f"('fixture','{name}-hash','fixture','{name}','{{}}'::jsonb,true); "
+                "INSERT INTO collection_inference_bindings (tenant_id,collection_id,revision,state,provider_config,embedding,shadow,timeout_ms,updated_by) VALUES "
+                f"('fixture','{name}',1,'bound','{name}','{embedding}'::jsonb,'{{}}'::jsonb,5000,'fixture');"
             )
             docker('exec', pg, 'psql', '-U', 'fixture', '-d', 'fixture', '-v', 'ON_ERROR_STOP=1', '-c', statements)
-            if via_server:
-                require(dims == 1024, 'legacy builder fixture dimension mismatch')
-                setup = (f"DELETE FROM semantic_chunk_vectors WHERE tenant_id='fixture' AND index_version_id='{name}'; "
-                         f"DELETE FROM collection_chunks WHERE tenant_id='fixture' AND index_version_id='{name}'; "
-                         f"DELETE FROM index_versions WHERE tenant_id='fixture' AND id='{name}'; "
-                         f"INSERT INTO index_versions (tenant_id,id,shape_ref,collection_id,manifest,active) VALUES ('fixture','{name}-hash','fixture','{name}','{{}}'::jsonb,true); "
-                         f"UPDATE collection_inference_bindings SET state='bound',semantic_index_id=NULL WHERE tenant_id='fixture' AND collection_id='{name}';")
-                docker('exec', pg, 'psql', '-U', 'fixture', '-d', 'fixture', '-v', 'ON_ERROR_STOP=1', '-c', setup)
-                job = request(base, '/v1/index-build-jobs', {'kind': 'semantic', 'collection_id': name})
-                for _ in range(120):
-                    job = request(base, '/v1/index-build-jobs/' + job['job_id'])
-                    if job.get('state') == 'succeeded':
-                        break
-                    require(job.get('state') not in ('failed', 'cancelled'), 'legacy semantic build failed')
-                    time.sleep(1)
-                else:
-                    raise ValueError('legacy semantic build timed out')
-                binding = request(base, f'/v1/collections/{name}/inference', management=True)
-                require(binding.get('semantic_index_id'), 'legacy semantic build index missing')
-                request(base, f'/v1/collections/{name}/inference/enroll',
-                        {'expected_revision': binding['revision']}, management=True)
+            job = request(base, '/v1/index-build-jobs', {'kind': 'semantic', 'collection_id': name})
+            for _ in range(120):
+                job = request(base, '/v1/index-build-jobs/' + job['job_id'])
+                if job.get('state') == 'succeeded':
+                    break
+                require(job.get('state') not in ('failed', 'cancelled'), 'baseline semantic build failed')
+                time.sleep(1)
+            else:
+                raise ValueError('baseline semantic build timed out')
+            binding = request(base, f'/v1/collections/{name}/inference', management=True)
+            require(binding.get('semantic_index_id'), 'baseline semantic build index missing')
+            request(base, f'/v1/collections/{name}/inference/enroll',
+                    {'expected_revision': binding['revision']}, management=True)
         sql = (f"SELECT c.text FROM {table} v JOIN collection_chunks c "
                "ON c.tenant_id=v.tenant_id AND c.collection_id=v.collection_id "
                "AND c.index_version_id=v.index_version_id AND c.chunk_id=v.chunk_id "
@@ -221,8 +209,7 @@ def rehearse(archive, version, revision, output):
                f"AND v.index_version_id=(SELECT semantic_index_id FROM collection_inference_bindings WHERE tenant_id='fixture' AND collection_id='{name}') AND i.manifest->'semantic'->>'dims'='{dims}' "
                "ORDER BY v.embedding <=> " + vector + " LIMIT 1")
         require(docker('exec', pg, 'psql', '-U', 'fixture', '-d', 'fixture', '-tAc', sql) == 'semantic upgrade fixture', 'semantic SQL assertion failed')
-        if base:
-            verify_semantic_search(base, name, dims)
+        verify_semantic_search(base, name, dims)
     def marker(base, version_id):
         facts = request(base, f'/v1/versions/{version_id}/facts')['facts']
         require(any(x.get('subject') == 'fixture' and x.get('key') == 'marker' and x.get('value') == 'before-upgrade' for x in facts), 'baseline data missing')
@@ -253,27 +240,33 @@ def rehearse(archive, version, revision, output):
         containers.append(stub)
         docker('pull', BASELINE)
         old = prefix + '-old'
-        base = launch(old, BASELINE, '1.5.1')
+        base = launch(old, BASELINE, BASELINE_VERSION)
+        verify_migrations(pg, 91)
         version_id = request(base, '/v1/versions', {})['version_id']
         request(base, f'/v1/versions/{version_id}/claims', {'claim_type': 'fact', 'subject': 'fixture', 'key': 'marker', 'value': 'before-upgrade'})
-        semantic_fixture(1024, base, seed=True, via_server=True)
+        semantic_fixture(1024, base, seed=True)
+        semantic_fixture(768, base, seed=True)
         stop_container(old)
         pre_hash = backup('pre.dump')
         checks['pre-upgrade-backup'] = True
         current = prefix + '-new'
         base = launch(current, candidate, version)
+        verify_migrations(pg, 92)
+        checks['migration-0092-applied'] = True
         marker(base, version_id)
         semantic_fixture(1024, base)
         checks['legacy-1024-fixture-searchable-after-upgrade'] = True
-        semantic_fixture(768, base, seed=True)
+        semantic_fixture(768, base)
         checks['semantic-768-fixture-searchable-after-upgrade'] = True
         checks['upgrade-preservation'] = True
         stop_container(current)
         restore('pre.dump')
         previous = prefix + '-restored-old'
-        base = launch(previous, BASELINE, '1.5.1')
+        base = launch(previous, BASELINE, BASELINE_VERSION)
+        verify_migrations(pg, 91)
         marker(base, version_id)
         semantic_fixture(1024, base)
+        semantic_fixture(768, base)
         checks['previous-release-restore'] = True
         stop_container(previous)
         active = prefix + '-active'
@@ -310,12 +303,13 @@ def rehearse(archive, version, revision, output):
         verify_active(lambda path, body=None, **kw: request(base, path, body, **kw), profile, replay, source_id)
         marker(base, version_id)
         checks['process-reopen'] = True
-        semantic_fixture(768, base, seed=True)
+        semantic_fixture(768, base)
         stop_container(reopened)
         active_hash = backup('active.dump')
         restore('active.dump')
         restored = prefix + '-restored-new'
         base = launch(restored, candidate, version)
+        verify_migrations(pg, 92)
         verify_active(lambda path, body=None, **kw: request(base, path, body, **kw), profile, replay, source_id)
         marker(base, version_id)
         semantic_fixture(1024, base)

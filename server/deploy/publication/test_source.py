@@ -61,8 +61,8 @@ class SourceTest(unittest.TestCase):
     def test_token_not_written_to_evidence_or_output(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'checks.json'
-            args = ['source.py', '--version', '1.5.2', '--revision', self.revision, '--output', str(output)]
-            manifest = '[workspace.package]\nversion = "1.5.2"\n'
+            args = ['source.py', '--version', '1.5.3', '--revision', self.revision, '--output', str(output)]
+            manifest = '[workspace.package]\nversion = "1.5.3"\n'
             result = subprocess.CompletedProcess([], 0, stdout=manifest)
             with patch.dict(os.environ, {'GITHUB_TOKEN': 'fixture-token-value'}, clear=True), \
                  patch.object(sys, 'argv', args), patch.object(source, 'tag_on_main'), \
@@ -73,6 +73,15 @@ class SourceTest(unittest.TestCase):
                 self.assertEqual(source.main(), 0)
             self.assertNotIn('fixture-token-value', output.read_text(encoding='utf-8'))
             self.assertNotIn('fixture-token-value', stdout.getvalue() + stderr.getvalue())
+
+    def test_previous_release_is_no_longer_the_reviewed_target(self):
+        args = ['source.py', '--version', '1.5.2', '--revision', self.revision,
+                '--output', 'unused.json']
+        with patch.object(sys, 'argv', args), patch.object(source, 'tag_on_main') as tag, \
+             patch('sys.stderr', new_callable=io.StringIO) as stderr:
+            self.assertEqual(source.main(), 1)
+        tag.assert_not_called()
+        self.assertIn('version is not the reviewed first target', stderr.getvalue())
 
     def test_transport_error_does_not_disclose_token(self):
         with patch.dict(os.environ, {'GITHUB_TOKEN': 'fixture-token-value'}, clear=True), \

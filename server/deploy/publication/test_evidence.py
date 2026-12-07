@@ -28,7 +28,7 @@ class EvidenceTest(unittest.TestCase):
         self.manifests = {}
         for arch in ('amd64', 'arm64'):
             config = descriptor({'architecture': arch, 'os': 'linux', 'config': {'Labels': {
-                'org.opencontainers.image.version': '1.5.2',
+                'org.opencontainers.image.version': '1.5.3',
                 'org.opencontainers.image.revision': self.revision, 'org.opencontainers.image.source': 'https://github.com/iokaio/munarium', 'org.opencontainers.image.licenses': 'Apache-2.0'}, 'User': 'nonroot', 'Entrypoint': ['/munarium-server']}})
             manifest = descriptor({'schemaVersion': 2, 'config': config, 'layers': [descriptor({'synthetic': 'layer'})]})
             self.manifests[arch] = manifest['digest']
@@ -52,9 +52,9 @@ class EvidenceTest(unittest.TestCase):
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
         self.doc = {
-            'version': '1.5.2', 'revision': self.revision, 'baseline': evidence.BASELINE,
+            'version': '1.5.3', 'revision': self.revision, 'baseline': evidence.BASELINE,
             'archive_sha256': evidence.hash_file(self.archive), 'index_digest': self.digest,
-            'source_ci': {'revision': self.revision, 'version': '1.5.2', 'checks': [{'name': name, 'id': i + 1, 'conclusion': 'success'} for i, name in enumerate(evidence.REQUIRED_CI)]},
+            'source_ci': {'revision': self.revision, 'version': '1.5.3', 'checks': [{'name': name, 'id': i + 1, 'conclusion': 'success'} for i, name in enumerate(evidence.REQUIRED_CI)]},
             'platforms': {arch: {'revision': self.revision, 'index_digest': self.digest,
                 'manifest_digest': self.manifests[arch], 'architecture': arch, 'stage': 'local',
                 'checks': dict.fromkeys(evidence.PLATFORM_CHECKS, True)} for arch in ('amd64', 'arm64')},
@@ -63,10 +63,21 @@ class EvidenceTest(unittest.TestCase):
         }
 
     def check(self, document):
-        evidence.validate(document, self.archive, '1.5.2', self.revision)
+        evidence.validate(document, self.archive, '1.5.3', self.revision)
 
     def test_complete(self):
         self.check(self.doc)
+
+    def test_workflow_uses_the_reviewed_152_baseline_for_all_three_pins(self):
+        digest = 'sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89'
+        baseline = 'docker.io/iokaio/munarium@' + digest
+        self.assertEqual(evidence.BASELINE, baseline)
+        workflow = Path(__file__).resolve().parents[3] / '.github/workflows/server-release.yml'
+        lines = [line.strip() for line in workflow.read_text(encoding='utf-8').splitlines()]
+        for pin in (f'default: {baseline}', f"""test "$BASELINE" = '{baseline}'""",
+                    f"""test "$digest" = '{digest}'"""):
+            with self.subTest(pin=pin):
+                self.assertEqual(lines.count(pin), 1)
 
     def test_rejects_incomplete_or_wrong_evidence(self):
         changes = [
@@ -75,11 +86,13 @@ class EvidenceTest(unittest.TestCase):
             lambda x: x['platforms']['amd64'].update(stage='pulled'),
             lambda x: x['platforms']['arm64'].update(architecture='amd64'),
             lambda x: x['platforms']['amd64']['checks'].update({'cli': False}),
-            lambda x: x['upgrade'].update(baseline='wrong'),
-            lambda x: x.update(version='1.5.3'),
+            lambda x: x['upgrade'].update(baseline='docker.io/iokaio/munarium@sha256:e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc'),
+            lambda x: x.update(version='1.5.2'),
             lambda x: x['source_ci']['checks'].pop(),
             lambda x: x['source_ci']['checks'][0].update(conclusion='failure'),
             lambda x: x['upgrade']['checks'].pop('process-reopen'),
+            lambda x: x['upgrade']['checks'].pop('migration-0092-applied'),
+            lambda x: x['upgrade']['checks'].update({'migration-0092-applied': False}),
             lambda x: x['upgrade']['checks'].pop('legacy-1024-fixture-searchable-after-upgrade'),
             lambda x: x['upgrade']['checks'].update({'semantic-768-fixture-searchable-after-upgrade': False}),
             lambda x: x['upgrade']['checks'].pop('legacy-1024-fixture-searchable-after-restore'),
@@ -99,7 +112,7 @@ class EvidenceTest(unittest.TestCase):
                                subprocess.CompletedProcess([], 0, self.revision + '\n'),
                                subprocess.CalledProcessError(1, 'git')]
             with self.assertRaises(subprocess.CalledProcessError):
-                evidence.tag_on_main('v1.5.2', self.revision)
+                evidence.tag_on_main('v1.5.3', self.revision)
 
 
 if __name__ == '__main__':

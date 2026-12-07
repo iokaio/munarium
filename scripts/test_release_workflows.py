@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from check_release_workflows import Loader, SEMANTIC_UPGRADE_CHECKS, inspect, inspect_upgrade_evidence
+from check_release_workflows import Loader, REQUIRED_UPGRADE_CHECKS, inspect, inspect_upgrade_evidence
 
 BASE = """name: release
 on:
@@ -30,13 +30,13 @@ jobs:
 
 
 class ReleaseWorkflowTest(unittest.TestCase):
-    def test_semantic_upgrade_inventory_requires_each_product_check(self):
+    def test_upgrade_inventory_requires_each_product_check_and_migration(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'evidence.py'
-            path.write_text('UPGRADE_CHECKS = frozenset(' + repr(set(SEMANTIC_UPGRADE_CHECKS)) + ')', encoding='utf-8')
+            path.write_text('UPGRADE_CHECKS = frozenset(' + repr(set(REQUIRED_UPGRADE_CHECKS)) + ')', encoding='utf-8')
             inspect_upgrade_evidence(path)
-            for missing in SEMANTIC_UPGRADE_CHECKS:
-                path.write_text('UPGRADE_CHECKS = frozenset(' + repr(set(SEMANTIC_UPGRADE_CHECKS) - {missing}) + ')', encoding='utf-8')
+            for missing in REQUIRED_UPGRADE_CHECKS:
+                path.write_text('UPGRADE_CHECKS = frozenset(' + repr(set(REQUIRED_UPGRADE_CHECKS) - {missing}) + ')', encoding='utf-8')
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
                     inspect_upgrade_evidence(path)
     def check(self, text):
