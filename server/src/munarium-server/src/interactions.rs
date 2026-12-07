@@ -34,7 +34,14 @@ pub struct InteractionRecord {
     pub session_id: Option<String>,
     pub request_id: String,
     pub plane: &'static str,
+    /// The literal request line (`POST /v1/sessions/s-1/turns`) or RPC path;
+    /// the audit trail's meaning of the column, never rewritten.
     pub method: String,
+    /// The matched REST route template (`POST /v1/sessions/{id}/turns`), so
+    /// the endpoints report groups requests to different ids as one route.
+    /// `None` for gRPC and MCP rows, whose `method` is already bounded, and
+    /// for REST requests that matched no route.
+    pub route_template: Option<String>,
     pub runbook_ref: Option<String>,
     pub collection_ids: Option<Vec<String>>,
     pub token_jti: Option<String>,
@@ -64,12 +71,25 @@ pub fn redacted() -> serde_json::Value {
     json!({ "redacted": "response contains secret material; not stored" })
 }
 
+/// Test-only copy of every enqueued record's `(uid, method, route_template)`,
+/// so memory-store tests can see what the writer would persist. Tests run in
+/// parallel and share it: filter by a uid unique to the test.
+#[cfg(test)]
+pub(crate) static TEST_TAP: std::sync::Mutex<Vec<(String, String, Option<String>)>> =
+    std::sync::Mutex::new(Vec::new());
+
 pub type InteractionSender = tokio::sync::mpsc::Sender<InteractionRecord>;
 
 /// Non-blocking enqueue; drops with a warning (and a counter — dashboards
 /// see saturation, log greps are not the only witness) when the writer is
 /// saturated.
 pub fn record(state: &crate::state::AppState, rec: InteractionRecord) {
+    #[cfg(test)]
+    TEST_TAP.lock().unwrap_or_else(|p| p.into_inner()).push((
+        rec.uid.clone(),
+        rec.method.clone(),
+        rec.route_template.clone(),
+    ));
     if let Err(e) = state.interactions_tx.try_send(rec) {
         state
             .metrics
@@ -98,8 +118,8 @@ pub fn spawn_writer(
                 "INSERT INTO interactions
                    (tenant_id, id, uid, session_id, request_id, plane, method,
                     runbook_ref, collection_ids, token_jti, request, response,
-                    status, latency_ms, instance_id)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
+                    status, latency_ms, instance_id, route_template)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
             )
             .bind(&rec.tenant_id)
             .bind(&id)
@@ -116,6 +136,7 @@ pub fn spawn_writer(
             .bind(rec.status)
             .bind(rec.latency_ms)
             .bind(&instance_id)
+            .bind(&rec.route_template)
             .execute(pool)
             .await;
             if let Err(e) = result {

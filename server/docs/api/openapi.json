@@ -9620,7 +9620,7 @@
       },
       "EndpointRow": {
         "type": "object",
-        "description": "Per-endpoint traffic row (GET /v1/reports/endpoints). `method` is the\nrecorded interaction method string (\"GET /v1/versions/{id}/facts\" style\nraw paths — the audit trail stores what was called, not the template).",
+        "description": "Per-endpoint traffic row (GET /v1/reports/endpoints). `method` is the\nREST route template (\"GET /v1/versions/{version_id}/facts\"), so calls to\ndifferent ids share one row. Interactions without a template keep their\nrecorded method: REST calls recorded before Server 1.6.0 or matching no\nroute (the literal path), gRPC calls (the RPC path) and MCP calls.",
         "required": [
           "method",
           "requests",

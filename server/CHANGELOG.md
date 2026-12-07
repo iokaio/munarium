@@ -8,6 +8,16 @@ for registry availability, digests and public signing instructions. The detailed
 ## Unreleased
 
 - Update `serde_json` to 1.0.157.
+- The endpoints report (`GET /v1/reports/endpoints` and the console's
+  Endpoints page) groups REST calls by route template, so requests to
+  different ids are one row. Migration 0095 adds the nullable
+  `interactions.route_template` column; the audit trail's `method` still
+  records the literal request line. Calls recorded before the upgrade, gRPC
+  calls and MCP calls are grouped by `method`, as before.
+- The console's Usage page names the unit of every count, and the Endpoints
+  page says when a window has no requests.
+- The Health page's concurrency caption wraps inside its tile, and an empty
+  build queue shows "none pending" as caption text instead of a value.
 
 ## 1.5.3 — unreleased
 

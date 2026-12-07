@@ -527,6 +527,22 @@ pub(super) async fn endpoints(
         Ok(t) => t,
         Err(e) => return error_panel(&admin, "endpoints", "Endpoints", &e),
     };
+    let body = format!(
+        "{}{}",
+        window_picker("/admin/endpoints", window),
+        endpoints_body(&report)
+    );
+    render(&admin, "endpoints", "Endpoints", &body)
+}
+
+/// The endpoints report body. Each row is a route template such as
+/// `GET /v1/sessions/{id}` (F2), or the literal request line for rows
+/// recorded before migration 0095, gRPC paths and unmatched requests.
+fn endpoints_body(report: &munarium_api_types::EndpointsResponse) -> String {
+    if report.rows.is_empty() {
+        return r#"<div class="card"><div class="empty">no requests in this window</div></div>"#
+            .into();
+    }
     let volume = charts::hbar_rows(
         &report
             .rows
@@ -535,7 +551,7 @@ pub(super) async fn endpoints(
                 (
                     r.method.clone(),
                     r.requests as f64,
-                    format!("{:.1}% err", r.error_rate * 100.0),
+                    format!("requests, {:.1}% err", r.error_rate * 100.0),
                 )
             })
             .collect::<Vec<_>>(),
@@ -560,7 +576,7 @@ pub(super) async fn endpoints(
             .collect::<Vec<_>>(),
     );
     let table = charts::data_table(
-        &["method", "requests", "error rate", "avg ms", "p95 ms"],
+        &["route", "requests", "error rate", "avg ms", "p95 ms"],
         &report
             .rows
             .iter()
@@ -575,12 +591,10 @@ pub(super) async fn endpoints(
             })
             .collect::<Vec<_>>(),
     );
-    let body = format!(
-        "{}<h2>top endpoints by volume</h2><div class=\"card\">{volume}</div>\
-         <h2>slowest by p95</h2><div class=\"card\">{slow_rows}{table}</div>",
-        window_picker("/admin/endpoints", window)
-    );
-    render(&admin, "endpoints", "Endpoints", &body)
+    format!(
+        "<h2>top endpoints by volume</h2><div class=\"card\">{volume}</div>\
+         <h2>slowest by p95</h2><div class=\"card\">{slow_rows}{table}</div>"
+    )
 }
 
 pub(super) async fn usage(
@@ -609,15 +623,36 @@ pub(super) async fn usage(
         })
         .collect::<Vec<_>>()
         .join(" · ");
+    let body = format!(
+        r#"<div class="legend">group by: {picker}</div><h2>interactions (all time)</h2><div class="card">{}</div>"#,
+        usage_card(&rows)
+    );
+    render(&admin, "usage", "Usage", &body)
+}
+
+/// The usage card. Every count names its unit, interactions or turns, so a
+/// bar's number never stands alone.
+fn usage_card(rows: &[munarium_api_types::UsageRow]) -> String {
+    if rows.is_empty() {
+        return r#"<div class="empty">no interactions recorded yet; each API request this tenant makes is counted here</div>"#
+            .into();
+    }
+    let unit = |n: i64, one: &'static str, many: &'static str| if n == 1 { one } else { many };
     let bars = charts::hbar_rows(
         &rows
             .iter()
             .take(25)
             .map(|r| {
+                // The bar draws the interaction count; the caption names it.
                 (
                     r.key.clone(),
                     r.interactions as f64,
-                    format!("{} turns", r.turns),
+                    format!(
+                        "{}, {} {}",
+                        unit(r.interactions, "interaction", "interactions"),
+                        r.turns,
+                        unit(r.turns, "turn", "turns")
+                    ),
                 )
             })
             .collect::<Vec<_>>(),
@@ -645,10 +680,7 @@ pub(super) async fn usage(
             })
             .collect::<Vec<_>>(),
     );
-    let body = format!(
-        r#"<div class="legend">group by: {picker}</div><h2>interactions (all time)</h2><div class="card">{bars}{table}</div>"#
-    );
-    render(&admin, "usage", "Usage", &body)
+    format!("{bars}{table}")
 }
 
 pub(super) async fn health(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -778,13 +810,18 @@ Scrape target: <code>GET /metrics</code> on the ops plane (:9090). Secrets never
         charts::tile("pool connections", &pool_size, "sqlx"),
         charts::tile("pool idle", &pool_idle, ""),
         charts::tile("audit queue depth", &depth.to_string(), "of 1024"),
-        charts::tile(
-            "concurrency ceiling",
-            &state.config.max_concurrency.to_string(),
-            "MUNARIUM_MAX_CONCURRENCY / plane"
-        ),
+        concurrency_tile(state.config.max_concurrency),
     );
     render(&admin, "health", "Health", &body)
+}
+
+/// The concurrency ceiling tile. Its caption names the setting, which is
+/// one long token: `<wbr>` break points let it wrap inside a narrow tile
+/// instead of overflowing the card (F7).
+fn concurrency_tile(max_concurrency: usize) -> String {
+    format!(
+        r#"<div class="tile"><div class="label">concurrency ceiling</div><div class="value">{max_concurrency}</div><div class="sub">per plane, MUNARIUM_<wbr>MAX_<wbr>CONCURRENCY</div></div>"#
+    )
 }
 
 #[cfg(test)]
@@ -929,5 +966,67 @@ mod tests {
             !failed.contains(">0<"),
             "a failed read never reads as zero: {failed}"
         );
+    }
+
+    /// S-03 (F2): the endpoints page labels its rows as routes and shows the
+    /// template once; an empty window says so instead of drawing nothing.
+    #[test]
+    fn endpoints_rows_are_routes_and_an_empty_window_says_so() {
+        let row = |method: &str, requests: i64| munarium_api_types::EndpointRow {
+            method: method.into(),
+            requests,
+            error_rate: 0.5,
+            avg_latency_ms: Some(12.0),
+            p95_latency_ms: Some(40.0),
+        };
+        let html = endpoints_body(&munarium_api_types::EndpointsResponse {
+            window: "24h".into(),
+            rows: vec![
+                row("GET /v1/sessions/{id}", 2),
+                row("GET /v1/sessions/ses-old", 1),
+            ],
+        });
+        assert!(html.contains("<th>route</th>"), "{html}");
+        assert!(!html.contains("<th>method</th>"), "{html}");
+        assert!(html.contains("GET /v1/sessions/{id}"), "{html}");
+        assert!(html.contains("requests, 50.0% err"), "{html}");
+
+        let empty = endpoints_body(&munarium_api_types::EndpointsResponse {
+            window: "1h".into(),
+            rows: vec![],
+        });
+        assert!(empty.contains("no requests in this window"), "{empty}");
+        assert!(!empty.contains("<table"), "{empty}");
+    }
+
+    /// S-03: every usage count names its unit.
+    #[test]
+    fn usage_counts_name_their_units() {
+        let row = |key: &str, interactions: i64, turns: i64| munarium_api_types::UsageRow {
+            key: key.into(),
+            interactions,
+            turns,
+            completion_input_tokens: 0,
+            completion_output_tokens: 0,
+            avg_latency_ms: None,
+        };
+        let html = usage_card(&[row("alice", 7, 3), row("bob", 1, 1)]);
+        assert!(html.contains("interactions, 3 turns"), "{html}");
+        assert!(html.contains("interaction, 1 turn<"), "{html}");
+        let empty = usage_card(&[]);
+        assert!(empty.contains("no interactions recorded yet"), "{empty}");
+    }
+
+    /// S-03 (F7): the concurrency caption can break inside its one long
+    /// setting name, so it stays inside a narrow tile.
+    #[test]
+    fn the_concurrency_caption_can_wrap_inside_its_tile() {
+        let html = concurrency_tile(64);
+        assert!(html.contains(r#"<div class="value">64</div>"#), "{html}");
+        assert!(
+            html.contains("MUNARIUM_<wbr>MAX_<wbr>CONCURRENCY"),
+            "the setting name needs break points: {html}"
+        );
+        assert!(!html.contains("MUNARIUM_MAX_CONCURRENCY"), "{html}");
     }
 }
