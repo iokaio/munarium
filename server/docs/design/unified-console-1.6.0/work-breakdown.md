@@ -1,0 +1,839 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Unified console 1.6.0: work breakdown, tests and release
+
+Part of the [unified console plan](README.md). Path conventions are in its
+[sources](README.md#sources) section. Server paths omit
+`server/src/munarium-server/src/` unless they start with `server/`.
+
+## Rules for every unit
+
+- One unit is one pull request by one implementer, a few hundred to about
+  2,000 changed lines. A unit that grows past that is split and the split is
+  reported.
+- Read the repository's `AGENTS.md` first. It is binding. Commit with
+  `git commit -s` under the configured contributor identity, with no agent
+  signature or co-author trailer.
+- A unit edits only the files it lists. If it needs another file, it says so
+  in the pull request and checks the wave table for a conflict.
+- Every behavioural fix has a regression test that fails without the fix.
+- Every new console page is registered in `NAV` with a purpose and at least
+  one existing documentation link, and adds its cases to the page-test
+  harness.
+- Every new Server `/v1` route is added to `server/docs/api/openapi.json`,
+  `server/docs/api/rest.md` and the dev guide's route index (enforced by
+  `docs_coverage.rs:102-114`), regenerated into the gRPC twin and
+  `clients/server-api.json` with `scripts/generate_server_api.py`, and every
+  new problem slug is added to `server/docs/api/errors.md`.
+- Server units run, from `server/`,
+  `python tools/gate_catalog.py runner.regression catalog.regression catalog.equivalence format`
+  and the focused build, lint and tests, before pushing. A unit that changes
+  Server CI orchestration treats the workflow, gate catalogue, baseline and
+  regression controls as one coupled change.
+- Migrations are additive and numbered here in advance. If `main` takes a
+  number first, shift every later number in this plan by the same amount and
+  say so.
+
+Reserved migrations:
+
+| Repository | Number | Unit | Adds |
+|---|---|---|---|
+| Server | 0093 | S-06 | `console_sessions`: `auth_kind`, `issuer`, `subject`, `display_name`; widens `role` to admit `view` |
+| Server | 0094 | S-05 | `console_actions` |
+| Server | 0095 | S-03 | `interactions.route_template` (nullable) |
+| Server | 0096 | S-13 | `inference_attempts.latency_ms` (nullable) |
+| Matrix | 0017 | M-03 | `journal.actor_display` (nullable) |
+| Matrix | 0018 | M-02 | `error_code`, `error_message` on the job tables (nullable) |
+
+## Defect register
+
+Every defect from the two 1.5.3 reviews, its cause and its unit.
+
+| # | Product | Defect | Cause | Unit |
+|---|---|---|---|---|
+| F1 | Server | Line charts blank with one data point, or a point between gaps | `line_chart` emits `M x y` with no segment; the only other mark is a transparent circle (`charts.rs:311-329`) | S-02 |
+| F2 | Server | Endpoints rank ids, not routes | `interactions.method` stores the literal path (`middleware.rs:346,409`); `op_endpoints` groups by it (`reports_api.rs:958`) | S-03 |
+| F3 | Server | Skipped collections not shown on a session | The page does not render the turn's `skipped` list (`sessions_api.rs:784`; `dashboard/inventory.rs:716`) | S-04 |
+| F4 | Server | "Needs attention" misses revocation not enforced, collections with no active index, and Matrix failing | `attention_checks` has seven checks only (`dashboard/monitoring.rs:169-241`) | S-17 |
+| F5 | Server | Collections table wraps to three or four lines | Twelve columns in a 1080 px column (`dashboard/inventory.rs:328`) | S-04 |
+| F6 | Server | Audit request id overflows the card | No wrap on the id cell (`dashboard/inventory.rs:1388`) | S-04 |
+| F7 | Server | Health tile caption overflows; "none pending" at number size | Tile markup (`dashboard/monitoring.rs:654`) | S-03 |
+| F8 | Server | Providers legend splits a sentence across two columns | Legend markup (`dashboard/inventory.rs:67`) | S-04 |
+| F9 | Server | Gaps around emphasised phrases on storage | Inline emphasis styling (`dashboard/storage.rs`) | S-04 |
+| F10 | Server | Chart text unreadable at phone width | SVG scales with the viewport; no width rules (`charts.rs:69-207`) | S-02 |
+| F11 | Server | Mixed timestamp formats | No shared formatter | S-01 (helper), each page unit (use) |
+| F12 | Server | Build jobs empty after an in-process build, unexplained | Empty state text (`dashboard/jobs.rs:170`) | S-04 |
+| F13 | Server | API line shows `%40` | URL-encoded display (`dashboard/runbooks.rs:211`) | S-04 |
+| F14 | Server | Token issue form offers two of seven scopes | Form fields (`dashboard/inventory.rs:990-1043`) | S-15 |
+| F15 | Server | Bulk upload counts skipped files as stored | `op_recent_bulk_uploads` (`ingest_api.rs:1052-1080`) | S-04 |
+| F16 | Server | Console actions leave no per-person record | No write; literal `"admin-console"` issuer (`dashboard/inventory.rs:1081`) | S-05 |
+| G1 | Matrix | Queue report fails once a job exists; raw store error shown | `EXTRACT` returns `numeric`, decoded as `f64` (`matrix:src/munarium-matrix-store/src/reports.rs:78-101`) | M-01 |
+| G2 | Matrix | Budget ledger decode (found by reading; reproduce first) | `SUM(BIGINT)` returns `numeric`, decoded as `i64` (`reports.rs:209-231` there) | M-01 |
+| G3 | Matrix | Refusals not journaled or visible | Early returns before the journal write; refused rows without a code (`matrix:src/munarium-matrix-server/src/rest.rs:974-1047,1003`) | M-02 |
+| G4 | Matrix | Refusal message stored as a run id; jobs have no error column | `finish_sync_job` and `finish_mapping_job` arguments (`matrix:src/munarium-matrix-server/src/roles.rs:219,454`) | M-02 |
+| G5 | Matrix | Reconcile passes not journaled | No journal write in the reconcile path (`roles.rs:429-688` there) | M-02 |
+| G6 | Matrix | Unconfigured Server shown as "drifted" | Any value but `exact` is badged drifted (`matrix:src/munarium-matrix-server/src/admin/observe.rs:88-108`) | M-04 (`server_configured`), S-09 (rendering) |
+| G7 | Matrix | Journal `actor` empty; result page claims otherwise | Only promote sets it (`rest.rs:1659-1667` there) | M-03 |
+| G8 | Matrix | No job list anywhere | No route | M-04, S-09 |
+| G9 | Matrix | Document sources and query documents absent from the console | `KINDS` in `admin/configure.rs` | S-09, S-10 |
+| G10 | Matrix | Verify only for contracts; no rollback or gate history; whole-file diff; no download; unlabelled token boxes | Console gaps | S-10, S-11, S-12 |
+
+## Work units
+
+Each unit lists files, dependencies, acceptance criteria a reviewer can
+check, tests and documentation.
+
+### Cross-repository units
+
+#### X-01: identity chain prototype
+
+- **Purpose.** Remove the main risk before page work depends on it. This is
+  a throwaway spike. Nothing from it merges.
+- **Build.** A Compose stack with oauth2-proxy, a local test OIDC issuer, a
+  small stand-in for Server that verifies the forwarded token and forwards
+  it, and a stand-in for Matrix that verifies it again.
+- **Answer these questions, in a short note attached to the S-06 and M-03
+  pull requests:**
+  1. Which header carries the ID token with the proxy's documented
+     pass-through options, and is it the ID token or the access token?
+  2. Does the proxy send a refreshed token on every request once the first
+     expires, without a visible redirect on a form POST?
+  3. How large is the token with a group claim, and does it fit default
+     header limits in both products? What happens when the identity
+     provider replaces groups with an overage reference?
+  4. Is the audience the proxy's client id for both verifiers?
+  5. Which JOSE crate builds for Matrix's musl target with rustls, and does
+     its licence pass both repositories' checks?
+- **Then** repeat questions 1 to 4 once against the maintainer's identity
+  provider, with secrets in ignored local files.
+- **Exit.** Either option (a) is confirmed as specified, or the note states
+  what must change. If refresh on POST is unreliable, the fallback is that
+  Server re-verifies on GET and treats a POST with an expired token as
+  "stale sign-in", which the page rules already cover.
+
+#### Q-01: live sign-on qualification
+
+- **Depends on.** All Server and Matrix units through wave 5.
+- **Run.** oauth2-proxy and the maintainer's identity provider in front of
+  disposable local Server, Matrix and Lens containers. One app
+  registration, group-based mapping, one mapped `mgmt` operator, one mapped
+  `view` operator, one unmapped person.
+- **Acceptance.** Sign-in, sign-out and session revocation work. The
+  unmapped person is refused by Server. The `view` operator sees no action.
+  A Matrix action by the `mgmt` operator appears in the Server console
+  actions and the Matrix journal with the same request id and subject. A
+  request sent straight to Server and to Matrix with only `X-Forwarded-*`
+  headers is refused. Break-glass sign-in works and is labelled.
+- **Receipt.** A committed page under this folder with the versions,
+  image digests, steps and outcomes. It names no account, tenant, domain,
+  client id or person. Secrets stay in ignored local files.
+
+### Server units
+
+#### S-01: console foundations
+
+- **Files.** `dashboard/mod.rs` (navigation, chrome, route table, `AdminCtx`);
+  new `dashboard/states.rs`, and new stub modules `dashboard/matrix/mod.rs`,
+  `dashboard/inference.rs`, `dashboard/settings.rs`,
+  `dashboard/attention.rs`, `dashboard/console_actions.rs`,
+  `dashboard/operators.rs`.
+- **Depends on.** Nothing.
+- **Work.** The eight-group `NAV`. Routes for every new page, each served by
+  a stub that renders the "not yet available" state, so later units edit
+  only their own module. `states.rs` with one renderer per
+  [state](pages.md#states), the tier A, B and C form helpers built on
+  `action_plan` and `plan_ok`, the "complete result" panel, the shared
+  timestamp formatter and the stacked-table `data-label` helper. `AdminCtx`
+  gains `operator: Option<Operator>` (issuer, subject, display, role,
+  sign-in kind) and `operator_token: Option<Secret>`, both `None` until
+  S-06. `/admin/matrix` keeps its 1.5.3 handler until S-09.
+- **Acceptance.** Every existing page still renders and every existing
+  dashboard test passes. Every nav link is a served route
+  (`mod.rs:1475`). No page has a `<script>`. The `Secret` type has no
+  `Debug` or `Display` that prints its value.
+- **Tests.** Nav and route coverage; each state renderer; the form helpers'
+  refusal paths (missing CSRF, wrong plan, wrong typed value).
+- **Docs.** None yet.
+
+#### S-02: charts and narrow screens
+
+- **Files.** `charts.rs`.
+- **Depends on.** Nothing.
+- **Work.** Draw a visible marker for an isolated point in `line_chart`.
+  Fixed-pixel axis text and fewer ticks under 640 px. The stacked-record
+  CSS for tables carrying `data-label`. Form and button sizing at phone
+  width.
+- **Acceptance.** A series with one bucket, and one with a point between
+  two gaps, each produce a stroked or filled visible mark. Dark mode still
+  passes the existing style tests.
+- **Tests.** `charts.rs` tests for both series shapes; the class-is-styled
+  test (`mod.rs:3516`) covers new classes.
+- **Docs.** None.
+
+#### S-03: endpoint grouping, usage units and health tiles
+
+- **Files.** `middleware.rs`, `interactions.rs`, `reports_api.rs`
+  (`op_endpoints` only), `dashboard/monitoring.rs` (`endpoints`, `usage`,
+  `health` only), migration 0095, the PostgreSQL and memory stores'
+  interaction writers.
+- **Depends on.** Nothing.
+- **Work.** Write the route template to `route_template`. Group endpoints
+  by `coalesce(route_template, method)`. Label usage counts. Fix the two
+  health tiles.
+- **Acceptance.** Two requests to different session ids are one endpoints
+  row. Rows written before the migration still appear. `method` in the
+  audit trail is unchanged. gRPC rows group by RPC path as before.
+- **Tests.** A store test with mixed old and new rows; a page test.
+- **Docs.** `server/docs/api/rest.md` if the endpoints report's response
+  gains a field; the retention inventory is unaffected.
+
+#### S-04: page defects in the inventory pages
+
+- **Files.** `dashboard/inventory.rs`, `dashboard/storage.rs`,
+  `dashboard/jobs.rs`, `dashboard/runbooks.rs`, `ingest_api.rs`
+  (`op_recent_bulk_uploads`).
+- **Depends on.** Nothing. Uses helpers from S-01 if merged; otherwise
+  adopts them in S-15.
+- **Work.** Defects F3, F5, F6, F8, F9, F12, F13 and F15.
+- **Acceptance.** Each defect's page shows the specified result at 1440 px.
+  The session page names a skipped collection and the reason. Skipped and
+  stored bulk files are separate counts.
+- **Tests.** One page test per defect.
+- **Docs.** None.
+
+#### S-05: console action audit
+
+- **Files.** New `console_audit.rs`; migration 0094; store
+  implementations; `rest.rs` (one route); `dashboard/console_actions.rs`;
+  call sites in `dashboard/inventory.rs` (token issue and revoke),
+  `dashboard/runbooks.rs` (approve) and `dashboard/console_sessions.rs`
+  (revoke); `server/retention/inventory.json`; OpenAPI and generated files.
+- **Depends on.** S-01. Runs after S-04, which owns the same dashboard
+  files in wave 1.
+- **Work.** The table and writer per [audit](integration.md#audit).
+  `begin` writes the row with outcome `unknown`; `finish` sets the outcome.
+  `GET /v1/reports/console-actions` (mgmt) with filters and a keyset
+  cursor. The console actions page. `access_tokens.issued_by` records the
+  operator subject when there is one.
+- **Acceptance.** Each of the four existing actions writes one row on
+  success and one on each refusal path. No row contains a token, a typed
+  confirmation or a CSRF value. Another tenant's rows are not readable. The
+  REST and gRPC answers match.
+- **Tests.** Store tests on PostgreSQL and memory; handler tests per action
+  and refusal; a secret-absence test; wire-compatibility test for the new
+  route.
+- **Docs.** `rest.md`, `grpc.md`, the route index, `security-posture.md`,
+  the retention inventory page.
+
+#### S-06: proxy sign-on
+
+- **Files.** New `console_oidc.rs` (verification, key cache) and
+  `console_identity.rs` (mapping file); `console_sessions.rs` (store);
+  migration 0093; `dashboard/mod.rs` (`admin_auth_as`, login, logout);
+  `config.rs`; `dashboard/operators.rs`; `Cargo.toml` for the JOSE crate.
+- **Depends on.** S-01, X-01.
+- **Work.** Per [sign-in](integration.md#sign-in) and the
+  [record](../console-proxy-sign-on.md): `MUNARIUM_CONSOLE_AUTH`, issuer,
+  audience, key fetch with a bounded cache, the mapping file and reload,
+  session creation and per-request re-verification, the `view` role, the
+  operators page. `config.rs:318` keeps rejecting OIDC for the `/v1`
+  planes.
+- **Acceptance.** Every case in the record's verification list passes. A
+  request with only `X-Forwarded-User`, `X-Forwarded-Email`,
+  `X-Forwarded-Preferred-Username`, `X-Auth-Request-User`, `X-Remote-User`
+  or `Remote-User` gets the login page and no session. A `view` session
+  gets 403 on every POST. Token mode behaviour is byte-identical to 1.5.3
+  for the existing login tests. No token content appears in logs.
+- **Tests.** Unit tests with a locally generated issuer and keys; handler
+  tests; a log-capture test; PostgreSQL session tests.
+- **Docs.** A new proxy sign-on deployment guide with an oauth2-proxy
+  example and notes for managed proxies; `security-posture.md`;
+  `console-sessions.md`; the README environment table; the Helm chart
+  values and README.
+
+#### S-07: sign-in improvements
+
+- **Files.** `dashboard/mod.rs` (login page), `dashboard/console_sessions.rs`
+  (list columns), new `console_bootstrap.rs`, `config.rs`, `main.rs`
+  (startup warning).
+- **Depends on.** S-06 (same files).
+- **Work.** Login guidance; opt-in bootstrap; the loopback warning;
+  `MUNARIUM_CONSOLE_TOKEN_SIGN_IN`; break-glass labelling.
+- **Acceptance.** Bootstrap prints one token once, stores only a hash,
+  expires it after 24 hours and never regenerates it. With bootstrap off,
+  startup is unchanged. `CONSOLE_TOKEN_SIGN_IN=disabled` is a startup error
+  outside proxy mode.
+- **Tests.** Bootstrap lifecycle; startup validation; login page states.
+- **Docs.** Getting started; the sign-on guide; `security-posture.md`.
+
+#### S-08: Matrix management client
+
+- **Files.** New `matrix_mgmt.rs` and `matrix_mgmt/dto.rs`; `config.rs`
+  (two settings); `state.rs` (construct the client); the `contract.matrix`
+  gate's test; recorded fixtures under `server/tests/fixtures/`.
+- **Depends on.** S-01. Develops against the routes specified in
+  [integration](integration.md#matrix-m-04-management-reads-discovery-and-effective-configuration);
+  final check needs M-03 and M-04 merged.
+- **Work.** Per [the client](integration.md#the-matrix-management-client):
+  discovery and capability checks, credential selection for proxy and
+  shared-credential modes, timeouts, the five outcomes, request ids, the
+  `whoami` cross-check, and a stub Matrix HTTP server for tests.
+- **Acceptance.** No dependency on any Matrix crate. The operator token is
+  sent only to the configured Matrix address. A 1.5.x `/version` yields
+  "not supported" with no further call. A tenant mismatch yields no data. A
+  write is never retried. If gate or CI files change, the coupled-change
+  rule in `AGENTS.md` is followed and shown in the pull request.
+- **Tests.** Against the stub: each outcome, each timeout, each capability
+  rule; the OpenAPI presence test.
+- **Docs.** The evidence hierarchy guide's Matrix settings; the README
+  environment table.
+
+#### S-09: Matrix pages, operations side
+
+- **Files.** New `dashboard/matrix/status.rs`, `sources.rs`,
+  `document_sources.rs`, `jobs.rs`; `dashboard/mod.rs` (repoint
+  `/admin/matrix`); remove `inventory::matrix`.
+- **Depends on.** S-08. Runs after S-05, which touches `inventory.rs`.
+- **Work.** The read side of [Matrix status](pages.md#matrix-status),
+  [sources](pages.md#matrix-sources),
+  [document sources](pages.md#matrix-document-sources) and
+  [jobs](pages.md#matrix-jobs).
+- **Acceptance.** Each page renders every state in the shared table. A
+  queued and a refused job are visible. An unconfigured Server on the
+  Matrix side reads "not configured", not "drifted".
+- **Tests.** Harness cases per page and state.
+- **Docs.** The console guide's Matrix chapter (started here).
+
+#### S-10: Matrix pages, registry side
+
+- **Files.** New `dashboard/matrix/journal.rs`, `verification.rs`,
+  `mappings.rs`, `registry.rs`; new `textdiff.rs`.
+- **Depends on.** S-08.
+- **Work.** The read side of the four pages, and a line diff with hunks and
+  line numbers, written in Server.
+- **Acceptance.** All seven asset kinds are listed. A two-line change in a
+  seventy-line asset renders as hunks with three lines of context. The
+  journal's filters and paging work.
+- **Tests.** `textdiff` unit tests including empty, identical and
+  no-trailing-newline inputs; harness cases.
+- **Docs.** The console guide.
+
+#### S-11: Matrix actions
+
+- **Files.** New `dashboard/matrix/operate.rs`; action panels added to the
+  pages from S-09 and S-10.
+- **Depends on.** S-05, S-08, S-09, S-10.
+- **Work.** Every `matrix.*` action in the
+  [catalogue](pages.md#action-catalogue) except the author's, in its tier,
+  in both identity modes.
+- **Acceptance.** Each action calls the listed Matrix route, writes a
+  console action row with the request id sent to Matrix, and renders each
+  of the five outcomes. In proxy mode no token box is rendered. In
+  shared-credential mode the typed token is sent once and appears in no
+  log, row or page. An operator whose Matrix roles lack `rw` is offered no
+  write.
+- **Tests.** Per action: success, refusal, unreachable, stale plan, wrong
+  typed value, `view` role, missing capability.
+- **Docs.** The console guide; the action table mapping to `mxctl`.
+
+#### S-12: Matrix author loop
+
+- **Files.** New `dashboard/matrix/author.rs`.
+- **Depends on.** S-08, S-10 (`textdiff`), S-05; final check needs M-05.
+- **Work.** [Matrix author](pages.md#matrix-author): seed, validate, diff,
+  export with downloads, apply in place.
+- **Acceptance.** The loop completes with no JavaScript. Server stores no
+  draft. Export's `sha256` equals the hash of the downloaded bytes. Apply
+  in place raises the drift flag in the registry, and a later API apply
+  clears it. A draft over 256 KiB is refused without a Matrix call.
+- **Tests.** Harness cases for each step and refusal; a download header
+  test.
+- **Docs.** The console guide's author chapter, replacing Matrix's.
+
+#### S-13: inference status, latency and report
+
+- **Files.** `inference.rs`; migration 0096; `rest.rs` (routes); new
+  `inference_report.rs`; OpenAPI and generated files.
+- **Depends on.** Nothing. Shares `rest.rs` and the OpenAPI document with
+  S-05; whichever merges second rebases and regenerates.
+- **Work.** `op_inference_status` and
+  `GET /v1/providers/{name}/inference-status`; latency recorded per
+  attempt; `GET /v1/reports/inference` (attempts, outcomes, fallbacks and
+  latency percentiles per endpoint and window).
+- **Acceptance.** The status call spends no budget and writes no attempt
+  row. A 404 on `/readyz` is reported as not offered. Redirects are not
+  followed. Rows without latency are excluded from percentiles, not counted
+  as zero.
+- **Tests.** Against a stub endpoint and against Lens's reference backend
+  in the black-box tier; store tests for the report.
+- **Docs.** `inference-endpoints.md`, `lens.md`, `rest.md`, `grpc.md`,
+  `errors.md`.
+
+#### S-14: inference pages
+
+- **Files.** `dashboard/inference.rs`; `dashboard/mod.rs` (move providers
+  in `NAV` only).
+- **Depends on.** S-13, S-05.
+- **Work.** [Endpoints](pages.md#inference-endpoints),
+  [bindings](pages.md#bindings), the check and probe actions.
+- **Acceptance.** Every state renders, including inference disabled and an
+  endpoint without `/readyz`. Another tenant's endpoints are not listed.
+- **Tests.** Harness cases; a two-tenant test.
+- **Docs.** The console guide's inference chapter.
+
+#### S-15: collection actions and token form
+
+- **Files.** `dashboard/inventory.rs`.
+- **Depends on.** S-05, S-09 (which removes code from the same file), S-13.
+- **Work.** `collection.index.activate`, `inference.enroll`,
+  `inference.rollback`, all token scopes, and the token issue review.
+- **Acceptance.** Each action runs the same operation as its `/v1` twin
+  with the same checks. A token cannot be minted with a scope, access level
+  or compartment the API would refuse.
+- **Tests.** Per action as in S-11; a scope matrix test.
+- **Docs.** The console guide.
+
+#### S-16: settings page
+
+- **Files.** `dashboard/settings.rs`; `dashboard/monitoring.rs` (remove the
+  configuration block from health, add a link).
+- **Depends on.** S-08, S-13. Runs after S-03 in the same file.
+- **Work.** [Settings](pages.md#settings) per the
+  [inventory](settings.md).
+- **Acceptance.** Every setting in the inventory is displayed or excluded
+  with a reason. No secret value, prefix or length appears.
+- **Tests.** The inventory walk; a secret-absence test with every secret
+  set to a marker value.
+- **Docs.** The README environment table gains the Matrix settings it
+  lacks today.
+
+#### S-17: overview and needs attention
+
+- **Files.** `dashboard/monitoring.rs` (`overview`, `attention_checks`),
+  `dashboard/attention.rs`.
+- **Depends on.** S-08, S-13, S-16.
+- **Work.** [Overview](pages.md#overview) and
+  [needs attention](pages.md#needs-attention).
+- **Acceptance.** Each new item appears when its condition holds and links
+  to the page that resolves it. A failed check reads "unavailable". A
+  Matrix that takes longer than 2 s does not delay the page beyond that.
+- **Tests.** One test per item; a slow-stub timing test.
+- **Docs.** The console guide's first chapter.
+
+#### S-18: page-test harness
+
+- **Files.** New test-only `dashboard/page_harness.rs` and stub services
+  under the crate's test support.
+- **Depends on.** Nothing. Starts in wave 1 so that every page unit adds
+  cases to it.
+- **Work.** A table-driven harness: for each page and each state, start
+  the router with a memory store, a stub Matrix and a stub inference
+  endpoint in the needed condition, render, and assert. It reuses
+  `html_checks.rs`.
+- **Assertions on every case.** Status code; no `<script>`; every class
+  styled; every form has a CSRF field and labelled inputs; the expected
+  state marker is present and no other; no secret marker value; every
+  table over four columns has `data-label` cells; every link is a served
+  route; `view` renders no form.
+- **Acceptance.** A page registered in `NAV` without harness cases fails a
+  coverage test.
+- **Docs.** `server/docs/guides/validation.md`.
+
+#### S-19: browser tier and screenshots
+
+- **Files.** New `server/ui-smoke/` (Playwright script, Compose file,
+  fixture seed); screenshots under
+  `server/docs/design/unified-console-1.6.0/screenshots/`.
+- **Depends on.** All page units; M-01 to M-06; L-01.
+- **Work.** A disposable Compose project (distinct project name, loopback
+  ports, test-only credentials, fictional data) with Server, Matrix, Lens
+  on its reference backend, PostgreSQL, a local test issuer and
+  oauth2-proxy. The script signs in through the proxy, visits every page
+  and every action review, and captures each at 1440×900 and 390×844, plus
+  the overview in the dark scheme.
+- **Acceptance.** Every page in the [page map](README.md#page-map) has both
+  captures. No capture shows a credential. The script fails on any browser
+  console error or `<script>` tag. The stack is removed afterwards and only
+  its own volumes and images are deleted.
+- **Docs.** A screenshot index in this folder; `validation.md`.
+
+#### S-20: documentation and upgrade guide
+
+- **Files.** New `server/docs/guides/console.md` and
+  `server/docs/guides/server-1.6.md`; `security-posture.md`;
+  `server/README.md`; `server/docs/README.md`; `docs/README.md`;
+  `server/CONTAINER.md`; the Helm chart README.
+- **Depends on.** All Server units.
+- **Work.** The operator console guide for all three products. The upgrade
+  guide: the four migrations, the new settings, the removal of the Matrix
+  console and of `MUNARIUM_MATRIX_ADMIN_URL`, the upgrade order (Lens,
+  then Server, then Matrix), what a Server 1.6 console shows against a
+  Matrix 1.5, and rollback.
+- **Acceptance.** `docs_coverage` passes; the link check passes; every new
+  setting is in the README table.
+
+#### S-21: versions and release pins
+
+- **Files.** `server/Cargo.toml`; `server/release-versions.json`;
+  `server/deploy/publication/evidence.py`, `upgrade.py` and their tests;
+  `.github/workflows/server-release.yml`;
+  `scripts/check_release_workflows.py` and its test;
+  `server/docs/guides/releasing.md`; `server/CONTAINER.md`;
+  `server/src/munarium-core/src/matrix_pin.rs` through
+  `server/tools/matrix_pin.py`.
+- **Depends on.** Everything else merged.
+- **Work.** Follow commit `198d117` (pull request #103), which did this for
+  1.5.3 and touched ten files:
+  - `FIRST_TARGET = '1.6.0'` in `evidence.py`;
+  - `BASELINE` in `evidence.py` set to the immutable digest of the previous
+    published Server image. That is 1.5.4 if it has been published when
+    this unit runs, otherwise 1.5.3;
+  - the same digest at the three sites in `server-release.yml`: the input
+    default, the `test "$BASELINE" = …` check and the `test "$digest" = …`
+    check;
+  - `UPGRADE_CHECKS` gains `migration-0096-applied` (or the highest
+    migration actually shipped), with the matching change in `upgrade.py`
+    and the four publication tests;
+  - the workflow checker and its test;
+  - `releasing.md` and the "last published image" section of
+    `CONTAINER.md`.
+  Move the Matrix pin to the merged Matrix 1.6.0 commit with
+  `matrix_pin.py`, together with Server CI's pinned checkout.
+- **Acceptance.** `scripts/check_release_versions.py` and
+  `scripts/check_release_workflows.py` pass. The pin names a commit on
+  Matrix `main`. The workflow, catalogue and baseline changes are audited
+  as one coupled change.
+
+### Matrix units
+
+Matrix work is committed, reviewed and merged in `iokaio/munarium-matrix`
+under its own `AGENTS.md` and CI.
+
+#### M-01: report decode fixes
+
+- **Files.** `src/munarium-matrix-store/src/reports.rs`; store tests.
+- **Acceptance.** With one queued sync job and one budget reservation on
+  PostgreSQL 16, `queue_depth` and `budget_ledger` return rows.
+- **Tests.** Database-gated regression tests for both, written to fail
+  first.
+- **Docs.** `CHANGELOG.md`.
+
+#### M-02: journal refusals and record job errors
+
+- **Files.** `src/munarium-matrix-server/src/rest.rs` (operation error
+  paths), `execute.rs`, `roles.rs`, `document_sources.rs`,
+  `query_documents.rs`; `src/munarium-matrix-store/src/queue.rs`,
+  `journal.rs`; migration 0018.
+- **Depends on.** M-03 (same files).
+- **Acceptance.** A refused probe, introspect, sync, verify, apply and
+  early execute each produce a journal row with a refusal code. A 403 from
+  a role check is journaled. A refused or failed job has an error code and
+  message, and `run_id` holds only run ids. A reconcile pass is journaled.
+  `GET /v1/journal?refusals=true` returns them.
+- **Tests.** One per path; conformance scenarios for refusal visibility.
+- **Docs.** `docs/errors.md`, `docs/api/rest.md`, the conformance scenario
+  list.
+
+#### M-03: operator identity
+
+- **Files.** New `src/munarium-matrix-server/src/operator.rs`; `state.rs`,
+  `config.rs`, `rest.rs` (`auth`, journal call sites, `/v1/whoami`),
+  `dto.rs`; `src/munarium-matrix-store/src/journal.rs`; migration 0017;
+  `Cargo.toml`; the notices.
+- **Depends on.** X-01.
+- **Acceptance.** Every case in the record's verification list, on the
+  API. An operator token without a valid service token is 401. An invalid
+  operator token never falls back to the service token's role. A mapped
+  tenant that differs from the service token's is 403. `mgmt` alone cannot
+  write. Every journal row written under an operator has the subject in
+  `actor`. A caller cannot set another actor on promote. With
+  `OPERATOR_AUTH=disabled`, behaviour equals 1.5.3 for every existing test.
+  Plain `X-Forwarded-*` headers grant nothing.
+- **Tests.** Unit tests with a generated issuer; router tests; conformance
+  scenarios.
+- **Docs.** A new `docs/security/operator-identity.md`; `docs/api/rest.md`;
+  the technical guide's environment table; the Helm chart.
+
+#### M-04: management reads, discovery and effective configuration
+
+- **Files.** New `src/munarium-matrix-server/src/management.rs`; `rest.rs`
+  (one merge line and `/version`); `dto.rs`;
+  `src/munarium-matrix-store/src/reports.rs` and `queue.rs` (list reads);
+  `docs/api/openapi.json`; `src/munarium-matrix-client`.
+- **Depends on.** M-01, M-03.
+- **Acceptance.** Every route in the
+  [table](integration.md#matrix-m-04-management-reads-discovery-and-effective-configuration)
+  exists, is tenant-scoped and needs the listed role. `/v1/config/effective`
+  contains no secret value. `/version` lists capabilities. The OpenAPI
+  document matches the routes.
+- **Tests.** Router tests for role and tenant on each route; a
+  secret-absence test; database-gated tests for the job list.
+- **Docs.** `docs/api/rest.md`, `docs/api/grpc.md`.
+
+#### M-05: author loop over the API
+
+- **Files.** `rest.rs` (`introspect_source`); move `seed_contract` from
+  `admin/configure.rs` to a shared module.
+- **Depends on.** M-02 (same file).
+- **Acceptance.** `?draft=contract` returns a draft that validates.
+  Without the parameter the response is unchanged. An apply with a console
+  `via` raises the drift flag and a later API apply clears it.
+- **Tests.** Router and conformance tests.
+- **Docs.** `docs/api/rest.md`.
+
+#### M-06: `mxctl` as the complete fallback
+
+- **Files.** `src/munarium-matrix-cli/src/main.rs`.
+- **Depends on.** M-04, M-05.
+- **Acceptance.** Each console action has an `mxctl` command, shown in a
+  table in `docs/ops/runbooks.md`.
+- **Tests.** CLI argument tests; black-box runs of the new commands.
+
+#### M-07: remove the Matrix console
+
+- **Depends on.** S-09 to S-12 merged, S-19's captures reviewed, and the
+  parity check below passed. It is ordered after the Server replacement
+  lands.
+- **Parity check first.** Walk the Matrix half of the
+  [page map](README.md#page-map) against the running stack from S-19 and
+  record, per row, the Server page that covers it. Any gap blocks this
+  unit.
+- **Remove.**
+  - `src/munarium-matrix-server/src/admin/` in full: `mod.rs`, `chrome.rs`,
+    `observe.rs`, `operate.rs`, `configure.rs`, `security_tests.rs` (about
+    3,200 lines), after M-05 has moved `seed_contract` out;
+  - the mount in `rest.rs:1888-1890` and the `VIA_ADMIN_UI` constant's
+    call sites. The journal value `admin-ui` stays readable for old rows,
+    and `drifted_assets` keeps honouring it;
+  - `config.admin_enabled` and the reading of `MUNARIUM_MATRIX_ADMIN`
+    (`config.rs:146,263-271`). If the variable is set, startup logs one
+    warning that the console was removed in 1.6.0 and continues;
+  - the Helm `admin` value (`deploy/helm/munarium-matrix/values.yaml:72`,
+    `templates/deployment.yaml:20`);
+  - `conformance/src/admin_tier.rs` and its scenarios, replacing the two
+    that guard journal `via` and drift with API-level scenarios;
+  - `ui-smoke/` and the `-Browser` switch of `test.ps1`;
+  - `docs/guides/admin-ui.md`, its images, and `docs/security/admin-ui.md`,
+    each replaced by a short page that states the removal and links the
+    Server console guide with a pinned URL;
+  - every other mention found by searching the tree for `admin`: the
+    README, `CONTAINER.md`, `docs/ai/`, the technical guide, the user
+    guide, the adapter pages, `docs/ops/runbooks.md`, `docs/reorg-map.md`
+    and the docs index.
+- **Add.** `docs/ops/upgrade-1.6.md`, stating: the console is removed, not
+  disabled; `/admin` returns 404; `MUNARIUM_MATRIX_ADMIN` is ignored; the
+  operator UI is the Server console at Server's `/admin`, with a pinned
+  link to its guide; `mxctl` is the fallback when Server is down, with the
+  command table; operator identity settings; the egress allowance for the
+  issuer; and that Server should be upgraded first.
+- **Acceptance.** No `/admin` route is mounted on any role, proven by a
+  router test. `cargo build` has no dead-code warnings from the removal.
+  The doc lint passes. No tracked file describes a Matrix console as
+  current.
+- **Size.** Mostly deletions. If the diff exceeds the review threshold, the
+  pull request explains that it is one coherent removal.
+
+#### M-08: Matrix 1.6.0
+
+- **Files.** `Cargo.toml` (version), `config.rs:157`
+  (`TARGET_SERVER_VERSION` default to `1.6.0`), `CHANGELOG.md`,
+  `docs/HISTORY.md`, `docs/ops/image-release.md`.
+- **Depends on.** M-07.
+
+### Lens unit
+
+#### L-01: version in readiness, and Lens 1.6.0
+
+- **Repository.** `iokaio/munarium-lens`.
+- **Files.** `src/lib.rs` (the `/readyz` body), `Cargo.toml`,
+  `CHANGELOG.md`, `docs/reference/endpoint-profile.md`, the README's
+  section on using Lens with Server.
+- **Acceptance.** A ready `/readyz` carries `version`. The 503 body is
+  unchanged. Existing clients that ignore unknown fields are unaffected,
+  shown by the existing Server probe passing against it.
+- **Tests.** A route test.
+
+### Client unit
+
+#### C-01: clients for the new routes, and 1.6.0
+
+- **Files.** `clients/server-api.json` (generated), each SDK's report and
+  provider modules, conformance suites, `clients/compatibility.json`, the
+  four version declarations and each `TARGET_SERVER_VERSION` constant.
+- **Depends on.** S-05, S-13.
+- **Work.** Methods for `console-actions`, `inference-status` and the
+  inference report on REST and gRPC in Python, Rust, .NET and Java.
+  `target_server` becomes `1.6.0` and `supported_server` becomes
+  `["1.6", "1.5"]`, which `clients/check_compatibility.py` requires.
+- **Acceptance.** `py clients/check_compatibility.py` passes. Conformance
+  runs the new scenarios on both planes. This is an additive change; the
+  compatibility note says so.
+
+### Demo unit
+
+#### D-01: demo repository
+
+- **Repository.** The demo repository, after the three images are
+  published.
+- **Work.** Move the Compose files to 1.6.0 images; drop the Matrix console
+  port and link; point the walkthrough at Server's console; add the
+  optional proxy sign-on profile with a local test issuer.
+
+## Waves
+
+Units in one wave do not edit the same files, except where a unit states a
+one-line overlap. A wave starts when its dependencies have merged.
+
+| Wave | Server | Matrix | Other |
+|---|---|---|---|
+| 0 | — | — | X-01 |
+| 1 | S-01, S-02, S-03, S-04, S-18 | M-01, M-03 | L-01 |
+| 2 | S-05, S-06, S-08, S-13 | M-02, M-04 | — |
+| 3 | S-07, S-09, S-10, S-14, S-16 | M-05 | C-01 |
+| 4 | S-11, S-12, S-15, S-17 | M-06 | — |
+| 5 | S-19, S-20 | — | Q-01 |
+| 6 | S-21 | M-07, M-08 | D-01 after publication |
+
+File ownership that decides the order:
+
+- `dashboard/mod.rs`: S-01, then S-06, then S-07. S-09 and S-14 each change
+  one route or nav line.
+- `dashboard/inventory.rs`: S-04, then S-05, then S-09 (removal only), then
+  S-15.
+- `dashboard/monitoring.rs`: S-03, then S-16, then S-17.
+- `rest.rs` and the OpenAPI document in Server: S-05 and S-13 each add
+  routes; the second to merge regenerates.
+- Matrix `rest.rs`: M-03, then M-02 and M-04 (M-04 adds one merge line and
+  the `/version` fields), then M-05, then M-07.
+
+**Riskiest unit: the identity chain, S-06 with M-03.** It spans three
+processes, depends on real identity-provider behaviour, and every Matrix
+action depends on it. Prototype it first as X-01. The second risk is S-08's
+reliance on routes that M-04 has not yet merged; it is contained by
+developing against the route table in this plan and the stub, and by the
+OpenAPI presence test.
+
+## Test and qualification plan
+
+| Layer | What | Where it runs |
+|---|---|---|
+| Unit | Verification, mapping, diff, charts, state renderers, form helpers, report queries, decode fixes | Each repository's normal test run |
+| Store | New tables and columns on PostgreSQL and memory; old rows with new readers | Database-gated tests (explicit `--ignored` selection is preserved) |
+| Handler | Every route: role, tenant, CSRF, plan, typed value, `view` | Router tests, as today |
+| Page harness | Every page in every state against stubs (S-18) | Server test run |
+| Contract | The management client against Matrix's OpenAPI at the pinned revision | The `contract.matrix` gate |
+| Integration | Server, Matrix and Lens (reference backend) in one disposable Compose project: each action end to end, both identity modes, request ids joined across products | Local black-box tier; `--rm`, distinct project name, loopback ports |
+| Browser | Playwright over the same stack: every page at 1440×900 and 390×844, console errors, no scripts; captures committed (S-19) | Local |
+| Parity | The Matrix page map walked against the running stack (M-07) | Local, recorded in the pull request |
+| Live sign-on | oauth2-proxy and the maintainer's identity provider (Q-01) | Local containers; secrets in ignored files |
+
+**Negative authorization tests**, each required:
+
+1. Plain `X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Groups`,
+   `X-Auth-Request-*` and `Remote-User` headers, with no token, grant
+   nothing in Server and in Matrix.
+2. Wrong issuer, wrong audience, expired, not yet valid, bad signature and
+   unknown key id are refused in both products.
+3. An unmapped identity is refused with a content-free 403.
+4. A `view` session cannot POST any action.
+5. An `ro` or `rw` static token cannot sign in.
+6. Tenant A cannot read tenant B's Matrix sources, assets, jobs or journal,
+   or B's inference endpoints, bindings or attempts.
+7. An operator token without a service token, and a service token of role
+   `ro` without an operator token, cannot write to Matrix.
+8. A stale plan, a wrong typed value, a missing CSRF token and another
+   session's CSRF token are each refused for every action.
+9. A hidden action submitted directly is refused.
+10. No secret marker appears in any page, log line or audit row.
+
+**Not run.** No cloud or cluster qualification. The fleet behaviour of
+proxy sessions across replicas is covered by the existing two-replica
+PostgreSQL session tests, extended to proxy sessions; the cluster run
+stays deferred with the existing console-session receipts.
+
+## Compatibility and versions
+
+- **Versions.** Server (`server/Cargo.toml:29-30`), Matrix
+  (`matrix:Cargo.toml:31`), Lens (`lens:Cargo.toml:3`) and the four clients
+  move to 1.6.0 together. Matrix's lockstep target becomes 1.6.0.
+- **Mixed versions during an upgrade.**
+
+  | Server | Matrix | Result |
+  |---|---|---|
+  | 1.6 | 1.5 | Data plane unchanged. The Matrix group shows "needs 1.6.0". Matrix's own console still works. |
+  | 1.6 | 1.6 | Full console. |
+  | 1.5 | 1.6 | Data plane unchanged. No operator UI for Matrix; use `mxctl`. This is why Server is upgraded first. |
+
+  Lens can be upgraded at any point. A 1.5 Lens has no `version` field and
+  the page shows "version not reported".
+- **Wire contract.** The Matrix consumer contract version is unchanged.
+  The management API is additive. `PromoteRequest.actor` being ignored for
+  operator callers is a behaviour change, called out in Matrix's notes.
+- **Server API.** Three additive routes, each with a generated gRPC twin
+  and client methods. No existing route changes shape, except that the
+  endpoints report may gain a field.
+- **Removed.** Matrix `/admin` and `MUNARIUM_MATRIX_ADMIN`; Server's use of
+  `MUNARIUM_MATRIX_ADMIN_URL`. Each is in the upgrade notes.
+- **Defaults.** `MUNARIUM_CONSOLE_AUTH=token`, bootstrap off, operator auth
+  off in Matrix. An upgraded deployment that changes no setting keeps its
+  sign-in and gains the Matrix pages in shared-credential mode once the
+  console service token is set.
+- **Migrations.** Four in Server and two in Matrix, all additive with
+  nullable columns or new tables. Rolling back the binaries to 1.5 follows
+  each product's existing rule for unknown migrations; the upgrade guides
+  restate it.
+
+## Release plan
+
+1. **Merge order.** Lens L-01. Matrix M-01 to M-06. Server through wave 5.
+   Then Matrix M-07 and M-08. Then Server S-21, whose pin names the merged
+   Matrix commit. Clients merge with Server.
+2. **Publish order.** Lens 1.6.0, Matrix 1.6.0, Server 1.6.0 through the
+   Server release workflow with the previous published image as baseline,
+   then the clients through the clients publication repository. Each
+   publication needs its own maintainer approval; this plan does not grant
+   it.
+3. **Docker Hub pages.** Update the three descriptions from each
+   repository's tracked source (`server/CONTAINER.md`, Matrix
+   `CONTAINER.md`, Lens `DOCKERHUB.md`): one console at Server's `/admin`,
+   no Matrix console, the 1.6.0 digests.
+4. **Demo.** D-01, against the published digests.
+5. **Announce** in each changelog and history page.
+
+### What makes the release ready
+
+- Every [success criterion](README.md#success-criteria) holds.
+- Every unit is merged with its acceptance criteria checked by a reviewer
+  who did not write it.
+- The defect register has a passing regression test per row.
+- The screenshot set and the parity record are reviewed.
+- Q-01's receipt is committed.
+- Required CI is green on the exact release commits, and the Server pin
+  names a merged Matrix commit.
+- The upgrade guides are published in both repositories.
+- The open questions below are answered by the maintainer, or the
+  recommended answers are accepted.
+
+## Open questions
+
+Each has a recommended answer. Work proceeds on the recommendation unless
+the maintainer decides otherwise.
+
+| # | Question | Recommendation |
+|---|---|---|
+| Q1 | Identity pass-through: forward the operator token, or a Server-signed delegation? | Forward the operator token (option a). Keep delegation as a later option for deployments where Matrix cannot reach the issuer. |
+| Q2 | Should Matrix require a service token in addition to the operator token? | Yes. An ID token alone should not be a Matrix credential. |
+| Q3 | Are Matrix writes allowed under token sign-in? | Yes, with a Matrix `rw` token typed per action and a visible shared-credential notice, as the Matrix console worked in 1.5.3. `MUNARIUM_CONSOLE_MATRIX_SHARED=disabled` turns it off. |
+| Q4 | First-run bootstrap: on by default or opt-in? | Opt-in. |
+| Q5 | View-only roles in proxy mode? | Yes: `mgmt` and `view`. |
+| Q6 | Can token sign-in be disabled in proxy mode? | Yes, explicitly. Break-glass stays the default. |
+| Q7 | Should any setting be editable from the console in 1.6.0? | No. Read-only effective configuration, plus actions on stored records that already have an audited operation. |
+| Q8 | Should the console offer a form for inference binding? | No in 1.6.0. Show the API call. Revisit with a structured editor. |
+| Q9 | Should Server's console mapping also grant `rw` so that gate approval needs no typed token? | No in 1.6.0. It changes the separation between `mgmt` and `rw`; decide it on its own. |
+| Q10 | When `MUNARIUM_MATRIX_ADMIN` is still set, warn or fail at startup? | Warn once and continue, so an upgrade does not fail on a leftover variable. |
+| Q11 | Add `version` to Lens `/readyz`? | Yes. It is the only Lens change. |
+| Q12 | Evidence, budget and lineage pages (review candidates 9 and 10)? | Defer. They are not needed for parity or for the three-product goal. |
+| Q13 | Job cancel and retry for Matrix? | Not in 1.6.0. Matrix has no such operation, and adding one is a design of its own. |
+| Q14 | Running a query document from the console? | Not in 1.6.0. Show the `mxctl` command. |
+| Q15 | Is a matching mapping file in both products acceptable, or should Matrix fetch Server's? | Two files in one format, a shared mount documented, and the operators page showing both resolutions. Fetching would make Matrix trust Server for authorization, which option (a) avoids. |
+| Q16 | Should the 1.5.3 Matrix journal value `admin-ui` be migrated? | No. History is not rewritten. Readers accept the old and new values. |
+| Q17 | Release baseline if 1.5.4 is not yet published when S-21 runs? | Use the latest published image, 1.5.3, and say so in the release notes. |

@@ -1,16 +1,23 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# Operator console: 1.5.3 review and 1.5.4 UI plan
+# 1.5.3 console review (input to the 1.6.0 plan)
 
 This document records what Munarium Server's web UI, the `/admin` operator
-console, looks like and does in the published 1.5.3 image. It is the input to
-a maintainer decision on whether to improve the console in 1.5.4. The
-"Candidate improvements" section lists proposals only. None is accepted or
-scheduled.
+console, looks like and does in the published 1.5.3 image. It is an input to
+the [unified console plan for 1.6.0](../unified-console-1.6.0/README.md).
 
-A companion review of Matrix's own `/admin` console is being prepared in
+The maintainer has decided that the Server console becomes the single
+operator UI for Server, Matrix and Lens in 1.6.0, and that the 1.5.4 release
+carries only a dependency fix. The "Candidate improvements" at the end of
+this page therefore feed the 1.6.0 plan. Its
+[defect register](../unified-console-1.6.0/work-breakdown.md#defect-register)
+and [page map](../unified-console-1.6.0/README.md#page-map) say what
+happens to each one. The folder keeps its original name so that existing
+links still work.
+
+A companion review of Matrix's own `/admin` console is in
 `iokaio/munarium-matrix` as `docs/design/console-ui-1.5.4/README.md`, on the
-unmerged branch `docs/ui-plan-1.5.4` based on `a4ed512`. A pinned link will
-be added once it merges.
+unmerged branch `docs/unified-console-plan-1.6.0`. A pinned link will be
+added once it merges. Matrix's console is removed in 1.6.0.
 
 ## Scope
 
@@ -379,38 +386,26 @@ cases this is by design, and the console says so.
   This is deliberately not a console action, because the mode applies to
   every tenant.
 
-## Sign-in and identity (1.5.4)
+## Sign-in and identity
 
 The console signs operators in with a pasted static management token that the
 deployment author chose (`MUNARIUM_STATIC_TOKENS`, `token:tenant:mgmt`). The
 Server never generates or reveals one, the login page does not explain where it
 comes from, and every operator who shares the token is audited as one principal.
 
-1.5.4 adds sign-on through an authenticating proxy, following the proposed
-[console proxy sign-on record](../console-proxy-sign-on.md).
-In summary:
-
-- `MUNARIUM_CONSOLE_AUTH=proxy` lets an OIDC proxy such as oauth2-proxy sign the
-  operator in with the organization's identity provider. The console verifies
-  the forwarded ID token itself (signature, issuer, audience, expiry) and never
-  trusts plain `X-Forwarded-*` identity headers.
-- An explicit mapping file grants console access by issuer and subject or by
-  group, with a tenant and role. Unmapped identities are refused.
-- A verified sign-in creates the existing revocable console session, and audit
-  records name the individual operator.
-- Token sign-in stays available as break-glass. The default mode stays `token`.
-- For token deployments: guidance on the login page, an optional first-run
-  bootstrap token printed once, and a documented loopback-only evaluation mode.
-- Live qualification uses the maintainer's Entra ID tenant with oauth2-proxy in
-  front of disposable local containers. Secrets stay in ignored local files.
-
-The same contract applies to the Matrix console, so one proxy can front both.
-
+1.6.0 adds sign-on through an authenticating proxy, following the
+[console proxy sign-on record](../console-proxy-sign-on.md) and the
+[sign-in section of the 1.6.0 plan](../unified-console-1.6.0/integration.md#sign-in).
+Matrix has no console from 1.6.0. It verifies the operator's token on its
+management API instead, so that it still authorizes and audits each person.
 
 ## Candidate improvements
 
-*Proposals for the maintainer. None is accepted.* They are roughly ordered
-by value to an operator against cost.
+*These were proposals when the review was written.* The
+[1.6.0 plan](../unified-console-1.6.0/README.md) now decides each one:
+candidates 1 to 8 and 11 to 16 are in its work units, and candidates 9 and
+10 are deferred. They are roughly ordered by value to an operator against
+cost.
 
 1. **Fix the single-point line chart.** Draw a visible marker for an
    isolated point, or fall back to bars when a series has fewer than two
