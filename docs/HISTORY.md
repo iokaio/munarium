@@ -18,7 +18,7 @@ in more detail in [server/docs/history](../server/docs/history/README.md).
 |---|---|---|
 | Server | [server/](../server/README.md) | The governed-memory service, written in Rust: an append-only fact ledger, governance in the write path, hybrid retrieval with a provenance envelope, declarative shapes and runbooks, bring-your-own-key model providers, REST and gRPC |
 | Clients | [clients/](../clients/README.md) | The Server client libraries for Rust, Python, .NET and Java, tested against the Server by shared conformance scenarios |
-| Cross-component guides | [docs/](README.md) | The governance lab, this history and the documentation for AI agents |
+| Cross-component guides | [docs/](README.md) | The governance lab, the Matrix, Server and Lens integration pilot, this history and the documentation for AI agents |
 | Repository checks | `scripts/` | Licence, compatibility, private-material and link checks, evaluation runners and release checks |
 
 Two related products live in their own repositories. Matrix
@@ -65,7 +65,7 @@ After the reorganization of 6 December 2026 ([move map](reorg-map.md)):
 | Location | Contents |
 |---|---|
 | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md` and the other root files | Overview, quick start with Docker, policies |
-| `docs/` | The [index of all documentation](README.md), this history, the move map, the [governance lab](lab/README.md) and the [pages for AI agents](ai/README.md) |
+| `docs/` | The [index of all documentation](README.md), this history, the move map, the [governance lab](lab/README.md) with its [worked example](lab/example/README.md) and the [integration pilot](lab/integration/README.md), and the [pages for AI agents](ai/README.md) |
 | `server/docs/guides/` | Task guides, including getting started and the per-release upgrade guides |
 | `server/docs/concepts/` | Architecture and the model-evidence envelope |
 | `server/docs/api/`, `server/docs/reference/` | API reference, error registry, formats and compatibility rules |
@@ -283,18 +283,20 @@ repository stayed at Matrix 1.5.0's publisher revision. Docker Hub dates the Mat
 accepts from 1.5.2. Lens production qualification is pending, as the
 [Lens guide](../server/docs/guides/lens.md) states.
 
-**Documentation reorganization, 6 December.** Twelve loose Server documents moved into
+**Documentation reorganization, 6 December.** In [#98](https://github.com/iokaio/munarium/pull/98)
+(`ffd23a8`, merged 7 December UTC), twelve loose Server documents moved into
 `concepts/`, `reference/`, `security/` and `design/`; this history, the
 [documentation index](README.md) and the [pages for AI agents](ai/README.md) were added. The
 [move map](reorg-map.md) lists every move and every file that stayed. The branch was merged with
 `main` after 1.5.2, and the documents that release added or changed sit in the new layout.
 
-### In progress on 6 December 2026
-
-These are not released, and this page does not describe them as shipped.
-
-- **A practical integration lab.** The branch `docs/practical-integration-lab` adds
-  `docs/lab/integration`. It has no pull request yet.
+**The integration lab, 6 December.** [#97](https://github.com/iokaio/munarium/pull/97) (`44cf32a`,
+merged 7 December UTC) added the [Matrix, Server and Lens integration pilot](lab/integration/README.md)
+under `docs/lab/integration`, beside the governance lab's worked example. It is a disposable
+local stack with fictional records: Matrix materializes PostgreSQL rows and folder documents
+into Server, and a grader compares hash retrieval with Lens CPU retrieval against one evidence
+key. The [recorded run](lab/integration/RECORDED-RUN.md) gives the image identities, the results
+and the unresolved limitations. It is a small pilot and not a benchmark.
 
 ## Uncertain or unrecorded
 

@@ -129,6 +129,26 @@ procedure, the outage policy and rollback are in
 [the inference endpoints guide](../../server/docs/guides/inference-endpoints.md). When and why
 to add Lens, and how to deploy and secure it, is in the [Lens guide](../../server/docs/guides/lens.md).
 
+## A worked example of all three
+
+[docs/lab/integration](../lab/integration/README.md) runs Server, Matrix and Lens together on
+one machine with Docker Compose and fictional data. Read it before generating a combined
+deployment; it is this repository's example of the three together.
+
+| File | Use |
+|---|---|
+| [compose.yaml](../lab/integration/compose.yaml) | Server, Matrix, Lens CPU and three PostgreSQL services on loopback ports |
+| [folder-compose.yaml](../lab/integration/folder-compose.yaml) | Overlay for the Matrix 1.5.2 folder source, mounting one folder read-only |
+| [folder.source.yaml](../lab/integration/folder.source.yaml), [tickets.source.yaml](../lab/integration/tickets.source.yaml), [documents.source.yaml](../lab/integration/documents.source.yaml) | Matrix source declarations |
+| [lens.yaml](../lab/integration/lens.yaml) | The Server provider configuration for Lens at 768 dimensions |
+| [runbook.yaml](../lab/integration/runbook.yaml), [shape.yaml](../lab/integration/shape.yaml) | Server shape and runbook |
+| [RECORDED-RUN.md](../lab/integration/RECORDED-RUN.md) | What one run observed, including failures and open limitations |
+
+Run its commands from `docs/lab/integration`; the Compose files and scripts use paths relative
+to that directory. It needs values in an ignored `.env` copied from `.env.example`. Treat it as
+a pilot: the corpus is a dozen authored documents and its numbers do not predict production
+latency or quality.
+
 ## MCP: tools for agents
 
 Since 1.5.0 the Server can expose a Model Context Protocol endpoint. It is off by default.
