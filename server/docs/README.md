@@ -38,6 +38,7 @@ and API references when applying them to a new deployment.
 | [Competitive alignment](design/competitive-alignment.md) | Proposed comparison with the comparable analyst platform, Server/Matrix evidence, integration ownership and the superseded Matrix submodule decision |
 | [Indexing alignment](design/indexing-alignment.md) | Proposed AIRK/Server indexing comparison, existing ClearView work, and prioritized speed and accuracy improvements with acceptance gates |
 | [Operator console review and 1.5.4 UI plan](design/console-ui-1.5.4/README.md) | Screenshots of every `/admin` page in the 1.5.3 image, observed defects and UX problems, operator tasks with no UI, and candidate improvements for the maintainer |
+| [Console proxy sign-on](design/console-proxy-sign-on.md) | Proposed 1.5.4 sign-on for the Server and Matrix consoles through an authenticating OIDC proxy, with verified tokens, explicit identity mapping and break-glass token sign-in |
 | [history/](history/README.md) | Dated pull-request history, editable diagrams, and separately labeled open follow-up work |
 
 ## API reference

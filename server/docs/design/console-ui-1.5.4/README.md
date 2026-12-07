@@ -386,8 +386,8 @@ deployment author chose (`MUNARIUM_STATIC_TOKENS`, `token:tenant:mgmt`). The
 Server never generates or reveals one, the login page does not explain where it
 comes from, and every operator who shares the token is audited as one principal.
 
-1.5.4 adds sign-on through an authenticating proxy, following the hub's proposed
-[ADR 0031: console proxy sign-on](https://github.com/iokaio/munarium-platform/blob/docs/adr-console-proxy-sso/docs/decisions/0031-console-proxy-sign-on.md).
+1.5.4 adds sign-on through an authenticating proxy, following the proposed
+[console proxy sign-on record](../console-proxy-sign-on.md).
 In summary:
 
 - `MUNARIUM_CONSOLE_AUTH=proxy` lets an OIDC proxy such as oauth2-proxy sign the
@@ -448,7 +448,7 @@ by value to an operator against cost.
     console, so the two consoles read alike side by side. Today Matrix shows
     an unconfigured Server as red "drifted" while Server shows an
     unconfigured Matrix as grey "not configured".
-14. **Proxy sign-on** per ADR 0031 (see "Sign-in and identity").
+14. **Proxy sign-on** per the [sign-on record](../console-proxy-sign-on.md) (see "Sign-in and identity").
 15. **Login guidance and first-run bootstrap** for token deployments, and a
     documented loopback-only evaluation mode.
 16. **Show Lens status on the Providers page:** for an enrolled Lens endpoint,
