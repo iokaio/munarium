@@ -30,7 +30,7 @@ Historical measurements remain tied to their recorded source and environment.
 
 See the [changelog](../../CHANGELOG.md), [token accounting](../tokenbudgets.md),
 [provider configuration](managing-key-and-secrets.md),
-[monetary accounting](monetary-accounting.md), [wire compatibility](../wire-compatibility.md),
+[monetary accounting](monetary-accounting.md), [wire compatibility](../reference/wire-compatibility.md),
 [embedded support](../embedded-support.md) and [validation guide](validation.md).
 
 ## API and client compatibility

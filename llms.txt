@@ -1,0 +1,40 @@
+# Munarium
+
+> Munarium Server is a governed-memory service for AI applications: an append-only fact ledger
+> with governance in the write path, document retrieval that returns provenance with every
+> answer, declarative shapes and runbooks, and bring-your-own-key model providers. It ships as
+> the container image docker.io/iokaio/munarium (REST on 8080, gRPC on 50051) and needs
+> PostgreSQL 16 with pgvector. Client libraries exist for Rust, Python, .NET and Java.
+
+The published versions are Server 1.5.2 and client libraries 1.5.2 (6 December 2026). Pin the
+image tag 1.5.2 or its digest, not latest. Paths below are relative to the root of
+https://github.com/iokaio/munarium.
+
+## Agent documentation
+
+- [Index](docs/ai/README.md): start here
+- [Overview](docs/ai/overview.md): what it is, why it exists, concepts and invariants
+- [Architecture](docs/ai/architecture.md): data flow, crates and where the source of truth lives
+- [Docker](docs/ai/docker.md): running the image in another project, with a Compose file
+- [Configuration](docs/ai/configuration.md): environment variables and defaults
+- [APIs and common tasks](docs/ai/api.md): entry points, headers and exact commands
+- [Integrations](docs/ai/integrations.md): Matrix, Lens, MCP and the client SDKs
+- [Limits](docs/ai/limits.md): known gaps and common mistakes
+
+## References
+
+- [REST guide and route map](server/docs/api/rest.md)
+- [OpenAPI document](server/docs/api/openapi.json)
+- [gRPC guide](server/docs/api/grpc.md)
+- [Error registry](server/docs/api/errors.md)
+- [Configuration table](server/README.md#configuration-env-vars)
+- [Container guide and publication record](server/CONTAINER.md)
+- [Getting started](server/docs/guides/getting-started.md)
+- [Semantic search with Lens](server/docs/guides/lens.md)
+- [Client libraries](clients/README.md)
+
+## Optional
+
+- [Index of all documentation](docs/README.md)
+- [History](docs/HISTORY.md)
+- [Rules for agents that change this repository](AGENTS.md)

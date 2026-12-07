@@ -82,7 +82,7 @@ Do not bundle an unrelated dependency upgrade, new database backend, generic act
 7. **Boundaries:** keep core/access free of transport/database dependencies, providers free of storage dependencies, and datastore independently usable without a dependency on core or Server.
 8. **Validation:** retain automatic build/test suites, dependency/license checks, contract drift checks, runner configuration, and review requirements. A waived or unavailable check remains distinct from success.
 
-These rules are anchored in [contributor guidance](../../CONTRIBUTING.md), [Server architecture](architecture.md), [the security posture](security-posture.md), and [the conformance scenarios](../conformance/SCENARIOS.md).
+These rules are anchored in [contributor guidance](../../../CONTRIBUTING.md), [Server architecture](../concepts/architecture.md), [the security posture](../security-posture.md), and [the conformance scenarios](../../conformance/SCENARIOS.md).
 
 ### 2.2 Decisions and safe defaults
 
@@ -90,13 +90,13 @@ Discovery and tests can proceed before these decisions; dependent behavior chang
 
 | Decision | Recommended starting position | Work that depends on it |
 |---|---|---|
-| D1: What is capped when no tier resolves? | Adopted: opt-in `budgets.dailyTotalTokens` covers physical gateway completion and embedding attempts, including retries; omission retains legacy behavior | Broader R15 enforcement without assigning a tier to an explicit model; see [token budgets](tokenbudgets.md#dispatch-accounting-inventory) |
+| D1: What is capped when no tier resolves? | Adopted: opt-in `budgets.dailyTotalTokens` covers physical gateway completion and embedding attempts, including retries; omission retains legacy behavior | Broader R15 enforcement without assigning a tier to an explicit model; see [token budgets](../tokenbudgets.md#dispatch-accounting-inventory) |
 | D2: Is money a Server reporting feature? | Adopted for explicitly scoped PostgreSQL gateway attempts in P14; unrecorded work remains unknown | R16 immutable tariffs, reconciliation and coverage-qualified report; §4.4 |
 | D3: Which fault guarantees are supported? | P08 scope: kill/restart the application while PostgreSQL stays running. Opt-in tenant command claims preserve unresolved outcomes without resubmission (§9.2). Database crashes and power loss need separate qualification | R13 acceptance and required CI coverage |
-| D4: What does deletion mean? | Adopted: explicit tenant-wide stable-path denial, source-original holds and optional transactional PostgreSQL original-byte cleanup. Derived/audit copies remain declared retention; all-copy/cloud erasure is outside this contract | R21 cleanup, tombstones, restore behavior; [source retention](ops/source-retention.md) |
-| D5: Are embedded crates supported public Rust APIs? | Decided in P15 (2026-09-25): only `munarium-datastore`, as a supported embedded library. It has a declared surface under semantic versioning, is consumed as pinned source, and has minimum Rust 1.92 measured from an isolated consumer. Every other crate is internal ([embedded-support.md](embedded-support.md)) | R31 MSRV/support tier; API shape for R01/R07/R08 |
+| D4: What does deletion mean? | Adopted: explicit tenant-wide stable-path denial, source-original holds and optional transactional PostgreSQL original-byte cleanup. Derived/audit copies remain declared retention; all-copy/cloud erasure is outside this contract | R21 cleanup, tombstones, restore behavior; [source retention](../ops/source-retention.md) |
+| D5: Are embedded crates supported public Rust APIs? | Decided in P15 (2026-09-25): only `munarium-datastore`, as a supported embedded library. It has a declared surface under semantic versioning, is consumed as pinned source, and has minimum Rust 1.92 measured from an isolated consumer. Every other crate is internal ([embedded-support.md](../embedded-support.md)) | R31 MSRV/support tier; API shape for R01/R07/R08 |
 | D6: What makes governance useful for a target workload? | Freeze task population, minimum useful effect, cost/latency constraints, and mandatory authorization checks before the final evaluation | R25 quality claims and any paid campaign |
-| D7: Who may trigger paid diagnostics and view credential aliases? | Adopted: opt-in managed probe mode requires management access and capped tenant configs. Aliases use a separate free management-only endpoint; no references or secret-derived identifiers | R28 and health-probe admission policy; [operator diagnostics](tokenbudgets.md#operator-diagnostics) |
+| D7: Who may trigger paid diagnostics and view credential aliases? | Adopted: opt-in managed probe mode requires management access and capped tenant configs. Aliases use a separate free management-only endpoint; no references or secret-derived identifiers | R28 and health-probe admission policy; [operator diagnostics](../tokenbudgets.md#operator-diagnostics) |
 | D8: How is comparison policy selected and pinned? | Immutable profiles; legacy default; existing histories transition explicitly to a child revision | R08 writes, replay, exports, and mixed-version operation |
 
 Record decisions with stable identifiers in the existing engineering record. If a release accepts incomplete evidence, use a numbered known-gap entry with the missing gate, risk, owner decision, and follow-up. Do not mark the gate passed.
@@ -132,15 +132,15 @@ For each PR, record affected invariants, a behavioral example, files changed, fo
 
 ### 4.1 P01: preserve usage certainty through settlement — R01
 
-**Change locations:** [provider types](../src/munarium-core/src/provider.rs), [hosted adapters](../src/munarium-providers/src/lib.rs), [Ollama adapter](../src/munarium-providers/src/ollama.rs), [completion gateway](../src/munarium-server/src/providers_api.rs), [budget contract](../src/munarium-core/src/budget.rs), [memory budget](../src/munarium-store-mem/src/budget.rs), and [PostgreSQL budget](../src/munarium-store-pg/src/budget.rs).
+**Change locations:** [provider types](../../src/munarium-core/src/provider.rs), [hosted adapters](../../src/munarium-providers/src/lib.rs), [Ollama adapter](../../src/munarium-providers/src/ollama.rs), [completion gateway](../../src/munarium-server/src/providers_api.rs), [budget contract](../../src/munarium-core/src/budget.rs), [memory budget](../../src/munarium-store-mem/src/budget.rs), and [PostgreSQL budget](../../src/munarium-store-pg/src/budget.rs).
 
 At the original baseline, `CompletionResponse` contained two mandatory `u64` counts, hosted parsers collapsed missing or malformed fields into zero, and `complete_with_schema` settled successful responses using the sum. PR #44 corrected that gateway behavior while preserving the legacy response shape.
 
-**Merged first slice:** `UsageEvidence` and `DetailedCompletionResponse` now carry independently optional counts through defaulted detailed provider methods. Complete observed usage settles its checked sum, including explicit zero. Incomplete or unverified usage charges `max(original_reservation, known_subtotal)`; no missing-component estimator was added. Hosted adapters share one decode/request path, Ollama retains its strict parser, and memory/PostgreSQL budget arithmetic is checked. Scripted gateway tests cover both stores and ordinary/structured completion. See [current invocation provenance](architecture.md#93-invocation-provenance).
+**Merged first slice:** `UsageEvidence` and `DetailedCompletionResponse` now carry independently optional counts through defaulted detailed provider methods. Complete observed usage settles its checked sum, including explicit zero. Incomplete or unverified usage charges `max(original_reservation, known_subtotal)`; no missing-component estimator was added. Hosted adapters share one decode/request path, Ollama retains its strict parser, and memory/PostgreSQL budget arithmetic is checked. Scripted gateway tests cover both stores and ordinary/structured completion. See [current invocation provenance](../concepts/architecture.md#93-invocation-provenance).
 
 **Durable evidence slice:** memory and PostgreSQL preserve original reserved units, accounted units, independently optional usage counts and source quality in one settlement. The reservation ID identifies the evidence. Migration 0035 leaves historical original units and usage unknown; it does not relabel historical zeros. Legacy `settle` and custom stores remain source compatible through defaulted methods. Full observation is derived from provider-reported source and both counts; partial/missing/malformed/unverified evidence stays distinct. Duplicate settlement, release and sweep cannot replace settled evidence.
 
-**Follow-up implementation:** the [token evidence contract](tokenbudgets.md#late-token-evidence-and-accounting-quality)
+**Follow-up implementation:** the [token evidence contract](../tokenbudgets.md#late-token-evidence-and-accounting-quality)
 defines the effective-request estimator and revision, management-only late
 reconciliation, immutable before/after history and original-day usage-quality
 reports. Existing wire counts, metrics and reports retain their numeric projections.
@@ -186,17 +186,17 @@ The hosted-adapter correction must not silently relax Ollama's existing rejectio
 
 The current prompt-bytes/4 estimate omits the separately supplied system prompt and structured-request overhead. Introduce a named estimator over the **effective request**: system, prompt, tools/schema, provider framing, and the normalized output ceiling. Record its revision. Ensure tiny requests and `max_tokens = 0` normalization agree with adapter behavior. A heuristic token estimate cannot honestly be advertised as a strict monetary ceiling.
 
-**Persistence evolution.** [The existing token-budget migration](../src/munarium-store-pg/migrations/0029_token_budgets.sql) stores mutable units and lifecycle state, not the full original-estimate/observed distinction. Add a new migration after the current migration head; do not edit that migration. Retain original reserved units, accounted units, usage quality, and attempt/evidence identity. Backfill existing rows as legacy evidence of unknown quality. Never label historical zeros or settled estimates as observed merely because they are present in the table.
+**Persistence evolution.** [The existing token-budget migration](../../src/munarium-store-pg/migrations/0029_token_budgets.sql) stores mutable units and lifecycle state, not the full original-estimate/observed distinction. Add a new migration after the current migration head; do not edit that migration. Retain original reserved units, accounted units, usage quality, and attempt/evidence identity. Backfill existing rows as legacy evidence of unknown quality. Never label historical zeros or settled estimates as observed merely because they are present in the table.
 
 Keep the first correction small: parser evidence, gateway settlement, focused tests. Introduce durable quality/reporting fields in a following compatible slice if necessary. During a rolling upgrade, old binaries can still settle zeros and omit evidence, so the new guarantee begins only after all accounting writers are upgraded or writes are routed exclusively to upgraded workers. New readers must tolerate legacy rows. A rollback to old writers restores the old limitation; describe that honestly rather than calling the data fix rollback-safe by default.
 
 The existing `settle` operation is intentionally a no-op after a reservation leaves `held`. Late reconciliation therefore needs a new compare-and-swap evidence revision or immutable adjustment operation; merely calling `settle` again will not correct a stale estimate. Test concurrent/replayed/out-of-order evidence, settle-versus-sweep races, and actual usage greater than the estimate. Any excess is accounted debt that reduces future admission; do not erase it to force the cap ledger back under its limit. Preserve the original day and do not resurrect a released reservation through an unrelated observation.
 
-**Acceptance tests:** extend [provider contract fixtures](../src/munarium-providers/tests/contract.rs) and [Ollama fixtures](../src/munarium-providers/tests/ollama_contract.rs). Cover absent object, absent one field, null, string, negative, overflow, explicit zero, reasoning truncation, refusal, error-in-200, empty choices, and tool-only output. Exercise the gateway with a real memory budget store, then PostgreSQL parity. Assert the stored accounted amount and quality, returned answer, metrics, and provenance. Verify duplicate settlement, settlement failure, stale sweep, late correction, and integer conversion bounds. A parser-only test is insufficient.
+**Acceptance tests:** extend [provider contract fixtures](../../src/munarium-providers/tests/contract.rs) and [Ollama fixtures](../../src/munarium-providers/tests/ollama_contract.rs). Cover absent object, absent one field, null, string, negative, overflow, explicit zero, reasoning truncation, refusal, error-in-200, empty choices, and tool-only output. Exercise the gateway with a real memory budget store, then PostgreSQL parity. Assert the stored accounted amount and quality, returned answer, metrics, and provenance. Verify duplicate settlement, settlement failure, stale sweep, late correction, and integer conversion bounds. A parser-only test is insufficient.
 
 ### 4.2 P05: make the admission coverage explicit — R15 and R14
 
-**Implemented slice:** [dispatch inventory](tokenbudgets.md#dispatch-accounting-inventory), sequential session completion ordinals, checked truncation retry ceiling, and scripted retry/cancellation tests. D1 now adds an opt-in config-wide physical-attempt cap. It reuses atomic memory/PostgreSQL reservations, retains unresolved retry liability, and exposes embedding usage through budget evidence. Diagnostic audience changes remain separate under D7.
+**Implemented slice:** [dispatch inventory](../tokenbudgets.md#dispatch-accounting-inventory), sequential session completion ordinals, checked truncation retry ceiling, and scripted retry/cancellation tests. D1 now adds an opt-in config-wide physical-attempt cap. It reuses atomic memory/PostgreSQL reservations, retains unresolved retry liability, and exposes embedding usage through budget evidence. Diagnostic audience changes remain separate under D7.
 
 The Claude follow-up adds explicit per-model effort/thinking controls, omits
 unsupported sampling parameters for Sonnet 5/Fable 5.1, and retries session
@@ -204,7 +204,7 @@ completion only on an exhaustion stop reason. Empty/refused/malformed responses
 do not authorize extra spend. A second exhaustion fails, and verification retains
 the latest stop reason. Loopback tests exercise the production retry helper through
 the gateway and memory budget ledger. Live calibration remains separate; see
-[Claude controls](guides/managing-key-and-secrets.md#claude-effort-and-thinking).
+[Claude controls](../guides/managing-key-and-secrets.md#claude-effort-and-thinking).
 
 **Change locations:** `providers_api.rs::complete_with_schema`, `models.rs`, `sessions_api.rs`, `sessions_model_tests.rs`, `runbooks_api.rs`, `authoring_api.rs`, `evidence_hierarchy.rs`, `answers_api.rs`, `vocabulary_api.rs`, and the existing budget-store implementations.
 
@@ -249,12 +249,12 @@ Add a narrowly scoped per-config/model capability override for parameters the Se
 **Implemented scope:** D2 adopts optional PostgreSQL monetary reporting through
 `/v1/reports/money`, separate from the existing token report. Gateway HTTP
 attempts, immutable tariffs, checked category arithmetic and append-only
-reconciliation are described in the [P14 guide](guides/monetary-accounting.md).
+reconciliation are described in the [P14 guide](../guides/monetary-accounting.md).
 The report explicitly excludes unrecorded legacy/custom/probe work and never
 claims to be an entire tenant bill. No price catalog is required for token-only
 operation. The requirements below remain the rationale and acceptance contract.
 
-[`reports_api.rs::op_cost`](../src/munarium-server/src/reports_api.rs) aggregates `session_turns.completion`. Its current turn counts and provider/model totals must retain their meaning. Broadening that same aggregation to all helper calls would change the metric even if the route and field names stayed unchanged.
+[`reports_api.rs::op_cost`](../../src/munarium-server/src/reports_api.rs) aggregates `session_turns.completion`. Its current turn counts and provider/model totals must retain their meaning. Broadening that same aggregation to all helper calls would change the metric even if the route and field names stayed unchanged.
 
 If D2 adopts monetary reporting, add durable invocation/attempt accounting and either an explicit new report scope or separate additive fields. Track observed token usage, conservatively accounted units, unresolved attempts, and missing price/usage separately. Keep current token-only behavior available without price configuration.
 
@@ -270,7 +270,7 @@ Acceptance requires explicit-zero prices, unknown categories, expired prices, mi
 
 ### 5.1 P02: execution outcome is a contract — R02 and R24
 
-**Change locations:** [test.ps1](../test.ps1), [gates.ps1](../gates.ps1), database test prerequisites, and a proposed small helper/catalog under `server/tools/`. Keep existing command-line switches working.
+**Change locations:** [test.ps1](../../test.ps1), [gates.ps1](../../gates.ps1), database test prerequisites, and a proposed small helper/catalog under `server/tools/`. Keep existing command-line switches working.
 
 The offline tier intentionally does not exercise a database. Several integration tests return early when the test database URL is unset; that is not PostgreSQL coverage even if Cargo reports successful test functions. Conversely, an explicitly requested PostgreSQL tier already fails when setup fails. Preserve this distinction. `gates.ps1` also allows a missing optional `cargo-deny` command and later prints a broad success banner; scope that summary to the checks that actually ran.
 
@@ -296,7 +296,7 @@ Track process/container/database ownership by this run. The current harness has 
 
 ### 5.2 P16: one definition of required checks — R23
 
-The source currently duplicates gate commands and boundary rules between PowerShell and [Server CI](../../.github/workflows/server-ci.yml). Differences include the local/CI `cargo-deny` feature selection, Matrix publisher self-test coverage, and recursive versus top-level retrieval-boundary scanning.
+The source currently duplicates gate commands and boundary rules between PowerShell and [Server CI](../../../.github/workflows/server-ci.yml). Differences include the local/CI `cargo-deny` feature selection, Matrix publisher self-test coverage, and recursive versus top-level retrieval-boundary scanning.
 
 Introduce a declarative catalog of stable step IDs with commands, working directories, prerequisites, features, dependencies, and platform adapters. Keep platform-specific database/process orchestration explicit. A shared catalog must not force Linux CI to imitate a local Windows process manager or remove independent CI jobs.
 
@@ -304,7 +304,7 @@ First make local execution consume it and test it. Then compare the old CI step 
 
 Boundary checks must recursively inspect the intended source tree and fail when `cargo tree` fails; an empty dependency result is not proof of a clean graph. Add fixtures that intentionally violate each boundary and that fail dependency resolution. Matrix can adopt the receipt format later without depending on Server runtime crates or adopting Server-specific step semantics.
 
-**P16 implementation:** the [shared catalog and inventory check](guides/validation.md#shared-gates-and-ci-inventory)
+**P16 implementation:** the [shared catalog and inventory check](../guides/validation.md#shared-gates-and-ci-inventory)
 now drive portable local/CI steps. Platform resource ownership remains explicit,
 and the independent embedded, dependency and infrastructure jobs remain intact.
 The reviewed baseline retains original CI blocks and exact unchanged workflow
@@ -326,7 +326,7 @@ outcomes. Hosted CI qualification remains distinct from local test results.
 | Crate count | Developer guide already distinguishes the current workspace from a historical transcript | Preserve the dated transcript; generate or validate only an explicitly current inventory |
 | Streaming parity | Historical gap text predates the native `ServerApiService` path | Add a dated resolution with the distinction between that API and the older typed session service |
 
-Reuse [client compatibility validation](../../clients/check_compatibility.py) for its existing package/version checks. If current-doc metadata is added, use an allowlisted set of current-version fields and independent component versions. Do not flag every semver string or historical measured example.
+Reuse [client compatibility validation](../../../clients/check_compatibility.py) for its existing package/version checks. If current-doc metadata is added, use an allowlisted set of current-version fields and independent component versions. Do not flag every semver string or historical measured example.
 
 Clarify Ollama wording: it is an HTTP provider transport to the operator-configured endpoint. It may be used locally, but does not make Server an embedded inference runtime or prove an installation is offline.
 
@@ -338,7 +338,7 @@ Make the testing principle explicit in that follow-up: fix the root cause, prese
 
 ### 6.1 P03: reproduce actual storage paths first — R09
 
-**Change locations:** [core types](../src/munarium-core/src/types.rs), [storage types](../src/munarium-core/src/storage.rs), [API types](../src/munarium-api-types/src/lib.rs), [PostgreSQL implementation](../src/munarium-store-pg/src/lib.rs), [datastore model](../src/munarium-datastore/src/model.rs), [canonical serialization](../src/munarium-datastore/src/canonical.rs), and [datastore round-trip tests](../src/munarium-datastore/tests/round_trip.rs).
+**Change locations:** [core types](../../src/munarium-core/src/types.rs), [storage types](../../src/munarium-core/src/storage.rs), [API types](../../src/munarium-api-types/src/lib.rs), [PostgreSQL implementation](../../src/munarium-store-pg/src/lib.rs), [datastore model](../../src/munarium-datastore/src/model.rs), [canonical serialization](../../src/munarium-datastore/src/canonical.rs), and [datastore round-trip tests](../../src/munarium-datastore/tests/round_trip.rs).
 
 There is no demonstrated upstream corruption in the reviewed evidence. Create small fictional fixtures using the real typed entry points and persistence formats before proposing a decoder or library change.
 
@@ -368,7 +368,7 @@ Keep serialization/digest goldens for formats that promise byte stability, and s
 
 **Implemented baseline:** see [deterministic governance baseline](governance-baseline.md) for constructor compatibility, clock rules, replay tests, measured stages and the local release observations. This adds measurement seams; it does not optimize or change the gates.
 
-**Change locations:** [memory store](../src/munarium-store-mem/src/lib.rs), its budget store, and the existing core/store conformance fixtures.
+**Change locations:** [memory store](../../src/munarium-store-mem/src/lib.rs), its budget store, and the existing core/store conformance fixtures.
 
 `MemStore` generates IDs for versions, claims, anchors, and promises. `MemBudgetStore` also owns UTC day/time and reservation IDs. Other abstractions already receive timestamps from callers; do not add a second clock to them.
 
@@ -380,7 +380,7 @@ Use fixed IDs/times/order to reproduce a failing trace. Stable digests additiona
 
 ### 7.2 P06: profile the gate, snapshot, and adapter separately — R10
 
-**Change locations:** [gates](../src/munarium-core/src/gates.rs), `storage.rs::load_snapshot`, memory-store `State::head_of`/`lineage_claims`, and [the shared append service](../src/munarium-server/src/service.rs).
+**Change locations:** [gates](../../src/munarium-core/src/gates.rs), `storage.rs::load_snapshot`, memory-store `State::head_of`/`lineage_claims`, and [the shared append service](../../src/munarium-server/src/service.rs).
 
 Construct deterministic synthetic corpora at increasing sizes with named ratios of subjects, anchors, corrections, disputes, and lineage depth. Run at least two distinct workloads: one candidate evaluated against an already constructed snapshot, and N writes into a growing history. Add snapshot loading/resolution and serialization as separate measured stages. Record release profile, compiler/dependency identity, corpus hash, hardware, repetition count, allocations or memory where available, and concurrency.
 
@@ -424,7 +424,7 @@ transports, with a server-owned `governance.` namespace. Exports must include th
 records and version metadata; a bare legacy claim DTO is not a complete export.
 Current authorization remains independent of historical policy.
 
-The [release upgrade guide](ops/governance-policy-upgrade.md) covers reader/writer
+The [release upgrade guide](../ops/governance-policy-upgrade.md) covers reader/writer
 rollout, profile adoption, transitions, assessment review, re-extraction, rebuilding
 collections, publication pins, fresh sessions, retention and rollback. Retrieval
 profiles remain separate. Future policy dimensions require explicit supported
@@ -445,7 +445,7 @@ No remote CI or production upgrade is claimed.
 
 ### 8.1 P07: sparse eligibility without changing retrieval meaning — R11
 
-**Change locations:** [PostgreSQL collection search](../src/munarium-retrieval-pg/src/collections.rs), [retrieval executor](../src/munarium-retrieval/src/executor.rs), [shard](../src/munarium-datastore/src/shard.rs), [multi-collection merge](../src/munarium-retrieval/src/merge.rs), and the retrieval serving adapter.
+**Change locations:** [PostgreSQL collection search](../../src/munarium-retrieval-pg/src/collections.rs), [retrieval executor](../../src/munarium-retrieval/src/executor.rs), [shard](../../src/munarium-datastore/src/shard.rs), [multi-collection merge](../../src/munarium-retrieval/src/merge.rs), and the retrieval serving adapter.
 
 The PostgreSQL path already constrains tenant, collection, and index before `LIMIT`, and uses vector-search settings intended to reduce filtering starvation. Datastore shards already bind a scope/version; lexical/vector legs accept bounded requests, and lexical demotion already overfetches before truncation. These are controls to characterize and preserve. There is no newly reproduced whole-scope scan or starvation defect in this review.
 
@@ -486,28 +486,28 @@ shadow reference timing remains aggregate and has no attached work record.
 
 The focused fixtures are:
 
-- [Independent exact and ANN characterization](../src/munarium-datastore/tests/retrieval_characterization.rs):
+- [Independent exact and ANN characterization](../../src/munarium-datastore/tests/retrieval_characterization.rs):
   independently computed f64 cosine ordering, sparse preselected generations,
   late nearest candidates, zero queries, zero/exact/over-limit candidate counts,
   reopen, and measured identity recall@10 at two ANN search-list sizes. These
   engine fixtures do not implement or claim record-level ACLs.
-- [Artifact round trips](../src/munarium-datastore/tests/round_trip.rs):
+- [Artifact round trips](../../src/munarium-datastore/tests/round_trip.rs):
   demotion promotes a late candidate inside the bounded overfetch pool; a
   narrower pool honestly misses it. Concurrent replacement-generation building
   leaves an already opened pin unchanged, including records absent from the new
   snapshot. This is immutable artifact behavior, not a removal-denial contract.
-- [PostgreSQL collection characterization](../src/munarium-retrieval-pg/tests/collections_integration.rs):
+- [PostgreSQL collection characterization](../../src/munarium-retrieval-pg/tests/collections_integration.rs):
   32 current vectors beside 1,024 retired-generation vectors, an analytic exact
   ordering oracle, explicit historical pins, and ANN recall with a verified
   HNSW plan. Exact planner controls are test-only. Scores and generation identity
   are checked even when bounded ANN misses the oracle's top ten.
-- [Serving authorization characterization](../src/munarium-server/src/sessions_model_tests.rs):
+- [Serving authorization characterization](../../src/munarium-server/src/sessions_model_tests.rs):
   one eligible collection out of 24, independent level/compartment expectations,
   tenant isolation, old/current generation provenance, and a second connection's
   policy change followed by the next serving-boundary eligibility check. Removed
   collections remain ineligible. This does not establish an atomic authorization
   snapshot across an in-flight policy change.
-- [Mirror execution](../src/munarium-retrieval/tests/mirror_integration.rs)
+- [Mirror execution](../../src/munarium-retrieval/tests/mirror_integration.rs)
   checks that candidate diagnostics reach the execution latency record. Existing
   merge late-file/starvation and serving no-fallback regressions remain in place.
 
@@ -535,22 +535,22 @@ usage-quality reporting follow-ups.
 
 ### 8.2 P12: qualify supported path permissions — R12
 
-[`lexical.rs`](../src/munarium-datastore/src/lexical.rs) creates temporary directories during both build and open, and retains scratch ownership for the mmap lifetime. This matters to a read-only artifact deployment even though the sealed artifact itself is immutable.
+[`lexical.rs`](../../src/munarium-datastore/src/lexical.rs) creates temporary directories during both build and open, and retains scratch ownership for the mmap lifetime. This matters to a read-only artifact deployment even though the sealed artifact itself is immutable.
 
-Start with [the standalone round-trip fixture](../src/munarium-datastore/tests/round_trip.rs). On Linux, test the supported non-root identity with a read-only artifact mount, a distinct writable scratch/work directory, necessary ancestor traversal, and a read-only container root. Build/seal outside the read-only serving phase, then open/query/reopen under serving permissions. Test missing scratch, denied traversal, corrupt manifests, and cleanup of only test-owned files.
+Start with [the standalone round-trip fixture](../../src/munarium-datastore/tests/round_trip.rs). On Linux, test the supported non-root identity with a read-only artifact mount, a distinct writable scratch/work directory, necessary ancestor traversal, and a read-only container root. Build/seal outside the read-only serving phase, then open/query/reopen under serving permissions. Test missing scratch, denied traversal, corrupt manifests, and cleanup of only test-owned files.
 
 Run a separate Windows AppContainer fixture with explicitly documented token/ACL/ancestor-handle conditions if that support tier is adopted. A Linux container test does not qualify AppContainer, and AppContainer denial is not proof of a Linux defect. An unavailable OS environment is `not_run` under P02, not a pass inferred from ordinary Windows execution.
 
 Only if the reproduction requires it, add optional scratch-root/build/open options preserving existing constructors and lifetimes. Wire configuration through Server's composition root with validated paths. Do not solve a path failure by broadening host filesystem access, moving data to an uncontrolled global directory, disabling the sandbox, or allowing cleanup outside the chosen root. Document the required artifact, scratch, and ancestor permissions alongside the datastore guide.
 
 P12 now has an explicit Linux container qualification runner,
-[`test-datastore-permissions.ps1`](../tools/test-datastore-permissions.ps1), reusing
+[`test-datastore-permissions.ps1`](../../tools/test-datastore-permissions.ps1), reusing
 the round-trip corpus. Build/seal happens before the read-only serving phase;
 serving uses UID/GID 65532, no capabilities, a read-only root including artifacts,
 and separate writable scratch selected through `TMPDIR`. It checks open/query/
 close/reopen, scratch lifetime and owned cleanup, missing/read-only scratch,
 denied ancestor traversal and corrupt manifests. The existing constructors are
-retained. See the [permission contract](guides/datastore.md#linux-artifact-and-scratch-permissions)
+retained. See the [permission contract](../guides/datastore.md#linux-artifact-and-scratch-permissions)
 for scope and required paths. This default-engine fixture does not qualify the
 Server hydration cache or Windows AppContainer; the latter tier is not adopted.
 Execution evidence is the runner's per-case validation receipt, not compilation
@@ -560,9 +560,9 @@ or ordinary Windows tests.
 
 ### 9.1 P08: define what a restart proves — R13
 
-**Change locations:** `PgStore::append_claims`, [REST command wrapper](../src/munarium-server/src/rest.rs), [gRPC command wrapper](../src/munarium-server/src/grpc.rs), [state/receipt persistence](../src/munarium-server/src/state.rs), [runbook executor](../src/munarium-server/src/runbooks_api.rs), [mirror lifecycle](../src/munarium-retrieval/src/mirror.rs), datastore jobs/builds, and the conformance runner.
+**Change locations:** `PgStore::append_claims`, [REST command wrapper](../../src/munarium-server/src/rest.rs), [gRPC command wrapper](../../src/munarium-server/src/grpc.rs), [state/receipt persistence](../../src/munarium-server/src/state.rs), [runbook executor](../../src/munarium-server/src/runbooks_api.rs), [mirror lifecycle](../../src/munarium-retrieval/src/mirror.rs), datastore jobs/builds, and the conformance runner.
 
-Existing mirror `BuildPhase`/`FaultHook` hooks and [mirror integration tests](../src/munarium-retrieval/tests/mirror_integration.rs) already cover injected errors and reconciliation. The new capability is deterministic **process death and reopened-state verification**, reusing those phase names where possible.
+Existing mirror `BuildPhase`/`FaultHook` hooks and [mirror integration tests](../../src/munarium-retrieval/tests/mirror_integration.rs) already cover injected errors and reconciliation. The new capability is deterministic **process death and reopened-state verification**, reusing those phase names where possible.
 
 Characterize existing guarantees before strengthening them:
 
@@ -579,13 +579,13 @@ Add a qualification-only barrier observer and small child fixture. The parent st
 
 Start with ledger before-commit, after-commit, and before-reply barriers. Then cover after-command/before-receipt, receipt persisted/before reply, runbook effect/checkpoint boundaries, and mirror claim/export/seal/catalog/upload/manifest/binding phases. Include a no-crash control proving the barrier harness itself can complete. Fault controls must be absent from production artifacts and must not be reachable through an HTTP endpoint or ordinary configuration. Account for `--all-features`: do not accidentally package a qualification fixture into a production image merely because a broad feature build succeeds.
 
-Assert uniqueness and monotonic ordering under the actual sequence contract, not gapless allocation. Check final ledger/head state with an independent replay oracle, complete batches, acknowledged data, stable pinned reads, disputed/corrected claims, and original durable receipt responses. Reuse [cluster scenarios](../conformance/src/cluster.rs) for fixed-seed concurrent appends and interleavings across two instances.
+Assert uniqueness and monotonic ordering under the actual sequence contract, not gapless allocation. Check final ledger/head state with an independent replay oracle, complete batches, acknowledged data, stable pinned reads, disputed/corrected claims, and original durable receipt responses. Reuse [cluster scenarios](../../conformance/src/cluster.rs) for fixed-seed concurrent appends and interleavings across two instances.
 
 PostgreSQL remains running during an application-process kill. This does not qualify database restart, volume exhaustion, torn writes, host power loss, or backup restore. Define those as separate fault classes with their own environments and evidence. Memory mode is not required to survive process restart unless a new persistence contract is deliberately added.
 
 #### First P08 ledger fixture (merged in PR #52)
 
-The [child-process fixture](../src/munarium-store-pg/src/crash_recovery.rs)
+The [child-process fixture](../../src/munarium-store-pg/src/crash_recovery.rs)
 exercises the actual `PgStore::append_claims` transaction at `before_commit`
 and `after_commit`, then `before_reply` in the fixture caller. The latter is a
 local acknowledgement boundary, not an HTTP/gRPC transport qualification.
@@ -623,7 +623,7 @@ restore remain separate qualifications under D3.
 
 #### Broader P08 process-crash characterization
 
-The [shared process harness](../tests/support/process_crash.rs) starts separate
+The [shared process harness](../../tests/support/process_crash.rs) starts separate
 setup, writer, observer and recovery processes. It waits for an atomically
 published named marker, observes the still-live writer from another process,
 then either releases the no-crash control or terminates only the owned child.
@@ -634,9 +634,9 @@ fixture tenants remain until that database is removed. PostgreSQL stays running.
 
 | Fixture | Cases and checks | Characterized limit |
 |---|---|---|
-| [Command receipts](../src/munarium-server/src/crash_recovery.rs) | Eight REST/typed-gRPC scenarios across command-completed and receipt-persisted barriers, each with a no-crash control; real authenticated loopback calls, original response replay, request/plane mismatch, tenant scoping and independent version-row counts | Killing after the command but before its receipt leaves a committed version with no receipt. Retrying creates a second version. Killing after the receipt preserves the original encoded response and retry creates no extra version. No exactly-once claim follows. |
-| [Runbook checkpoints](../src/munarium-server/src/runbook_crash_tests.rs) | 44 scenarios: effect, uncommitted event/checkpoint and committed boundaries for buildIndex, verify, cutover and retireOld; approval gate and approval-to-running boundaries; live advisory-lock exclusion, release on death, explicit re-entry | New checkpoints and required events commit together. The old split-write gap remains a legacy-data fixture. A cutover effect can already be active while the checkpoint remains running. No automatic resume or invented transition repair. |
-| [Artifact publication](../src/munarium-retrieval/tests/process_recovery.rs) | 28 scenarios across all seven existing BuildPhase markers, with controls and same-node/replacement-node recovery; second-process lease exclusion, manifest-last visibility, catalog/binding checks, opened artifact contents and the unchanged previous serving artifact | Same-node sealed publication resumes only while its lease is fresh and staging exists. A replacement node leaves a live owner alone, then abandons its sealed attempt after lease expiry. Before-catalog running attempts expire; expiration is not evidence of publication or staging cleanup. |
+| [Command receipts](../../src/munarium-server/src/crash_recovery.rs) | Eight REST/typed-gRPC scenarios across command-completed and receipt-persisted barriers, each with a no-crash control; real authenticated loopback calls, original response replay, request/plane mismatch, tenant scoping and independent version-row counts | Killing after the command but before its receipt leaves a committed version with no receipt. Retrying creates a second version. Killing after the receipt preserves the original encoded response and retry creates no extra version. No exactly-once claim follows. |
+| [Runbook checkpoints](../../src/munarium-server/src/runbook_crash_tests.rs) | 44 scenarios: effect, uncommitted event/checkpoint and committed boundaries for buildIndex, verify, cutover and retireOld; approval gate and approval-to-running boundaries; live advisory-lock exclusion, release on death, explicit re-entry | New checkpoints and required events commit together. The old split-write gap remains a legacy-data fixture. A cutover effect can already be active while the checkpoint remains running. No automatic resume or invented transition repair. |
+| [Artifact publication](../../src/munarium-retrieval/tests/process_recovery.rs) | 28 scenarios across all seven existing BuildPhase markers, with controls and same-node/replacement-node recovery; second-process lease exclusion, manifest-last visibility, catalog/binding checks, opened artifact contents and the unchanged previous serving artifact | Same-node sealed publication resumes only while its lease is fresh and staging exists. A replacement node leaves a live owner alone, then abandons its sealed attempt after lease expiry. Before-catalog running attempts expire; expiration is not evidence of publication or staging cleanup. |
 
 Lease expiry is advanced with tenant/version-scoped test SQL **after** the writer
 has exited; the test does not wait on wall-clock lease expiry or change production
@@ -793,7 +793,7 @@ suites are not claimed as executed. These local results supplement automatic CI.
 
 ### 9.2 Strengthen command recovery only where the contract supports it
 
-**Adopted implementation:** [guarded command recovery](ops/command-recovery.md)
+**Adopted implementation:** [guarded command recovery](../ops/command-recovery.md)
 adds one-way tenant management activation and durable pre-execution claims to
 the existing keyed REST/typed-gRPC commands. Claims bind tenant, operation,
 target, plane and request hash. Concurrent or interrupted execution remains
@@ -810,7 +810,7 @@ Separate-pool races, authority/tenant/target binding, failed-handler replay,
 native/typed error categories and unresolved retention are local/CI gates.
 No database-crash, power-loss or restored-backup qualification is implied.
 
-The current [REST retry documentation](api/rest.md) describes post-completion receipt behavior. A fault test exposing that window is characterization, not permission to silently impose a new contract across every command.
+The current [REST retry documentation](../api/rest.md) describes post-completion receipt behavior. A fault test exposing that window is characterization, not permission to silently impose a new contract across every command.
 
 For a stronger database-only command guarantee, design a durable operation identity and states such as pending/completed/unknown, with tenant/operation/hash binding, concurrent claim ownership, and a recoverable lease/fence if needed. Persist the ledger mutation and its replay result in the same PostgreSQL transaction where feasible. This requires an explicit transaction-aware store boundary; a handler-level mutex would not solve cross-replica recovery. Keep core free of SQLx.
 
@@ -831,7 +831,7 @@ For datastore publication, reuse existing reconciliation and jobs rather than ad
 
 ### 10.1 P10: audit authority construction, preserve working controls — R19
 
-**Implemented:** the [authority audit](authority-audit.md) records each constructor,
+**Implemented:** the [authority audit](../security/authority-audit.md) records each constructor,
 transport, static role, session snapshot and retained worker context. Production
 JWT conversion was already centralized after verification. `Principal::access_ctx`
 now also binds the uid for direct service callers that omit capture middleware;
@@ -841,17 +841,17 @@ query/original-reference tests observe the provider and evidence tests observe
 durable registration. Existing session snapshot and transcript semantics are
 documented explicitly, without claiming continuous reauthorization.
 
-[`AccessCtx`](../src/munarium-access/src/lib.rs) already lacks `Deserialize`; `state::authenticate_principal` verifies JWT claims before conversion. Public Rust fields, `From<AccessClaims>`, and `unrestricted` are trusted-code API questions, not evidence of a remotely exploitable bypass.
+[`AccessCtx`](../../src/munarium-access/src/lib.rs) already lacks `Deserialize`; `state::authenticate_principal` verifies JWT claims before conversion. Public Rust fields, `From<AccessClaims>`, and `unrestricted` are trusted-code API questions, not evidence of a remotely exploitable bypass.
 
 Inventory every production constructor and caller: REST, typed gRPC, native `ServerApiService`, static rw/ro/mgmt roles, disabled development auth, sessions, background work, and in-process tests. Record where signature, expiry, uid, revocation, scope, level, compartments, and tenant are established and rechecked. Include background tasks that retain a context beyond the originating request.
 
 Where the audit identifies an accidental construction risk, introduce an additive verified-claims wrapper or centralized constructor used by production entry points. Preserve the deserializable JWT claims representation. Do not make fields private or remove constructors in a supposedly source-compatible library release without D5 and a migration path. Avoid compile-fail tests for a hypothetical type that the real handlers do not use.
 
-Extend current transport tests with forged/expired claims, wrong uid, missing scope, cross-tenant IDs, revoked tokens, insufficient level/compartments, and static-role behavior. Reuse [v1.2 transport tests](../src/munarium-server/src/v12_tests.rs), including original-reference access and revoked governed-query cases. A rejection must occur before provider submission or another protected effect; assert that the scripted provider/effect observer saw no call.
+Extend current transport tests with forged/expired claims, wrong uid, missing scope, cross-tenant IDs, revoked tokens, insufficient level/compartments, and static-role behavior. Reuse [v1.2 transport tests](../../src/munarium-server/src/v12_tests.rs), including original-reference access and revoked governed-query cases. A rejection must occur before provider submission or another protected effect; assert that the scripted provider/effect observer saw no call.
 
 ### 10.2 Model evidence remains data — R20
 
-**Implemented:** [model evidence](model-evidence.md) describes shared JSON framing
+**Implemented:** [model evidence](../concepts/model-evidence.md) describes shared JSON framing
 for checked answers, session passages and hierarchy/composer context. The framing
 names the source role, available historical identity and citation identifier and
 declares that evidence grants no execution or approval authority. Public source
@@ -859,7 +859,7 @@ IDs, DTOs and brief text remain unchanged. Complete-envelope budget handling and
 adversarial fixtures qualify encoding and protected effects, not general model
 instruction obedience.
 
-[`answers_api.rs`](../src/munarium-server/src/answers_api.rs) already labels passages as data, assigns request-local passage IDs, and validates returned references/quotes. Preserve that implementation and expand the same discipline to session/composer/hierarchy prompt construction where absent.
+[`answers_api.rs`](../../src/munarium-server/src/answers_api.rs) already labels passages as data, assigns request-local passage IDs, and validates returned references/quotes. Preserve that implementation and expand the same discipline to session/composer/hierarchy prompt construction where absent.
 
 Use a model-only evidence envelope that makes source role, historical pin, citation identifier, and lack of execution/approval authority explicit. Keep external source IDs and existing wire DTOs stable unless there is a separate contract need. Escape/render content consistently so a passage cannot impersonate another envelope field merely through formatting.
 
@@ -869,7 +869,7 @@ Keep provenance/citation correctness separate from answer quality and instructio
 
 ### 10.3 Retention contracts before cleanup changes — R21
 
-**Implemented first slice:** the [retention inventory](ops/retention-inventory.md)
+**Implemented first slice:** the [retention inventory](../ops/retention-inventory.md)
 declares schema and artifact surfaces under all five modes, including content
 inside JSON, archives and caches. Its checker compares migration tables/columns
 and datastore component kinds and requires policies for declared non-SQL artifacts.
@@ -880,7 +880,7 @@ Existing evidence hold and claim-once tests remain in force. That initial slice
 introduced no source-erasure API. The subsequent D4 implementation below adds a
 deliberately bounded source-original contract.
 
-**D4 follow-up:** [source retention](ops/source-retention.md) implements durable,
+**D4 follow-up:** [source retention](../ops/source-retention.md) implements durable,
 management-only stable-path denial, holds and optional PostgreSQL original-byte
 cleanup. Live checks outside artifact caches cover warm/cold and retired pins,
 bound scopes, originals, vocabulary, checked answers, public sessions and rebuilds.
@@ -892,7 +892,7 @@ restore serves. Missing authoritative policy means an unqualified restore.
 No derived-copy, cloud-original, provider-copy or backup erasure is asserted;
 existing audit retention and sealed-evidence behavior remain separate.
 
-The current [platform guide](guides/platform-features.md) describes runbook soft removal that retains underlying history/data. [Immutable datastore records](../src/munarium-datastore/src/records.rs) preserve historical citation text. [Physical deletion](ops/index-deletion-runbook.md) is an explicit operator procedure with retained surfaces. These are deliberate contracts, not accidental omissions to eliminate wholesale.
+The current [platform guide](../guides/platform-features.md) describes runbook soft removal that retains underlying history/data. [Immutable datastore records](../../src/munarium-datastore/src/records.rs) preserve historical citation text. [Physical deletion](../ops/index-deletion-runbook.md) is an explicit operator procedure with retained surfaces. These are deliberate contracts, not accidental omissions to eliminate wholesale.
 
 Create a retention inventory keyed by schema/artifact kind and removal mode. For each item declare origin links, ownership, current read behavior, physical cleanup, hold/exception rules, restore handling, and tests. Include sources, collection chunks, embeddings, manifests/archives, L0/L1 caches, vocabulary generations, checked answers, session turns, interactions, ledger/evidence, exports, and backups. A table-count check alone cannot discover content stored inside a JSON column or object archive.
 
@@ -908,7 +908,7 @@ Do not promise the last two modes as current general-purpose source APIs. The fi
 
 For a future erasure mode, commit retrieval/read denial and durable pending-cleanup work before asynchronous physical deletion. Every retry/restart must rediscover unfinished work; cleanup needs stable identities, idempotent operations, and shared-content reference protection. After restoring an older backup, reapply required denial state before serving, or explicitly state that the restore cannot yet satisfy the erasure contract. An expired pin should return a documented unavailable/removed error when the mode requires it, never resurrect content by rebuilding from retained sources.
 
-Do not reverse the existing evidence purge ordering casually: it deletes bytes before marking the row purged so a failed delete remains retryable. Marking first without durable pending-cleanup state would lose that retry. Preserve legal holds and qualify hold-versus-purge races. Reuse existing claim-once and hold tests in [PostgreSQL integration coverage](../src/munarium-store-pg/tests/pg_integration.rs).
+Do not reverse the existing evidence purge ordering casually: it deletes bytes before marking the row purged so a failed delete remains retryable. Marking first without durable pending-cleanup state would lose that retry. Preserve legal holds and qualify hold-versus-purge races. Reuse existing claim-once and hold tests in [PostgreSQL integration coverage](../../src/munarium-store-pg/tests/pg_integration.rs).
 
 Test exclusion/removal through warm cache, cold open, active and retired generation, pinned session, background rebuild, restart, restored state, shared-source use by another collection, hold placement, and partial cleanup failure. Record exactly which modes and surfaces each fixture proves. A registry check should fail when a new content-bearing table/artifact lacks a declared policy, while semantic fixtures prove that the declared policy actually works.
 
@@ -956,7 +956,7 @@ erasure or restore-denial contract. Existing automatic CI remains unchanged.
 
 ### 11.1 P11: exact integers and supported ranges — R17
 
-Inventory integer fields across [API types](../src/munarium-api-types/src/lib.rs), [typed MMP sources](../proto/mmp/v1/), [native Server API bridge](../proto/mmp/v1/server_api.proto), PostgreSQL columns/conversions, and all SDKs. Include sequence/head/pin, token counts, reservation amounts, watermarks, and reporting totals.
+Inventory integer fields across [API types](../../src/munarium-api-types/src/lib.rs), [typed MMP sources](../../proto/mmp/v1/), [native Server API bridge](../../proto/mmp/v1/server_api.proto), PostgreSQL columns/conversions, and all SDKs. Include sequence/head/pin, token counts, reservation amounts, watermarks, and reporting totals.
 
 Existing safeguards matter: `ServerApiService` transports JSON as UTF-8 bytes rather than a floating-point JSON structure, and the Python client already tests `9007199254740993`. Typed protobuf uses integer fields. These do not prove that every browser JSON consumer or PostgreSQL conversion is safe.
 
@@ -978,7 +978,7 @@ Change normative DTO/proto sources and generators, then run the documented publi
 
 ### 11.3 P11 implementation and local qualification
 
-The [wire inventory and direction-specific policy](wire-compatibility.md) records
+The [wire inventory and direction-specific policy](../reference/wire-compatibility.md) records
 REST/typed MMP/native bridge integer carriers, PostgreSQL limits, all four SDKs,
 browser precision and previous/current fixture scope. Sources and generated
 artifacts remain Server 1.2.1, SDK 1.1.1 and MMP v1. No DTO field, protobuf tag,
@@ -1046,11 +1046,11 @@ four-language conformance remain separate from the offline fixture evidence.
 
 ### 12.1 P13: frozen inputs and independently tested grading — R24 and R26
 
-**Implemented recording slice:** [frozen evaluation](guides/frozen-evaluation.md)
+**Implemented recording slice:** [frozen evaluation](../guides/frozen-evaluation.md)
 adds versioned content-addressed manifests, raw outcomes and independent grading
 receipts, exclusive record writes, source/case identity validation, and explicit
 measured-result checks in the existing documentation gate. The public
-[result index](../conformance/results/README.md) retains the scripted offline pilot.
+[result index](../../conformance/results/README.md) retains the scripted offline pilot.
 The producer persists all planned rows before grading with the existing example
 grader; malformed evidence now fails explicitly. Offline controls cover missing,
 duplicate and extra IDs, unknown usage, interruption, unauthorized evidence,
@@ -1063,13 +1063,13 @@ Munarium and the competent conventional baseline both passed all 60 histories,
 with zero unauthorized disclosures, so the approved five-point improvement
 criterion was rejected. Retain that negative result. Three fixed repetitions
 confirmed the frozen local retrieval, append and process-cold readiness budgets.
-The [result record](../conformance/results/README.md#local-live-qualification-001)
+The [result record](../../conformance/results/README.md#local-live-qualification-001)
 includes raw evidence, uncertainty, exact source/build identities, a failed setup
 pilot, cleanup and check results. These narrow deterministic fixtures do not
 qualify model-answer quality, broad governance benefit, power-on cold caches or
 release-wide SLOs; §12.2 and §12.3 continue to govern such broader campaigns.
 
-Reuse [the public example grader](../../docs/lab/example/grade.py), [its tests](../../scripts/test_lab_example.py), and [the performance guide](guides/measuring-performance.md). Positive and negative grader controls already exist; extend them rather than create a second scoring implementation.
+Reuse [the public example grader](../../../docs/lab/example/grade.py), [its tests](../../../scripts/test_lab_example.py), and [the performance guide](../guides/measuring-performance.md). Positive and negative grader controls already exist; extend them rather than create a second scoring implementation.
 
 Add malformed/missing evidence, duplicate/extra/missing case IDs, empty results, unauthorized evidence, opaque valid IDs, unknown usage, and transport-success/semantic-failure cases. Each control should assert the intended reason, not merely a nonzero exit. Use a scripted provider for a complete zero-cost producer → persisted answer/evidence → grader → receipt run before any live campaign.
 
@@ -1091,7 +1091,7 @@ Run an offline pilot to assess fixture difficulty, grader behavior, variance, an
 
 ### 12.3 Latency budgets after calibration — R22
 
-Reuse [the existing retrieval benchmark](../src/munarium-retrieval/tests/benchmark_baseline.rs). It compares PostgreSQL/datastore over synthetic data and includes cold/warm behavior; it is not yet an HTTP capacity benchmark or proof of a release-wide SLO.
+Reuse [the existing retrieval benchmark](../../src/munarium-retrieval/tests/benchmark_baseline.rs). It compares PostgreSQL/datastore over synthetic data and includes cold/warm behavior; it is not yet an HTTP capacity benchmark or proof of a release-wide SLO.
 
 Select three product paths with frozen workload definitions: retrieval p95 at a declared corpus/eligible fraction, ledger append under declared concurrency/history depth, and cold startup/readiness at declared database/artifact sizes. Measure stage times, correctness, goodput, memory, and candidate work where applicable. A faster failed request does not improve latency.
 
@@ -1124,7 +1124,7 @@ Retain raw samples or an auditable summary sufficient to check percentile comput
   `serde_json` features, pinned and minimum-compiler tests, and cross-resolution
   artifact exchange.
 
-The record is in [embedded-support.md](embedded-support.md), and the
+The record is in [embedded-support.md](../embedded-support.md), and the
 qualification in §13.4. The requirements below remain the rationale.
 
 Core, datastore, and memory-store manifests inherit workspace metadata and do not declare an MSRV. Datastore already emphasizes independent usability and has optional engine/artifact features. A repository compiler pin is not evidence of the minimum supported compiler.
@@ -1149,7 +1149,7 @@ The audit also fixed defects the lint cannot see:
 
 It replaced silent `null`/`{}` defaults with errors. Startup bind failures now
 exit 1 instead of panicking. A serving plane that fails after startup is
-recorded as gap 30 and addressed by the follow-up supervisor. See [panic-boundaries.md](panic-boundaries.md) and
+recorded as gap 30 and addressed by the follow-up supervisor. See [panic-boundaries.md](../panic-boundaries.md) and
 §13.4.
 
 Inventory production `unwrap`/`expect` sites by category: untrusted input, database/I/O, lock poisoning, date arithmetic, guarded invariants, and constant initialization. Existing chronology/date/regex handling and store lock/serialization paths need different remedies.
@@ -1174,7 +1174,7 @@ compiler versions, lockfile/input hashes, the exact packaged file list, feature
 overrides and final artifact identities; channel names alone are insufficient.
 Server's release workflow is separate from its source CI. The original input
 audit did not establish a reproducible release; see the
-[maintainer release guide](guides/releasing.md) for the current process.
+[maintainer release guide](../guides/releasing.md) for the current process.
 
 | Qualification environment | Availability and ownership record | Remaining authority/evidence |
 |---|---|---|
@@ -1186,7 +1186,7 @@ audit did not establish a reproducible release; see the
 
 Before scheduling a qualification milestone, list its environments, owner, availability check, cost authority, and expiry constraints. A build under emulation is not native runtime qualification. A validation-only infrastructure example is not a completed deployment/backup drill. Size any separately authorized paid campaign to include unresolved liability, without treating that planning number as permission to spend.
 
-Use the existing [numbered gaps record](guides/dev-guide.md) for missing evidence and owner waivers. Preserve the original failed/unrun outcomes and attach a revisit condition. Milestone closure, qualification success, elapsed time, human effort, and tool cost are different facts and should be recorded separately.
+Use the existing [numbered gaps record](../guides/dev-guide.md) for missing evidence and owner waivers. Preserve the original failed/unrun outcomes and attach a revisit condition. Milestone closure, qualification success, elapsed time, human effort, and tool cost are different facts and should be recorded separately.
 
 ### 13.4 P15 implementation and local qualification
 
@@ -1194,8 +1194,8 @@ P15 implements R32 and D5/R31 on branch `feat/p15-library-support`, starting fro
 `4e79d69` (P14). Every source result below was taken at `4a0ac6f`, the last code
 and documentation commit before this record. No migration, wire change or
 configuration variable was added. The records are
-[panic-boundaries.md](panic-boundaries.md) and
-[embedded-support.md](embedded-support.md).
+[panic-boundaries.md](../panic-boundaries.md) and
+[embedded-support.md](../embedded-support.md).
 
 **R32.** Clippy with the policy enabled found 146 production sites: 103 in
 service and library crates and 43 in tooling. Tests were written before fixes and
@@ -1280,7 +1280,7 @@ Deviations:
 - At this P15 qualification revision, DiskANN adjacency recovery lacked a
   poisoning test and post-startup serving failure remained gap 30. The follow-up
   adds both the direct adapter fixture and serving supervision; its evidence is
-  separate from this historical run (see [panic-boundaries.md](panic-boundaries.md#remaining-boundaries)).
+  separate from this historical run (see [panic-boundaries.md](../panic-boundaries.md#remaining-boundaries)).
 
 Unavailable or not claimed:
 
@@ -1347,7 +1347,7 @@ The database-dependent commands require a configured, isolated test database and
 
 For grader/checker changes, run `py -m unittest discover -s scripts -p "test_*.py"` from root, plus the new focused harness tests once implemented. For contract/SDK work, run the current publisher/re-vendoring, generation/drift, and per-language checks documented in contributor/client guidance. For migrations, qualify a fresh database and an upgrade of the preceding supported schema with realistic fictional data. Preserve checksum validation; never reset a database to conceal an upgrade defect.
 
-The detailed provider methods exist after PR #44. A `-Fault` tier or result-schema validator does not exist merely because this plan names it. The isolated consumer runner exists since P15: `pwsh tools/test-embedded-datastore.ps1` from `server/` ([embedded-support.md](embedded-support.md)). Add exact commands to the relevant documentation when those slices land. No live provider, deployment, infrastructure, or paid test is required to validate this plan.
+The detailed provider methods exist after PR #44. A `-Fault` tier or result-schema validator does not exist merely because this plan names it. The isolated consumer runner exists since P15: `pwsh tools/test-embedded-datastore.ps1` from `server/` ([embedded-support.md](../embedded-support.md)). Add exact commands to the relevant documentation when those slices land. No live provider, deployment, infrastructure, or paid test is required to validate this plan.
 
 ### 14.3 Acceptance and rollback checklist for each implementation slice
 
@@ -1428,7 +1428,7 @@ current requests and response validation.
 
 Serving-plane supervision, Azure client initialization failure, stream outcome
 poison recovery and direct DiskANN adjacency poison controls address the residual
-P15 boundaries. See [panic-boundaries.md](panic-boundaries.md). Matrix adopts the
+P15 boundaries. See [panic-boundaries.md](../panic-boundaries.md). Matrix adopts the
 shared receipt contract with selected-tier identities, native command failures,
 explicit missing environments, and owned PostgreSQL resources; its
 [runner documentation](https://github.com/iokaio/munarium-matrix#testing) records the local profile

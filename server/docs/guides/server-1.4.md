@@ -90,7 +90,7 @@ restore bootstrap authority under another key ID.
 The retained checkpoint fences database activation and recovery. Platform mode
 refuses legacy governing writes and protects its reserved ledger from ordinary
 credentials. Unenrolled databases retain legacy behavior. Once enrolled, a
-database refuses legacy startup. See [Stage 1 authority](../platform-stage1.md).
+database refuses legacy startup. See [Stage 1 authority](../reference/platform-stage1.md).
 
 Stage 2 records bind action artifacts, lifecycle prerequisites, logical producer,
 authenticated recorder, generation and stream continuity. Exact retries return
@@ -104,7 +104,7 @@ again after callbacks, then atomically records the participant receipt, canonica
 transition archive and accountability event. Outgoing participant HTTP uses
 HTTP/1.1; native gRPC still uses HTTP/2. Head responses retain
 `cell_resumed:false` and `execution_enabled:false`.
-See [Stage 2 records and activation](../platform-stage2.md).
+See [Stage 2 records and activation](../reference/platform-stage2.md).
 
 These implementations consume **proposed** candidate contracts. A release of
 the implementation does not accept those contracts, certify remote evidence,

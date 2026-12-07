@@ -15,7 +15,7 @@ at `GET /v1/command-recovery/receipt?key=...`. See the
 
 **ClearView additions (Server 1.5, release ready).** Each is opt-in or
 an optional member; an omitted option returns the v1.4 response byte for byte.
-See [wire compatibility](../wire-compatibility.md#clearview-phase-2-explain-a-retrieval-result).
+See [wire compatibility](../reference/wire-compatibility.md#clearview-phase-2-explain-a-retrieval-result).
 
 - `POST /v1/search` accepts `disclose_execution: true` (R1) and then adds an
   `execution` object: `version` (1), `engine` (`postgresql` or `datastore`),
@@ -152,9 +152,9 @@ this is separate from a ledger sequence pin. See the
 | Group | Method + path | gRPC twin |
 |---|---|---|
 | Command | `POST /v1/versions` | `CommandService/CreateVersion` |
-| Platform authority | `GET` / `POST /v1/platform/{tenant}/authority` — explicit mTLS platform profile; see [authority ceremony](../platform-stage1.md) | `ServerApiService/GetPlatformAuthority`, `TransitionPlatformAuthority` |
-| Platform records | `POST /v1/platform/{tenant}/records` — authenticated append, lookup, archive, replay and pinned retained-record checkpoint export; experimental [Stage 2 action operations](../platform-stage2.md) | `ServerApiService/PlatformRecords` |
-| Platform activation | `POST /v1/platform/{tenant}/activation` — governed coordinator apply and participant lookup/head; [Stage 2](../platform-stage2.md) | `ServerApiService/PlatformActivation` |
+| Platform authority | `GET` / `POST /v1/platform/{tenant}/authority` — explicit mTLS platform profile; see [authority ceremony](../reference/platform-stage1.md) | `ServerApiService/GetPlatformAuthority`, `TransitionPlatformAuthority` |
+| Platform records | `POST /v1/platform/{tenant}/records` — authenticated append, lookup, archive, replay and pinned retained-record checkpoint export; experimental [Stage 2 action operations](../reference/platform-stage2.md) | `ServerApiService/PlatformRecords` |
+| Platform activation | `POST /v1/platform/{tenant}/activation` — governed coordinator apply and participant lookup/head; [Stage 2](../reference/platform-stage2.md) | `ServerApiService/PlatformActivation` |
 | | `POST /v1/versions/{id}/claims` (optional `origin` block — connector provenance, returned on every claim read; `null` on model-extracted claims) | `ProposeClaim` |
 | | `POST /v1/versions/{id}/events` | `AppendEvents` (batch, gated as one unit) |
 | | `POST /v1/versions/{id}/promises` | `OpenPromise` |

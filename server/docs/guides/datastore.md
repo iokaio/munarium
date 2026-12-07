@@ -1222,7 +1222,7 @@ These are the existing Datastore references and the adjacent deployment guides:
 |---|---|
 | [Root README: derived indexes](../../../README.md#other-document-stores-and-derived-indexes) | Relationship to ledger/document storage and quick deployment overview |
 | [Server environment reference](../../README.md#configuration-env-vars) | Full Server configuration, including Datastore settings |
-| [Architecture §5.2](../architecture.md#52-the-datastore-tier-immutable-search-artifacts) | Engine boundary, immutable artifacts and no-fallback serving |
+| [Architecture §5.2](../concepts/architecture.md#52-the-datastore-tier-immutable-search-artifacts) | Engine boundary, immutable artifacts and no-fallback serving |
 | [Developer guide §8A](dev-guide.md#8a-the-datastore-plane-derived-indexes-beside-postgresql) | Datastore architecture, lifecycle, API behavior, readiness and development evidence |
 | [Developer guide §4](dev-guide.md#4-workspace-tour-the-crates-and-their-boundaries) | Crate map and retrieval coordinator; see the Datastore discussion in that chapter |
 | [Developer guide §10](dev-guide.md#10-ci-and-the-path-to-production) | CI boundaries, Docker mounts and deployment considerations |

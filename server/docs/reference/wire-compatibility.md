@@ -8,9 +8,9 @@ P10 erasure and continuous reauthorization are outside this work.
 
 ## Integer field inventory
 
-Normative sources are [REST DTOs](../src/munarium-api-types/src/lib.rs),
-[typed MMP](../proto/mmp/v1/) and the
-[native bridge](../proto/mmp/v1/server_api.proto). Integers remain JSON numbers;
+Normative sources are [REST DTOs](../../src/munarium-api-types/src/lib.rs),
+[typed MMP](../../proto/mmp/v1/) and the
+[native bridge](../../proto/mmp/v1/server_api.proto). Integers remain JSON numbers;
 typed protobuf tags and scalar types are unchanged. The native bridge carries
 UTF-8 JSON bytes, not `google.protobuf.Struct` floating-point numbers.
 
@@ -23,7 +23,7 @@ UTF-8 JSON bytes, not `google.protobuf.Struct` floating-point numbers.
 | Reports: interactions, turns, overrides, tokens, held/settled tokens, reservations, limit/remaining, requests/errors, runs/steps, active users, refusals/completions, percentiles, hierarchy/completeness totals, bucket seconds | REST `i64`; native bridge only for full reports | Signed 64-bit DTOs and SQL aggregates. Converting memory-store `u64` budget totals or adding held/settled amounts must fail instead of wrapping. |
 | Source/file `bytes_len`; bulk `total`, `already_present`, `stored`, `skipped_existing`, `pending`, `failed`, missing/mismatched counts | REST `u64`; typed source length `uint64` | Bulk manifest lengths persist as `BIGINT`; HTTP source payload has an independent 256 MiB ceiling and file/batch input has a 500-item ceiling. Collection `source_count` is `i64` / protobuf `int64`. |
 | Digest `tier` | REST `u8`; protobuf `uint32` | REST numeric carrier maximum 255; typed gRPC must reject 256 before narrowing. This carrier limit is separate from supported digest tiers. |
-| `top_k`, limits/fact limits, `max_tokens`, token budgets, embedding `dimensions`, ranks, ordinals, retries, disclosed conflicts, runbook versions | Mostly REST/protobuf `u32`; some REST `usize` or `u64` | Per-operation limits apply before allocation; the [token budget table](tokenbudgets.md) defines the eight configured ceilings. PostgreSQL chunk/approval ordinals are nonnegative `INTEGER` (maximum 2147483647). Typed embedding dimensions use `uint32`, while the REST DTO uses `u64`. |
+| `top_k`, limits/fact limits, `max_tokens`, token budgets, embedding `dimensions`, ranks, ordinals, retries, disclosed conflicts, runbook versions | Mostly REST/protobuf `u32`; some REST `usize` or `u64` | Per-operation limits apply before allocation; the [token budget table](../tokenbudgets.md) defines the eight configured ceilings. PostgreSQL chunk/approval ordinals are nonnegative `INTEGER` (maximum 2147483647). Typed embedding dimensions use `uint32`, while the REST DTO uses `u64`. |
 | Access/minimum access levels; interaction status/latency; artifact format version/file count/attempts | REST `i32`; relevant typed fields `int32` | Signed 32-bit carrier, with endpoint-specific valid values. These are not general unsigned counters. |
 | Artifact bytes, evidence row windows, generation and expected/staged/serving generations | REST `i64`; native bridge | Signed 64-bit database fields, with domain checks for valid generations/window bounds. |
 | Build-job history (ClearView R6/R9): per-version `attempts`, progress `units_done` / `units_total`, event `seq`; `generation`, `selected_ordinal`, `committed_generation`, `attempt_generation` | REST `i64` / `i32`; native bridge only | Nonnegative `BIGINT` / `INTEGER` columns. New members on new read-only routes; absent `units_total` means unknown, never zero. No typed protobuf message or field is added. |
@@ -33,8 +33,8 @@ UTF-8 JSON bytes, not `google.protobuf.Struct` floating-point numbers.
 | Context estimated/budget tokens, health latency/failure counts, turn elapsed milliseconds, authoring finding totals, datastore chunk count, build `max_chars`, token `ttl_secs` | REST `u64` / `usize`; relevant typed fields `uint64` | In-memory/computed quantities are not all persisted `BIGINT`s. Token TTL retains its 24-hour clamp. Existing admission and resource caps remain in effect. |
 
 The PostgreSQL implementation is in
-[store-pg](../src/munarium-store-pg/src/) and
-[retrieval-pg](../src/munarium-retrieval-pg/src/). Existing budget reservation
+[store-pg](../../src/munarium-store-pg/src/) and
+[retrieval-pg](../../src/munarium-retrieval-pg/src/). Existing budget reservation
 range checks and core checked usage sums are controls, not new fixes. SQL
 aggregation failure is an error, never a truncated successful report. The
 inventory does not assert that every platform-sized allocation or internal
@@ -95,7 +95,7 @@ usage/optional metadata, missing/null fields, future fields/enums and opaque IDs
 They qualify current decoders against those shapes; they are not an execution
 claim for every previously published SDK/server binary. The full named API still
 requires Server 1.2; Server 1.1 compatibility applies to the historical typed
-facades described in [the SDK record](../../clients/compatibility.json).
+facades described in [the SDK record](../../../clients/compatibility.json).
 
 The actual SDK source references are `clients-v1.1.0` at
 `afd3eb7bfcea253ce7f48f7060c72c23e26920c0` and `clients-v1.1.1` at
@@ -116,7 +116,7 @@ change. Source and generated versions remain Server wire crates 1.2.1, SDKs
 automatic; no re-vendoring is needed for tests or conversion implementation fixes.
 
 Validation results and exact regression commands are recorded with
-[P11 in the implementation plan](lessons-from-vcp-impl.md#11-wire-compatibility).
+[P11 in the implementation plan](../design/lessons-from-vcp-impl.md#11-wire-compatibility).
 
 ## ClearView release status
 
@@ -169,7 +169,7 @@ choices are taken as follows:
 ### R11: retry guidance
 
 Problems may carry `retryable`/`retry_action` for the slugs listed in
-[retry guidance](api/errors.md#retry-guidance), and gRPC adds the same keys to
+[retry guidance](../api/errors.md#retry-guidance), and gRPC adds the same keys to
 existing `ErrorInfo` metadata. Other problems serialize exactly as before.
 
 ## ClearView phase 6: optional inference stages

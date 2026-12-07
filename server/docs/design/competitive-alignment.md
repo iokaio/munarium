@@ -49,11 +49,11 @@ conditional on the incomplete comparator evidence.
 
 | Area | Comparator: unverified description | Munarium: repository evidence | Assessment |
 |---|---|---|---|
-| Core model | Analyst SaaS with a tabular multi-document analysis view, a chat assistant, reusable agents and skills, and project workspaces. | Governed-memory service with shapes, runbooks, sessions and an operator console; the [architecture](../architecture.md) separates kernel, orchestration and interfaces. | **Out of scope:** recreating the analyst application. Integration is useful. |
+| Core model | Analyst SaaS with a tabular multi-document analysis view, a chat assistant, reusable agents and skills, and project workspaces. | Governed-memory service with shapes, runbooks, sessions and an operator console; the [architecture](../concepts/architecture.md) separates kernel, orchestration and interfaces. | **Out of scope:** recreating the analyst application. Integration is useful. |
 | Retrieval | Multi-step, agent-driven retrieval. | Hybrid retrieval and provenance are explicit in [retrieval types](../../src/munarium-core/src/retrieval.rs); [checked answers](../guides/collection-vocabularies.md) and [ClearView inference](../guides/inference-endpoints.md) add distinct capabilities. Semantic indexing/reranking is opt-in; the existing hash path remains the default. | **Parity:** retrieval purpose; no quality or architectural superiority established by marketing terminology. |
-| Citations | Sentence and cell citations, including spreadsheet notes. | [Pinned chunk provenance](../../src/munarium-retrieval-pg/src/provenance.rs) carries exact text offsets when resolvable and page/paragraph locations. Matrix's [evidence manifest](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/contract/evidence-manifest.schema.json) and [result types](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/src/munarium-matrix-core/src/result.rs) retain typed columns, stable row IDs, hashes and coverage; [Server model evidence](../model-evidence.md) preserves those row references. | **Parity:** checked passages and typed row/cell evidence. **Gap:** answer-span bindings and original-workbook sheet/cell coordinates with Office presentation; a sealed result cell is not a spreadsheet source coordinate. |
+| Citations | Sentence and cell citations, including spreadsheet notes. | [Pinned chunk provenance](../../src/munarium-retrieval-pg/src/provenance.rs) carries exact text offsets when resolvable and page/paragraph locations. Matrix's [evidence manifest](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/contract/evidence-manifest.schema.json) and [result types](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/src/munarium-matrix-core/src/result.rs) retain typed columns, stable row IDs, hashes and coverage; [Server model evidence](../concepts/model-evidence.md) preserves those row references. | **Parity:** checked passages and typed row/cell evidence. **Gap:** answer-span bindings and original-workbook sheet/cell coordinates with Office presentation; a sealed result cell is not a spreadsheet source coordinate. |
 | Memory/history | No ledger, correction or point-in-time semantics identified in the supplied analysis. | [Ledger resolution](../../src/munarium-core/src/ledger.rs) and [conformance scenarios](../../conformance/SCENARIOS.md) cover supersession, disputed claims and sequence-pinned views across a lineage. | **Lead:** explicit, testable historical semantics. Comparator support remains unknown. |
-| Governance | Roles, audit logs, directory provisioning and information barriers. | [Server security](../security-posture.md) and [write-path policies](../ops/governance-policy-upgrade.md) combine with Matrix's [declared source capabilities](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/src/munarium-matrix-adapter/src/capabilities.rs), scoped reads, denied columns, coverage and [promotion-gated reconciliation](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/docs/guides/mode-c-reconcile.md). Server implements experimental [Stage 1 decision records](../platform-stage1.md) and [Stage 2 action records and an activation participant](../platform-stage2.md) under proposed candidates, with `execution_enabled:false` and no target execution grant. | **Lead:** explicit governed reads and state transitions; **gap:** no demonstrated packaged directory-provisioning equivalent. Source policy support varies by adapter; do not claim universal enterprise-control superiority. |
+| Governance | Roles, audit logs, directory provisioning and information barriers. | [Server security](../security-posture.md) and [write-path policies](../ops/governance-policy-upgrade.md) combine with Matrix's [declared source capabilities](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/src/munarium-matrix-adapter/src/capabilities.rs), scoped reads, denied columns, coverage and [promotion-gated reconciliation](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/docs/guides/mode-c-reconcile.md). Server implements experimental [Stage 1 decision records](../reference/platform-stage1.md) and [Stage 2 action records and an activation participant](../reference/platform-stage2.md) under proposed candidates, with `execution_enabled:false` and no target execution grant. | **Lead:** explicit governed reads and state transitions; **gap:** no demonstrated packaged directory-provisioning equivalent. Source policy support varies by adapter; do not claim universal enterprise-control superiority. |
 | Structured data | Warehouse connectors. | Matrix implements three relational adapters, immutable landing exports, reviewed query contracts and native aggregate views; see its [adapter inventory](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/docs/adapters/build-matrix.md) and [query path](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/src/munarium-matrix-workers/src/query.rs). The [asset grammar](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/src/munarium-matrix-types/src/assets.rs) also names proprietary warehouse/semantic adapters, but the open build refuses unavailable adapters rather than supplying them. Server consumes [wire evidence](../../src/munarium-server/src/evidence_providers.rs). | **Parity:** implemented structured-source integration; a distinct governed-query and evidence foundation. Proprietary breadth and comparative performance remain unverified. |
 | Licensed content | Licensed financial and research data feeds. | Matrix's [landing adapter](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/src/munarium-matrix-adapter-landing/src/lib.rs) can ingest appropriately typed, customer-entitled exports through a declared manifest. Its [public adapter interface](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/src/munarium-matrix-adapter/src/lib.rs) supports source extensions. Neither the inspected adapters nor [support terms](../../../SUPPORT.md) establish licensed research subscriptions or native financial-feed integrations. | **Gap:** feed-specific integration and content rights, not an absent ingestion foundation. Content resale remains **out of scope**. |
 | Document stores | Enterprise sources spanning content management, file sharing, data rooms and relationship systems. | Matrix reads immutable CSV/JSONL exports from local files or an Azure Blob container and [materializes records into governed documents](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/src/munarium-matrix-workers/src/sync.rs). Server separately stores raw bytes and extracts documents through [source stores](../guides/source-stores.md). The [Matrix inventory](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/docs/adapters/build-matrix.md) does not establish arbitrary document-library crawling, binary attachment sync or enterprise ACL change feeds. | **Parity:** file/export ingestion and governed record materialization. **Gap:** direct enterprise document-store integration; do not confuse record documents with general document-library support. |
@@ -61,7 +61,7 @@ conditional on the incomplete comparator evidence.
 | Integration surface | A recently announced API and MCP server for external chat clients. | Server has [REST](../api/rest.md), [gRPC](../api/grpc.md), [four SDKs](../../../clients/README.md) and the default-off ClearView [eleven-tool MCP catalog](../ops/mcp.md#tools). Matrix independently implements [asset-derived MCP tools](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/src/munarium-matrix-server/src/mcp.rs), REST and a [streaming query RPC](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/proto/matrix/v1/matrix.proto). Its MCP revision is `2025-03-26`, distinct from Server's two revisions. | **Parity:** existing APIs and MCP surfaces. **Gap:** deferred Server memory capabilities and qualification of specific client/service combinations; do not merge the catalogs or assume protocol equivalence. |
 | Models | Choice of model provider. | [Provider configuration](../../README.md#what-is-built-and-what-is-not) supports customer credentials and a [local generation/embedding endpoint](../guides/ollama.md). [Inference enrollment](../guides/inference-endpoints.md) is separate from completion-provider selection. | **Parity:** provider choice; **lead:** documented local option. No claim of arbitrary-model compatibility. |
 | Deployment | SaaS with regional deployment options and dedicated tenancy. The supplied analysis leaves customer-controlled deployment unknown. | [Container setup](../../CONTAINER.md), [deployment runbook](../ops/deployment-runbook.md) and [source stores](../guides/source-stores.md) support self-hosting. The [capability record](../../README.md#what-is-built-and-what-is-not) explicitly limits infrastructure qualification. | **Lead:** customer-operated deployment; absence of comparator self-hosting remains unverified. |
-| Security/compliance | Reported third-party security and AI-management certifications. | [Security posture](../security-posture.md), [authority audit](../authority-audit.md), [retention inventory](../ops/retention-inventory.md) and [security policy](../../../SECURITY.md) provide engineering evidence. No corresponding certification/attestation was identified in these sources. | **Gap:** independently assessed organizational and operational assurance. Code controls are not certification. |
+| Security/compliance | Reported third-party security and AI-management certifications. | [Security posture](../security-posture.md), [authority audit](../security/authority-audit.md), [retention inventory](../ops/retention-inventory.md) and [security policy](../../../SECURITY.md) provide engineering evidence. No corresponding certification/attestation was identified in these sources. | **Gap:** independently assessed organizational and operational assurance. Code controls are not certification. |
 | License/cost | Unconfirmed seat, enterprise and procurement estimates below. | [Apache-2.0 license](../../../LICENSE) and a separate proprietary subscription/support offer in [SUPPORT.md](../../../SUPPORT.md). Hosting, inference, integration and operations still cost money. | **Lead:** open-source licensing and deployment choice; total-cost advantage is unproven. **Gap:** no verified marketplace procurement offer. |
 | Services | Embedded implementation engineering services. | [Support policy](../../../SUPPORT.md) distinguishes community assistance without response commitments from separately contracted support. It establishes no equivalent embedded delivery service. | **Gap:** demonstrated service offering; staffing commitments are **out of scope** here. |
 
@@ -100,7 +100,7 @@ summary that is not archived here.
 4. **Sequence history is not a blanket bitemporal guarantee.** `as_of_seq` pins
    recorded ledger state; it does not establish independent valid-time and
    transaction-time querying. Moreover, hierarchy fact layers currently report
-   `as_of_seq: null`, as [model-evidence.md](../model-evidence.md) states. Native
+   `as_of_seq: null`, as [model-evidence.md](../concepts/model-evidence.md) states. Native
    ledger pins must not be attributed to every retrieval or session path.
 5. **The initial evaluation undercounted Matrix.** Its open adapters implement
    relational sources and immutable CSV/JSONL landing files, not just an abstract
@@ -124,7 +124,7 @@ summary that is not archived here.
    participant reports `execution_enabled:false`. Neither stage grants target
    execution. Matrix reconciliation promotion remains a separate authority.
    [Matrix support inventory](https://github.com/iokaio/munarium-matrix/blob/79aa8c573011e8095c171dc532b01f19a6ecda63/docs/adapters/build-matrix.md)
-   · [Stage 1](../platform-stage1.md) · [Stage 2](../platform-stage2.md)
+   · [Stage 1](../reference/platform-stage1.md) · [Stage 2](../reference/platform-stage2.md)
 8. **The remaining negatives and leads need qualification.** Object storage is
    not document-source synchronization; DOCX ingestion is not document output;
    absence of certification evidence is not an audit finding; open-source
@@ -227,7 +227,7 @@ gRPC handlers refuse capability JWTs, so the contract decision must explicitly
 address gRPC admission and parity. Preserve existing static-token behavior and
 keep MCP callers on attenuated authority.
 [grpc.rs](../../src/munarium-server/src/grpc.rs)
-· [Authority audit](../authority-audit.md)
+· [Authority audit](../security/authority-audit.md)
 
 The proposal requires an idempotency key and an effective `expected_head`,
 including a defined empty-lineage case. A contract decision must specify how the
@@ -374,7 +374,7 @@ Forged offsets, mismatched hashes and unknown row/column IDs must be rejected;
 unresolvable precision must remain unknown. Run extraction/provenance tests,
 artifact round trips, answer tests and REST/gRPC/SDK compatibility checks. Update
 [file-reference documentation](../guides/collection-vocabularies.md),
-[model evidence](../model-evidence.md) and the API references. Acceptance means a
+[model evidence](../concepts/model-evidence.md) and the API references. Acceptance means a
 consumer can resolve each supported locator against the pinned authorized bytes,
 while old callers and indexes retain their meaning. Open decisions: supported
 spreadsheet formats, locator version, coordinate convention, formula semantics,
@@ -389,10 +389,10 @@ of standards or an assertion that any control is satisfied:
 
 | Evidence starting point | Candidate control topics | Evidence still needed |
 |---|---|---|
-| [Security posture](../security-posture.md), [authority audit](../authority-audit.md) | SOC 2 logical access; ISO 27001 access and identity controls | Deployment boundary, identity-provider practices, access reviews and operating samples. |
+| [Security posture](../security-posture.md), [authority audit](../security/authority-audit.md) | SOC 2 logical access; ISO 27001 access and identity controls | Deployment boundary, identity-provider practices, access reviews and operating samples. |
 | [CI](../../../.github/workflows/server-ci.yml), [security policy](../../../SECURITY.md), [validation](../guides/validation.md) | Change control, vulnerability management and secure development | Organizational ownership, incident exercises, remediation records and coverage over time. |
 | [Retention](../ops/retention-inventory.md), [backup/restore](../ops/backup-restore.md) | Confidentiality, retention and availability | Approved retention obligations and restore/drill evidence for the actual service boundary. |
-| [Model evidence](../model-evidence.md), [frozen evaluation](../guides/frozen-evaluation.md), [accounting](../guides/monetary-accounting.md) | ISO 42001 AI governance, evaluation, oversight and supplier responsibilities | Defined AI-system scope, risk/impact assessment, accountable oversight and operational monitoring. |
+| [Model evidence](../concepts/model-evidence.md), [frozen evaluation](../guides/frozen-evaluation.md), [accounting](../guides/monetary-accounting.md) | ISO 42001 AI governance, evaluation, oversight and supplier responsibilities | Defined AI-system scope, risk/impact assessment, accountable oversight and operational monitoring. |
 
 **Components and compatibility.** A future indexed readiness page under
 `server/docs/` should reference these maintained sources and sanitized receipts,
@@ -613,7 +613,7 @@ it. Use the publisher and generator to update vendored contracts and generated
 clients. Use optional fields or an explicitly negotiated profile. An old reader
 that ignores a field supplies no evidence of support. Check old SDK readers
 before adding a closed enum variant. [Contract ownership](../../contract/README.md)
-· [Wire compatibility](../wire-compatibility.md)
+· [Wire compatibility](../reference/wire-compatibility.md)
 · [ClearView compatibility](README.md#v14-compatibility)
 
 All persistence changes are additive. Apply new Server migrations in
@@ -650,8 +650,8 @@ an activation participant under proposed candidates. The participant reports
 contract acceptance remains separate. This evaluation relies on the local
 guides for the implemented boundary.
 [Stage 1 authorization](../../../AGENTS.md#stage-1-development-authorization)
-· [Stage 1 decision records](../platform-stage1.md)
-· [Stage 2 action records and activation](../platform-stage2.md)
+· [Stage 1 decision records](../reference/platform-stage1.md)
+· [Stage 2 action records and activation](../reference/platform-stage2.md)
 
 The work packages propose scope and ownership. Existing scoped implementation
 authority applies. Broader work, including Matrix changes and qualification

@@ -234,7 +234,7 @@ connecting).
 
 ## Platform action records
 
-Experimental [Stage 2 records](../platform-stage2.md) use existing error families:
+Experimental [Stage 2 records](../reference/platform-stage2.md) use existing error families:
 `invalid-input` for invalid canonical shapes/digests or missing prerequisites,
 `forbidden` for current identity, producer, scope or recovery refusal, and
 `idempotency-mismatch` for changed immutable identities. Exhausted storage

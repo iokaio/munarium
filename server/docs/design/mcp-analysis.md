@@ -110,7 +110,7 @@ All entries require `mcp` plus the scope shown. List each authorized tool once, 
 
 Measure the serialized envelope, including both structured and text representations, with bounded buffering. Bound inputs and responses before expensive or stateful operations where feasible. Gate every state-changing or budget-consuming tool on the interruption cases below. A JSON-RPC request ID correlates a single exchange and may change on reconnection.
 
-Keep citation quotes exact in both result formats. Treat source text as evidence for the model and never copy it into schemas, annotations or action instructions. Document field absence on an older response and distinguish a skipped retrieval stage from an empty corpus. Generate an optional output schema only once both conformance and the reference page can use the same source. Annotations describe side effects for the user interface. Enforcement belongs to the dispatcher and native handlers. [Wire compatibility policy](../wire-compatibility.md).
+Keep citation quotes exact in both result formats. Treat source text as evidence for the model and never copy it into schemas, annotations or action instructions. Document field absence on an older response and distinguish a skipped retrieval stage from an empty corpus. Generate an optional output schema only once both conformance and the reference page can use the same source. Annotations describe side effects for the user interface. Enforcement belongs to the dispatcher and native handlers. [Wire compatibility policy](../reference/wire-compatibility.md).
 
 ### 5.3 Recovering an interrupted call
 

@@ -279,7 +279,7 @@ Prefer a roll-forward fix when these accounting methods or estimator are require
 ## Dispatch accounting inventory
 
 The following describes the implemented policy, including uncapped paths.
-The [implementation roadmap](lessons-from-vcp-impl.md#42-p05-make-the-admission-coverage-explicit--r15-and-r14)
+The [implementation roadmap](design/lessons-from-vcp-impl.md#42-p05-make-the-admission-coverage-explicit--r15-and-r14)
 records D1's opt-in config-wide policy and D7's separate diagnostic access work.
 
 Set `spec.budgets.dailyTotalTokens` to a nonnegative signed 64-bit integer to
@@ -338,7 +338,7 @@ may leave it held even if no response arrives; stale sweeping settles the origin
 estimate. The reservation is not refunded merely because the future was dropped.
 This also covers uncertainty between reserving and sending. Complete observed
 usage may settle below the estimate; missing/partial usage follows the conservative
-rules in [invocation provenance](architecture.md#93-invocation-provenance).
+rules in [invocation provenance](concepts/architecture.md#93-invocation-provenance).
 
 Session `completion` progress events use a zero-based sequence across the initial
 answer, truncation re-ask and corrective re-asks: `0, 1, 2, ...`. These are logical

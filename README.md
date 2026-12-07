@@ -64,6 +64,18 @@ includes [scenarios](server/docs/guides/lens.md#when-it-helps) and a
 [deployment decision checklist](server/docs/guides/lens.md#is-lens-right-for-my-deployment);
 inference is opt-in and Lens production qualification is pending.
 
+## Documentation
+
+**[docs/README.md](docs/README.md)** is the index of all documentation in this repository:
+getting started, guides, concepts, reference, operations, security, release, design and
+history, with a reading path for evaluators, operators, developers, security reviewers and
+release reviewers. [docs/HISTORY.md](docs/HISTORY.md) records the releases and significant
+efforts so far.
+
+**AI agents:** read [docs/ai/README.md](docs/ai/README.md) (also reachable from
+[llms.txt](llms.txt)). It describes how Munarium works, why it exists, and how to use the
+Docker image and client libraries in code you are asked to build.
+
 ## Guides
 
 - **[Getting started](server/docs/guides/getting-started.md)** — deploy the published

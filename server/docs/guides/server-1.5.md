@@ -27,7 +27,7 @@ The baseline is tag `v1.4.0`, source
 
 Each wire addition is opt-in or an optional member. Omitted options return the
 v1.4 response. The new wire fields are release ready by maintainer decision of
-20 November 2026; see [wire compatibility](../wire-compatibility.md#clearview-release-status).
+20 November 2026; see [wire compatibility](../reference/wire-compatibility.md#clearview-release-status).
 
 ## API and SDK compatibility
 

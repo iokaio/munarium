@@ -6,7 +6,7 @@ munarium-server. Three kinds of document live here:
 | Directory | Kind | What it is |
 |---|---|---|
 | [`shapes/`](shapes/) | `Shape` | The fact schema, supersession identity, chunking and indexing a collection is governed by. |
-| [`pipelines/`](pipelines/) | `Runbook` (v1) | A single-shape reindex pipeline (`tickets-reindex`) following the same five-step shape as [architecture.md §7](../docs/architecture.md)'s worked example (`cuad-reindex@2`). |
+| [`pipelines/`](pipelines/) | `Runbook` (v1) | A single-shape reindex pipeline (`tickets-reindex`) following the same five-step shape as [architecture.md §7](../docs/concepts/architecture.md)'s worked example (`cuad-reindex@2`). |
 | [`applications/`](applications/) | `Runbook` (v2) | One worked retrieval application per corpus, expressed as server-side collections. |
 
 Everything here parses through `munarium_runbooks::parse_runbook` /

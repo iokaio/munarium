@@ -46,7 +46,7 @@ own verification separately; the local receipts did not run `cosign`.
 | [MMP scenarios](../../conformance/SCENARIOS.md) | Seven wire scenarios and one kernel scenario | Every scenario passes on both transports | `mmp-conformance`; the four client conformance suites |
 | Client conformance suites at `clients-v1.4.0` | Scenarios plus plane and platform smokes per language | Pass, with the documented chronology skip | Each client's `conformance` target |
 | [Helm render test](../../../scripts/test_helm_chart.py) | Eight render cases, including a byte comparison of the legacy render with the v1.4.0 chart | Identical legacy render | `py scripts/test_helm_chart.py` |
-| [Wire inventory](../wire-compatibility.md) | Integer carriers, unknown-field and presence policy | As documented | Offline boundary fixtures named there |
+| [Wire inventory](../reference/wire-compatibility.md) | Integer carriers, unknown-field and presence policy | As documented | Offline boundary fixtures named there |
 
 ## Accountable components
 

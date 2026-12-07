@@ -10,9 +10,9 @@ Munarium Enterprise is a separate proprietary distribution of this software with
 supported deployment architectures and a support term; it is not open source, and nothing here
 grants any right to it ([SUPPORT.md](../SUPPORT.md)).
 
-The authoritative design is [docs/architecture.md](docs/architecture.md).
+The authoritative design is [docs/architecture.md](docs/concepts/architecture.md).
 
-The experimental [Stage 2 action-record adapter](docs/platform-stage2.md) adds
+The experimental [Stage 2 action-record adapter](docs/reference/platform-stage2.md) adds
 governed archives, lifecycle events and exact acknowledgements to the existing
 platform records API. Its candidate status and remaining component work are
 documented separately from released capabilities.
@@ -308,7 +308,7 @@ future architecture; it is not a list of environment switches that enable every 
 | Pooling | direct sqlx pool | pgcat transaction pooling, watermark-routed replicas |
 | Secrets | env/file in compose; your secret store (Key Vault, CSI) when deployed | Secrets Store CSI + customer vault |
 | Cells | one | share-nothing fleet, tenant placement |
-| gRPC transport security | plaintext listener in the legacy profile | TLS at an ingress/proxy; the experimental platform profile supports direct mTLS ([platform Stage 1](docs/platform-stage1.md)) |
+| gRPC transport security | plaintext listener in the legacy profile | TLS at an ingress/proxy; the experimental platform profile supports direct mTLS ([platform Stage 1](docs/reference/platform-stage1.md)) |
 
 ## Conformance
 

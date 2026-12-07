@@ -131,7 +131,7 @@ runbook versions: `financial-advisory` 6, `history-revolution` 3,
 high effort. Existing sessions retain their runbook version; use fresh sessions
 after applying an updated runbook. These changes are not a claim of better model
 quality without workload-specific evaluation. See
-[provider configuration](managing-key-and-secrets.md) and [model evidence](../model-evidence.md).
+[provider configuration](managing-key-and-secrets.md) and [model evidence](../concepts/model-evidence.md).
 
 ## Optional monetary accounting
 
@@ -286,9 +286,9 @@ and replay authoritative journals before serving restored databases. See
   Production panic shortcuts are denied with documented exceptions; the policy
   checker parses actual crate attributes. ([#61], [#62])
 
-References: [wire compatibility](../wire-compatibility.md),
+References: [wire compatibility](../reference/wire-compatibility.md),
 [embedded support](../embedded-support.md), [panic boundaries](../panic-boundaries.md),
-[datastore operations](datastore.md) and [governance baseline](../governance-baseline.md).
+[datastore operations](datastore.md) and [governance baseline](../design/governance-baseline.md).
 
 ## New management API operations
 

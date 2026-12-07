@@ -17,7 +17,7 @@ as `coverage: Gap: ...` describe missing assurance, not successful tests.
 | Mode | Current scope | What the mode does not establish |
 |---|---|---|
 | Retrieval exclusion | Eligible current retrieval can stop selecting content; rebuilding selects the current source bytes | Removal of historical citations, other collections' versions or originals |
-| Access revocation | Current endpoint authority restricts the caller; see the [authority audit](../authority-audit.md) for exact paths and session snapshot limits | Recall of delivered answers, exported files or provider copies |
+| Access revocation | Current endpoint authority restricts the caller; see the [authority audit](../security/authority-audit.md) for exact paths and session snapshot limits | Recall of delivered answers, exported files or provider copies |
 | Logical removal | Source denial also governs bound scopes, pins, rebuilds and public session copies; existing lifecycle states retain their scope | Cascading removal of independent audit copies |
 | Physical erasure | PostgreSQL source-original cleanup, evidence-byte purge and separately authorized operator procedures have narrow scopes | All-copy deletion, cloud object erasure or operational restore qualification |
 | Protected retention | Append-only provenance, source-original holds and separate evidence legal holds preserve their declared surfaces | A general regulatory retention API or uniform duration |
@@ -124,7 +124,7 @@ Current mTLS and governing authority control admission; record reads additionall
 require current Warden evidence. Authority restore fencing requires the checkpoint
 to survive independently of a database rollback. It does not independently fence
 the decision-ledger head. There is no platform erasure API, automatic expiry or
-general legal-hold contract. See [Stage 1](../platform-stage1.md) for the implemented
+general legal-hold contract. See [Stage 1](../reference/platform-stage1.md) for the implemented
 admission, checkpoint recovery and immutable-record guarantees.
 
 Run from the repository root with Python 3.9 or later:

@@ -200,7 +200,7 @@ keeps its existing PDF normalization. The local raster OCR profile reports
 coverage as incomplete because it returns coordinates only for pages that
 yield text. Provider-extracted text supplies global text offsets when its
 page boundaries are unknown.
-[Citation locators](../citation-locators.md#enable-exact-document-locators)
+[Citation locators](../reference/citation-locators.md#enable-exact-document-locators)
 
 ## Isolated PDF extraction
 

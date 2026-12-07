@@ -53,7 +53,7 @@ Both serve the identical services — the conformance suite diffs their answers.
 The listener is plaintext in the legacy profile. Use a TLS-terminating proxy
 with HTTP/2 for remote access, or keep it on a trusted private network. The
 experimental platform profile instead configures direct mutual TLS using its
-certificate, key and client CA files; see [platform Stage 1](../platform-stage1.md).
+certificate, key and client CA files; see [platform Stage 1](../reference/platform-stage1.md).
 `MUNARIUM_GRPC_TLS_CERT` and `MUNARIUM_GRPC_TLS_KEY` do not configure it.
 Disable the listener with `MUNARIUM_GRPC_ADDR=disabled`.
 

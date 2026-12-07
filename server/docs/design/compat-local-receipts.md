@@ -56,7 +56,7 @@ both binaries start from identical v1.4-written rows and IDs.
 
 **Comparison rules.** Status and media type must match exactly. JSON is compared
 member by member. A member only in the candidate is *added*; this is reported
-and tolerated, as the [wire policy](../wire-compatibility.md#unknown-field-and-presence-policy-by-direction)
+and tolerated, as the [wire policy](../reference/wire-compatibility.md#unknown-field-and-presence-policy-by-direction)
 allows. A member only in the baseline is *removed* and fails. A change of JSON
 kind fails, so absent, `null`, `[]` and `{}` stay distinct. A changed string
 fails, including a new enum value. Seeded IDs must be byte-identical. Every other
@@ -378,7 +378,7 @@ None of these is a compatibility regression. Each is recorded for a reviewer.
    progress in completion order, so strict ordering is not a v1.4 promise. The
    harness compares those runs as multisets.
 6. **`u64::MAX` counter** returns 500 `storage-error` on both binaries, as the
-   [wire inventory](../wire-compatibility.md) documents.
+   [wire inventory](../reference/wire-compatibility.md) documents.
 
 ## What still needs a cluster or the release candidate
 

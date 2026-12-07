@@ -1,6 +1,6 @@
 # Embedded library support
 
-Decision D5 of [the implementation plan](lessons-from-vcp-impl.md#131-p15-choose-the-embedded-support-contract--r31),
+Decision D5 of [the implementation plan](design/lessons-from-vcp-impl.md#131-p15-choose-the-embedded-support-contract--r31),
 taken in P15 (R31) on 2026-09-25: which Server crates are supported as Rust
 libraries outside Server, what that support promises, and how it is qualified.
 The wire contract, the `MUNARIUM_*` configuration contract and additive-only
@@ -11,7 +11,7 @@ migrations keep their existing 1.x policy; this page is only about Rust APIs.
 | Class | Crates | What is promised |
 |---|---|---|
 | Supported embedded library | `munarium-datastore` | The declared surface below follows Cargo semantic versioning. The minimum compiler, feature sets and dependency closure are qualified from an isolated consumer. Consumed as pinned source; not published to a registry. |
-| Published wire crates | `munarium-proto`, `munarium-api-types` | Their existing crates.io publication and N/N−1 wire-compatibility policy ([wire compatibility](wire-compatibility.md), [client libraries](../../clients/README.md)). P15 does not change them. |
+| Published wire crates | `munarium-proto`, `munarium-api-types` | Their existing crates.io publication and N/N−1 wire-compatibility policy ([wire compatibility](reference/wire-compatibility.md), [client libraries](../../clients/README.md)). P15 does not change them. |
 | Internal | every other workspace crate, including `munarium-core`, `munarium-access` and `munarium-store-mem` | Nothing beyond the source at a revision you pin. Rust APIs may change in any release. Wire compatibility does not imply a stable Rust API. Existing constructors and `Default` implementations are kept where practical, but not promised. |
 
 The architecture calls the library "the product and the canonical SDK". Only
