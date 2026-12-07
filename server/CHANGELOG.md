@@ -5,6 +5,12 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
+## Unreleased
+
+- Update `serde_json` to 1.0.157 and fix literal JSON decoding from
+  `serde_json::Value` via `from_value`. With `preserve_order` enabled, literal
+  object keys now follow the input order.
+
 ## 1.5.3 — 2026-12-07
 
 - Rebuilding a prefix- or media-bound collection skips denied sources and

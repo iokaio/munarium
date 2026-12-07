@@ -227,11 +227,9 @@ fn opt(s: String) -> Option<String> {
 }
 
 fn json_opt(s: &str) -> Option<serde_json::Value> {
-    if s.is_empty() {
-        None
-    } else {
-        serde_json::from_str(s).ok()
-    }
+    serde_json::from_str::<munarium_api_types::json::LiteralValue>(s)
+        .ok()
+        .map(|value| value.0)
 }
 
 /// Reject an explicitly-zero confidence before it hits the wire (proto3
@@ -1065,7 +1063,7 @@ impl RetrievalPlane for GrpcTransport {
             shape_ref: shape_ref.to_string(),
             event_watermark: resp.event_watermark,
             active: resp.active,
-            manifest: serde_json::from_str(&resp.manifest_json).unwrap_or(serde_json::Value::Null),
+            manifest: json_opt(&resp.manifest_json).unwrap_or(serde_json::Value::Null),
         })
     }
 
@@ -1315,8 +1313,7 @@ impl RunbooksPlane for GrpcTransport {
                 .collect(),
             versions: resp.versions,
             models: json_opt(&resp.models_json),
-            retrieval: serde_json::from_str(&resp.retrieval_json)
-                .unwrap_or(serde_json::Value::Null),
+            retrieval: json_opt(&resp.retrieval_json).unwrap_or(serde_json::Value::Null),
             has_completion: resp.has_completion,
             created_at: resp.created_at,
         })
@@ -1888,8 +1885,8 @@ fn session_dto(resp: pb::GetSessionResponse) -> dto::SessionResponse {
                 // Stored transcript rows ride as JSON strings on the wire —
                 // parse-or-Null keeps a mangled row visible instead of
                 // failing the whole session read.
-                hits: serde_json::from_str(&t.hits_json).unwrap_or(serde_json::Value::Null),
-                envelope: serde_json::from_str(&t.envelope_json).unwrap_or(serde_json::Value::Null),
+                hits: json_opt(&t.hits_json).unwrap_or(serde_json::Value::Null),
+                envelope: json_opt(&t.envelope_json).unwrap_or(serde_json::Value::Null),
                 completion: json_opt(&t.completion_json),
                 created_at: t.created_at,
             })
@@ -2241,6 +2238,29 @@ mod max_tokens_tests {
 #[cfg(test)]
 mod clearview_mapping_tests {
     use super::*;
+
+    #[test]
+    fn session_json_fields_survive_native_conversion_and_value_decode() {
+        let payload = serde_json::json!({
+            "$serde_json::private::RawValue": "ordinary text",
+            "watermark": u64::MAX,
+        });
+        let encoded = serde_json::to_string(&payload).unwrap();
+        let response = session_dto(pb::GetSessionResponse {
+            turns: vec![pb::SessionTurn {
+                hits_json: encoded.clone(),
+                envelope_json: encoded.clone(),
+                completion_json: encoded,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let decoded: dto::SessionResponse =
+            serde_json::from_value(serde_json::to_value(response).unwrap()).unwrap();
+        assert_eq!(decoded.turns[0].hits, payload);
+        assert_eq!(decoded.turns[0].envelope, payload);
+        assert_eq!(decoded.turns[0].completion, Some(payload));
+    }
 
     #[test]
     fn coverage_maps_like_the_rest_twin() {

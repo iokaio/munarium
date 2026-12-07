@@ -35,11 +35,9 @@ pub fn none_if_empty(s: &str) -> Option<String> {
 }
 
 fn json_opt(s: &str) -> Option<serde_json::Value> {
-    if s.is_empty() {
-        None
-    } else {
-        serde_json::from_str(s).ok()
-    }
+    serde_json::from_str::<crate::json::LiteralValue>(s)
+        .ok()
+        .map(|value| value.0)
 }
 
 fn json_str(v: &Option<serde_json::Value>) -> String {
