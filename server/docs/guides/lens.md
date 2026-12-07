@@ -56,6 +56,12 @@ processes the permitted text it receives. Enroll collections separately and
 review shadow comparisons before enrollment; [shadow](inference-endpoints.md#compare-in-shadow)
 is optional in the implementation. Each collection can be rolled back to its
 prior approved index. See [placement and authorization](inference-endpoints.md#shared-and-dedicated-placement).
+Ledger sequence pins do not by themselves preserve prior bytes for a source
+re-uploaded at the same path. A retained index version preserves its indexed
+chunk text and source hash; raw source bytes are current-only in the PostgreSQL
+source store. Inactive index chunks remain available only until retired.
+The [Matrix, Server and Lens pilot](../../../docs/lab/integration/README.md)
+walks through a small local comparison and records its results and limitations.
 
 ## When it helps
 

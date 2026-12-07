@@ -1,0 +1,16 @@
+{
+  "runbook": "integration-lab@1",
+  "notes": "Held only by the grader; never mount or upload this file.",
+  "cases": [
+    {"id":"q01", "ask":"How long after arrival can someone send an item back?", "caller":{"level":0,"compartments":[]}, "expect":{"cite_any":["policies/documents/01-returns.md.md"],"contains_all":["45"]}},
+    {"id":"q02", "ask":"When does an account recovery link stop working?", "caller":{"level":0,"compartments":[]}, "expect":{"cite_any":["policies/documents/03-access.md.md"],"contains_all":["20"]}},
+    {"id":"q03", "ask":"How far ahead of expiry does the account team contact the customer?", "caller":{"level":0,"compartments":[]}, "expect":{"cite_any":["policies/documents/05-renewal.md.md"],"contains_all":["45"]}},
+    {"id":"q04", "ask":"How often should customers hear news during an interruption?", "caller":{"level":0,"compartments":[]}, "expect":{"cite_any":["policies/documents/09-outage.md.md"],"contains_all":["60"]}},
+    {"id":"q05", "ask":"When does a support lead take ownership of an aging case?", "caller":{"level":0,"compartments":[]}, "expect":{"cite_any":["policies/documents/11-escalation.md.md"],"contains_all":["five"]}},
+    {"id":"q06", "ask":"What was done to resolve request 201?", "caller":{"level":0,"compartments":[]}, "expect":{"cite_any":["tickets/support_tickets/201.md"],"contains_all":["invoice"]}},
+    {"id":"q07", "ask":"How was the sign-in problem in ticket 202 handled?", "caller":{"level":0,"compartments":[]}, "expect":{"cite_any":["tickets/support_tickets/202.md"],"contains_all":["password"]}},
+    {"id":"q08", "ask":"What did support fix in case 203?", "caller":{"level":0,"compartments":[]}, "expect":{"cite_any":["tickets/support_tickets/203.md"],"contains_all":["address"]}},
+    {"id":"q09", "ask":"How did support answer the shipping-status question in ticket 205?", "caller":{"level":0,"compartments":[]}, "expect":{"cite_any":["tickets/support_tickets/205.md"],"contains_all":["shipped"]}},
+    {"id":"q10", "ask":"What information did support give on ticket 207?", "caller":{"level":0,"compartments":[]}, "expect":{"cite_any":["tickets/support_tickets/207.md"],"contains_all":["schedule"]}}
+  ]
+}

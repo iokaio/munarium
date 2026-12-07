@@ -125,3 +125,8 @@ docs/lab/example/.env
 docs/lab/example/ingest-manifest.json
 docs/lab/example/results*.json
 docs/lab/example/ledger-results.json
+# Integration lab credentials and local run receipts may contain secrets or data.
+docs/lab/integration/.env
+docs/lab/integration/results*.json
+docs/lab/integration/ledger-results.json
+docs/lab/integration/exports/
