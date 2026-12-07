@@ -8,6 +8,9 @@ for registry availability, digests and public signing instructions. The detailed
 ## Unreleased
 
 - Update `serde_json` to 1.0.157.
+- Repository: `AGENTS.md` is now the only agent instruction file and points to
+  the AI documentation in `docs/ai/`. `CLAUDE.md` is removed, and the hygiene
+  and gate-equivalence checks reject it if it returns.
 - Console page fixes (1.6.0 unit S-04). The collections list has six
   columns: collection, status, active index, documents, last ingest and
   inference; the other facts are on each collection's page. Recent bulk
