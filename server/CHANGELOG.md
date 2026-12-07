@@ -8,6 +8,11 @@ for registry availability, digests and public signing instructions. The detailed
 ## Unreleased
 
 - Update `serde_json` to 1.0.157.
+- Add the console page-test harness: every console page is rendered in
+  each listed state against loopback Matrix and inference stubs, and
+  checked for scripts, labels, CSRF fields, styles, state markers, secret
+  markers, stacked-table labels, served links, `view` forms and the
+  plaintext banner. A navigation page without cases fails. Test-only.
 
 ## 1.5.3 — unreleased
 

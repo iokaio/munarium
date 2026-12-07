@@ -50,6 +50,8 @@ mod inventory;
 mod jobs;
 mod mcp;
 mod monitoring;
+#[cfg(test)]
+mod page_harness;
 mod runbooks;
 mod storage;
 

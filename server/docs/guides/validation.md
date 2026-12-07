@@ -224,6 +224,70 @@ kill can bypass cleanup: the incomplete receipt retains acquired resource IDs
 for inspection, not permission to stop matching unrelated resources. Caller
 environment values and working directory are restored during normal unwinding.
 
+## Console page harness
+
+The console page harness renders every console page in each state it can
+be in and applies one set of rules to every rendering. It is a unit test
+of the Server binary, so `./test.ps1` and the default Cargo test run
+include it, and it needs no database, network or Docker. Run it alone
+from `server/`:
+
+```powershell
+cargo test -p munarium-server --bin munarium-server page_harness
+cargo test -p munarium-server --bin munarium-server test_support
+```
+
+Each case in the table in
+[`page_harness.rs`](../../src/munarium-server/src/dashboard/page_harness.rs)
+names a console path, the role it is viewed with (`mgmt`, `view` or
+signed out), Server's listener transport, and the Matrix and inference
+stubs it runs against, each with a transport and a condition. The harness
+starts the router on the memory store, starts the stubs on loopback, and
+checks every rendering for:
+
+- the case's status code;
+- the structural checks the console already applies: no `<script>`, no
+  inline handler, labelled inputs, a CSRF token in every POST form, one
+  `h1`, and keyboard order;
+- a stylesheet rule for every class;
+- exactly the expected `data-state` markers, each one of `ok`, `empty`,
+  `not-configured`, `not-supported`, `unreachable`, `refused`, `error`,
+  `stale-sign-in` or `not-yet-available`;
+- no secret marker: every token and secret the harness configures
+  contains `s18secretmarker`;
+- a `data-label` on every cell of a table with more than four columns;
+- a served route behind every same-origin link;
+- no action form on a `view` rendering;
+- the plaintext banner, marked `data-banner="plaintext"`, exactly when
+  the listener is plaintext.
+
+A page in the console navigation without a case fails the coverage test.
+A page unit adds one case per state its page can show and a `view` case.
+
+The stubs live in `src/test_support/`. Their certificates are generated
+for each run: a trusted CA, a second CA the client does not trust, and
+leaves that are valid, wrongly named, expired or not yet valid. A stub can
+also speak plain HTTP behind an `https://` URL, or plain HTTP at an
+`http://` URL. Each stub records the connections it accepted and the
+requests that reached it, so a test can show that a refused handshake
+delivered no request and no token. The stubs' own tests prove that each
+transport fails with the reason the console must show for it.
+
+Some rules depend on other 1.6.0 work and are held by explicit, temporary
+entries in the table:
+
+- A page not yet built on the shared state renderers expects no state
+  marker. Its unit changes the case when it adopts them.
+- A page whose wide tables predate the `data-label` helper carries a
+  waiver naming the unit that removes it. A waiver that is no longer
+  needed is itself a failure, so it cannot outlive its reason.
+- Server's listener transport cannot yet be configured in the harness. A
+  case with a plaintext listener fails rather than run as TLS, until the
+  listener setting reaches the application state.
+
+The harness reads rendered HTML. Layout, contrast and real browser
+behaviour are checked by the browser tier, not here.
+
 ## Linux filesystem qualification
 
 The separate `datastore-linux-permissions` profile exercises the
