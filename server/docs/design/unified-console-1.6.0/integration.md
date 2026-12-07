@@ -688,8 +688,8 @@ differs from `5e30703` in two lines of `Cargo.toml` only.
   `TcpListener` (`lens:src/main.rs:23`, `lens:src/lib.rs:671`). Its
   `deny.toml` bans `rustls`, `rustls-webpki`, `webpki-roots` and `ring`,
   under the comment "Serving has no model downloader, HTTP client or TLS
-  stack" (`lens:deny.toml:77-83`). Unit L-02 has to change that policy
-  ([Q20](work-breakdown.md#open-questions)).
+  stack" (`lens:deny.toml:77-83`). Unit L-02 lifts the `rustls`, `rustls-webpki` and `ring` bans and
+  keeps every other one (settled as [Q20](work-breakdown.md#open-questions)).
 
 ### Listeners
 
@@ -738,7 +738,7 @@ not read.
 Matrix's 9190 serve `/healthz`, `/readyz` and `/metrics` without
 authentication and carry no credential and no tenant data
 (`ops.rs:61-63`). They stay plaintext in 1.6.0 so that probes and scrapers
-need no trust configuration. This is [Q19](work-breakdown.md#open-questions).
+need no trust configuration (settled as [Q19](work-breakdown.md#open-questions)).
 Probes aimed at the REST port (`server/deploy/helm/munarium/templates/deployment.yaml:69-71`,
 `matrix:deploy/helm/munarium-matrix/templates/deployment.yaml:91-93`) gain
 `scheme: HTTPS` when TLS is enabled.
@@ -776,7 +776,7 @@ What the outbound rule covers in Server:
 - the console's operator issuer: discovery and key fetch.
 
 Other provider kinds, object stores and Document Intelligence are not
-changed by 1.6.0 ([Q21](work-breakdown.md#open-questions)).
+changed by 1.6.0 (settled as [Q21](work-breakdown.md#open-questions)).
 
 Rules:
 
@@ -802,7 +802,7 @@ Rules:
 - **Trust anchors.** The built-in public roots plus the bundle. Today the
   built-in roots are the compiled-in set, not the operating system's store
   ([above](#what-the-code-does-today)); 1.6.0 keeps that baseline so that
-  public endpoints behave as before ([Q18](work-breakdown.md#open-questions)).
+  public endpoints behave as before (settled as [Q18](work-breakdown.md#open-questions)).
   A bundle that is set but missing, unreadable or empty is a startup error.
 - **One bundle per product, not one per peer.** A trust anchor says which
   authorities this deployment accepts; the host name check is what ties a

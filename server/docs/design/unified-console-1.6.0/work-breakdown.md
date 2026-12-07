@@ -1017,7 +1017,7 @@ under its own `AGENTS.md` and CI.
   It keeps the bans on OpenSSL, `native-tls`, `aws-lc-rs`, `aws-lc-sys`,
   `reqwest`, `ureq` and `webpki-roots`, so Lens gains a listener and still
   has no HTTP client and no root store
-  ([Q20](#open-questions)). The bearer rule for a non-loopback listener
+  (settled as [Q20](#open-questions)). The bearer rule for a non-loopback listener
   (`lib.rs:644-650`) is unchanged, and so is the route set. A startup
   warning when `LENS_TLS=disabled`.
 - **Acceptance.** With TLS enabled and valid files, all five routes answer
@@ -1461,6 +1461,18 @@ as written in [transport security](integration.md#transport-security).
 | T12 | **Both proxy paths are documented:** re-encrypting to an HTTPS Server with the upstream CA trusted, and a plaintext Server behind a proxy or ingress that terminates TLS, when the deployment opts out. Skipping upstream verification is never recommended. |
 | T13 | **The release is still 1.6.0.** The default is a breaking deployment change, and the upgrade notes give both paths in order. |
 
+The maintainer also settled five questions this plan had raised about
+transport, each as recommended, and confirmed two test runs. They keep
+their question numbers, because the transport text refers to them.
+
+| # | Question | Settled answer |
+|---|---|---|
+| Q18 | "System roots": the operating system's store, or the compiled-in public roots Server and Matrix use today? `reqwest` with `rustls-tls` resolves to `webpki-roots`, not the OS store. | **The compiled-in public roots, plus the configured bundle.** Public endpoints behave exactly as in 1.5, and a private CA has one documented route, the bundle. 1.6.0 does not read the OS store. |
+| Q19 | Do the ops listeners (Server 9090, Matrix 9190: health, readiness, metrics) follow the TLS setting? | **No. They stay plain HTTP, as a documented boundary.** They are unauthenticated by design and carry no credential and no tenant data. The guide and the settings page state the boundary. |
+| Q20 | Lens's `deny.toml` bans `rustls`, `rustls-webpki` and `ring`, so a TLS listener needs a change to its dependency policy. | **L-02 lifts exactly those three bans and keeps every other ban,** so Lens gains a listener and still has no HTTP client and no root store. L-02 is not held; it starts in wave 2 after L-01. |
+| Q21 | Does the outbound rule reach endpoints beyond Matrix, `openai-compatible` endpoints and the operator issuer: Ollama, S3-compatible object stores, Document Intelligence? | **Not in 1.6.0.** The outbound HTTPS rule does not cover Ollama, object stores or Document Intelligence. The settings page shows the scheme of each such address. |
+| Q22 | Should the console warn before a certificate expires? | **Not in 1.6.0.** `tls-init` prints the dates and an expired certificate has its own reason on the page. |
+| T16 | Which plaintext runs remain besides the single integration variant (T15)? | **Two, both kept:** the Q-01 second pass on the load-balancer pattern, and the C-01 conformance run against a Server with the opt-out. |
 Three choices inside those decisions were left to this plan. Each is
 justified where it is specified, and the maintainer can change any of them
 without reopening a decision above:
@@ -1497,8 +1509,3 @@ the maintainer decides otherwise.
 | Q15 | Is a matching mapping file in both products acceptable, or should Matrix fetch Server's? | Two files in one format, a shared mount documented, and the operators page showing both resolutions. Fetching would make Matrix trust Server for authorization, which option (a) avoids. |
 | Q16 | Should the 1.5.3 Matrix journal value `admin-ui` be migrated? | No. History is not rewritten. Readers accept the old and new values. |
 | Q17 | Release baseline if 1.5.4 is not yet published when S-21 runs? | Use the latest published image, 1.5.3, and say so in the release notes. |
-| Q18 | "System roots": the operating system's store, or the compiled-in public roots Server and Matrix use today? `reqwest` with `rustls-tls` resolves to `webpki-roots`, not the OS store. | Keep the compiled-in roots as the baseline in 1.6.0 and add the bundle to them. Public endpoints then behave exactly as in 1.5, and a private CA has one documented route, the bundle. Reading the OS store as well is a dependency and behaviour change that can be decided on its own. |
-| Q19 | Do the ops listeners (Server 9090, Matrix 9190: health, readiness, metrics) follow the TLS setting? The decision names REST, gRPC and the console. | No in 1.6.0. They are unauthenticated by design and carry no credential and no tenant data, and probes and scrapers would each need trust configuration. State it as a boundary in the guide and on the settings page. |
-| Q20 | Lens's `deny.toml` bans `rustls`, `rustls-webpki` and `ring`, so a TLS listener needs a change to its dependency policy. | Remove exactly those three bans in L-02 and keep every other ban, so Lens gains a listener and still has no HTTP client and no root store. The policy file is maintainer-controlled; L-02 does not start until this is confirmed. |
-| Q21 | Does the outbound rule reach endpoints beyond Matrix, `openai-compatible` endpoints and the operator issuer: Ollama, S3-compatible object stores, Document Intelligence? | Not in 1.6.0. The requirement is about transport between the products. Ollama and local object stores are commonly loopback or sidecar addresses, and including them would make the corpus example and the embedded datastore set the opt-out for every peer. Show the scheme of each such address on the settings page and decide enforcement separately. |
-| Q22 | Should the console warn before a certificate expires? | Not in 1.6.0. It needs an X.509 parser that none of the three products links today. `tls-init` prints the dates and an expired certificate has its own reason on the page. Revisit with reload-without-restart. |
