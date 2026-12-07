@@ -8,6 +8,25 @@ for registry availability, digests and public signing instructions. The detailed
 ## Unreleased
 
 - Update `serde_json` to 1.0.157.
+- **Breaking deployment change: HTTPS by default.** The REST listener (API,
+  `/mcp`, `/docs`, the console) and the direct gRPC listener serve TLS from
+  `MUNARIUM_TLS_CERT_FILE` and `MUNARIUM_TLS_KEY_FILE`. With neither set and
+  no opt-out, Server exits with status 2 and binds nothing.
+  `MUNARIUM_TLS=disabled` is the explicit plaintext opt-out and logs a
+  warning. A TLS port never answers or redirects plain HTTP. The ops listener
+  (9090) and the platform profile's mutual TLS are unchanged.
+- `munarium-server tls-init` generates a CA certificate and an ECDSA P-256
+  certificate and key for each of Server, Matrix and Lens. It never writes the
+  CA key and never overwrites a file.
+- `MUNARIUM_CONSOLE_PUBLIC_URL` states the console's browser origin. With a
+  TLS listener or an `https://` public URL the console session cookie is
+  always `Secure` with the `__Host-` name; `MUNARIUM_CONSOLE_COOKIE_SECURE`
+  now decides only on a plaintext path. Operators sign in again once.
+- `mmctl` defaults to `https://localhost:8080` and trusts extra roots from
+  `MUNARIUMCTL_CA_BUNDLE_FILE`, for Server and for `mmctl matrix`.
+- The Helm chart mounts a certificate Secret, probes over HTTPS, and has the
+  gateway verify Server's certificate; `tls.enabled: false` is the opt-out.
+  The dev Compose stack generates a set with a one-shot `tls-init` service.
 
 ## 1.5.3 — unreleased
 

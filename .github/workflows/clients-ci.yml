@@ -238,7 +238,11 @@ jobs:
         run: cargo build -p munarium-client-conformance
       - name: start server built from source
         working-directory: server
+        # Server serves TLS by default from 1.6.0. The SDK conformance runs
+        # over loopback plain HTTP through the explicit opt-out until the
+        # clients' HTTPS support lands (unit C-01).
         run: |
+          MUNARIUM_TLS=disabled \
           MUNARIUM_HTTP_ADDR=127.0.0.1:8080 MUNARIUM_GRPC_ADDR=127.0.0.1:50051 \
           MUNARIUM_OPS_ADDR=127.0.0.1:9090 MUNARIUM_STORE=postgres MUNARIUM_SOURCE_STORE=pg \
           MUNARIUM_DATABASE_URL="postgres://munarium:munarium-dev@localhost:5433/munarium" \

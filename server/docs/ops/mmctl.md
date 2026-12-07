@@ -9,7 +9,8 @@ container; its source is `src/munarium-cli/src/main.rs`.
 
 | Var | Default | Purpose |
 |---|---|---|
-| `MUNARIUMCTL_URL` | `http://localhost:8080` | server base URL |
+| `MUNARIUMCTL_URL` | `https://localhost:8080` | server base URL. The default is `https://` since 1.6.0, when Server began serving TLS by default |
+| `MUNARIUMCTL_CA_BUNDLE_FILE` | unset | a PEM file of extra trust anchors, added to the built-in public roots, for a generated (`munarium-server tls-init`) or corporate CA. Used for Server and for `mmctl matrix`. Set but missing, unreadable or empty is an error. The certificate chain and host name are always verified; there is no option to skip verification |
 | `MUNARIUMCTL_TOKEN` | unset | bearer token; when unset **no** Authorization header is sent (works only against `MUNARIUM_AUTH_MODE=disabled`) |
 | `MUNARIUMCTL_UID` | `mmctl` | the uid contract — sent as `x-munarium-uid` on every call |
 
@@ -110,7 +111,7 @@ definition fingerprint); `reconcile` → `POST /v1/mappings/{name}/run`;
 `journal` → `GET /v1/journal?limit=N` (default 50). It reads
 `MUNARIUMCTL_MATRIX_URL` (default `http://localhost:8180`),
 `MUNARIUMCTL_MATRIX_TOKEN` (a Matrix static token, sent as a bearer)
-and the shared `MUNARIUMCTL_UID`. **Nothing is validated locally**: ground
+and the shared `MUNARIUMCTL_UID` and `MUNARIUMCTL_CA_BUNDLE_FILE`. **Nothing is validated locally**: ground
 rule 1 forbids a `server/` crate from depending on a `matrix/` crate, so the
 plan's "reuse mxctl's validators via the Rust client" would have been exactly
 that edge. Matrix validates on apply and answers with the same findings

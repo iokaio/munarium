@@ -10,7 +10,11 @@ The builder cases cover the disabled default, a group kept out of every
 Service and route, the shared environment and role settings, the replica
 count across both groups, the drain bound and staging volumes. When the
 `v1.4.0` tag is reachable, legacy values must also render byte for byte as
-the v1.4.0 chart renders them.
+the v1.4.0 chart renders them, apart from the 1.6.0 transport change: with
+the explicit opt-out `tls.enabled=false`, the only difference is the
+`MUNARIUM_TLS=disabled` entry. The TLS cases cover the 1.6.0 default (the
+certificate Secret, the probes' scheme, the group-readable key, the gateway's
+backend verification), values without a `tls` key, and the opt-out.
 
 Limits: this proves what the chart renders, not what a cluster does with it.
 Startup guards, effective provider shares, surge, rollback, and adding and
@@ -298,7 +302,11 @@ class BuilderGroupTests(unittest.TestCase):
 
     def test_staging_volumes_render_only_when_sized(self):
         plain = named(documents(*BUILDER), "Deployment", "munarium-builder")
-        self.assertNotIn("volumes:", plain)
+        self.assertNotIn("emptyDir", plain)
+        self.assertNotIn("/var/munarium/staging", plain)
+        opted_out = named(documents(*BUILDER, "--set", "tls.enabled=false"),
+                          "Deployment", "munarium-builder")
+        self.assertNotIn("volumes:", opted_out)
         self.assertNotIn("MUNARIUM_DATASTORE_STAGING_ROOT", plain)
         sized = named(documents(*BUILDER, "--set", "builder.staging.sizeLimit=64Gi"),
                       "Deployment", "munarium-builder")
@@ -365,12 +373,14 @@ class LegacyUpgradeTests(unittest.TestCase):
             invalid = render(*args, "--set", "builder.shutdownGraceSecs=0", chart=chart)
             self.assertNotEqual(invalid.returncode, 0)
 
-    def test_v14_values_render_exactly_as_the_v14_chart(self):
+    def test_v14_values_render_exactly_as_the_v14_chart_with_the_tls_opt_out(self):
         with tempfile.TemporaryDirectory() as tmp:
             old = v14_chart(Path(tmp))
             if old is None:
                 self.skipTest("tag v1.4.0 is not reachable in this checkout")
             # The v1.4.0 tag predates the published-image default, so pin the tag.
+            # 1.6.0 serves TLS by default; the v1.4 render is reproduced only
+            # with the explicit opt-out, whose two lines are the difference.
             pinned = ["--set", "image.tag=1.4.0"]
             for extra in (
                 pinned,
@@ -382,10 +392,77 @@ class LegacyUpgradeTests(unittest.TestCase):
                  "--set", "directGrpc.enabled=false"],
             ):
                 before = render(*extra, chart=old)
-                after = render(*extra)
+                after = render(*extra, "--set", "tls.enabled=false")
                 self.assertEqual(before.returncode, 0, before.stderr)
                 self.assertEqual(after.returncode, 0, after.stderr)
-                self.assertEqual(after.stdout, before.stdout, extra)
+                self.assertEqual(without_tls_opt_out(after.stdout), before.stdout, extra)
+                self.assertNotEqual(render(*extra).stdout, before.stdout, "TLS is the default")
+
+
+def without_tls_opt_out(rendered: str) -> str:
+    """The render without the explicit opt-out entry and its comment."""
+    opt_out = [
+        "            # The explicit plaintext opt-out (tls.enabled: false).\n",
+        "            - { name: MUNARIUM_TLS, value: disabled }\n",
+    ]
+    for line in opt_out:
+        if rendered.count(line) != 1:
+            raise AssertionError(f"expected one {line!r} in the render")
+        rendered = rendered.replace(line, "", 1)
+    return rendered
+
+
+@unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
+class ListenerTlsTests(unittest.TestCase):
+    def assert_tls(self, doc: str) -> None:
+        env = env_lines(doc)
+        self.assertIn("- { name: MUNARIUM_TLS_CERT_FILE, value: /etc/munarium/tls/tls.crt }", env)
+        self.assertIn("- { name: MUNARIUM_TLS_KEY_FILE, value: /etc/munarium/tls/tls.key }", env)
+        self.assertFalse([line for line in env if line.startswith("- { name: MUNARIUM_TLS,")])
+        self.assertIn("httpGet: { path: /healthz, port: 8080, scheme: HTTPS }", doc)
+        self.assertIn("httpGet: { path: /readyz, port: 8080, scheme: HTTPS }", doc)
+        self.assertIn("- { name: tls, mountPath: /etc/munarium/tls, readOnly: true }", doc)
+        self.assertIn('secretName: "munarium-server-tls"', doc)
+        self.assertIn("defaultMode: 0440", doc)
+        self.assertIn("fsGroup: 65532", doc)
+
+    def test_tls_is_the_default_for_every_server_group(self):
+        docs = documents("--set", "builder.enabled=true")
+        self.assert_tls(named(docs, "Deployment", "munarium-server"))
+        self.assert_tls(named(docs, "Deployment", "munarium-builder"))
+        policy = named(docs, "BackendTLSPolicy", "munarium-server-backend-tls")
+        self.assertIsNotNone(policy, "the gateway verifies Server's certificate")
+        self.assertIn('name: "munarium-server-ca"', policy)
+        self.assertIn('hostname: "munarium-server"', policy)
+        self.assertIn("kind: Service, name: munarium-server", policy)
+
+    def test_values_without_a_tls_key_render_tls(self):
+        # `--reuse-values` from a 1.5 release carries no `tls` key.
+        self.assert_tls(deployment("--set", "tls=null"))
+
+    def test_the_gateway_policy_requires_a_ca_and_a_name(self):
+        for key in ("tls.backend.caConfigMap", "tls.backend.hostname"):
+            out = render("--set-string", f"{key}=")
+            self.assertNotEqual(out.returncode, 0, key)
+            self.assertIn(key, out.stderr)
+        docs = documents("--set", "gateway.enabled=false")
+        self.assertIsNone(named(docs, "BackendTLSPolicy", "munarium-server-backend-tls"))
+
+    def test_the_explicit_opt_out_renders_plain_http(self):
+        docs = documents(
+            "--set", "builder.enabled=true", "--set", "tls.enabled=false",
+            "--set", "tls.publicUrl=https://console.example",
+        )
+        for app in ("munarium-server", "munarium-builder"):
+            doc = named(docs, "Deployment", app)
+            env = env_lines(doc)
+            self.assertIn("- { name: MUNARIUM_TLS, value: disabled }", env)
+            self.assertIn('- { name: MUNARIUM_CONSOLE_PUBLIC_URL, value: "https://console.example" }', env)
+            self.assertFalse([line for line in env if "MUNARIUM_TLS_" in line], app)
+            self.assertNotIn("scheme: HTTPS", doc)
+            self.assertNotIn("mountPath: /etc/munarium/tls", doc)
+            self.assertNotIn("fsGroup", doc)
+        self.assertIsNone(named(docs, "BackendTLSPolicy", "munarium-server-backend-tls"))
 
 
 if __name__ == "__main__":

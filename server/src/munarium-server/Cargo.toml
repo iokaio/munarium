@@ -76,6 +76,10 @@ tracing-subscriber = { workspace = true }
 async-trait = { workspace = true }
 tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
 rustls-pemfile = "=2.2.0"
+# `munarium-server tls-init` (1.6.0) and the listener tests: certificate
+# generation on the ring backend. default-features off so aws-lc-rs and
+# OpenSSL stay out of the graph (deny.toml bans OpenSSL).
+rcgen = { version = "=0.14.9", default-features = false, features = ["crypto", "pem", "ring"] }
 
 [dev-dependencies]
 ed25519-dalek = { workspace = true }

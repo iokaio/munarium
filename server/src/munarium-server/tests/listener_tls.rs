@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Listener TLS and `tls-init` (1.6.0, unit S-23), against the real binary.
+//!
+//! Every certificate here is generated for the run by `munarium-server
+//! tls-init` into a temporary directory; nothing is read from or written to
+//! the repository. The cases:
+//!
+//! - `tls-init` writes a set whose leaves chain to `ca.crt` and list their
+//!   names, never writes the CA key, and refuses to overwrite;
+//! - with TLS on, REST (API and console) and direct gRPC answer over TLS,
+//!   ALPN accepts `h2` and `http/1.1`, a plain HTTP request to either port
+//!   gets no HTTP response, and the ops listener stays plain HTTP;
+//! - every invalid listener configuration exits with status 2, names the
+//!   setting and binds nothing;
+//! - `MUNARIUM_TLS=disabled` serves plain HTTP and logs one warning.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+use tokio_rustls::rustls;
+
+/// The binary with nothing inherited from the caller's MUNARIUM_* settings.
+fn bare() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_munarium-server"));
+    for (key, _) in std::env::vars() {
+        if key.starts_with("MUNARIUM_") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd
+}
+
+/// The server with a minimal configuration: memory store, no authentication.
+fn server() -> Command {
+    let mut cmd = bare();
+    cmd.env("MUNARIUM_STORE", "memory")
+        .env("MUNARIUM_AUTH_MODE", "disabled");
+    cmd
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A certificate set generated for this run.
+fn tls_init(dir: &Path) -> PathBuf {
+    let out = dir.join("tls");
+    let result = bare()
+        .args(["tls-init", "--out"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "tls-init: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    out
+}
+
+struct Running {
+    child: Child,
+    http: u16,
+    grpc: u16,
+    ops: u16,
+    log: Vec<String>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Starts `cmd` on fresh loopback ports and waits for both planes.
+fn start(mut cmd: Command) -> Running {
+    let (http, grpc, ops) = (free_port(), free_port(), free_port());
+    let mut child = cmd
+        .env("MUNARIUM_HTTP_ADDR", format!("127.0.0.1:{http}"))
+        .env("MUNARIUM_GRPC_ADDR", format!("127.0.0.1:{grpc}"))
+        .env("MUNARIUM_OPS_ADDR", format!("127.0.0.1:{ops}"))
+        .env("MUNARIUM_LOG", "info")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut log = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut planes = 0;
+    while planes < 2 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let line = rx
+            .recv_timeout(left)
+            .unwrap_or_else(|_| panic!("the planes never reported listening: {log:#?}"));
+        if line.contains("REST plane listening") || line.contains("direct gRPC plane listening") {
+            planes += 1;
+        }
+        log.push(line);
+    }
+    // The ops plane logs after gRPC; give it a moment to bind.
+    std::thread::sleep(Duration::from_millis(300));
+    Running {
+        child,
+        http,
+        grpc,
+        ops,
+        log,
+    }
+}
+
+fn with_set(set: &Path) -> Command {
+    let mut cmd = server();
+    cmd.env("MUNARIUM_TLS_CERT_FILE", set.join("server.crt"))
+        .env("MUNARIUM_TLS_KEY_FILE", set.join("server.key"));
+    cmd
+}
+
+fn https_client(ca: &Path) -> reqwest::ClientBuilder {
+    let pem = std::fs::read(ca).unwrap();
+    reqwest::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        .timeout(Duration::from_secs(10))
+}
+
+/// Sends a plain HTTP/1.1 request and returns what came back within 3 s.
+fn plain_request(port: u16) -> Vec<u8> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let _ =
+        stream.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let mut got = Vec::new();
+    let mut buf = [0u8; 1024];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+        }
+    }
+    got
+}
+
+fn is_http_response(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"HTTP/")
+}
+
+#[test]
+fn tls_init_writes_a_set_that_chains_and_refuses_to_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = tls_init(dir.path());
+    let mut names: Vec<String> = std::fs::read_dir(&set)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "ca.crt",
+            "lens.crt",
+            "lens.key",
+            "matrix.crt",
+            "matrix.key",
+            "server.crt",
+            "server.key"
+        ],
+        "no CA key and nothing else"
+    );
+
+    // The verifier a TLS client runs: chain to ca.crt and the host name.
+    use rustls::client::danger::ServerCertVerifier as _;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pemfile::certs(&mut &std::fs::read(set.join("ca.crt")).unwrap()[..]) {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let verifier =
+        rustls::client::WebPkiServerVerifier::builder_with_provider(roots.into(), provider)
+            .build()
+            .unwrap();
+    let now = rustls::pki_types::UnixTime::now();
+    for service in ["server", "matrix", "lens"] {
+        let pem = std::fs::read(set.join(format!("{service}.crt"))).unwrap();
+        let leaf = rustls_pemfile::certs(&mut &pem[..])
+            .next()
+            .unwrap()
+            .unwrap();
+        for name in [service, "localhost", "127.0.0.1", "::1"] {
+            let server_name = rustls::pki_types::ServerName::try_from(name).unwrap();
+            verifier
+                .verify_server_cert(&leaf, &[], &server_name, &[], now)
+                .unwrap_or_else(|e| panic!("{service}.crt for {name}: {e}"));
+        }
+        let other = rustls::pki_types::ServerName::try_from("elsewhere.example").unwrap();
+        assert!(verifier
+            .verify_server_cert(&leaf, &[], &other, &[], now)
+            .is_err());
+        let key = std::fs::read_to_string(set.join(format!("{service}.key"))).unwrap();
+        assert!(
+            key.starts_with("-----BEGIN PRIVATE KEY-----"),
+            "{service}.key"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(set.join(format!("{service}.key")))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "{service}.key is readable by others");
+        }
+    }
+
+    // A second run into the same directory fails and changes nothing.
+    let before: Vec<Vec<u8>> = names
+        .iter()
+        .map(|n| std::fs::read(set.join(n)).unwrap())
+        .collect();
+    let again = bare()
+        .args(["tls-init", "--out"])
+        .arg(&set)
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already exists"));
+    let after: Vec<Vec<u8>> = names
+        .iter()
+        .map(|n| std::fs::read(set.join(n)).unwrap())
+        .collect();
+    assert_eq!(before, after);
+    assert_eq!(std::fs::read_dir(&set).unwrap().count(), names.len());
+
+    // It needs no other setting, and a usage error is status 2.
+    let usage = bare().arg("tls-init").output().unwrap();
+    assert_eq!(usage.status.code(), Some(2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rest_console_and_grpc_answer_over_tls_and_never_in_plaintext() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = tls_init(dir.path());
+    let running = start(with_set(&set));
+    assert!(
+        !running
+            .log
+            .iter()
+            .any(|l| l.contains("MUNARIUM_TLS=disabled")),
+        "no plaintext warning with TLS on: {:#?}",
+        running.log
+    );
+    let ca = set.join("ca.crt");
+
+    // REST over TLS, h2 and http/1.1 both negotiated by ALPN.
+    let base = format!("https://localhost:{}", running.http);
+    let h2 = https_client(&ca).build().unwrap();
+    let resp = h2.get(format!("{base}/healthz")).send().await.unwrap();
+    assert!(resp.status().is_success());
+    assert_eq!(resp.version(), reqwest::Version::HTTP_2, "ALPN offers h2");
+    let h1 = https_client(&ca).http1_only().build().unwrap();
+    let resp = h1.get(format!("{base}/healthz")).send().await.unwrap();
+    assert!(resp.status().is_success());
+    assert_eq!(
+        resp.version(),
+        reqwest::Version::HTTP_11,
+        "ALPN offers http/1.1"
+    );
+    // The console and the API are the same listener.
+    let resp = h2.get(format!("{base}/admin/login")).send().await.unwrap();
+    assert!(resp.status().is_success(), "{}", resp.status());
+    let resp = h2.get(format!("{base}/openapi.json")).send().await.unwrap();
+    assert!(resp.status().is_success());
+    // By address as well as by name: the leaf lists 127.0.0.1.
+    let resp = h2
+        .get(format!("https://127.0.0.1:{}/healthz", running.http))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success());
+
+    // Without the CA the certificate is refused.
+    let untrusted = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    assert!(untrusted
+        .get(format!("{base}/healthz"))
+        .send()
+        .await
+        .is_err());
+
+    // Direct gRPC over TLS.
+    let tls = tonic::transport::ClientTlsConfig::new()
+        .ca_certificate(tonic::transport::Certificate::from_pem(
+            std::fs::read(&ca).unwrap(),
+        ))
+        .domain_name("localhost");
+    let channel =
+        tonic::transport::Channel::from_shared(format!("https://localhost:{}", running.grpc))
+            .unwrap()
+            .tls_config(tls)
+            .unwrap()
+            .connect()
+            .await
+            .expect("gRPC over TLS");
+    let mut health = tonic_health::pb::health_client::HealthClient::new(channel);
+    let status = health
+        .check(tonic_health::pb::HealthCheckRequest {
+            service: String::new(),
+        })
+        .await
+        .expect("gRPC health over TLS");
+    assert_eq!(
+        status.into_inner().status,
+        tonic_health::pb::health_check_response::ServingStatus::Serving as i32
+    );
+    // Cleartext HTTP/2 (h2c) to the gRPC port gets nowhere.
+    let h2c = tonic::transport::Channel::from_shared(format!("http://127.0.0.1:{}", running.grpc))
+        .unwrap()
+        .timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(5))
+        .connect()
+        .await;
+    if let Ok(channel) = h2c {
+        let mut health = tonic_health::pb::health_client::HealthClient::new(channel);
+        assert!(health
+            .check(tonic_health::pb::HealthCheckRequest {
+                service: String::new()
+            })
+            .await
+            .is_err());
+    }
+
+    // No fallback: plain HTTP to either TLS port gets no HTTP response.
+    let (http, grpc, ops) = (running.http, running.grpc, running.ops);
+    let (rest_bytes, grpc_bytes, ops_bytes) = tokio::task::spawn_blocking(move || {
+        (plain_request(http), plain_request(grpc), plain_request(ops))
+    })
+    .await
+    .unwrap();
+    assert!(!is_http_response(&rest_bytes), "REST answered plain HTTP");
+    assert!(!is_http_response(&grpc_bytes), "gRPC answered plain HTTP");
+    // The ops listener is unchanged: plain HTTP for probes and scrapers.
+    assert!(
+        ops_bytes.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&ops_bytes)
+    );
+}
+
+#[test]
+fn plaintext_is_served_only_by_the_explicit_opt_out_with_one_warning() {
+    let mut cmd = server();
+    cmd.env("MUNARIUM_TLS", "disabled");
+    let running = start(cmd);
+    let warnings = running
+        .log
+        .iter()
+        .filter(|l| l.contains("WARN") && l.contains("MUNARIUM_TLS=disabled"))
+        .count();
+    assert_eq!(warnings, 1, "{:#?}", running.log);
+    let bytes = plain_request(running.http);
+    assert!(
+        bytes.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+/// Runs `cmd` on a port this test holds free, expects exit status 2 with a
+/// configuration error naming `expected`, and checks the port was not bound.
+fn assert_refused(mut cmd: Command, expected: &str) {
+    let http = free_port();
+    let out = cmd
+        .env("MUNARIUM_HTTP_ADDR", format!("127.0.0.1:{http}"))
+        .env("MUNARIUM_GRPC_ADDR", "disabled")
+        .env("MUNARIUM_OPS_ADDR", "127.0.0.1:0")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(2), "{expected}: {stderr}");
+    assert!(stderr.contains("config error:"), "{stderr}");
+    assert!(
+        stderr.contains(expected),
+        "expected {expected:?} in {stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(!stdout.contains("listening"), "bound a listener: {stdout}");
+    // The port is still free: nothing was bound.
+    TcpListener::bind(("127.0.0.1", http)).expect("the port was left unbound");
+}
+
+#[test]
+fn every_invalid_listener_configuration_stops_startup_before_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = tls_init(dir.path());
+    let garbage = dir.path().join("not-pem.txt");
+    std::fs::write(&garbage, "this is not a certificate\n").unwrap();
+    let absent = dir.path().join("absent.pem");
+
+    // No certificate and no opt-out.
+    assert_refused(server(), "MUNARIUM_TLS_CERT_FILE is not set");
+    // A certificate without a key.
+    let mut cmd = server();
+    cmd.env("MUNARIUM_TLS_CERT_FILE", set.join("server.crt"));
+    assert_refused(cmd, "MUNARIUM_TLS_KEY_FILE is not set");
+    // An unreadable (missing) file.
+    let mut cmd = with_set(&set);
+    cmd.env("MUNARIUM_TLS_CERT_FILE", &absent);
+    assert_refused(cmd, "MUNARIUM_TLS_CERT_FILE");
+    let mut cmd = with_set(&set);
+    cmd.env("MUNARIUM_TLS_KEY_FILE", &absent);
+    assert_refused(cmd, "MUNARIUM_TLS_KEY_FILE");
+    // Not PEM.
+    let mut cmd = with_set(&set);
+    cmd.env("MUNARIUM_TLS_CERT_FILE", &garbage);
+    assert_refused(cmd, "not a PEM file");
+    let mut cmd = with_set(&set);
+    cmd.env("MUNARIUM_TLS_KEY_FILE", &garbage);
+    assert_refused(cmd, "not a PEM file");
+    // A key that does not match the certificate.
+    let mut cmd = with_set(&set);
+    cmd.env("MUNARIUM_TLS_KEY_FILE", set.join("matrix.key"));
+    assert_refused(cmd, "does not match the certificate");
+    // An unknown value.
+    let mut cmd = with_set(&set);
+    cmd.env("MUNARIUM_TLS", "off");
+    assert_refused(cmd, "MUNARIUM_TLS must be enabled or disabled");
+    // `disabled` with a certificate setting.
+    let mut cmd = with_set(&set);
+    cmd.env("MUNARIUM_TLS", "disabled");
+    assert_refused(cmd, "is set but MUNARIUM_TLS=disabled");
+    // `disabled` with the platform profile.
+    let mut cmd = server();
+    cmd.env("MUNARIUM_TLS", "disabled")
+        .env("MUNARIUM_AUTHORITY_PROFILE", "platform-v1");
+    assert_refused(
+        cmd,
+        "cannot be combined with MUNARIUM_AUTHORITY_PROFILE=platform-v1",
+    );
+    // A public URL that is not an origin, and one that contradicts TLS.
+    let mut cmd = server();
+    cmd.env("MUNARIUM_TLS", "disabled").env(
+        "MUNARIUM_CONSOLE_PUBLIC_URL",
+        "https://console.example/admin",
+    );
+    assert_refused(cmd, "MUNARIUM_CONSOLE_PUBLIC_URL");
+    let mut cmd = with_set(&set);
+    cmd.env("MUNARIUM_CONSOLE_PUBLIC_URL", "http://console.example");
+    assert_refused(cmd, "MUNARIUM_CONSOLE_PUBLIC_URL");
+}

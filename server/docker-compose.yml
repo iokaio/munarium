@@ -6,7 +6,32 @@
 #                                             N-replica demo (docs/ops/clustering.md)
 #   docker compose --profile s3 up minio   -> + MinIO for the s3 source-store smoke
 #                                             (gated test: MUNARIUM_TEST_S3_ENDPOINT)
+#
+# HTTPS end to end (1.6.0): the one-shot tls-init service generates a
+# certificate set into the `tls` volume on first `up` and leaves it alone
+# afterwards (--keep-existing). Both Server instances serve TLS from it and
+# Envoy re-encrypts to them, verifying against its ca.crt. To trust it from
+# the host, copy the CA out once (munarium-tls/ is git-ignored):
+#   docker compose cp tls-init:/home/nonroot/set/ca.crt munarium-tls/ca.crt
+#   curl --cacert munarium-tls/ca.crt https://localhost:8080/healthz
+# `docker compose down -v` removes the set with the other volumes.
 services:
+  tls-init:
+    # The Server image's `tls-init` subcommand. It runs as the image's
+    # unprivileged user (65532); the volume is mounted on that user's home so
+    # Docker gives the new volume that owner. Keys are written 0600.
+    build: .
+    command:
+      - tls-init
+      - --out
+      - /home/nonroot/set
+      - --name
+      - munarium-server
+      - --san
+      - munarium-server-b
+      - --keep-existing
+    volumes: [tls:/home/nonroot]
+
   postgres:
     image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
     environment:
@@ -26,12 +51,18 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      tls-init:
+        condition: service_completed_successfully
+    volumes: [tls:/tls:ro]
     environment:
       MUNARIUM_STORE: postgres
       MUNARIUM_DATABASE_URL: postgres://munarium:munarium-dev@postgres:5432/munarium
       MUNARIUM_AUTH_MODE: static
       MUNARIUM_STATIC_TOKENS: devtoken:dev-tenant:rw
       MUNARIUM_LOG: info
+      # HTTPS on REST and direct gRPC (1.6.0): the set tls-init generated.
+      MUNARIUM_TLS_CERT_FILE: /tls/set/munarium-server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/set/munarium-server.key
       # Document bytes in Postgres — the offline fallback, so the dev
       # profile needs no cloud account. Production is 'az' via
       # MUNARIUM_AZURE_STORAGE_ACCOUNT; s3|gcs|file also exist
@@ -63,12 +94,18 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      tls-init:
+        condition: service_completed_successfully
+    volumes: [tls:/tls:ro]
     environment:
       MUNARIUM_STORE: postgres
       MUNARIUM_DATABASE_URL: postgres://munarium:munarium-dev@postgres:5432/munarium
       MUNARIUM_AUTH_MODE: static
       MUNARIUM_STATIC_TOKENS: devtoken:dev-tenant:rw
       MUNARIUM_LOG: info
+      # HTTPS on REST and direct gRPC (1.6.0): the set tls-init generated.
+      MUNARIUM_TLS_CERT_FILE: /tls/set/munarium-server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/set/munarium-server.key
       MUNARIUM_SOURCE_STORE: pg
       MUNARIUM_REPLICA_COUNT: "2"
       MUNARIUM_INSTANCE_ID: compose-b
@@ -84,6 +121,13 @@ services:
       - "${MUNARIUM_HOST_GATEWAY:-8443}:8443"
     volumes:
       - ./deploy/envoy/envoy-cluster.yaml:/etc/envoy/envoy.yaml:ro
+      - tls:/tls:ro
+    # Envoy drops to its own unprivileged user; run it as the set's owner
+    # (65532, the uid tls-init writes as) so it can read /tls/set/ca.crt
+    # through the volume's 0700 root. It still runs as a non-root user.
+    environment:
+      ENVOY_UID: "65532"
+      ENVOY_GID: "65532"
 
   minio:
     # S3-compatible smoke target for the munarium-store-objects s3 backend.
@@ -108,7 +152,15 @@ services:
       - "${MUNARIUM_HOST_GATEWAY:-8443}:8443" # gateway plane: REST + gRPC-over-HTTP/2 content-type routed
     volumes:
       - ./deploy/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+      - tls:/tls:ro
+    # Envoy drops to its own unprivileged user; run it as the set's owner
+    # (65532, the uid tls-init writes as) so it can read /tls/set/ca.crt
+    # through the volume's 0700 root. It still runs as a non-root user.
+    environment:
+      ENVOY_UID: "65532"
+      ENVOY_GID: "65532"
 
 volumes:
   pgdata:
   miniodata:
+  tls:

@@ -452,6 +452,16 @@ class CatalogTests(unittest.TestCase):
                 "        run: python3 tools/gate_catalog.py compat.regression\n",
                 "",
             ),
+            # 1.6.0 (S-23): the live conformance steps keep running, each with
+            # the explicit plaintext opt-out, against the same binaries.
+            (
+                "          MUNARIUM_TLS=disabled \\\n"
+                "          MUNARIUM_HTTP_ADDR=127.0.0.1:18080",
+                "          MUNARIUM_HTTP_ADDR=127.0.0.1:18080",
+            ),
+            ('COMMON="MUNARIUM_TLS=disabled ', 'COMMON="'),
+            ("--platform http://127.0.0.1:18081", "--platform https://127.0.0.1:18081"),
+            ("--http http://127.0.0.1:18080 --grpc", "--http http://127.0.0.1:18081 --grpc"),
             ('cargo +"$MSRV" test', "cargo test"),
             ('      - "clients/python/tests/test_platform_authority_live.py"\n', ""),
             ('      - "clients/python/tests/test_platform_actions_live.py"\n', ""),

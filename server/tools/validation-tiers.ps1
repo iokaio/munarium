@@ -46,6 +46,10 @@ function Start-ValidationServer {
     $psi.Environment['MUNARIUM_OPS_ADDR'] = "127.0.0.1:$($ports[1])"
     $psi.Environment['MUNARIUM_GRPC_ADDR'] = if ($Grpc) { "127.0.0.1:$($ports[2])" } else { 'disabled' }
     $psi.Environment['MUNARIUM_INSTANCE_ID'] = $Name
+    # 1.6.0 serves TLS by default. The live tiers exercise the API over
+    # loopback, so they set the explicit plaintext opt-out; listener TLS is
+    # covered by tests/listener_tls.rs in tests.workspace.
+    $psi.Environment['MUNARIUM_TLS'] = 'disabled'
     $process = [Diagnostics.Process]::Start($psi)
     $script:Validation.Processes.Add($process)
     $resource = [ordered]@{ kind = 'process'; id = $process.Id; name = $Name; executable = $psi.FileName; started_at = $process.StartTime.ToUniversalTime().ToString('o'); exit_code = $null; cleanup = 'pending' }

@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! munarium-server — three listeners, one service layer, graceful shutdown.
-//!   :8080  REST + /docs + /openapi.json + health (h1 + h2c)
-//!   :50051 direct gRPC (tonic + health + reflection); MUNARIUM_GRPC_ADDR=disabled to turn off
-//!   :9090  ops: /healthz, /readyz (real store probe), /metrics (Prometheus text)
+//!   :8080  REST + /docs + /openapi.json + health (HTTPS: h2 + http/1.1;
+//!          plain h1 + h2c only with MUNARIUM_TLS=disabled)
+//!   :50051 direct gRPC (tonic + health + reflection), TLS like REST;
+//!          MUNARIUM_GRPC_ADDR=disabled to turn off
+//!   :9090  ops: /healthz, /readyz (real store probe), /metrics (Prometheus text);
+//!          always plain HTTP (no credential, no tenant data)
 //!
 //! `munarium-server openapi` prints the OpenAPI document (CI drift check).
+//! `munarium-server tls-init` generates a certificate set (`tls_init.rs`).
 
 // Production code returns typed errors instead of panicking; tests are exempt.
 // The policy, its two exemptions and the per-site record are in
@@ -69,6 +73,7 @@ mod ingest_api;
 mod interactions;
 #[cfg(test)]
 mod json_persistence_tests;
+mod listener_tls;
 mod max_tokens_api;
 mod mcp;
 mod mcp_generation;
@@ -102,6 +107,7 @@ mod source_retention_api;
 mod state;
 mod storage_api;
 mod supervision;
+mod tls_init;
 mod tokens_api;
 #[cfg(test)]
 mod v12_tests;
@@ -127,6 +133,13 @@ fn main() {
     {
         let rest: Vec<std::ffi::OsString> = args.collect();
         std::process::exit(munarium_extract::isolated::run_child(&rest));
+    }
+
+    // Certificate generation (1.6.0). It runs before the configuration is
+    // read, so it needs no other setting, no runtime and no logging.
+    if std::env::args().nth(1).as_deref() == Some(tls_init::SUBCOMMAND) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(tls_init::run(&rest));
     }
 
     // What `#[tokio::main]` built, with a startup error instead of a panic.
@@ -163,6 +176,23 @@ async fn serve() {
         log.init();
     }
 
+    // Listener TLS (1.6.0): validated first, and the certificate and key
+    // opened and checked, before anything binds. TLS is the default; a missing file is a
+    // configuration error, never a plaintext listener in its place.
+    let transport = match listener_tls::Transport::from_env() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("config error: {e}");
+            std::process::exit(2);
+        }
+    };
+    let listener_tls = match transport.load() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("config error: {e}");
+            std::process::exit(2);
+        }
+    };
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -170,6 +200,18 @@ async fn serve() {
             std::process::exit(2);
         }
     };
+    match (&transport.listener, &transport.public_url) {
+        (listener_tls::ListenerTls::Disabled, Some(url)) if url.https => tracing::warn!(
+            public_url = %url.origin,
+            "MUNARIUM_TLS=disabled: the REST and gRPC listeners serve plain HTTP; \
+             TLS is terminated upstream at MUNARIUM_CONSOLE_PUBLIC_URL"
+        ),
+        (listener_tls::ListenerTls::Disabled, _) => tracing::warn!(
+            "MUNARIUM_TLS=disabled: the REST listener (API, MCP, console) and the direct \
+             gRPC listener serve plain HTTP, readable by anything on the network path"
+        ),
+        _ => {}
+    }
     // Validated with the rest of the configuration, before anything binds;
     // AppState reads it again when it builds the extractor registry.
     if let Err(e) = config::pdf_extraction_from_env() {
@@ -179,12 +221,23 @@ async fn serve() {
     // The console login (ClearView U10). `legacy` is the v1.4 default; the
     // switch is an explicit operator decision (docs/design/console-sessions.md).
     match console_sessions::ConsoleSessionSettings::from_env() {
-        Ok(s) if s.sessions() => tracing::info!(
-            idle_secs = s.idle_secs,
-            max_secs = s.max_secs,
-            secure_cookie = s.secure_cookie,
-            "console sessions enabled (MUNARIUM_CONSOLE_SESSIONS=enabled)"
-        ),
+        Ok(s) if s.sessions() => {
+            tracing::info!(
+                idle_secs = s.idle_secs,
+                max_secs = s.max_secs,
+                secure_cookie = s.secure_cookie,
+                "console sessions enabled (MUNARIUM_CONSOLE_SESSIONS=enabled)"
+            );
+            if s.secure_cookie
+                && console_sessions::cookie_secure_setting_is_false(|k| std::env::var(k).ok())
+            {
+                tracing::warn!(
+                    "MUNARIUM_CONSOLE_COOKIE_SECURE=false is overridden: the console is served \
+                     over HTTPS (a TLS listener or an https:// MUNARIUM_CONSOLE_PUBLIC_URL), so \
+                     its session cookie is always Secure"
+                );
+            }
+        }
         Ok(_) => {}
         Err(e) => {
             eprintln!("config error: {e}");
@@ -300,6 +353,10 @@ async fn serve() {
         grpc_server = grpc_server
             .tls_config(tls)
             .unwrap_or_else(|_| startup_failure("invalid platform gRPC TLS configuration"));
+    } else if let Some(tls) = &listener_tls {
+        grpc_server = grpc_server
+            .tls_config(tls.grpc())
+            .unwrap_or_else(|e| startup_failure(format!("gRPC TLS configuration: {e}")));
     }
     let mut tasks = tokio::task::JoinSet::new();
     tokio::spawn(vocabulary_api::worker(state.clone()));
@@ -344,8 +401,17 @@ async fn serve() {
                 .await;
                 ("REST", result.map_err(|e| e.to_string()))
             });
+        } else if let Some(tls) = &listener_tls {
+            let listener = tls.listener(listener);
+            tracing::info!(%addr, tls = true, "REST plane listening");
+            tasks.spawn(async move {
+                let result = axum::serve(listener, app)
+                    .with_graceful_shutdown(shutdown.wait())
+                    .await;
+                ("REST", result.map_err(|e| e.to_string()))
+            });
         } else {
-            tracing::info!(%addr, "REST plane listening");
+            tracing::info!(%addr, tls = false, "REST plane listening");
             tasks.spawn(async move {
                 let result = axum::serve(listener, app)
                     .with_graceful_shutdown(shutdown.wait())
@@ -420,7 +486,11 @@ async fn serve() {
             Ok(l) => l,
             Err(e) => startup_failure(format!("bind gRPC {socket}: {e}")),
         };
-        tracing::info!(addr = %socket, "direct gRPC plane listening");
+        tracing::info!(
+            addr = %socket,
+            tls = transport.listener.serves_tls(),
+            "direct gRPC plane listening"
+        );
         let capture_layer = middleware::GrpcCaptureLayer {
             state: state.clone(),
         };

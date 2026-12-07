@@ -122,6 +122,47 @@ The bundled client lists its commands with `docker exec <container> /mmctl`
 (usage exits with status 2). For an authenticated request, set `MUNARIUMCTL_URL`,
 `MUNARIUMCTL_TOKEN`, and `MUNARIUMCTL_UID`, then run `/mmctl runbook list`.
 
+## HTTPS by default from 1.6.0
+
+The published 1.5 images above serve plain HTTP. From 1.6.0, built from
+source today, Server serves HTTPS on ports 8080 and 50051 by default, and a
+1.5 configuration with no certificate does not start: it exits with status 2
+and a message naming `MUNARIUM_TLS_CERT_FILE`. Port 9090 stays plain HTTP.
+
+Generate a set with the image itself. It needs no other setting, writes
+`ca.crt` and a certificate and key per service, never writes the CA's key,
+refuses to overwrite a file, and prints the expiry date:
+
+```powershell
+docker volume create munarium-tls
+docker run --rm -v munarium-tls:/home/nonroot munarium-server:<tag> `
+  tls-init --out /home/nonroot/set --name server --san munarium.example
+```
+
+The volume is mounted on the image user's home so that the new volume belongs
+to that user (65532); each key is written readable by that user only. Then
+mount it read-only and point Server at its files:
+
+```yaml
+    volumes:
+      - munarium-tls:/tls:ro
+    environment:
+      MUNARIUM_TLS_CERT_FILE: /tls/set/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/set/server.key
+```
+
+Clients trust `ca.crt` (`curl --cacert`, `MUNARIUMCTL_CA_BUNDLE_FILE` for the
+bundled `/mmctl`, whose default URL is now `https://localhost:8080`). A
+corporate certificate replaces the generated set by replacing the two files;
+its names must include the host name callers use. Rotation is replacing the
+files and restarting.
+
+`MUNARIUM_TLS=disabled` is the explicit plaintext opt-out, logged as a warning
+at startup. Behind a load balancer that terminates TLS, also set
+`MUNARIUM_CONSOLE_PUBLIC_URL` to its `https://` origin so the console keeps
+`Secure` cookies. The [README configuration table](README.md#configuration-env-vars)
+lists every setting.
+
 ## Versions and verification
 
 Use the certificate identity for the release being verified and the issuer

@@ -38,4 +38,25 @@ spec:
   parentRefs: [{ name: munarium-gateway }]
   rules:
     - backendRefs: [{ name: munarium-server, port: 50051 }]
+{{- if include "munarium.tlsEnabled" . }}
+{{- $tlsValues := .Values.tls | default dict }}
+{{- $ca := dig "backend" "caConfigMap" "munarium-server-ca" $tlsValues }}
+{{- $hostname := dig "backend" "hostname" "munarium-server" $tlsValues }}
+---
+# 1.6.0: Server serves TLS, so the gateway re-encrypts to it and verifies its
+# certificate against the CA in this ConfigMap (key ca.crt) and this host
+# name, which the certificate must list. Without verification the hop would
+# be encrypted but unauthenticated; there is no skip-verification setting.
+apiVersion: gateway.networking.k8s.io/v1alpha3
+kind: BackendTLSPolicy
+metadata:
+  name: munarium-server-backend-tls
+spec:
+  targetRefs:
+    - { group: "", kind: Service, name: munarium-server }
+  validation:
+    caCertificateRefs:
+      - { group: "", kind: ConfigMap, name: {{ required "tls.backend.caConfigMap is required with tls.enabled and the gateway: the gateway must verify Server's certificate" $ca | quote }} }
+    hostname: {{ required "tls.backend.hostname is required with tls.enabled and the gateway" $hostname | quote }}
+{{- end }}
 {{- end }}

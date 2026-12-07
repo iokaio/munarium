@@ -40,6 +40,20 @@ static_resources:
   clusters:
     - name: munarium_grpc
       type: STRICT_DNS
+      transport_socket:
+        # 1.6.0: Server serves TLS. Re-encrypt and verify its certificate
+        # against the generated CA and the name it lists; never skip it.
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: munarium-server
+          common_tls_context:
+            alpn_protocols: [h2]
+            validation_context:
+              trusted_ca: { filename: /tls/set/ca.crt }
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher: { exact: munarium-server }
       lb_policy: ROUND_ROBIN
       typed_extension_protocol_options:
         envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
@@ -58,6 +72,20 @@ static_resources:
                     socket_address: { address: munarium-server-b, port_value: 50051 }
     - name: munarium_rest
       type: STRICT_DNS
+      transport_socket:
+        # 1.6.0: Server serves TLS. Re-encrypt and verify its certificate
+        # against the generated CA and the name it lists; never skip it.
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: munarium-server
+          common_tls_context:
+            alpn_protocols: [http/1.1]
+            validation_context:
+              trusted_ca: { filename: /tls/set/ca.crt }
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher: { exact: munarium-server }
       lb_policy: ROUND_ROBIN
       load_assignment:
         cluster_name: munarium_rest

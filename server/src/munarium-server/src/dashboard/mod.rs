@@ -3872,6 +3872,98 @@ mod tests {
         );
     }
 
+    /// 1.6.0 load-balancer pattern: a plaintext listener behind an https://
+    /// MUNARIUM_CONSOLE_PUBLIC_URL issues and clears the `Secure` `__Host-`
+    /// cookie whatever the request says about its scheme, and a plaintext
+    /// listener with no public URL keeps the configured cookie even when a
+    /// request claims HTTPS. Forwarded headers decide nothing.
+    #[tokio::test]
+    async fn the_cookie_follows_configuration_not_forwarded_headers() {
+        let forwarded: [&[(&str, &str)]; 3] = [
+            &[],
+            &[("x-forwarded-proto", "http")],
+            &[
+                ("x-forwarded-proto", "https"),
+                ("forwarded", "proto=https"),
+                ("x-forwarded-ssl", "on"),
+            ],
+        ];
+        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let upstream = ConsoleSessionSettings::from_lookup(lookup(&[
+            ("MUNARIUM_CONSOLE_SESSIONS", "enabled"),
+            ("MUNARIUM_TLS", "disabled"),
+            ("MUNARIUM_CONSOLE_PUBLIC_URL", "https://console.example"),
+            ("MUNARIUM_CONSOLE_COOKIE_SECURE", "false"),
+        ]))
+        .unwrap();
+        let plain = ConsoleSessionSettings::from_lookup(lookup(&[
+            ("MUNARIUM_CONSOLE_SESSIONS", "enabled"),
+            ("MUNARIUM_TLS", "disabled"),
+        ]))
+        .unwrap();
+        for (settings, name, attrs) in [
+            (
+                upstream,
+                crate::console_sessions::SECURE_SESSION_COOKIE,
+                "; HttpOnly; SameSite=Strict; Secure; Path=/",
+            ),
+            (
+                plain,
+                crate::console_sessions::SESSION_COOKIE,
+                "; HttpOnly; SameSite=Strict; Path=/admin",
+            ),
+        ] {
+            let state = sessions_state(static_auth(), settings).await;
+            for headers in forwarded {
+                let mut req = axum::http::Request::post("/admin/login")
+                    .header("content-type", "application/x-www-form-urlencoded");
+                for (k, v) in headers {
+                    req = req.header(*k, *v);
+                }
+                let resp = send(&state, req.body(axum::body::Body::from("token=m")).unwrap()).await;
+                let cookies = set_cookies(&resp);
+                let issued = cookies
+                    .iter()
+                    .find(|c| c.starts_with(&format!("{name}=")))
+                    .unwrap_or_else(|| panic!("{name} not issued with {headers:?}: {cookies:?}"));
+                assert!(issued.ends_with(attrs), "{headers:?}: {issued}");
+                let handle = cookie_set(&resp, name).unwrap();
+
+                let (_, csrf) = {
+                    let resp = get_with_cookie(&state, "/admin", &format!("{name}={handle}")).await;
+                    let body = body_string(resp).await;
+                    let csrf = csrf_in(&body).unwrap();
+                    (body, csrf)
+                };
+                let mut req = axum::http::Request::post("/admin/logout")
+                    .header("cookie", format!("{name}={handle}"))
+                    .header("content-type", "application/x-www-form-urlencoded");
+                for (k, v) in headers {
+                    req = req.header(*k, *v);
+                }
+                let resp = send(
+                    &state,
+                    req.body(axum::body::Body::from(format!("_csrf={csrf}")))
+                        .unwrap(),
+                )
+                .await;
+                let cleared = set_cookies(&resp)
+                    .into_iter()
+                    .find(|c| c.starts_with(&format!("{name}=;")))
+                    .unwrap_or_else(|| panic!("{name} not cleared with {headers:?}"));
+                assert!(cleared.contains("Max-Age=0"), "{cleared}");
+                assert!(cleared.ends_with(attrs), "{headers:?}: {cleared}");
+            }
+        }
+    }
+
     /// Forged, tampered and malformed handles open nothing, and neither does
     /// a static token presented as a handle.
     #[tokio::test]

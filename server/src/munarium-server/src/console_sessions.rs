@@ -50,8 +50,10 @@ type Result<T> = std::result::Result<T, KernelError>;
 pub const LEGACY_COOKIE: &str = "__munarium_admin";
 /// The session cookie on plain HTTP (`Path=/admin`).
 pub const SESSION_COOKIE: &str = "__munarium_console";
-/// The session cookie with `MUNARIUM_CONSOLE_COOKIE_SECURE=true`: the
-/// `__Host-` prefix requires `Secure`, `Path=/` and no `Domain`.
+/// The `Secure` session cookie: the `__Host-` prefix requires `Secure`,
+/// `Path=/` and no `Domain`. Used whenever the console is served over HTTPS
+/// (1.6.0: a TLS listener, or an `https://` `MUNARIUM_CONSOLE_PUBLIC_URL`),
+/// and on a plaintext listener with `MUNARIUM_CONSOLE_COOKIE_SECURE=true`.
 pub const SECURE_SESSION_COOKIE: &str = "__Host-munarium_console";
 
 pub const DEFAULT_IDLE_SECS: u64 = 1_800;
@@ -83,7 +85,8 @@ pub struct ConsoleSessionSettings {
     pub idle_secs: u64,
     /// `MUNARIUM_CONSOLE_SESSION_MAX_SECS`: absolute lifetime from sign-in.
     pub max_secs: u64,
-    /// `MUNARIUM_CONSOLE_COOKIE_SECURE`: `Secure` plus the `__Host-` name.
+    /// `Secure` plus the `__Host-` name. Always true when the console is
+    /// served over HTTPS; otherwise `MUNARIUM_CONSOLE_COOKIE_SECURE`.
     pub secure_cookie: bool,
 }
 
@@ -158,7 +161,7 @@ impl ConsoleSessionSettings {
                  MUNARIUM_CONSOLE_SESSION_MAX_SECS ({max_secs})"
             ));
         }
-        let secure_cookie = match get("MUNARIUM_CONSOLE_COOKIE_SECURE")
+        let configured = match get("MUNARIUM_CONSOLE_COOKIE_SECURE")
             .map(|v| v.to_ascii_lowercase())
             .as_deref()
         {
@@ -170,6 +173,11 @@ impl ConsoleSessionSettings {
                 ))
             }
         };
+        // 1.6.0: the transport decides first. A TLS listener, or a plaintext
+        // one behind an https:// public URL, always issues the Secure cookie;
+        // the setting decides only for a plaintext browser path. This reads
+        // configuration only, never a forwarded-scheme request header.
+        let secure_cookie = configured || crate::listener_tls::browser_path_secure(&var)?;
         Ok(Self {
             login,
             idle_secs,
@@ -232,6 +240,14 @@ impl ConsoleSessionSettings {
             ),
         }
     }
+}
+
+/// Whether `MUNARIUM_CONSOLE_COOKIE_SECURE` is set explicitly to a false
+/// value, so that `main` can warn when the transport overrides it.
+pub fn cookie_secure_setting_is_false(var: impl Fn(&str) -> Option<String>) -> bool {
+    var("MUNARIUM_CONSOLE_COOKIE_SECURE")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .is_some_and(|v| matches!(v.as_str(), "false" | "0" | "no"))
 }
 
 /// `Set-Cookie` that removes the v1.4 cookie, sent when a session login
@@ -848,10 +864,12 @@ mod tests {
 
     #[test]
     fn enabled_settings_are_validated() {
-        let s = ConsoleSessionSettings::from_lookup(lookup(&[(
-            "MUNARIUM_CONSOLE_SESSIONS",
-            "enabled",
-        )]))
+        // A plaintext listener with no public URL: the 1.5 behaviour, where
+        // MUNARIUM_CONSOLE_COOKIE_SECURE decides and defaults to false.
+        let s = ConsoleSessionSettings::from_lookup(lookup(&[
+            ("MUNARIUM_CONSOLE_SESSIONS", "enabled"),
+            ("MUNARIUM_TLS", "disabled"),
+        ]))
         .unwrap();
         assert_eq!(s, ConsoleSessionSettings::enabled());
         assert_eq!(
@@ -888,12 +906,85 @@ mod tests {
                 ("MUNARIUM_CONSOLE_SESSIONS", "enabled"),
                 ("MUNARIUM_CONSOLE_COOKIE_SECURE", "maybe"),
             ],
+            vec![
+                ("MUNARIUM_CONSOLE_SESSIONS", "enabled"),
+                ("MUNARIUM_TLS", "off"),
+            ],
+            vec![
+                ("MUNARIUM_CONSOLE_SESSIONS", "enabled"),
+                ("MUNARIUM_TLS", "disabled"),
+                (
+                    "MUNARIUM_CONSOLE_PUBLIC_URL",
+                    "https://console.example/admin",
+                ),
+            ],
         ] {
             assert!(
                 ConsoleSessionSettings::from_lookup(lookup(&bad)).is_err(),
                 "{bad:?}"
             );
         }
+    }
+
+    /// 1.6.0: the transport, not the request, decides the cookie. On a TLS
+    /// listener, or behind an https:// public URL, the cookie is Secure with
+    /// the __Host- name even with MUNARIUM_CONSOLE_COOKIE_SECURE=false; on a
+    /// plaintext listener with no public URL the setting decides.
+    #[test]
+    fn the_transport_forces_the_secure_cookie() {
+        let settings = |pairs: &[(&str, &str)]| {
+            let mut all = vec![("MUNARIUM_CONSOLE_SESSIONS", "enabled")];
+            all.extend_from_slice(pairs);
+            ConsoleSessionSettings::from_lookup(lookup(&all)).unwrap()
+        };
+        for pairs in [
+            // A TLS listener: the default, and explicitly.
+            vec![],
+            vec![("MUNARIUM_TLS", "enabled")],
+            vec![("MUNARIUM_CONSOLE_COOKIE_SECURE", "false")],
+            vec![
+                ("MUNARIUM_TLS", "enabled"),
+                ("MUNARIUM_CONSOLE_COOKIE_SECURE", "false"),
+            ],
+            // TLS terminated upstream.
+            vec![
+                ("MUNARIUM_TLS", "disabled"),
+                ("MUNARIUM_CONSOLE_PUBLIC_URL", "https://console.example"),
+                ("MUNARIUM_CONSOLE_COOKIE_SECURE", "false"),
+            ],
+            // The platform profile's mutual TLS.
+            vec![("MUNARIUM_AUTHORITY_PROFILE", "platform-v1")],
+        ] {
+            let s = settings(&pairs);
+            assert!(s.secure_cookie, "{pairs:?}");
+            assert_eq!(s.cookie_name(), SECURE_SESSION_COOKIE, "{pairs:?}");
+            assert!(s.set_cookie("h").ends_with("; Secure; Path=/"), "{pairs:?}");
+            assert!(s.clear_cookie().contains("; Secure; Path=/"), "{pairs:?}");
+        }
+        for (pairs, secure) in [
+            (vec![("MUNARIUM_TLS", "disabled")], false),
+            (
+                vec![
+                    ("MUNARIUM_TLS", "disabled"),
+                    ("MUNARIUM_CONSOLE_PUBLIC_URL", "http://console.internal"),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    ("MUNARIUM_TLS", "disabled"),
+                    ("MUNARIUM_CONSOLE_COOKIE_SECURE", "true"),
+                ],
+                true,
+            ),
+        ] {
+            assert_eq!(settings(&pairs).secure_cookie, secure, "{pairs:?}");
+        }
+        assert!(cookie_secure_setting_is_false(lookup(&[(
+            "MUNARIUM_CONSOLE_COOKIE_SECURE",
+            " False "
+        )])));
+        assert!(!cookie_secure_setting_is_false(lookup(&[])));
     }
 
     #[test]
