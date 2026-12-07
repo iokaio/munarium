@@ -543,9 +543,10 @@ check, tests and documentation.
   `tls-init` service generates the set into a volume for that run, every
   service mounts its own leaf and key read-only, the proxy re-encrypts to
   Server, and the test browser trusts the generated CA through its own
-  certificate store. The script does not set `ignoreHTTPSErrors`. A second
-  profile of the same project sets every opt-out, for the plaintext
-  captures. The script signs in through the proxy, visits every page
+  certificate store. The script does not set `ignoreHTTPSErrors`. HTTPS
+  end to end is the default and only stack for the page captures. One
+  plaintext variant of the same project sets every opt-out, for the few
+  captures that show the opt-out. The script signs in through the proxy, visits every page
   and every action review, and captures each at 1440×900 and 390×844, plus
   the overview in the dark scheme.
 - **Acceptance.** Every page in the [page map](README.md#page-map) has both
@@ -573,13 +574,18 @@ check, tests and documentation.
   then Server, then Matrix), what a Server 1.6 console shows against a
   Matrix 1.5, and rollback. The upgrade guide opens with the transport
   change and gives both paths of
-  [upgrading transport](#upgrading-transport) as numbered steps. The
+  [upgrading transport](#upgrading-transport) as numbered steps, HTTPS
+  end to end first and the plain HTTP opt-out second. The transport guide
+  uses the same order: it leads with HTTPS end to end, the load balancer
+  or ingress re-encrypting to each container and trusting a corporate CA,
+  and presents TLS terminated at the load balancer with plain HTTP behind
+  it as the explicitly opted-in exception. The
   transport guide covers: the settings, `tls-init` with a Compose and a
   Docker Desktop example, replacing the generated set with corporate
   certificates, rotation, the failure reasons and what to check for each,
   the proxy and ingress paths, probes, and trusting the CA in `mmctl`,
-  `mxctl` and each SDK. The load-balancer pattern (HTTPS at the load
-  balancer, plain HTTP behind it) has its own section with the
+  `mxctl` and each SDK. The exception (HTTPS at the load balancer, plain
+  HTTP behind it) has its own section, after the end-to-end one, with the
   [per-container settings](integration.md#proxy-and-ingress), what the
   console then shows, and what the unencrypted hop carries. It links the Matrix and Lens pages with pinned
   URLs.
@@ -1081,8 +1087,9 @@ under its own `AGENTS.md` and CI.
   service mounts its leaf and key, the service URLs are `https://`, and
   the .NET, Python and Rust demo programs pass `ca.crt` through the new
   client option. The walkthrough shows how to trust `ca.crt` in a browser
-  and how to swap in corporate certificates. No demo sets an opt-out, and
-  no certificate or key is committed.
+  and how to swap in corporate certificates. HTTPS end to end is the
+  demo's default and only configuration: no demo sets an opt-out, and no
+  certificate or key is committed.
 
 ## Waves
 
@@ -1155,7 +1162,7 @@ therefore owns the stacks and scripts of its own repository, and the
 | Contract | The management client against Matrix's OpenAPI at the pinned revision | The `contract.matrix` gate |
 | Transport | Listeners, the outbound builder, startup validation and the certificate negatives, with certificates generated per run (S-22, S-23, M-09, M-10, L-02, C-01) | Each repository's normal test run |
 | Integration | Server, Matrix and Lens (reference backend) in one disposable Compose project **with TLS everywhere and no opt-out**: a one-shot `tls-init` service generates the set for the run into a volume, and every URL between the services is `https://`. Each action end to end, both identity modes, request ids joined across products. | Local black-box tier on Docker Desktop; `--rm`, distinct project name, loopback ports; the volume is removed with the project |
-| Integration, plaintext | The same project with every opt-out set: the actions still work, each startup warning is logged, and the console shows the banner, the settings marks, the "needs attention" items and the Matrix notice | Same |
+| Integration, plaintext | One variant only: the same project with every opt-out set. It proves that the explicit settings work: the actions still work, each startup warning is logged, and the console shows the banner, the settings marks, the "needs attention" items and the Matrix notice. HTTPS end to end stays the default stack for every other run. | Same |
 | Upgrade | Both [upgrade paths](#upgrading-transport) walked from a 1.5.3 stack, each step checked | Local, recorded in S-20's pull request |
 | Browser | Playwright over the same stack: every page at 1440×900 and 390×844, console errors, no scripts; captures committed (S-19) | Local |
 | Parity | The Matrix page map walked against the running stack (M-07) | Local, recorded in the pull request |
@@ -1227,7 +1234,9 @@ stays deferred with the existing console-session receipts.
   Matrix also stop on an `http://` peer address. That is deliberate: the
   failure is at startup, where it is seen, and not a silent change of
   transport. An operator chooses one of the two paths in
-  [upgrading transport](#upgrading-transport) before moving any image tag.
+  [upgrading transport](#upgrading-transport) before moving any image tag:
+  HTTPS end to end, which the notes lead with, or the explicit plain HTTP
+  opt-out.
 - **Mixed versions during an upgrade.**
 
   | Server | Matrix | Result |
@@ -1268,91 +1277,120 @@ stays deferred with the existing console-session receipts.
 
 ### Upgrading transport
 
-The upgrade guides in the three repositories carry these steps. Both paths
-are walked in the upgrade test tier. Settings are added in the same change
-that moves a container's image tag, so nothing depends on a 1.5 binary
-accepting a 1.6 setting.
+The upgrade guides in the three repositories carry these steps, in this
+order: HTTPS end to end first, because many enterprises forbid plaintext
+behind the load balancer, and plain HTTP second, as the exception a
+deployment opts into explicitly. Both paths are walked in the upgrade test
+tier. Settings are added in the same change that moves a container's image
+tag, so nothing depends on a 1.5 binary accepting a 1.6 setting.
 
-**Path A: keep plain HTTP.** For a deployment that runs everything on one
-cluster or host and does not want TLS between services. Transport does not
-change, so the existing upgrade order holds.
+**Path A: HTTPS end to end. The recommended path.** Every container
+serves TLS, every call between them is verified, and the load balancer or
+ingress re-encrypts to Server and trusts the same CA. A corporate CA is
+the expected choice; the generated set works the same way.
 
-1. Lens: add `LENS_TLS=disabled`, move to 1.6.0.
-2. Server: add `MUNARIUM_TLS=disabled` and `MUNARIUM_OUTBOUND_TLS=optional`,
-   move to 1.6.0. Without the first, Server does not start. Without the
-   second, it does not start while `MUNARIUM_MATRIX_BASE_URL` is `http://`,
-   and it refuses each stored `http://` inference endpoint.
-3. Matrix: add `MUNARIUM_MATRIX_TLS=disabled`, and
-   `MUNARIUM_MATRIX_OUTBOUND_TLS=optional` if `MUNARIUM_MATRIX_SERVER_URL`
-   or the operator issuer is `http://`. Move to 1.6.0.
-4. Expect, and check: one startup warning per opt-out, the banner on every
-   console page, and the transport items under "needs attention". They
-   stay until the deployment moves to path B.
+The two ends of a connection are configured in different containers, so a
+connection cannot change sides one at a time without a gap. Choose one of
+two ways.
 
-Nothing else changes: addresses stay `http://`, probes, proxies, `mmctl`,
-`mxctl` and SDK callers keep their configuration.
+*A1. One maintenance window.* The shortest route.
 
-If a load balancer, ingress or proxy already serves the console over HTTPS
-in front of this deployment, also set `MUNARIUM_CONSOLE_PUBLIC_URL` to its
-`https://` origin in step 2. Cookies are then `Secure`, HSTS is sent, and
-the banner reads "TLS terminated upstream". Operators sign in again once,
-because the cookie's name changes.
+1. **Certificates.** Obtain corporate certificates whose names cover the
+   host names in the service URLs, or generate a set with
+   `munarium-server tls-init` from the 1.6.0 image. Mount each service's
+   certificate and key, and the CA file.
+2. **Stop** Server, Matrix and Lens.
+3. **Lens.** Set `LENS_TLS_CERT_FILE` and `LENS_TLS_KEY_FILE`, move to
+   1.6.0, start.
+4. **Matrix.** Set `MUNARIUM_MATRIX_TLS_CERT_FILE`,
+   `MUNARIUM_MATRIX_TLS_KEY_FILE` and `MUNARIUM_MATRIX_CA_BUNDLE_FILE`,
+   change `MUNARIUM_MATRIX_SERVER_URL` to `https://`, move to 1.6.0,
+   start.
+5. **Server.** Set `MUNARIUM_TLS_CERT_FILE`, `MUNARIUM_TLS_KEY_FILE` and
+   `MUNARIUM_CA_BUNDLE_FILE`, change `MUNARIUM_MATRIX_BASE_URL` (and
+   `MUNARIUM_MATRIX_CONTROL_URL`) to `https://`, move to 1.6.0, start.
+   Then apply each inference endpoint configuration again with its
+   `https://` address; until that is done, Server refuses the stored
+   `http://` endpoint and lists it under "needs attention". If an endpoint
+   page then says its last probe is no longer valid, run the probe again.
+6. **Load balancer, ingress or proxy.** Point its upstream at `https://`
+   and make it trust the CA
+   ([proxy and ingress](integration.md#proxy-and-ingress)). Set the
+   probes' scheme.
+7. **Callers.** Change `mmctl`, `mxctl`, the SDK, Matrix-client and gRPC
+   callers, and any automation, to `https://` with the CA file.
+8. **Check.** No startup warning about transport, no banner, no transport
+   item under "needs attention", and each settings page shows TLS enabled
+   with every file present. Operators sign in again, because the cookie's
+   name changes.
 
-**Path B: adopt HTTPS.** The two ends of a connection are configured in
-different containers, so each connection changes in a short window that
-the operator plans. Do path A first; the upgrade to 1.6.0 and the change
-of transport are then separate, and each step below can be undone by
-restoring the previous settings.
+*A2. Staged, without one long window.* The upgrade to 1.6.0 and the change
+of transport are separated by temporary opt-outs, which the last step
+removes. Each step can be undone by restoring the previous settings.
 
-1. **Certificates.** Generate a set with `munarium-server tls-init`, or
-   obtain corporate certificates whose names cover the host names in the
-   service URLs. Mount each service's certificate and key, and the CA
-   file, into the containers. Nothing reads them yet.
-2. **Trust first.** Set `MUNARIUM_CA_BUNDLE_FILE` on Server and
+1. **Upgrade with temporary opt-outs.** Follow path B, steps 1 to 3. The
+   console shows the banner and the "needs attention" items until step 7
+   here; that is the reminder that the work is not finished.
+2. **Certificates and trust.** Mount the certificates, keys and CA file.
+   Set `MUNARIUM_CA_BUNDLE_FILE` on Server and
    `MUNARIUM_MATRIX_CA_BUNDLE_FILE` on Matrix, and restart each. This is
-   harmless while the peers are still plaintext. Skip it if the
-   certificates chain to a public root.
-3. **Lens.** Set `LENS_TLS_CERT_FILE` and `LENS_TLS_KEY_FILE`, remove
-   `LENS_TLS=disabled`, restart. Then apply each inference endpoint
-   configuration again with its `https://` address. Between the two,
-   inference calls fail and bindings follow their fallback policy. To
-   avoid the gap, start a second Lens with TLS beside the first, switch
-   the configurations, then retire the first. If an endpoint page then
-   says its last probe is no longer valid for the configuration, run the
-   probe again.
-4. **Matrix.** Set `MUNARIUM_MATRIX_TLS_CERT_FILE` and
-   `MUNARIUM_MATRIX_TLS_KEY_FILE`, remove `MUNARIUM_MATRIX_TLS=disabled`
-   and restart Matrix. In the same window change Server's
-   `MUNARIUM_MATRIX_BASE_URL` (and `MUNARIUM_MATRIX_CONTROL_URL`) to
-   `https://` and restart Server. Between the two restarts evidence calls
-   fail closed and the Matrix pages read "unreachable". Change `mxctl`,
-   the Matrix clients and any automation to `https://` with the CA file.
-5. **Server's listener.** Set `MUNARIUM_TLS_CERT_FILE` and
-   `MUNARIUM_TLS_KEY_FILE`, remove `MUNARIUM_TLS=disabled` and restart
-   Server. In the same window: change Matrix's `MUNARIUM_MATRIX_SERVER_URL`
-   to `https://` and restart it; point the sign-on proxy or ingress at
-   `https://` with the CA trusted
-   ([proxy and ingress](integration.md#proxy-and-ingress)); set the
-   probes' scheme; change `mmctl`, the SDK callers and the gRPC callers to
-   `https://` with the CA file. Replicas behind one address must change
-   together, because a load balancer cannot mix the two. Operators sign in
-   again.
+   harmless while the peers are still plaintext.
+3. **Lens.** Set its certificate and key, remove `LENS_TLS=disabled`,
+   restart. Then apply each inference endpoint configuration again with
+   its `https://` address. Between the two, inference calls fail and
+   bindings follow their fallback policy. To avoid the gap, start a second
+   Lens with TLS beside the first, switch the configurations, then retire
+   the first.
+4. **Matrix.** Set its certificate and key, remove
+   `MUNARIUM_MATRIX_TLS=disabled` and restart Matrix. In the same short
+   window change Server's `MUNARIUM_MATRIX_BASE_URL` (and
+   `MUNARIUM_MATRIX_CONTROL_URL`) to `https://` and restart Server.
+   Between the two restarts evidence calls fail closed and the Matrix
+   pages read "unreachable". Change `mxctl`, the Matrix clients and any
+   automation to `https://` with the CA file.
+5. **Server's listener.** Set its certificate and key, remove
+   `MUNARIUM_TLS=disabled` and restart Server. In the same short window:
+   change Matrix's `MUNARIUM_MATRIX_SERVER_URL` to `https://` and restart
+   it; re-point the load balancer, ingress or proxy as in A1 step 6; set
+   the probes' scheme; change `mmctl`, the SDK callers and the gRPC
+   callers. Replicas behind one address must change together, because a
+   load balancer cannot mix the two.
 6. **Close the opt-outs.** Remove `MUNARIUM_OUTBOUND_TLS=optional` from
    Server and `MUNARIUM_MATRIX_OUTBOUND_TLS=optional` from Matrix, and
    restart each. If Server does not start, an environment address is
    still `http://` and the message names it. If an inference endpoint is
    now refused, its stored address is still `http://`; "needs attention"
    lists it.
-7. **Check.** No startup warning about transport, no banner, no transport
-   item under "needs attention", and each settings page shows TLS enabled
-   with every file present.
+7. **Check**, as in A1 step 8.
 
-A deployment that can take one maintenance window instead stops the three
-services, applies steps 1 to 6 as one change, and starts Lens, Matrix and
-Server in that order.
+**Path B: plain HTTP, by explicit opt-out. The exception.** For a
+deployment that has decided to run without TLS between its containers,
+whether or not a load balancer terminates TLS in front. Transport does not
+change, so the existing upgrade order holds. Every setting below is an
+explicit statement of that decision, one per container.
 
-**A new deployment** follows the getting-started guide, which generates
-the set with `tls-init` and sets no opt-out.
+1. Lens: add `LENS_TLS=disabled`, move to 1.6.0.
+2. Server: add `MUNARIUM_TLS=disabled` and `MUNARIUM_OUTBOUND_TLS=optional`,
+   move to 1.6.0. Without the first, Server does not start. Without the
+   second, it does not start while `MUNARIUM_MATRIX_BASE_URL` is `http://`,
+   and it refuses each stored `http://` inference endpoint. If a load
+   balancer, ingress or proxy serves the console over HTTPS in front, also
+   set `MUNARIUM_CONSOLE_PUBLIC_URL` to its `https://` origin: cookies are
+   then `Secure`, HSTS is sent, and the banner reads "TLS terminated
+   upstream". Operators sign in again once, because the cookie's name
+   changes.
+3. Matrix: add `MUNARIUM_MATRIX_TLS=disabled`, and
+   `MUNARIUM_MATRIX_OUTBOUND_TLS=optional` if `MUNARIUM_MATRIX_SERVER_URL`
+   or the operator issuer is `http://`. Move to 1.6.0.
+4. Expect, and check: one startup warning per opt-out, the banner on every
+   console page, and the transport items under "needs attention". They
+   stay for as long as the opt-outs do.
+
+Nothing else changes: addresses stay `http://`, and probes, proxies,
+`mmctl`, `mxctl` and SDK callers keep their configuration.
+
+**A new deployment** follows the getting-started guide, which uses HTTPS
+end to end: it generates the set with `tls-init` and sets no opt-out.
 
 ## Release plan
 
@@ -1418,7 +1456,8 @@ as written in [transport security](integration.md#transport-security).
 | T9 | **One documented way to generate certificates:** a small CA and leaf certificates whose names cover `matrix`, `lens` and `localhost`, for Docker Compose and Docker Desktop. Certificates and keys are never committed, and tests generate their own per run. |
 | T10 | **No mutual TLS in 1.6.0.** Service tokens and operator tokens remain the authentication. Rotation is replacing the files and restarting, because all three products read configuration at startup. |
 | T11 | **Matrix's other callers use HTTPS and can trust a custom CA:** `mxctl`, the Rust, Python, .NET and Java clients, and automation (unit M-10). The Server SDKs and `mmctl` get the same (C-01, S-23). |
-| T14 | **HTTPS at a load balancer with plain HTTP behind it is a first-class, documented deployment.** The console's public URL setting states an `https://` origin. Server then sets `Secure` cookies and HSTS, builds redirects and sign-in links with `https`, and words the banner "TLS terminated upstream". It is done by configuration; `X-Forwarded-Proto` is still never read. Server had no such setting, so `MUNARIUM_CONSOLE_PUBLIC_URL` is new. |
+| T14 | **HTTPS at a load balancer with plain HTTP behind it is a supported, documented deployment,** presented as the opted-in exception (T15). The console's public URL setting states an `https://` origin. Server then sets `Secure` cookies and HSTS, builds redirects and sign-in links with `https`, and words the banner "TLS terminated upstream". It is done by configuration; `X-Forwarded-Proto` is still never read. Server had no such setting, so `MUNARIUM_CONSOLE_PUBLIC_URL` is new. |
+| T15 | **HTTPS end to end leads.** Many enterprises forbid plaintext behind the load balancer, so the deployment guide and the upgrade notes lead with HTTPS end to end: the load balancer or ingress re-encrypts to each container and trusts a corporate CA. TLS terminated at the load balancer with plain HTTP behind it is presented second, as the explicitly opted-in exception. The Docker Desktop test stack and the demo use HTTPS end to end by default, and a single plaintext variant proves that the explicit settings work. |
 | T12 | **Both proxy paths are documented:** re-encrypting to an HTTPS Server with the upstream CA trusted, and a plaintext Server behind a proxy or ingress that terminates TLS, when the deployment opts out. Skipping upstream verification is never recommended. |
 | T13 | **The release is still 1.6.0.** The default is a breaking deployment change, and the upgrade notes give both paths in order. |
 

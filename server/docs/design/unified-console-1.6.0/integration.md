@@ -979,12 +979,17 @@ Every opt-out is visible in four places:
 
 ### Proxy and ingress
 
-The sign-on proxy or the ingress is one more caller of Server's listener.
-Both paths are supported and the deployment guide documents both.
+The sign-on proxy, the load balancer or the ingress is one more caller of
+Server's listener. Both paths are supported and the deployment guide
+documents both, in this order. Many enterprises forbid plaintext behind
+the load balancer, so the guide leads with HTTPS end to end and presents
+the second path as the exception a deployment opts into explicitly.
 
-**Path 1: Server serves TLS and the proxy re-encrypts.** This is the
-default. The proxy's upstream is `https://` and it must trust Server's
-certificate.
+**Path 1: HTTPS end to end. The default and the recommended deployment.**
+Every container serves TLS. The load balancer, ingress or proxy
+re-encrypts: its upstream is `https://` and it verifies Server's
+certificate against the CA, normally the corporate one. Where it also
+fronts Matrix or Lens, it does the same for each.
 
 - **oauth2-proxy.** Its documentation (7.15) lists no option that names a
   CA for an upstream. `--provider-ca-file` is for connections to the
@@ -1010,11 +1015,13 @@ certificate.
   verify the backend against the CA.
 - The URL the proxy uses must carry a host name that the certificate lists.
 
-**Path 2: HTTPS at a load balancer, plain HTTP behind it.** This is a
-first-class deployment, confirmed by the maintainer, and the guide gives it
-its own section. A load balancer, ingress or sign-on proxy serves HTTPS to
-browsers and clients and forwards plain HTTP inside the cluster or host.
-The settings, per container:
+**Path 2: HTTPS at a load balancer, plain HTTP behind it. The explicitly
+opted-in exception.** It is a supported deployment, confirmed by the
+maintainer, and the guide gives it its own section after the end-to-end
+one. A load balancer, ingress or sign-on proxy serves HTTPS to browsers
+and clients and forwards plain HTTP inside the cluster or host. Nothing
+about it is implicit: each plaintext container says so in its own
+configuration. The settings, per container:
 
 | Container | Settings |
 |---|---|

@@ -33,8 +33,10 @@ Munarium 1.6.0 ships Server, Matrix and Lens together.
   is the default and corporate certificates replace it by swapping files.
   Plain HTTP remains possible, for a deployment that runs everything on
   one cluster or host, only through an explicit setting in each container
-  that uses it, and the console then says so on every page. HTTPS at a
-  load balancer with plain HTTP behind it is a supported pattern: the
+  that uses it, and the console then says so on every page. The guides,
+  the test stack and the demo lead with HTTPS end to end, the load
+  balancer or ingress re-encrypting to each container. HTTPS at a load
+  balancer with plain HTTP behind it is the supported exception: the
   console's configured public URL keeps its cookies `Secure` and HSTS on.
   No forwarded header decides any of this. Nothing falls back from HTTPS
   to HTTP. This is a breaking deployment change within
