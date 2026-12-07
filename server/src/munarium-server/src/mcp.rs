@@ -695,8 +695,8 @@ pub async fn handle(service: Arc<McpService>, req: axum::extract::Request) -> Re
             );
         }
     };
-    let message: Value = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
+    let message = match serde_json::from_slice::<munarium_api_types::json::LiteralValue>(&bytes) {
+        Ok(v) => v.0,
         Err(_) => {
             count(&state, "(http)", "parse-error");
             return rpc_error(

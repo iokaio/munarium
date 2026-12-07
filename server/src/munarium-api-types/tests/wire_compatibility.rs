@@ -125,6 +125,84 @@ fn wire_additions_null_and_omission_keep_existing_policy() {
     }
 }
 
+#[test]
+fn disclosed_responses_decode_from_values_and_json_text() {
+    let extension =
+        json!({"version": 1, "engine": "postgresql", "lexical_domain": "fixture", "legs": []});
+    let metadata = json!({"$serde_json::private::RawValue": "ordinary text", "id": u64::MAX});
+    let search = json!({
+        "hits":[{"chunk_id":"chunk", "source_id":"source", "source_path":"fixture.txt",
+                 "source_content_hash":"hash", "text":"text","score":1.0,"metadata":metadata}],
+        "envelope":{"chunk_ids":[],"source_ids":[],"source_paths":[],"source_content_hashes":[],
+                    "index_version":"fixture","event_watermark":u64::MAX},
+        "execution":extension
+    });
+    let bytes = serde_json::to_vec(&search).unwrap();
+    let from_text: dto::DisclosedSearchResponse = serde_json::from_reader(&bytes[..]).unwrap();
+    let from_value: dto::DisclosedSearchResponse = serde_json::from_value(search).unwrap();
+    for dto in [from_text, from_value] {
+        assert_eq!(dto.result.hits[0].metadata, Some(metadata.clone()));
+        assert_eq!(dto.result.envelope.event_watermark, u64::MAX);
+        assert_eq!(dto.execution.unwrap().version, 1);
+    }
+
+    let turn = json!({"session_id":"session","ordinal":1,"collections_searched":[],"hits":[],"envelopes":[],
+        "coverage":{"policy":"require","complete":true,"members":[],"withheld_claims":[]},
+        "execution":{"version":1,"stages":[]}});
+    let from_text: dto::CoveredTurnResponse =
+        serde_json::from_str(&serde_json::to_string(&turn).unwrap()).unwrap();
+    let from_value: dto::CoveredTurnResponse = serde_json::from_value(turn).unwrap();
+    for dto in [from_text, from_value] {
+        assert_eq!(dto.turn.session_id, "session");
+        assert!(dto.coverage.unwrap().complete);
+        assert_eq!(dto.execution.unwrap().version, 1);
+    }
+}
+
+#[test]
+fn request_and_status_objects_decode_from_values() {
+    let payload = json!({"$serde_json::private::Number": "12", "exact": u64::MAX});
+    let search: dto::SearchRequest = serde_json::from_value(json!({"filter": payload})).unwrap();
+    assert_eq!(search.filter, Some(payload.clone()));
+    let lock: dto::LockAnchorRequest = serde_json::from_value(
+        json!({"subject":"fixture", "key":"key", "value":"value", "evidence":payload}),
+    )
+    .unwrap();
+    assert_eq!(lock.evidence, Some(payload.clone()));
+    let seal: dto::SealEvidenceRequest =
+        serde_json::from_value(json!({"manifest":payload})).unwrap();
+    assert_eq!(seal.manifest, payload);
+    let draft: dto::UpdateAnswersRequest =
+        serde_json::from_value(json!({"answers":payload})).unwrap();
+    assert_eq!(draft.answers, payload);
+    let index: dto::IndexStatusResponse = serde_json::from_value(
+        json!({"index_version":"idx","shape_ref":"fixture","event_watermark":0,"active":true,"manifest":payload}),
+    )
+    .unwrap();
+    assert_eq!(index.manifest, payload);
+    let run: dto::RunbookStepDto = serde_json::from_value(
+        json!({"ordinal":1,"name":"fixture","state":"done","detail":payload}),
+    )
+    .unwrap();
+    assert_eq!(run.detail, Some(payload));
+}
+
+#[cfg(feature = "proto")]
+#[test]
+fn native_protobuf_json_fields_and_dtos_preserve_literal_members() {
+    use munarium_proto::mmp::v1 as pb;
+
+    let evidence = json!({"$serde_json::private::Number": "123", "exact": u64::MAX});
+    let request: dto::ProposeClaimRequest = pb::ProposeClaimRequest {
+        evidence_json: serde_json::to_string(&evidence).unwrap(),
+        ..Default::default()
+    }
+    .into();
+    let from_value: dto::ProposeClaimRequest =
+        serde_json::from_value(serde_json::to_value(request).unwrap()).unwrap();
+    assert_eq!(from_value.evidence, Some(evidence));
+}
+
 #[cfg(feature = "proto")]
 #[test]
 fn wire_typed_protobuf_integer_and_unknown_enum_policy() {

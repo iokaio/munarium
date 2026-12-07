@@ -9073,7 +9073,7 @@
             }
           }
         ],
-        "description": "The turn response on REST, SSE `done` and the native bridge: the v1.4\n[`TurnResponse`] members, plus `coverage` only when the request selected a\n`collection_availability` policy (ClearView C1). Without\none the bytes are exactly the v1.4 response's. Deserialized from JSON\ntext, like [`DisclosedSearchResponse`]."
+        "description": "The turn response on REST, SSE `done` and the native bridge: the v1.4\n[`TurnResponse`] members, plus `coverage` only when the request selected a\n`collection_availability` policy (ClearView C1). Without\none the bytes are exactly the v1.4 response's."
       },
       "CreateCollectionRequest": {
         "type": "object",
@@ -9286,7 +9286,7 @@
             }
           }
         ],
-        "description": "`POST /v1/search` response: the v1.4 [`SearchResponse`] members, plus\n`execution` only when it was requested. Without it the bytes are exactly\nthe v1.4 response's.\n\nDeserialization reads JSON text (as every exact-number member here does)\nand is implemented by hand: `#[serde(flatten)]` buffers members, which the\nexact-JSON readers of the base response cannot consume."
+        "description": "`POST /v1/search` response: the v1.4 [`SearchResponse`] members, plus\n`execution` only when it was requested. Without it the bytes are exactly\nthe v1.4 response's.\n\nDeserialization splits off the extension before applying the base response's\nexact JSON readers."
       },
       "DocumentFindingsDto": {
         "type": "object",

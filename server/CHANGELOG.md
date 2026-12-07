@@ -5,6 +5,13 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
+## Unreleased
+
+- Update `serde_json` to 1.0.157.
+- Repository: `AGENTS.md` is now the only agent instruction file and points to
+  the AI documentation in `docs/ai/`. `CLAUDE.md` is removed, and the hygiene
+  and gate-equivalence checks reject it if it returns.
+
 ## 1.5.3 — unreleased
 
 - Rebuilding a prefix- or media-bound collection skips denied sources and

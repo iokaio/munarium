@@ -1708,6 +1708,10 @@ async fn a5_the_six_tools_with_native_parity() {
         .find(|t| t["ordinal"].as_u64() == Some(ordinal))
         .unwrap();
     assert_eq!(&projection["structuredContent"]["turns"][0], native_turn);
+    let turn: munarium_api_types::SessionTurnDto =
+        serde_json::from_value(projection["structuredContent"]["turns"][0].clone()).unwrap();
+    assert_eq!(turn.hits, native_turn["hits"]);
+    assert_eq!(turn.envelope, native_turn["envelope"]);
     for k in [
         "uid",
         "runbook_ref",
