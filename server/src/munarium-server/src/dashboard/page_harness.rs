@@ -282,15 +282,16 @@ fn with_view_cases(mut cases: Vec<Case>) -> Vec<Case> {
     cases
 }
 
-/// Applies the case's listener configuration. Server's listener transport
-/// does not reach the application state until S-23 adds `MUNARIUM_TLS`
-/// and S-07 renders the banner; until then only the TLS default can be
-/// configured, and a plaintext case fails loudly instead of running as TLS.
+/// Applies the case's listener configuration. S-23 reads `MUNARIUM_TLS`
+/// and `MUNARIUM_CONSOLE_PUBLIC_URL` in `main` only; S-07 carries that
+/// posture into the application state and renders the banner. Until then
+/// only the TLS default can be configured, and a plaintext case fails
+/// loudly instead of running as TLS.
 fn configure_listener(case: &Case) -> Result<(), String> {
     match case.listener {
         Listener::Tls => Ok(()),
         Listener::Plaintext | Listener::PlaintextBehindHttps => Err(format!(
-            "{}: the listener transport cannot be configured yet (MUNARIUM_TLS, S-23)",
+            "{}: the listener transport cannot be configured yet (MUNARIUM_TLS reaches the application state in S-07)",
             case.label()
         )),
     }
