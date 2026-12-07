@@ -8,6 +8,9 @@ for registry availability, digests and public signing instructions. The detailed
 ## Unreleased
 
 - Update `serde_json` to 1.0.157.
+- Repository: `AGENTS.md` is now the only agent instruction file and points to
+  the AI documentation in `docs/ai/`. `CLAUDE.md` is removed, and the hygiene
+  and gate-equivalence checks reject it if it returns.
 - Add the console page-test harness: every console page is rendered in
   each listed state against loopback Matrix and inference stubs, and
   checked for scripts, labels, CSRF fields, styles, state markers, secret
