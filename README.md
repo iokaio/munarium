@@ -25,13 +25,13 @@ provides six working applications and bundled datasets for evaluation.
 
 Server **1.5.2** and its client libraries **1.5.2** are published; see the [1.5 release and upgrade guide](server/docs/guides/server-1.5.md).
 Inference is opt-in and defaults to disabled; Server works without Lens.
-Matrix **1.5.1** is published
-separately as `docker.io/iokaio/munarium-matrix:1.5.1`, `:1.5` and `:latest` for
+Matrix **1.5.2** is published
+separately as `docker.io/iokaio/munarium-matrix:1.5.2`, `:1.5` and `:latest` for
 AMD64 and ARM64. The signed image index digest is
-`sha256:8387a0fb6be06a8beb62fb8a9817edb0fb32e7a10e0ee4d041f29d800dfcb1ba`.
+`sha256:ca2ef662b4070eb619fe64497c90eda0d90baf23c86339f252eabc071b0cc4b0`.
 
 **Published versions:** Server **1.5.2** and all four Server client libraries
-**1.5.2**. Matrix 1.5.1 and its 1.5.1 clients are released from
+**1.5.2**. Matrix 1.5.2 and its 1.5.2 clients are released from
 [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix).
 Server 1.2 adds configurable collection vocabularies, checked
 narrative answers and the [complete API on REST/gRPC](clients/docs/guides/server-1.2.md).
