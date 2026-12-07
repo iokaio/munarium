@@ -44,7 +44,7 @@ services:
       timeout: 3s
       retries: 30
   server:
-    image: ${LAB_SERVER_IMAGE:?set LAB_SERVER_IMAGE to a local Server 1.5.2 image}
+    image: ${LAB_SERVER_IMAGE:-docker.io/iokaio/munarium@sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89}
     depends_on:
       server-db: {condition: service_healthy}
     environment:
@@ -67,7 +67,7 @@ services:
       - ../example/provider-ollama.yaml:/lab/provider-ollama.yaml:ro
     ports: ["127.0.0.1::8080"]
   matrix:
-    image: iokaio/munarium-matrix@sha256:8387a0fb6be06a8beb62fb8a9817edb0fb32e7a10e0ee4d041f29d800dfcb1ba
+    image: docker.io/iokaio/munarium-matrix@sha256:ca2ef662b4070eb619fe64497c90eda0d90baf23c86339f252eabc071b0cc4b0
     depends_on:
       matrix-db: {condition: service_healthy}
       source-db: {condition: service_healthy}

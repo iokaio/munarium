@@ -108,6 +108,11 @@ including queue time; claimed-to-completion time was 0.531 and 0.931 seconds.
 
 ## Retained-index point-in-time checks
 
+The historical ticket check below began with an amended invoice, whereas the
+current seed starts with a duplicate invoice and the procedure changes it to amended.
+The earlier landing grade used a 30-to-45-day edit; the current fixture and
+answer key use a 45-to-60-day edit. These changes do not alter the recorded run.
+
 These checks ran in the fresh Matrix 1.5.1 stack using the fictional ticket
 201. The collection had `retireOld.keep_versions: 2`; retention bounds how
 long inactive chunks remain searchable. Server's source metadata endpoint
@@ -294,3 +299,33 @@ is `unknown` and does not independently establish that source revision.
 This rerun did not retest the Server post-denial search and rebuild finding
 above. It is a small local pilot, not a benchmark or a substitute for the
 future review-fix checks requested by the maintainer.
+
+## Published-image run
+
+On 7 December 2026 UTC, a disposable Windows/Docker Desktop run used Server
+1.5.2 index `sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89`,
+Matrix 1.5.2 index `sha256:ca2ef662b4070eb619fe64497c90eda0d90baf23c86339f252eabc071b0cc4b0`
+and Lens 1.5.2 CPU index `sha256:976e32d7831070398719bf503df9162db145e490284eea9eac7640ceca3971e3`.
+The folder was a temporary local folder, not OneDrive. This is a small authored
+pilot, not a benchmark or an answer-correctness test.
+
+Initial sync uploaded 8 PostgreSQL rows and 12 JSONL records. After the edit,
+Matrix processed 3 CDC changes and uploaded 2 of 13 landing records. Folder
+sync, both retained-index history checks, the separate ledger `as_of_seq`
+example, governance checks and rollback passed. The hash and Lens evidence
+grades were each 9/10; q04 missed the expected outage document in both. Rollback
+reproduced the hash ranks. Hash p50/p95 were 196.7/625.9 ms; Lens CPU p50/p95
+were 4,877.7/9,686.8 ms, measured as session plus turn on this shared machine.
+The Lens probe and 9/9 and 13/13 vector builds passed. Shadow recorded 20
+semantic comparisons, 10 rerank comparisons and 10 overloaded rerank failures.
+
+The folder negative control recorded the selected partial file as temporary,
+with no denial until the next completed scan. A real file deletion produced
+a Matrix denial, which was acknowledged after Server returned 410. As in the
+earlier finding, folder search after denial returned 410 and a prefix-bound
+rebuild returned 500, so post-denial retrieval did not pass.
+
+The first landing-source introspection returned 403 and its sync failed because
+the old fixture specified a class-specific credential. Changing the fixture to
+`source_native` made introspection and sync pass. The retry used a new asset
+version in the disposable stack; the checked-in fixture starts at version 1.
