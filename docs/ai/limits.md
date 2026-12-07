@@ -1,16 +1,17 @@
 # Limits, known gaps and common mistakes
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.1. Each item names
+Part of the [agent documentation](README.md). Describes published Server 1.5.2. Each item names
 its source. The running record of limitations is the
 [Server changelog](../../server/CHANGELOG.md) and the capability table in
 [server/README.md](../../server/README.md#what-is-built-and-what-is-not).
 
 ## Version status
 
-- Published: Server 1.5.1 and client libraries 1.5.1.
-- Server 1.5.2 is in progress on unmerged branches and is not released. Do not rely on any
-  1.5.2 behavior, and do not reference a `1.5.2` image tag.
-- Lens is described on this repository's `main` as not yet released.
+- Published: Server 1.5.2 and client libraries 1.5.2, on 6 December 2026.
+- Matrix 1.5.2 and Lens 1.5.2 are published from their own repositories. Lens production
+  qualification is pending.
+- Behavior that is new in 1.5.2 (semantic dimensions other than 1,024) is refused by Server
+  1.5.1 and 1.5.0. Check `GET /version` before relying on it.
 
 ## What the Server does not do
 
@@ -22,12 +23,13 @@ its source. The running record of limitations is the
 | The image has no shell and no `HEALTHCHECK` | Probe `/readyz` over HTTP from outside the container | [docker.md](docker.md) |
 | No downgrade by changing the image tag | A database migrated by a newer version cannot be opened by an older one. Back up before upgrading | [the 1.5 guide](../../server/docs/guides/server-1.5.md) |
 | The memory store is temporary and partial | `MUNARIUM_STORE=memory` loses data on exit and does not support the full retrieval and runbook workflow or the reporting routes | [README.md](../../README.md#run-with-docker), [platform features](../../server/docs/guides/platform-features.md) |
+| The source store keeps only the current bytes for each path | Uploading changed bytes to the same path replaces the source. Earlier text survives only in retained index versions, until retirement reclaims them. Keep your own copies or backups of anything you must reproduce | [developer guide](../../server/docs/guides/dev-guide.md), [retention inventory](../../server/docs/ops/retention-inventory.md) |
 | Changing the source store does not move documents | Choose `MUNARIUM_SOURCE_STORE` before loading a corpus | [source stores](../../server/docs/guides/source-stores.md) |
 | No native OpenTelemetry export | Scrape Prometheus metrics from port 9090 and collect structured logs | [observability](../../server/docs/observability.md) |
 | Local extraction does not read every PDF | Pages in some scan encodings extract as empty. Paid OCR escalation is available and off by default | [changelog, 1.0.0 accepted limitations](../../server/CHANGELOG.md#accepted-limitations), [document intelligence](../../server/docs/guides/document-intelligence.md) |
 | Only `munarium-datastore` is a supported Rust library | Do not depend on other Server crates from application code. Use the client libraries | [embedded support](../../server/docs/embedded-support.md) |
 
-## Qualification limits of the 1.5.1 image
+## Qualification limits of the 1.5.2 image
 
 - Image certification covers the default configuration. Inference, MCP and scale-out build jobs
   are covered by source tests, not by image qualification.
@@ -36,7 +38,7 @@ its source. The running record of limitations is the
 - The Helm chart installs and probes on kind. The example AKS Terraform module validates and
   has not been applied end to end.
 
-Source: [the publication record](../../server/CONTAINER.md#last-published-image-151),
+Source: [the publication record](../../server/CONTAINER.md#last-published-image-152),
 [server/README.md](../../server/README.md#what-is-built-and-what-is-not).
 
 ## Experimental features
@@ -49,8 +51,9 @@ maintainer's direction. Source:
 
 ## Limits of the optional integrations
 
-- Inference stores one semantic dimension, 1,024, and serves semantic indexes from PostgreSQL
-  only. Source:
+- Inference accepts semantic dimensions from 64 through 4,096, one per index version, and
+  serves semantic indexes from PostgreSQL only. The vector search is an exact scan, so its cost
+  grows with the dimension and the number of chunks. Lens is the only endpoint tested. Source:
   [inference endpoints, limitations](../../server/docs/guides/inference-endpoints.md#limitations).
 - MCP has no streaming, no ingestion and no ledger tools. Source:
   [MCP](../../server/docs/ops/mcp.md).
@@ -76,7 +79,7 @@ maintainer's direction. Source:
    collection and is never indexed for it.
 8. **Changing a document's bytes and expecting new results.** Rebuild and approve the index.
 9. **Replacing a published shape or runbook version in place.** Publish a new version.
-10. **Using `latest` in generated configuration.** Pin `1.5.1` or the digest.
+10. **Using `latest` in generated configuration.** Pin `1.5.2` or the digest.
 11. **Putting a `curl` health check inside the Server container.** The image has no `curl`.
 12. **Running `docker compose down -v`.** It deletes the database volume.
 13. **Copying retrieval settings from an example.** The getting-started values are teaching

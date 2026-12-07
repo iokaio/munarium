@@ -11,10 +11,10 @@ Munarium, or to work in this repository. They are short, factual and cite the fi
 checked against. Paths are relative to the repository root of
 [iokaio/munarium](https://github.com/iokaio/munarium) unless a page says otherwise.
 
-**Versions.** The pages describe the published **Server 1.5.1** and **client libraries 1.5.1**,
-checked against the source on 6 December 2026. Server 1.5.2 is in progress on unmerged branches
-and is not released; do not assume any 1.5.2 behavior. When a page and the code disagree, the
-code and the references linked from each page are right.
+**Versions.** The pages describe the published **Server 1.5.2** and **client libraries 1.5.2**,
+checked against the source at tag `v1.5.2` on 6 December 2026. Matrix 1.5.2 and Lens 1.5.2 were
+published the same day from their own repositories. When a page and the code disagree, the code
+and the references linked from each page are right.
 
 **If you will change this repository,** read [AGENTS.md](../../AGENTS.md) first. It holds the
 rules for commits, checks and protected files, and it takes precedence over these pages.
@@ -48,5 +48,6 @@ Use these when you need more than a summary.
 - [Configuration table](../../server/README.md#configuration-env-vars)
 - [Container guide and publication record](../../server/CONTAINER.md)
 - [Getting started](../../server/docs/guides/getting-started.md)
+- [Semantic search with Lens](../../server/docs/guides/lens.md)
 - [Client libraries](../../clients/README.md)
 - [Index of all documentation](../README.md)

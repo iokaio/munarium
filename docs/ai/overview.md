@@ -1,6 +1,6 @@
 # Overview: what Munarium is and why it exists
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.1.
+Part of the [agent documentation](README.md). Describes published Server 1.5.2.
 
 ## What it is
 
@@ -32,12 +32,13 @@ that application code cannot skip them. Source: [README.md](../../README.md),
 |---|---|---|
 | Server | `iokaio/munarium`, `server/` | The service. Rust. Published as `docker.io/iokaio/munarium` |
 | Clients | `iokaio/munarium`, `clients/` | SDKs for Rust, Python, .NET and Java over REST and gRPC |
-| Matrix | [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix) | Optional. Structured evidence from PostgreSQL, MySQL, SQL Server or immutable file exports. Published separately as `docker.io/iokaio/munarium-matrix` |
-| Lens | [iokaio/munarium-lens](https://github.com/iokaio/munarium-lens) | Optional. A self-hosted embedding and reranking endpoint. This repository's `main` describes it as not yet released and not required for Server 1.5 |
+| Matrix | [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix) | Optional. Structured evidence from databases and file exports, and since Matrix 1.5.2 a local folder source and dated query documents. Published separately as `docker.io/iokaio/munarium-matrix` |
+| Lens | [iokaio/munarium-lens](https://github.com/iokaio/munarium-lens) | Optional. A self-hosted embedding and reranking endpoint, published as `docker.io/iokaio/munarium-lens`. The recommended companion for semantic search; Server works without it |
 | Demo | [iokaio/munarium-demo](https://github.com/iokaio/munarium-demo) | Example applications and datasets |
 
 Use Server alone for document search, grounded chat and the fact ledger. Add Matrix when answers
-also need rows from a database. See [integrations.md](integrations.md).
+also need rows from a database. Add Lens when questions use different words from the source
+documents. See [integrations.md](integrations.md).
 
 ## Key concepts
 
@@ -53,6 +54,7 @@ also need rows from a database. See [integrations.md](integrations.md).
 | Collection | A set of indexed documents with an access level and compartments |
 | Session, turn | A session pins a runbook version and the caller's access. A turn is one question in it |
 | Provenance envelope | The record returned with retrieval results: which index version and sources produced them |
+| Source | The bytes of one uploaded document, stored per tenant and logical path. Uploading changed bytes to the same path replaces the current source; earlier text survives only in retained index versions |
 | Capability token | A short-lived signed token carrying an access level, compartments and scopes, minted by `POST /v1/access-tokens` |
 
 The language-independent explanations are in
@@ -82,7 +84,7 @@ Source: [README.md](../../README.md#the-invariants),
 
 Since 1.0.0 the project commits to a stable wire contract (the Munarium Memory Protocol under an
 N and N−1 policy), a stable `MUNARIUM_*` configuration contract and additive-only migrations.
-Client libraries support the current Server minor and the one before it; 1.5.1 clients support
+Client libraries support the current Server minor and the one before it; 1.5.2 clients support
 Server 1.5 and 1.4. Source: [server/CHANGELOG.md](../../server/CHANGELOG.md),
 [clients/compatibility.json](../../clients/compatibility.json).
 

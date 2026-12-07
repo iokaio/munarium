@@ -76,6 +76,18 @@ cited by basename in code comments (`architecture.md §7`, for example), which s
 | `llms.txt` | Root pointer to `docs/ai/README.md` for agents that look for that file |
 | `server/docs/concepts/README.md`, `server/docs/reference/README.md`, `server/docs/security/README.md` | Indexes for the three new directories, as [CONTRIBUTING.md](../CONTRIBUTING.md) requires |
 
+## Documents added on `main` after the map was written
+
+Server 1.5.2 ([#95](https://github.com/iokaio/munarium/pull/95),
+[#96](https://github.com/iokaio/munarium/pull/96)) landed on `main` before this change, and the
+branch was merged with it.
+
+| Path | Placement |
+|---|---|
+| `server/docs/guides/lens.md` (new) | Stays in `guides/`. It is a task guide, and the directory is pinned as described under [`server/docs/guides/` and `server/docs/ops/`](#serverdocsguides-and-serverdocsops) |
+| `server/docs/architecture.md` (changed) | The changes were carried into `server/docs/concepts/architecture.md`, with its links written for the new location |
+| Other changed documents | Already at their final paths; no link in them pointed at a moved file |
+
 ## Re-applying the moves
 
 Run these from the repository root on a branch that still has the old layout.

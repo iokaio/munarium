@@ -29,24 +29,34 @@ and reranking endpoint that Server can call when an operator opts in. The Server
 Matrix only through a versioned wire contract, vendored under `server/contract/matrix/` and
 pinned in `server/src/munarium-core/src/matrix_pin.rs`.
 
+Each of the two has an index of its own documentation:
+[Matrix](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/README.md) and [Lens](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/README.md).
+
 ### Versions and release channels
 
 | Artifact | Current published version | Channel |
 |---|---|---|
-| Server image | 1.5.1 | `docker.io/iokaio/munarium`, tags `1.5.1`, `1.5` and `latest`, for `linux/amd64` and `linux/arm64`. Digests and signing identities are in the [publication record](../server/CONTAINER.md#versions-and-verification) |
-| Server source | 1.5.1 | Tag `v1.5.1` and a GitHub release of the same name |
-| Wire crates | 1.5.1 | `munarium-proto` and `munarium-api-types` on crates.io, tag `server-crates-v1.5.1` |
-| Client libraries | 1.5.1 | crates.io, PyPI, NuGet and Maven Central, tag `clients-v1.5.1`. They support Server 1.5 and 1.4, as recorded in `clients/compatibility.json` |
+| Server image | 1.5.2 | `docker.io/iokaio/munarium`, tags `1.5.2`, `1.5` and `latest`, for `linux/amd64` and `linux/arm64`. The OCI index is `sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89`. Platform digests and signing identities are in the [publication record](../server/CONTAINER.md#versions-and-verification) |
+| Server source | 1.5.2 | Tag `v1.5.2` at `1d21c9a` |
+| Wire crates | 1.5.2 | `munarium-proto` and `munarium-api-types` on crates.io, tag `server-crates-v1.5.2` |
+| Client libraries | 1.5.2 | crates.io, PyPI, NuGet and Maven Central, tag `clients-v1.5.2`. They support Server 1.5 and 1.4, as recorded in `clients/compatibility.json` |
 
 Server images are built, certified, signed and promoted by this repository's
-`.github/workflows/server-release.yml` since 1.5.1. Client packages 1.4.0 and 1.5.0 were published through
+`.github/workflows/server-release.yml` since 1.5.1. Client packages 1.4.0 and 1.5.0 to 1.5.2 were published through
 [iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish), as the
-[client README](../clients/README.md#installation-and-publication) records. The maintainer's procedure is in
+[client README](../clients/README.md#installation-and-publication) and the
+[client changelog](../clients/CHANGELOG.md) record. The maintainer's procedure is in
 [the release guide](../server/docs/guides/releasing.md).
 
-Server 1.5.2 is in progress and is not released. Pull request
-[#95](https://github.com/iokaio/munarium/pull/95), open on 6 December 2026, proposes semantic
-vectors of any supported dimension and Lens guidance.
+The companion products were published on the same day as Server 1.5.2:
+
+| Product | Version | Channel |
+|---|---|---|
+| Matrix | 1.5.2 | `docker.io/iokaio/munarium-matrix`, tag `1.5.2`, index `sha256:ca2ef662b4070eb619fe64497c90eda0d90baf23c86339f252eabc071b0cc4b0`, built from Matrix commit `8e6d43d`. The Server's wire-contract pin did not move |
+| Lens | 1.5.2 | `docker.io/iokaio/munarium-lens`, tags `1.5.2` (CPU) and `1.5.2-cuda`. It works with Server 1.5.2 at 768 dimensions |
+
+The Matrix and Lens rows come from the Docker Hub tag listings and the two repositories, read on
+6 December 2026; this repository's own README still names Matrix 1.5.1.
 
 ### Documentation layout
 
@@ -239,16 +249,50 @@ are dated 5 December; the changelog and the publication record give 6 December U
 maintenance release with no Server API changes, and the first image certified natively on both
 AMD64 and ARM64. [#94](https://github.com/iokaio/munarium/pull/94) recorded the publication.
 
+**Server 1.5.2, 6 December.** Tags `v1.5.2`, `server-crates-v1.5.2` and `clients-v1.5.2` at
+`1d21c9a` ([#95](https://github.com/iokaio/munarium/pull/95)); the image and the client packages
+were published the same day, and [#96](https://github.com/iokaio/munarium/pull/96) recorded the
+publication. The wire API is unchanged. The release:
+
+- accepts semantic embedding dimensions from 64 through 4,096 at binding. Vectors of 1,024
+  dimensions keep their table and identities; other dimensions use the additive table from
+  migration 0091, and changing dimension needs a new index version
+  ([decision](../server/docs/design/README.md#semantic-dimensions-decision-6-december-2026),
+  [sizing](../server/docs/guides/retrieval-sizing.md));
+- adds the [Lens guide](../server/docs/guides/lens.md) for semantic search, deployment and
+  enrollment, and makes Lens the recommended inference endpoint;
+- corrects the authorization in the
+  [inference endpoint](../server/docs/guides/inference-endpoints.md) procedure: an `rw` token
+  applies the provider configuration and starts the build, a `mgmt` token probes, binds,
+  enrolls and rolls back, and each request carries `X-Munarium-Uid`;
+- corrects the storage and retention documentation. Source bytes are stored per tenant and
+  logical path, so a changed upload replaces the current source. History lives in retained
+  index versions, which keep their chunk text and source hashes until retirement reclaims them
+  ([architecture](../server/docs/concepts/architecture.md),
+  [retention inventory](../server/docs/ops/retention-inventory.md)).
+
+Migration 0091 means an image-only rollback to 1.5.1 is not possible; rollback is by restoring a
+backup taken before the upgrade. See the [1.5 guide](../server/docs/guides/server-1.5.md#server-152).
+
+**Matrix 1.5.2 and Lens 1.5.2, 6 December.** Matrix 1.5.2 added a
+[local folder source](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/adapters/local-folder.md) and point-in-time
+[query documents](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/guides/query-documents.md): dated documents built from reviewed SQL,
+DynamoDB and Cosmos queries. Its Server consumer contract is unchanged, so the pin in this
+repository stayed at Matrix 1.5.0's publisher revision. Docker Hub dates the Matrix image
+7 December UTC. [Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/v1.5.2/README.md) serves 768-dimension embeddings, which Server
+accepts from 1.5.2. Lens production qualification is pending, as the
+[Lens guide](../server/docs/guides/lens.md) states.
+
 **Documentation reorganization, 6 December.** Twelve loose Server documents moved into
 `concepts/`, `reference/`, `security/` and `design/`; this history, the
 [documentation index](README.md) and the [pages for AI agents](ai/README.md) were added. The
-[move map](reorg-map.md) lists every move and every file that stayed.
+[move map](reorg-map.md) lists every move and every file that stayed. The branch was merged with
+`main` after 1.5.2, and the documents that release added or changed sit in the new layout.
 
 ### In progress on 6 December 2026
 
 These are not released, and this page does not describe them as shipped.
 
-- **Server 1.5.2.** [#95](https://github.com/iokaio/munarium/pull/95) is open.
 - **A practical integration lab.** The branch `docs/practical-integration-lab` adds
   `docs/lab/integration`. It has no pull request yet.
 

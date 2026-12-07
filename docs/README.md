@@ -3,12 +3,11 @@
 This is the index of all documentation in the `iokaio/munarium` repository. It is organized by
 what a reader wants to do, not by where a file sits. Documentation for each component lives
 beside its code under `server/` and `clients/`; this directory holds what spans them. Matrix and
-Lens document themselves in their own repositories:
-[munarium-matrix](https://github.com/iokaio/munarium-matrix) and
-[munarium-lens](https://github.com/iokaio/munarium-lens).
+Lens document themselves in their own repositories; see
+[companion products](#companion-products) below.
 
-The current published versions are Server 1.5.1 and client libraries 1.5.1. Server 1.5.2 is in
-progress and is not described here as released.
+The current published versions are Server 1.5.2 and client libraries 1.5.2, published on
+6 December 2026. Matrix 1.5.2 and Lens 1.5.2 were published the same day.
 
 **AI agents:** read [ai/README.md](ai/README.md). It is a compact, structured description of the
 product, its APIs, its configuration and how to run the Docker image inside another project.
@@ -18,7 +17,7 @@ product, its APIs, its configuration and how to run the Docker image inside anot
 | You are | Read, in this order |
 |---|---|
 | **Evaluating the product** | The [root README](../README.md) for what Munarium is and a one-command trial. [What is built and what is not](../server/README.md#what-is-built-and-what-is-not) for the capability record. [Getting started](../server/docs/guides/getting-started.md) for a first corpus. [SUPPORT.md](../SUPPORT.md) for what is supported |
-| **Operating a service** | [The container guide](../server/CONTAINER.md), then the [configuration table](../server/README.md#configuration-env-vars), [deployment](../server/docs/ops/deployment-runbook.md), [backup and restore](../server/docs/ops/backup-restore.md), [clustering](../server/docs/ops/clustering.md) and [troubleshooting](../server/docs/ops/troubleshooting.md). Before an upgrade, the [1.5 guide](../server/docs/guides/server-1.5.md) |
+| **Operating a service** | [The container guide](../server/CONTAINER.md), then the [configuration table](../server/README.md#configuration-env-vars), [deployment](../server/docs/ops/deployment-runbook.md), [backup and restore](../server/docs/ops/backup-restore.md), [clustering](../server/docs/ops/clustering.md) and [troubleshooting](../server/docs/ops/troubleshooting.md). Before an upgrade, the [1.5 guide](../server/docs/guides/server-1.5.md). For semantic search, the [Lens guide](../server/docs/guides/lens.md) |
 | **Building an application or integration** | [Client concepts](../clients/docs/concepts/README.md), the [client libraries](../clients/README.md) and your language's README, then [getting started](../server/docs/guides/getting-started.md), the [platform walkthrough](../server/docs/guides/platform-features.md) and the [REST reference](../server/docs/api/rest.md) |
 | **Reviewing security** | [SECURITY.md](../SECURITY.md) for reporting, then [security posture](../server/docs/security-posture.md), the [authority audit](../server/docs/security/authority-audit.md), [keys and secrets](../server/docs/guides/managing-key-and-secrets.md), the [retention inventory](../server/docs/ops/retention-inventory.md) and the [compliance worklist](../server/docs/security/compliance-readiness.md) |
 | **Reviewing a release** | [The release guide](../server/docs/guides/releasing.md), the [publication record](../server/CONTAINER.md#versions-and-verification), the [Server changelog](../server/CHANGELOG.md), the [client changelog](../clients/CHANGELOG.md), the [1.5 guide](../server/docs/guides/server-1.5.md) and [validation](../server/docs/guides/validation.md) |
@@ -60,7 +59,8 @@ How to carry out a task. Server guides are in `server/docs/guides/`, client guid
 | [Collection vocabularies](../server/docs/guides/collection-vocabularies.md) | Versioned vocabularies, scoped search, collection queries, publication governance and checked answers |
 | [Evidence hierarchy](../server/docs/guides/evidence-hierarchy.md) | Research profiles: how a turn reads documents, a governed Matrix table and pinned facts in declared order |
 | [Document intelligence](../server/docs/guides/document-intelligence.md) | The paid OCR escalation and the isolated PDF extraction profile |
-| [Inference endpoints](../server/docs/guides/inference-endpoints.md) | Semantic indexing and reranking through a self-hosted endpoint such as Lens |
+| [Semantic search with Lens](../server/docs/guides/lens.md) | When Lens helps, and how to deploy it, build a semantic index, compare in shadow, enroll and roll back |
+| [Inference endpoints](../server/docs/guides/inference-endpoints.md) | The full procedure and wire protocol for semantic indexing and reranking through a self-hosted endpoint, at 64 to 4,096 dimensions |
 | [Datastore](../server/docs/guides/datastore.md) | Derived search artifacts: configuration, builds, rollout and rollback |
 | [Creating a lab](../server/docs/guides/creating-a-lab.md) | Designing a corpus laboratory, without code examples |
 | [The governance lab](lab/README.md) | The runnable companion, in four parts: [rig and corpus](lab/01-rig-and-corpus.md), [shape, runbook, index](lab/02-shape-runbook-index.md), [grading](lab/03-grading.md) and [memory governance](lab/04-memory-governance.md), with a [worked example](lab/example/README.md) |
@@ -178,7 +178,7 @@ beside their code under `server/deploy/`.
 | [Releasing](../server/docs/guides/releasing.md) | The maintainer's procedure: rehearsal, certification, approval, promotion |
 | [Publication record](../server/CONTAINER.md#versions-and-verification) | Image digests, signing identities and qualification for each release |
 | [Server changelog](../server/CHANGELOG.md), [client changelog](../clients/CHANGELOG.md) | Source release notes |
-| [Server 1.5](../server/docs/guides/server-1.5.md) | Changes since 1.4.0, migrations 0043 to 0090, upgrade and rollback |
+| [Server 1.5](../server/docs/guides/server-1.5.md) | Changes since 1.4.0, the 1.5.1 and [1.5.2](../server/docs/guides/server-1.5.md#server-152) releases, migrations 0043 to 0091, upgrade and rollback |
 | [Server 1.4](../server/docs/guides/server-1.4.md) | Haiku 5.5, Governance Platform changes, upgrade |
 | [Server 1.3](../server/docs/guides/server-1.3.md), [1.3.0 release notes](../server/docs/guides/release-notes-1.3.0.md) | Changes since 1.2.1, and all 42 pull requests in detail |
 | [Clients for Server 1.2](../clients/docs/guides/server-1.2.md), [for Server 1.1.1](../clients/docs/guides/server-1.1.1.md) | Client alignment notes for older Server versions |
@@ -192,7 +192,7 @@ disagrees with the code or the reference pages, the code is right.
 
 | Document | What it is |
 |---|---|
-| [ClearView implementation plan](../server/docs/design/README.md) | The Server 1.5 plan: compatibility, phases, release gates, decision register |
+| [ClearView implementation plan](../server/docs/design/README.md) | The Server 1.5 plan: compatibility, phases, release gates, decision register, and the [semantic dimensions decision](../server/docs/design/README.md#semantic-dimensions-decision-6-december-2026) of 1.5.2 |
 | [Implementation ledger](../server/docs/design/implementation-ledger.md) | Each planned task, its progress and its evidence |
 | [Design review](../server/docs/design/design-review.md) | The consolidated 1.5 design review |
 | [AIRK analysis](../server/docs/design/airk-analysis.md) | Indexing and retrieval patterns, including the inference-endpoint design |
@@ -209,6 +209,20 @@ disagrees with the code or the reference pages, the code is right.
 | [Lessons from downstream use](../server/docs/design/lessons-from-vcp.md) | The engineering recommendations of September 2026 |
 | [Implementation plan from the lessons](../server/docs/design/lessons-from-vcp-impl.md) | The slices P01 to P16 that became Server 1.3 |
 | [Governance baseline](../server/docs/design/governance-baseline.md) | Injectable store dependencies and baseline measurements |
+
+## Companion products
+
+Matrix and Lens are separate repositories with their own images and documentation. The links
+below are pinned to the 1.5.2 sources.
+
+| Document | What it is |
+|---|---|
+| [Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/README.md) | The index for Matrix 1.5.2: structured evidence from databases and file exports |
+| [Matrix local folder source](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/adapters/local-folder.md) | New in Matrix 1.5.2: documents from a local or mounted folder |
+| [Matrix query documents](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/guides/query-documents.md) | New in Matrix 1.5.2: dated, point-in-time documents built from reviewed SQL, DynamoDB and Cosmos queries |
+| [Lens README](https://github.com/iokaio/munarium-lens/blob/v1.5.2/README.md) | Lens 1.5.2: the self-hosted embedding and reranking endpoint, with CPU and `-cuda` image tags |
+| [Lens documentation](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/README.md) | The index for Lens: design, guides and operations |
+| [Evidence hierarchy](../server/docs/guides/evidence-hierarchy.md), [Lens guide](../server/docs/guides/lens.md) | The Server's side of each integration, in this repository |
 
 ## History
 

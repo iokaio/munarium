@@ -6,8 +6,8 @@
 > the container image docker.io/iokaio/munarium (REST on 8080, gRPC on 50051) and needs
 > PostgreSQL 16 with pgvector. Client libraries exist for Rust, Python, .NET and Java.
 
-The published versions are Server 1.5.1 and client libraries 1.5.1. Server 1.5.2 is in progress
-and is not released. Paths below are relative to the root of
+The published versions are Server 1.5.2 and client libraries 1.5.2 (6 December 2026). Pin the
+image tag 1.5.2 or its digest, not latest. Paths below are relative to the root of
 https://github.com/iokaio/munarium.
 
 ## Agent documentation
@@ -30,6 +30,7 @@ https://github.com/iokaio/munarium.
 - [Configuration table](server/README.md#configuration-env-vars)
 - [Container guide and publication record](server/CONTAINER.md)
 - [Getting started](server/docs/guides/getting-started.md)
+- [Semantic search with Lens](server/docs/guides/lens.md)
 - [Client libraries](clients/README.md)
 
 ## Optional

@@ -1,6 +1,6 @@
 # Architecture, data flow and where the truth lives
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.1. The full account
+Part of the [agent documentation](README.md). Describes published Server 1.5.2. The full account
 is [server/docs/concepts/architecture.md](../../server/docs/concepts/architecture.md); this page
 is the short version with file paths.
 
@@ -41,8 +41,10 @@ behavior is the same on both.
 
 1. **Declare.** Apply a shape (`POST /v1/shapes`) and a runbook (`POST /v1/runbooks`). Both are
    versioned YAML.
-2. **Ingest.** `POST /v1/ingest` stores document bytes in the source store, addressed by
-   content, and binds each document to the collections whose filename rules match.
+2. **Ingest.** `POST /v1/ingest` stores document bytes in the source store, keyed by tenant
+   and logical path, and binds each document to the collections whose filename rules match.
+   Uploading the same path and bytes again reports `existed: true`; changed bytes replace the
+   current source.
 3. **Build.** `POST /v1/runbooks/{name}/runs` starts a run. Its steps resolve sources, extract
    text, chunk it as the shape says, build an immutable index version and verify it.
 4. **Approve.** The run stops at the cutover step when the runbook requires approval.
@@ -55,7 +57,13 @@ behavior is the same on both.
    and returns the answer with them.
 
 Index versions are immutable. A rebuild makes a new version; sessions that pinned an older one
-keep resolving it until it is retired.
+keep resolving it until it is retired. The source store holds only the current bytes for each
+path. History lives in retained index versions, which keep their chunk text and source hashes.
+Retirement (`retireOld`) reclaims the chunks of inactive versions beyond the configured count,
+and a reclaimed version cannot be rebuilt from sources that have since changed. Plan index
+retention and source backups for the historical answers you must be able to verify. Source:
+[developer guide](../../server/docs/guides/dev-guide.md),
+[retention inventory](../../server/docs/ops/retention-inventory.md).
 
 ## Crates
 
@@ -95,9 +103,10 @@ Boundary rules that CI checks: `munarium-core` never depends on `sqlx`, `axum`, 
 | Capability tokens | `server/src/munarium-access/src/lib.rs`, `server/src/munarium-server/src/tokens_api.rs` |
 | Provider calls | `server/src/munarium-providers/src/` |
 | Inference endpoint client | `server/src/munarium-providers/src/openai_compatible.rs`, `server/src/munarium-server/src/inference.rs` |
+| Semantic vector storage | `server/src/munarium-retrieval-pg/src/semantic.rs`; migrations `0080_inference_stages.sql` and `0091_semantic_dimensions.sql` |
 | MCP endpoint | `server/src/munarium-server/src/mcp.rs`, `mcp_tools.rs` |
 | Matrix integration | `server/src/munarium-server/src/evidence_providers.rs`, `server/src/munarium-core/src/matrix_pin.rs`, `server/contract/matrix/` |
-| Database schema | `server/src/munarium-store-pg/migrations/` (0001 to 0090 in 1.5.1; additive only) |
+| Database schema | `server/src/munarium-store-pg/migrations/` (0001 to 0091 in 1.5.2; additive only) |
 | The container | `server/Dockerfile` |
 | Expected behavior, executable | `server/conformance/`, [SCENARIOS.md](../../server/conformance/SCENARIOS.md) |
 | Example shapes and runbooks | `server/runbooks/`, `docs/lab/example/` |
