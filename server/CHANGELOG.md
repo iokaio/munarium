@@ -11,6 +11,11 @@ for registry availability, digests and public signing instructions. The detailed
 - Repository: `AGENTS.md` is now the only agent instruction file and points to
   the AI documentation in `docs/ai/`. `CLAUDE.md` is removed, and the hygiene
   and gate-equivalence checks reject it if it returns.
+- Add the console page-test harness: every console page is rendered in
+  each listed state against loopback Matrix and inference stubs, and
+  checked for scripts, labels, CSRF fields, styles, state markers, secret
+  markers, stacked-table labels, served links, `view` forms and the
+  plaintext banner. A navigation page without cases fails. Test-only.
 - The operator console's navigation has the eight 1.6.0 groups: `matrix` and
   `inference` are new, providers move to `inference`, and `platform` gains
   settings. Pages that later 1.6.0 changes implement (needs attention, the

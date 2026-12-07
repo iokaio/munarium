@@ -55,6 +55,8 @@ mod matrix;
 mod mcp;
 mod monitoring;
 mod operators;
+#[cfg(test)]
+mod page_harness;
 mod runbooks;
 mod settings;
 pub(crate) mod states;
