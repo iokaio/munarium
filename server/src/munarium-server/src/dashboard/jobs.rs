@@ -184,7 +184,24 @@ pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap)
     render(&admin, ACTIVE, "Build jobs", &body)
 }
 
+/// The empty state of the build jobs list (F12). A runbook `buildIndex`
+/// step builds in-process and never enters the durable queue, so an
+/// operator who has just run one would otherwise see a bare "none".
+const NO_JOBS: &str = r#"<div class="empty">No build job is queued, running or recorded for this tenant. Jobs appear here when a build is requested through <code>POST /v1/index-build-jobs</code> or <code>mmctl datastore jobs</code>. A runbook <code>buildIndex</code> step builds in-process, without the job queue, so its builds do not appear here: see the <a href="/admin/runbooks#runs">recent runbook runs</a>.</div>"#;
+
 pub(super) fn list_body(rows: &[BuildJob]) -> String {
+    if rows.is_empty() {
+        return format!(
+            r#"<div class="card">{NO_JOBS}</div>
+{}"#,
+            complete_result(
+                "GET /v1/index-build-jobs",
+                Some("mmctl datastore jobs list"),
+                "",
+                None,
+            )
+        );
+    }
     let table = html_table(
         &[
             "job",
@@ -811,5 +828,26 @@ mod tests {
         let body = render(&failed(None));
         assert!(!body.contains("error code"), "{body}");
         assert!(!body.contains("#job-failure-"), "{body}");
+    }
+
+    /// F12: an empty list explains that runbook `buildIndex` steps build
+    /// in-process, and links the runs that did, instead of a bare "none".
+    #[test]
+    fn an_empty_list_explains_in_process_builds() {
+        let body = list_body(&[]);
+        assert!(!body.contains(r#"<div class="empty">none</div>"#), "{body}");
+        assert!(
+            body.contains("<code>buildIndex</code> step builds in-process"),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<a href="/admin/runbooks#runs">"#),
+            "{body}"
+        );
+        assert!(body.contains("mmctl datastore jobs list"), "{body}");
+        // A list with a job shows the table, not the explanation.
+        let body = list_body(&[job("backfill", "pending", 0)]);
+        assert!(!body.contains("in-process"), "{body}");
+        assert!(body.contains("bjob-u12"), "{body}");
     }
 }

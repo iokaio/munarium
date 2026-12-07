@@ -2803,9 +2803,11 @@ mod tests {
     // U6: separate facts stay separate
     // -----------------------------------------------------------------------
 
-    /// Against PostgreSQL: the collections list and a collection's page show
-    /// status, active index version, serving engine, residency on this
-    /// replica and build jobs as separate values read from the tables.
+    /// Against PostgreSQL: the collections list shows status, active index
+    /// version, documents, last ingest and inference as separate columns
+    /// (F5: six in all), the recent bulk uploads count stored and skipped
+    /// files apart (F15), and a collection's page shows serving engine,
+    /// residency on this replica and build jobs, read from the tables.
     #[tokio::test]
     async fn collection_facts_render_separately_on_postgres() {
         let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
@@ -2825,7 +2827,7 @@ mod tests {
         let col = format!("col-u6-{}", uuid::Uuid::new_v4().simple());
         let bare = format!("{col}-bare");
         let version = format!("iv-u6-{}", uuid::Uuid::new_v4().simple());
-        let seeds: [(&str, Vec<&str>); 4] = [
+        let seeds: [(&str, Vec<&str>); 7] = [
             (
                 "INSERT INTO collections (tenant_id, id, name, shape_ref) VALUES
                    ($1, $2, 'served', 's@1'), ($1, $3, 'bare', 's@1')",
@@ -2850,6 +2852,33 @@ mod tests {
                         ($1, 'job-u6-b', 'backfill', 'collection', $3, 'succeeded', 't')",
                 vec![&tenant, &col, &bare],
             ),
+            (
+                "INSERT INTO collection_sources (tenant_id, collection_id, source_id, bound_at)
+                 VALUES ($1, $2, 'src-a', '2026-12-07 15:37:19.5+00'),
+                        ($1, $2, 'src-b', '2026-12-06 09:00:00+00')",
+                vec![&tenant, &col],
+            ),
+            (
+                "INSERT INTO collection_inference_bindings
+                   (tenant_id, collection_id, revision, state, provider_config,
+                    timeout_ms, updated_by)
+                 VALUES ($1, $2, 1, 'enrolled', 'p', 1000, 't')",
+                vec![&tenant, &col],
+            ),
+            // F15: two stored, one skipped as already held, one failed.
+            (
+                "WITH b AS (
+                   INSERT INTO bulk_uploads (tenant_id, bulk_id, total, created_by, expires_at)
+                   VALUES ($1, 'blk-u6', 4, 't', now() + interval '1 day')
+                   RETURNING tenant_id, bulk_id)
+                 INSERT INTO bulk_upload_files
+                   (tenant_id, bulk_id, filename, sha256, bytes_len, media_type, status)
+                 SELECT b.tenant_id, b.bulk_id, f.name, 'h', 1, 'text/plain', f.status
+                   FROM b, (VALUES ('a', 'stored'), ('b', 'stored'),
+                                   ('c', 'skipped_existing'), ('d', 'failed'))
+                        AS f(name, status)",
+                vec![&tenant],
+            ),
         ];
         for (sql, params) in seeds {
             let mut q = sqlx::query(sql);
@@ -2861,32 +2890,52 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{sql}: {e}"));
         }
         let body = body_string(get(&state, "/admin/collections", Some("m"), false).await).await;
-        for header in [
-            "<th>collection status</th>",
-            "<th>active index version</th>",
+        assert!(
+            body.contains(
+                "<tr><th>collection</th><th>status</th><th>active index</th><th>documents</th><th>last ingest</th><th>inference</th></tr>"
+            ),
+            "{body}"
+        );
+        for moved in [
             "<th>serving engine</th>",
-            "<th>serving artifact on this replica</th>",
-            "<th>build jobs</th>",
+            "<th>shape</th>",
+            "<th>compartments</th>",
         ] {
-            assert!(body.contains(header), "{header}: {body}");
+            assert!(!body.contains(moved), "{moved}: {body}");
         }
-        // The served collection: four facts, four cells.
+        // The served collection: five facts, five cells, then the id
+        // unbroken under the name.
         assert!(
             body.contains(&format!(
-                r#"<td><span class="badge good">active</span></td><td><span class="badge good">exists</span> <code>{}</code></td><td><span class="badge">datastore</span></td><td><span class="muted">no serving artifact bound</span></td><td>0 running · 1 queued</td>"#,
+                r#"<td><span class="badge good">active</span></td><td><span class="badge good">exists</span> <code>{}</code></td><td>2</td><td>2026-12-07 15:37:19 UTC</td><td><span class="badge good">enrolled</span></td>"#,
                 charts::esc(&short(&version, 16))
             )),
             "{body}"
         );
-        // The bare one: active, but no version, default engine, no builds
-        // (a finished job is not one).
+        assert!(
+            body.contains(&format!(
+                r#"<code style="white-space:nowrap">{}</code>"#,
+                charts::esc(&col)
+            )),
+            "{body}"
+        );
+        // The bare one: active, but no version, nothing bound.
         assert!(
             body.contains(
-                r#"<td><span class="badge good">active</span></td><td><span class="badge warn">none</span> searches find nothing until a cutover</td><td><span class="badge">postgres</span> <span class="muted">default: no rollout row</span></td><td><span class="muted">no active version</span></td><td>0 running · 0 queued</td>"#
+                r#"<td><span class="badge good">active</span></td><td><span class="badge warn">none</span> searches find nothing until a cutover</td><td>0</td><td><span class="muted">no document bound yet</span></td><td><span class="muted">not bound to an inference endpoint</span></td>"#
             ),
             "{body}"
         );
         assert!(!body.contains("unavailable"), "{body}");
+        // F15: declared 4, stored 2, skipped 1, failed 1, pending 0.
+        assert!(
+            body.contains("<th>files stored</th><th>files skipped (already held)</th>"),
+            "{body}"
+        );
+        assert!(
+            body.contains("<td>4</td><td>2</td><td>1</td><td>1</td><td>0</td>"),
+            "{body}"
+        );
 
         let body = body_string(
             get(

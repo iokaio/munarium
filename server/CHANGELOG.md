@@ -8,6 +8,15 @@ for registry availability, digests and public signing instructions. The detailed
 ## Unreleased
 
 - Update `serde_json` to 1.0.157.
+- Console page fixes (1.6.0 unit S-04). The collections list has six
+  columns: collection, status, active index, documents, last ingest and
+  inference; the other facts are on each collection's page. Recent bulk
+  uploads count files stored and files skipped as already held separately.
+  The audit trail's request id wraps inside its card. The providers and
+  tiered-storage legends no longer split around inline code or emphasis.
+  An empty build jobs list explains that runbook `buildIndex` steps build
+  in-process, and links recent runs. The runbook page's API line shows `@`
+  rather than `%40`.
 
 ## 1.5.3 — unreleased
 
