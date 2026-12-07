@@ -31,6 +31,7 @@ https://github.com/iokaio/munarium.
 - [Container guide and publication record](server/CONTAINER.md)
 - [Getting started](server/docs/guides/getting-started.md)
 - [Semantic search with Lens](server/docs/guides/lens.md)
+- [Matrix, Server and Lens integration pilot](docs/lab/integration/README.md): a runnable Compose example
 - [Client libraries](clients/README.md)
 
 ## Optional

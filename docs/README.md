@@ -31,6 +31,7 @@ product, its APIs, its configuration and how to run the Docker image inside anot
 | [reorg-map.md](reorg-map.md) | The move map for the reorganization of 6 December 2026: what moved, what stayed and why |
 | [ai/README.md](ai/README.md) | Documentation written for AI agents |
 | [lab/README.md](lab/README.md) | Build your own AI memory governance lab: a disposable Server, a slice of your documents, an answer key held by a grader, and a worked example that runs |
+| [lab/integration/README.md](lab/integration/README.md) | The Matrix, Server and Lens integration pilot: a disposable local stack that materializes fictional records, compares hash and Lens retrieval, and keeps a [recorded run](lab/integration/RECORDED-RUN.md) with its limitations |
 
 ## Getting started
 
@@ -47,7 +48,7 @@ The shortest routes from nothing to a running Server with a searchable corpus.
 ## Guides
 
 How to carry out a task. Server guides are in `server/docs/guides/`, client guides in
-`clients/docs/guides/`, and the governance lab guide is in `docs/lab/`.
+`clients/docs/guides/`, and the governance lab and the integration pilot are in `docs/lab/`.
 
 ### Corpora, retrieval and evaluation
 
@@ -64,6 +65,7 @@ How to carry out a task. Server guides are in `server/docs/guides/`, client guid
 | [Datastore](../server/docs/guides/datastore.md) | Derived search artifacts: configuration, builds, rollout and rollback |
 | [Creating a lab](../server/docs/guides/creating-a-lab.md) | Designing a corpus laboratory, without code examples |
 | [The governance lab](lab/README.md) | The runnable companion, in four parts: [rig and corpus](lab/01-rig-and-corpus.md), [shape, runbook, index](lab/02-shape-runbook-index.md), [grading](lab/03-grading.md) and [memory governance](lab/04-memory-governance.md), with a [worked example](lab/example/README.md) |
+| [Matrix, Server and Lens integration pilot](lab/integration/README.md) | A runnable local stack: Matrix folder and PostgreSQL sources into Server, hash against Lens CPU retrieval, governance checks and rollback, with the [recorded run](lab/integration/RECORDED-RUN.md) |
 | [Frozen evaluation](../server/docs/guides/frozen-evaluation.md) | Frozen manifests, immutable outcomes and the retrieval-quality runner |
 | [Measuring performance](../server/docs/guides/measuring-performance.md) | Metrics, repeatable benchmarks and bottleneck diagnosis |
 
@@ -223,6 +225,7 @@ below are pinned to the 1.5.2 sources.
 | [Lens README](https://github.com/iokaio/munarium-lens/blob/v1.5.2/README.md) | Lens 1.5.2: the self-hosted embedding and reranking endpoint, with CPU and `-cuda` image tags |
 | [Lens documentation](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/README.md) | The index for Lens: design, guides and operations |
 | [Evidence hierarchy](../server/docs/guides/evidence-hierarchy.md), [Lens guide](../server/docs/guides/lens.md) | The Server's side of each integration, in this repository |
+| [Integration pilot](lab/integration/README.md) | All three running together on one machine, in this repository |
 
 ## History
 
