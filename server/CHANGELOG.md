@@ -8,6 +8,12 @@ for registry availability, digests and public signing instructions. The detailed
 ## Unreleased
 
 - Update `serde_json` to 1.0.157.
+- The operator console's navigation has the eight 1.6.0 groups: `matrix` and
+  `inference` are new, providers move to `inference`, and `platform` gains
+  settings. Pages that later 1.6.0 changes implement (needs attention, the
+  Matrix pages after status, inference endpoints and bindings, console
+  actions, operators and settings) are already routed and show "not yet
+  available". Every existing console URL still serves.
 
 ## 1.5.3 — unreleased
 

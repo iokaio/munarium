@@ -43,14 +43,21 @@
 //! "needs the postgres store" note wherever a table is the source; the
 //! registries (shapes, providers, chronology rules) render on both stores.
 
+mod attention;
+mod console_actions;
 mod console_sessions;
 #[cfg(test)]
 mod html_checks;
+mod inference;
 mod inventory;
 mod jobs;
+mod matrix;
 mod mcp;
 mod monitoring;
+mod operators;
 mod runbooks;
+mod settings;
+pub(crate) mod states;
 mod storage;
 
 use crate::charts;
@@ -87,6 +94,111 @@ pub(crate) struct AdminCtx {
     pub instance: String,
     /// The store mode this replica runs (U2 header context).
     pub store: &'static str,
+    /// Who is signed in, when the sign-in names a person. `None` until
+    /// proxy sign-on (1.6.0 unit S-06) resolves one.
+    pub operator: Option<Operator>,
+    /// The operator's verified sign-in token, held for this request only so
+    /// it can be forwarded to Matrix. Never stored, logged or rendered.
+    /// `None` until S-06.
+    #[allow(dead_code)] // forwarded by the Matrix client (S-08)
+    pub operator_token: Option<Secret>,
+}
+
+impl AdminCtx {
+    /// Whether this request may only read: behind a view-only proxy, or
+    /// signed in with the `view` role. Every action form renders as a note
+    /// and every action POST is refused ([`states::check_tier_a`]).
+    pub(crate) fn read_only(&self) -> bool {
+        self.view_only
+            || self
+                .operator
+                .as_ref()
+                .is_some_and(|o| o.role == ConsoleRole::View)
+    }
+}
+
+/// The console role a sign-in grants. A static token grants `mgmt`; `view`
+/// exists only for proxy sign-on.
+// 1.6.0 foundations (unit S-01): constructed by proxy sign-on (S-06)
+// and read by the Matrix client (S-08); remove once they are.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConsoleRole {
+    Mgmt,
+    View,
+}
+
+impl ConsoleRole {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ConsoleRole::Mgmt => "mgmt",
+            ConsoleRole::View => "view",
+        }
+    }
+}
+
+/// How a console session was signed in (`console_sessions.auth_kind`).
+// 1.6.0 foundations (unit S-01): constructed by proxy sign-on (S-06)
+// and read by the Matrix client (S-08); remove once they are.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SignInKind {
+    /// A pasted management token; break-glass when the console is in proxy
+    /// mode.
+    Token,
+    /// A verified identity-provider token forwarded by the sign-in proxy.
+    Proxy,
+}
+
+impl SignInKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            SignInKind::Token => "token",
+            SignInKind::Proxy => "proxy",
+        }
+    }
+}
+
+/// The person behind a console request, as Server resolved them. Holds no
+/// credential.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Operator {
+    pub issuer: String,
+    pub subject: String,
+    /// The name shown on pages and in action records.
+    pub display: String,
+    pub role: ConsoleRole,
+    pub sign_in: SignInKind,
+}
+
+/// A credential held in memory for one request. It has no `Display`, its
+/// `Debug` prints only that it is redacted, and it is not serializable, so
+/// formatting a context or an error that contains one cannot leak it. Read
+/// the value with [`Secret::expose`] at the one place it is sent.
+// 1.6.0 foundations (unit S-01): constructed by proxy sign-on (S-06)
+// and read by the Matrix client (S-08); remove once they are.
+#[allow(dead_code)]
+#[derive(Clone)]
+pub(crate) struct Secret(String);
+
+// 1.6.0 foundations (unit S-01): constructed by proxy sign-on (S-06)
+// and read by the Matrix client (S-08); remove once they are.
+#[allow(dead_code)]
+impl Secret {
+    pub(crate) fn new(value: String) -> Self {
+        Secret(value)
+    }
+
+    /// The value, for the request that forwards it.
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(redacted)")
+    }
 }
 
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -203,6 +315,8 @@ async fn admin_auth_as(
                 tenant: ctx,
                 instance: state.config.instance_id.clone(),
                 store,
+                operator: None,
+                operator_token: None,
             }),
             _ => Err(Redirect::to("/admin/login").into_response()),
         };
@@ -221,6 +335,8 @@ async fn admin_auth_as(
             tenant: s.tenant,
             instance: state.config.instance_id.clone(),
             store,
+            operator: None,
+            operator_token: None,
         }),
         Ok(None) => Err(to_login(state, handle.is_some())),
         Err(e) => {
@@ -273,7 +389,11 @@ fn rw_credential(state: &AppState, admin: &AdminCtx, token: &str) -> Result<Tena
 /// documents that explain it (ClearView U11).
 pub(crate) struct NavPage {
     pub href: &'static str,
+    /// The key handlers pass to `render`; unique across the navigation.
     pub name: &'static str,
+    /// The sub-tab's text. Usually the name; a page whose name would repeat
+    /// its group (the `matrix` group's "matrix sources") shows a short label.
+    pub label: &'static str,
     pub purpose: &'static str,
     /// Paths under `server/docs/`. The console links to the published copy
     /// instead of serving or duplicating the text; `docs_coverage` fails if
@@ -336,9 +456,21 @@ const fn nav_page(
     purpose: &'static str,
     docs: &'static [&'static str],
 ) -> NavPage {
+    nav_tab(href, name, name, purpose, docs)
+}
+
+/// [`nav_page`] whose sub-tab text differs from its name.
+const fn nav_tab(
+    href: &'static str,
+    name: &'static str,
+    label: &'static str,
+    purpose: &'static str,
+    docs: &'static [&'static str],
+) -> NavPage {
     NavPage {
         href,
         name,
+        label,
         purpose,
         docs,
     }
@@ -374,13 +506,22 @@ pub(crate) const FIRST_TASKS: &[FirstTask] = &[
     },
 ];
 
+/// The 1.6.0 navigation: eight groups by product and task (unified console
+/// plan, "Navigation"). Pages whose units have not landed are served by
+/// their module's "not yet available" stub.
 pub(crate) const NAV: &[NavGroup] = &[
     NavGroup {
         label: "overview",
-        pages: &[nav_page(
-            "/admin",
-            "overview",
-            "Whether anything needs attention, and the size of what is deployed.", &["observability.md", "ops/troubleshooting.md"])],
+        pages: &[
+            nav_page(
+                "/admin",
+                "overview",
+                "Whether anything needs attention, and the size of what is deployed.", &["observability.md", "ops/troubleshooting.md"]),
+            nav_page(
+                "/admin/attention",
+                "needs attention",
+                "Every condition an operator should act on, across products, each with a link to where to act.", &["ops/troubleshooting.md", "observability.md"]),
+        ],
     },
     NavGroup {
         label: "traffic",
@@ -406,9 +547,10 @@ pub(crate) const NAV: &[NavGroup] = &[
                 "/admin/collections",
                 "collections",
                 "Collections, their access controls and index versions, and recent bulk uploads.", &["guides/getting-started.md", "guides/loading-corpora.md"]),
-            nav_page(
+            nav_tab(
                 "/admin/storage",
                 "storage",
+                "tiered storage",
                 "Where collection data lives across the storage tiers and nodes.", &["guides/datastore.md"]),
             nav_page(
                 "/admin/build-jobs",
@@ -428,19 +570,94 @@ pub(crate) const NAV: &[NavGroup] = &[
             "Deployed runbooks, shapes and runs, including runs waiting for gate approval.", &["guides/getting-started.md", "ops/mmctl.md"])],
     },
     NavGroup {
+        label: "matrix",
+        pages: &[
+            nav_tab(
+                "/admin/matrix",
+                "matrix",
+                "status",
+                "Whether the structured-evidence plane is reachable, and which evidence layer refuses.", &["guides/evidence-hierarchy.md"]),
+            nav_tab(
+                "/admin/matrix/sources",
+                "matrix sources",
+                "sources",
+                "Matrix data sources: their sync state, checkpoints and recent runs, with probe, introspect and sync.", &["guides/evidence-hierarchy.md"]),
+            nav_tab(
+                "/admin/matrix/document-sources",
+                "matrix document sources",
+                "document sources",
+                "Matrix document sources and query documents: status, skips, denials and sync.", &["guides/evidence-hierarchy.md"]),
+            nav_tab(
+                "/admin/matrix/jobs",
+                "matrix jobs",
+                "jobs",
+                "Matrix jobs that are queued, running, failed or refused, and why.", &["guides/evidence-hierarchy.md"]),
+            nav_tab(
+                "/admin/matrix/journal",
+                "matrix journal",
+                "journal",
+                "Every Matrix operation and refusal, with who caused it and its request id.", &["guides/evidence-hierarchy.md"]),
+            nav_tab(
+                "/admin/matrix/verification",
+                "matrix verification",
+                "verification",
+                "Contracts, metric views and data views, and when each was last verified.", &["guides/evidence-hierarchy.md"]),
+            nav_tab(
+                "/admin/matrix/mappings",
+                "matrix mappings",
+                "mappings",
+                "Matrix mappings, their promotion state and gate history.", &["guides/evidence-hierarchy.md"]),
+            nav_tab(
+                "/admin/matrix/registry",
+                "matrix registry",
+                "registry",
+                "Every applied Matrix asset by kind, its versions and drift from git.", &["guides/evidence-hierarchy.md"]),
+            nav_tab(
+                "/admin/matrix/author",
+                "matrix author",
+                "author",
+                "Draft, validate and diff a Matrix asset, then export it to commit or apply it in place.", &["guides/evidence-hierarchy.md"]),
+        ],
+    },
+    NavGroup {
+        label: "inference",
+        pages: &[
+            nav_tab(
+                "/admin/inference",
+                "inference endpoints",
+                "endpoints",
+                "Whether the embedding and reranking endpoints, Lens included, are ready and behaving.", &["guides/inference-endpoints.md", "guides/lens.md"]),
+            nav_tab(
+                "/admin/inference/bindings",
+                "inference bindings",
+                "bindings",
+                "Which collection uses which inference endpoint, model and dimension, and in what state.", &["guides/inference-endpoints.md"]),
+            nav_page(
+                "/admin/providers",
+                "providers",
+                "Configured model providers, whether their credentials resolve, and token spend.", &["guides/managing-key-and-secrets.md", "guides/ollama.md"]),
+        ],
+    },
+    NavGroup {
         label: "access and audit",
         pages: &[
             nav_page(
                 "/admin/tokens",
                 "tokens",
                 "Capability tokens issued to end users: review, issue and revoke them.", &["guides/managing-key-and-secrets.md", "security-posture.md"]),
-            nav_page(
+            nav_tab(
                 "/admin/audit",
                 "audit",
+                "audit trail",
                 "Every /v1 request, newest first, attributed to its uid.", &["observability.md", "security-posture.md"]),
             nav_page(
+                "/admin/console-actions",
+                "console actions",
+                "Who did what in the console: each action, its target, outcome and request id.", &["security-posture.md", "observability.md"]),
+            nav_tab(
                 "/admin/findings",
                 "findings",
+                "gate findings",
                 "Gate findings recorded at write time and by Matrix reconciliation, newest first.", &["observability.md", "api/rest.md"]),
             nav_page(
                 "/admin/mcp",
@@ -450,23 +667,23 @@ pub(crate) const NAV: &[NavGroup] = &[
                 "/admin/console-sessions",
                 "console sessions",
                 "Signed-in console sessions for this tenant: when each started and was last used, and revoking them.", &["design/console-sessions.md", "security-posture.md"]),
+            nav_page(
+                "/admin/operators",
+                "operators",
+                "The console's sign-in mode and identity mapping, and what this console resolved for you.", &["design/console-sessions.md", "security-posture.md"]),
         ],
     },
     NavGroup {
         label: "platform",
         pages: &[
             nav_page(
-                "/admin/providers",
-                "providers",
-                "Configured model providers, whether their credentials resolve, and token spend.", &["guides/managing-key-and-secrets.md", "guides/ollama.md"]),
-            nav_page(
                 "/admin/health",
                 "health",
                 "This instance's process state and effective non-secret configuration.", &["ops/troubleshooting.md", "observability.md"]),
             nav_page(
-                "/admin/matrix",
-                "matrix",
-                "Whether the structured-evidence plane is reachable, and which evidence layer refuses.", &["guides/evidence-hierarchy.md"]),
+                "/admin/settings",
+                "settings",
+                "What this deployment is configured to do, across Server, Matrix and inference endpoints. Read-only.", &["ops/deployment-runbook.md", "guides/managing-key-and-secrets.md"]),
         ],
     },
 ];
@@ -477,7 +694,7 @@ pub(crate) fn nav_lookup(active: &str) -> Option<(&'static NavGroup, &'static Na
         .find_map(|g| g.pages.iter().find(|p| p.name == active).map(|p| (g, p)))
 }
 
-/// Six top-level links, then the active group's sub-tabs. The current page
+/// Eight top-level links, then the active group's sub-tabs. The current page
 /// carries `aria-current="page"` (and the `active` class for styling); its
 /// group's top-level link carries `active` too. Detail pages (a session, a
 /// shape) mark the list page they belong to.
@@ -498,7 +715,10 @@ fn nav(active: &str, admin: &AdminCtx) -> String {
             format!(r#"<a href="{}"{attrs}>{}</a>"#, first.href, g.label)
         })
         .collect();
-    let badge = if view_only {
+    // The badge marks any read-only request; sign-out is still offered to a
+    // `view` session (it ends the session, it acts on nothing else), but not
+    // behind a view-only proxy, which cannot POST.
+    let badge = if admin.read_only() {
         r#"<span class="badge">view-only</span>"#
     } else {
         ""
@@ -514,7 +734,7 @@ fn nav(active: &str, admin: &AdminCtx) -> String {
                     } else {
                         ""
                     };
-                    format!(r#"<a href="{}"{attrs}>{}</a>"#, p.href, p.name)
+                    format!(r#"<a href="{}"{attrs}>{}</a>"#, p.href, p.label)
                 })
                 .collect();
             format!(
@@ -558,13 +778,27 @@ fn page_header(admin: &AdminCtx, active: &str, title: &str, actions: &str) -> St
     } else {
         format!(r#"<div class="actions">{actions}</div>"#)
     };
+    // The signed-in operator and role, once a sign-in names one (S-06).
+    let operator = admin
+        .operator
+        .as_ref()
+        .map(|o| {
+            format!(
+                r#" · operator <span class="id" title="{}">{}</span> · role {} · sign-in {}"#,
+                charts::esc(&o.subject),
+                charts::esc(&o.display),
+                o.role.as_str(),
+                o.sign_in.as_str()
+            )
+        })
+        .unwrap_or_default();
     format!(
-        r#"<header class="pagehead"><div class="headrow"><h1>{}</h1>{actions}</div>{purpose}<p class="context">tenant <code>{}</code> · instance <code>{}</code> · store {} · read {}</p></header>"#,
+        r#"<header class="pagehead"><div class="headrow"><h1>{}</h1>{actions}</div>{purpose}<p class="context">tenant <code>{}</code>{operator} · instance <code>{}</code> · store {} · read {}</p></header>"#,
         charts::esc(title),
         charts::esc(&admin.tenant.tenant_id),
         charts::esc(&admin.instance),
         admin.store,
-        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
+        states::utc_text(&chrono::Utc::now()),
     )
 }
 
@@ -795,22 +1029,7 @@ pub(crate) fn complete_result(
     cli_note: &str,
     value: Option<&serde_json::Value>,
 ) -> String {
-    let cli = match mmctl {
-        Some(cmd) => format!(r#"<code class="cmd">{}</code>"#, charts::esc(cmd)),
-        None => format!(r#"<span class="muted">{}</span>"#, charts::esc(cli_note)),
-    };
-    let details = value
-        .map(|v| {
-            format!(
-                r#"<details class="complete"><summary>complete result</summary>{}</details>"#,
-                json_block(v)
-            )
-        })
-        .unwrap_or_default();
-    format!(
-        r#"<section class="equiv" aria-label="equivalent API request and command"><h2>complete result</h2><dl><dt>API</dt><dd><code class="cmd">{}</code></dd><dt>mmctl</dt><dd>{cli}</dd></dl>{details}</section>"#,
-        charts::esc(api)
-    )
+    states::complete_result(api, states::Cli::Mmctl, mmctl, cli_note, value)
 }
 
 /// A two-column definition table. Values are TRUSTED HTML — callers escape
@@ -905,6 +1124,9 @@ pub(crate) fn csrf_field(admin: &AdminCtx) -> String {
 pub(crate) fn action(admin: &AdminCtx, form: String) -> String {
     if admin.view_only {
         r#"<span class="viewonly">view-only passthrough — actions are available on the server's own /admin (mgmt login)</span>"#.into()
+    } else if admin.read_only() {
+        r#"<span class="viewonly">your console role is view — actions need the mgmt role</span>"#
+            .into()
     } else {
         form
     }
@@ -1240,6 +1462,14 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route("/admin/login", get(login_form).post(login_submit))
         .route("/admin/logout", post(logout))
+        // 1.6.0 pages (unit S-01): each module owns its routes, so the unit
+        // that implements a page changes only its own module.
+        .merge(attention::routes())
+        .merge(matrix::routes())
+        .merge(inference::routes())
+        .merge(console_actions::routes())
+        .merge(operators::routes())
+        .merge(settings::routes())
 }
 
 #[cfg(test)]
@@ -1401,7 +1631,7 @@ mod tests {
             let (_, page) = nav_lookup(name).expect("registered");
             let body = body_string(get(&state, page.href, Some("m"), false).await).await;
             assert!(
-                body.contains(&format!(r#"aria-current="page">{name}</a>"#)),
+                body.contains(&format!(r#"aria-current="page">{}</a>"#, page.label)),
                 "nav lacks {name}: {body}"
             );
         }
@@ -1430,6 +1660,25 @@ mod tests {
 
     /// Navigation pages added after v1.4 (ClearView U10 and U12).
     const NEW_PAGES: &[&str] = &["/admin/console-sessions", "/admin/build-jobs", "/admin/mcp"];
+
+    /// Navigation pages planned for 1.6.0 (unit S-01 registers them; each
+    /// serves the "not yet available" panel until its own unit lands).
+    const PAGES_1_6: &[&str] = &[
+        "/admin/attention",
+        "/admin/matrix/sources",
+        "/admin/matrix/document-sources",
+        "/admin/matrix/jobs",
+        "/admin/matrix/journal",
+        "/admin/matrix/verification",
+        "/admin/matrix/mappings",
+        "/admin/matrix/registry",
+        "/admin/matrix/author",
+        "/admin/inference",
+        "/admin/inference/bindings",
+        "/admin/console-actions",
+        "/admin/operators",
+        "/admin/settings",
+    ];
 
     /// U2: every page has one `h1`, its purpose line, and the read context
     /// (tenant, instance, store mode, read time).
@@ -1499,7 +1748,20 @@ mod tests {
                 );
             }
         }
-        assert_eq!(NAV.len(), 6, "six top-level destinations");
+        assert_eq!(
+            NAV.iter().map(|g| g.label).collect::<Vec<_>>(),
+            [
+                "overview",
+                "traffic",
+                "retrieval",
+                "runbooks",
+                "matrix",
+                "inference",
+                "access and audit",
+                "platform"
+            ],
+            "the eight 1.6.0 groups"
+        );
         // Every v1.4 page is still in the navigation, and still served.
         for url in V14_PAGES {
             assert!(hrefs.contains(url), "{url} dropped from the nav");
@@ -1507,15 +1769,24 @@ mod tests {
             assert_eq!(resp.status(), StatusCode::OK, "{url}");
         }
         // Every other nav page is new since v1.4 and listed here.
-        for url in NEW_PAGES {
+        for url in NEW_PAGES.iter().chain(PAGES_1_6) {
             assert!(hrefs.contains(url), "{url} missing from the nav");
             assert!(!V14_PAGES.contains(url));
         }
         assert_eq!(
             hrefs.len(),
-            V14_PAGES.len() + NEW_PAGES.len(),
+            V14_PAGES.len() + NEW_PAGES.len() + PAGES_1_6.len(),
             "nav pages: {hrefs:?}"
         );
+        // Names are the keys handlers render under, so each is unique, and
+        // a page is registered once.
+        let names: std::collections::BTreeSet<_> = NAV
+            .iter()
+            .flat_map(|g| g.pages.iter().map(|p| p.name))
+            .collect();
+        assert_eq!(names.len(), hrefs.len(), "duplicate nav name");
+        let unique: std::collections::BTreeSet<_> = hrefs.iter().collect();
+        assert_eq!(unique.len(), hrefs.len(), "duplicate nav href");
         let resp = get(&state, "/admin/login", None, false).await;
         assert_eq!(resp.status(), StatusCode::OK);
     }
@@ -4979,5 +5250,144 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+    }
+
+    // -----------------------------------------------------------------------
+    // 1.6.0 unit S-01: foundations
+    // -----------------------------------------------------------------------
+
+    /// Each planned page is served under its registered chrome with the
+    /// "not yet available" panel, refuses every role but mgmt, and Matrix
+    /// status keeps its 1.5.3 page until S-09.
+    #[tokio::test]
+    async fn planned_pages_are_served_as_not_yet_available() {
+        let state = state(static_auth()).await;
+        for href in PAGES_1_6 {
+            let resp = get(&state, href, Some("m"), false).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{href}");
+            let body = body_string(resp).await;
+            assert!(
+                body.contains(r#"data-state="not-yet-available""#),
+                "{href}: {body}"
+            );
+            assert_eq!(body.matches("data-state=").count(), 1, "{href}");
+            assert!(!body.contains("<script"), "{href}");
+            html_checks::assert_operable(href, &body);
+            assert_classes_styled(href, &body);
+            assert_status_cues_have_text(href, &body);
+            for who in [None, Some("w"), Some("nope")] {
+                let resp = get(&state, href, who, false).await;
+                assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{href} as {who:?}");
+            }
+        }
+        let body = body_string(get(&state, "/admin/matrix", Some("m"), false).await).await;
+        assert!(!body.contains("not-yet-available"), "{body}");
+        // The group's first tab is the status page, labelled as such.
+        assert!(
+            body.contains(
+                r#"<a href="/admin/matrix" class="active" aria-current="page">status</a>"#
+            ),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<a href="/admin/matrix/author">author</a>"#),
+            "{body}"
+        );
+        // Providers moved to the inference group.
+        let body = body_string(get(&state, "/admin/providers", Some("m"), false).await).await;
+        assert!(
+            body.contains(r#"<nav class="subnav" aria-label="inference pages">"#),
+            "{body}"
+        );
+    }
+
+    fn ctx_with(operator: Option<Operator>) -> AdminCtx {
+        AdminCtx {
+            tenant: TenantCtx {
+                tenant_id: "t".into(),
+                role: "mgmt".into(),
+                disabled_mode: false,
+            },
+            view_only: false,
+            csrf: "c".into(),
+            binding: "b".into(),
+            session: Some("s".into()),
+            instance: "i".into(),
+            store: "memory",
+            operator,
+            operator_token: Some(Secret::new("eyJ.secret-id-token.sig".into())),
+        }
+    }
+
+    /// The operator token never prints: not through `Debug` on the token or
+    /// on anything that holds it, and not on a page.
+    #[test]
+    fn the_operator_token_never_prints() {
+        let secret = Secret::new("eyJ.secret-id-token.sig".into());
+        assert_eq!(secret.expose(), "eyJ.secret-id-token.sig");
+        assert_eq!(format!("{secret:?}"), "Secret(redacted)");
+        assert_eq!(
+            format!("{:?}", Some(secret.clone())),
+            "Some(Secret(redacted))"
+        );
+        // No `Display` impl: the autoref probe picks the fallback.
+        struct Probe<T>(std::marker::PhantomData<T>);
+        trait NotDisplay {
+            const DISPLAY: bool = false;
+        }
+        impl<T> NotDisplay for Probe<T> {}
+        #[allow(dead_code)]
+        impl<T: std::fmt::Display> Probe<T> {
+            const DISPLAY: bool = true;
+        }
+        const { assert!(Probe::<String>::DISPLAY, "the probe detects Display") };
+        const {
+            assert!(
+                !Probe::<Secret>::DISPLAY,
+                "Secret must not implement Display"
+            )
+        };
+        let admin = ctx_with(None);
+        let page = page(&admin, "overview", "x", "", "").0;
+        assert!(!page.contains("secret-id-token"), "{page}");
+    }
+
+    /// The header names the signed-in operator, escaped, when there is one,
+    /// and the `view` role reads only.
+    #[test]
+    fn the_header_names_the_operator_and_view_reads_only() {
+        let none = ctx_with(None);
+        assert!(!none.read_only());
+        let html = page_header(&none, "overview", "Overview", "");
+        assert!(
+            html.contains("tenant <code>t</code> · instance <code>i</code>"),
+            "{html}"
+        );
+        let mut op = Operator {
+            issuer: "https://issuer.example".into(),
+            subject: "sub-1".into(),
+            display: "Ada <L>".into(),
+            role: ConsoleRole::Mgmt,
+            sign_in: SignInKind::Proxy,
+        };
+        let html = page_header(&ctx_with(Some(op.clone())), "overview", "Overview", "");
+        assert!(
+            html.contains(r#"tenant <code>t</code> · operator <span class="id" title="sub-1">Ada &lt;L&gt;</span> · role mgmt · sign-in proxy · instance"#),
+            "{html}"
+        );
+        assert!(!ctx_with(Some(op.clone())).read_only());
+        op.role = ConsoleRole::View;
+        let view = ctx_with(Some(op));
+        assert!(view.read_only());
+        assert_eq!(
+            action(&view, "<form></form>".into()),
+            r#"<span class="viewonly">your console role is view — actions need the mgmt role</span>"#
+        );
+        let nav = nav("overview", &view);
+        assert!(
+            nav.contains(r#"<span class="badge">view-only</span>"#),
+            "{nav}"
+        );
+        assert!(nav.contains(r#"action="/admin/logout""#), "{nav}");
     }
 }
