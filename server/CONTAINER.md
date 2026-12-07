@@ -187,7 +187,9 @@ The separate client publisher ran the
 
 ## Historical release records
 
-### Last published image: 1.5.2
+<a id="last-published-image-152"></a>
+
+### Previous image: 1.5.2
 
 Published and verified on **2026-12-06 UTC**. `1.5.2` is immutable; `1.5`
 and `latest` may advance. Candidate `1.5.2-rc.1` and source tag
