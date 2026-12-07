@@ -6,10 +6,7 @@ spec:
   adapter: landing
   connection: {store: file, manifest: manifest.json}
   egress: {allowHosts: [localhost]}
-  authorization:
-    strategy: per_class_principals
-    classes:
-      - {name: public, accessLevel: 0, credentialRef: source-reader}
+  authorization: {strategy: source_native}
   sync:
     mode: manifest
     entity: {table: documents, key: [id]}

@@ -2,8 +2,8 @@
 
 This lab materializes fictional PostgreSQL rows and documents authored in a
 synced folder, builds a hash index, then measures Lens CPU retrieval against
-the same evidence key. It exercises Matrix 1.5.2's folder source and the earlier
-Matrix 1.5.1 landing path with Server 1.5.2 on a disposable local stack. It is a
+the same evidence key. It exercises Matrix 1.5.2's folder source and JSONL
+landing path with Server 1.5.2 on a disposable local stack. It is a
 small pilot, not a benchmark.
 See [the recorded run](RECORDED-RUN.md) for results and unresolved limitations.
 It also summarizes a separate authored Server–Lens CPU and CUDA pilot; its
@@ -12,7 +12,7 @@ It also summarizes a separate authored Server–Lens CPU and CUDA pilot; its
 Matrix 1.5.2 adds the native local-folder document source. Use the procedure
 below to index a OneDrive-synced folder through a read-only mount. The recorded
 run used a locally built development image; its results predate the release. The
-numbered procedure following it retains the earlier Matrix 1.5.1 landing pilot.
+numbered procedure following it exercises JSONL landing records.
 
 The native source reads files from disk; it is not the unregistered Microsoft
 Graph OneDrive connector. Matrix's 1.5.1 S3 and Azure document sources do not
@@ -23,7 +23,7 @@ JSONL landing records. Keep the answer key outside every mount and export.
 flowchart LR
     D[(Source PostgreSQL)] --> M[Matrix]
     F[Synced document folder] -->|Read-only mount| M
-    F -. Earlier pilot .-> E[JSONL landing export]
+    F -. Landing path .-> E[JSONL landing export]
     E -.-> M
     M --> S[Server]
     S --> P[(Server PostgreSQL)]
@@ -36,7 +36,7 @@ flowchart LR
 flowchart LR
     D[Source rows] --> M[Matrix Mode A]
     F[Folder files] -->|Native document source| M
-    F -. Earlier pilot .-> X[Versioned JSONL export] -.-> M
+    F -. Landing path .-> X[Versioned JSONL export] -.-> M
     M --> U[Server source uploads]
     U --> I[Hash or semantic index]
     Q[Question] --> I
@@ -71,10 +71,9 @@ sequenceDiagram
 - Docker Desktop in Linux-container mode, Compose v2 and Python 3.11 or later.
   Allow at least 20 GB free for images, build cache and disposable data. The
   lab uses CPU Lens; a GPU is optional and is not used by this Compose file.
-- A local Server 1.5.2 image built from the intended Server revision. From the
-  repository root, `docker build -t munarium-server:lab ./server` is the
-  documented source build. Ensure the build context contains no private local
-  files; a clean checkout is recommended.
+- The published Server 1.5.2 and Matrix 1.5.2 images, pulled by Compose. To
+  use a local Server build instead, set `LAB_SERVER_IMAGE` to its image tag.
+  Build only from a clean context that contains no private local files.
 - PowerShell 7 for the commands below. Docker must be permitted to read the
   selected document and export folders. Use a fresh folder containing only
   the fictional files in [corpus](corpus/).
@@ -88,10 +87,9 @@ per-file ACL mapping. Make synced files available offline. The mounted folder
 must contain only the fictional corpus and must not contain the answer key.
 Copy `.env.example` to `.env` and fill it with fresh test-only values as
 described in step 1 below. Set `LAB_DOCS_HOST_DIR` to the absolute path of a new
-fictional folder and `LAB_FOLDER_MATRIX_IMAGE` to the published image
-`docker.io/iokaio/munarium-matrix@sha256:ca2ef662b4070eb619fe64497c90eda0d90baf23c86339f252eabc071b0cc4b0`
-(Matrix 1.5.2). Do not start the earlier 1.5.1 stack first. The overlay mounts
-only that folder read-only beneath `MUNARIUM_MATRIX_FOLDER_ROOT`.
+fictional folder. The base stack pins the published Matrix 1.5.2 image; the
+overlay adds the read-only folder mount beneath `MUNARIUM_MATRIX_FOLDER_ROOT`
+without changing the image. Start with the overlay when using the folder source.
 
 ```powershell
 # From docs/lab/integration, after filling .env with disposable values:
@@ -104,7 +102,6 @@ Copy-Item -Path corpus/* -Destination $docs
 # configuration; it is not the folder source or an answer-key mount.
 New-Item -ItemType Directory -Path $cfg.LAB_EXPORT_HOST_DIR -Force | Out-Null
 $env:LAB_DOCS_HOST_DIR = $docs
-$env:LAB_FOLDER_MATRIX_IMAGE = $cfg.LAB_FOLDER_MATRIX_IMAGE
 docker compose -p lens3-lab -f compose.yaml -f folder-compose.yaml config --quiet
 docker compose -p lens3-lab -f compose.yaml -f folder-compose.yaml up -d
 # Set $matrix and $server from the loopback ports, and $mxrw, $srw and $smgmt
@@ -133,13 +130,13 @@ docker compose -p lens3-lab exec -T server /mmctl run integration-folder --watch
 Inspect the build and verify results, and approve its cutover as in step 2.
 Save the active index ID and the item's Server path before editing.
 
-Edit `01-returns.md` from 30 to 60 calendar days, add a fictional Markdown
+Edit `01-returns.md` from 45 to 60 calendar days, add a fictional Markdown
 document and remove a different fictional file. Use a new file name for the
 addition. Request another folder sync and wait for completion; compare item
 status versions and Server source hashes. Build and approve the new folder
 index. Run [history.py](history.py) with the recorded old index, `integration-folder`,
 the Server path from Matrix status, `--query 'return days'`,
-`--old-text '30 calendar days'` and `--new-text '60 calendar days'`; set
+`--old-text '45 calendar days'` and `--new-text '60 calendar days'`; set
 `LAB_SERVER_MGMT` and `LAB_SERVER_RW` in the process environment as in step 3.
 Search the edited and added paths in the active hash index. Then follow step 5
 with `$names = @('integration-folder')` and search again after Lens enrollment.
@@ -178,12 +175,12 @@ separate ledger `as_of_seq` test is unchanged. Query-document and NoSQL
 observations are recorded separately in
 [RECORDED-RUN.md](RECORDED-RUN.md).
 
-## Earlier Matrix 1.5.1 landing pilot
+## JSONL landing pilot
 
 ## 1. Create a private configuration and publish the first snapshot
 
-From this directory, copy `.env.example` to `.env`, set `LAB_SERVER_IMAGE` to
-your local image tag and `LAB_EXPORT_HOST_DIR` to the absolute path of the
+From this directory, copy `.env.example` to `.env` and set `LAB_EXPORT_HOST_DIR`
+to the absolute path of the
 `exports` directory. Fill each remaining value with a different long random
 alphanumeric test-only value. The signing secret must be at least 32 bytes.
 Use no production credentials. `.env` and `exports/` are ignored by Git.
@@ -232,9 +229,11 @@ foreach ($s in @('tickets','policies')) {
 }
 ```
 
-Introspection must report a passing posture. Sync only queues jobs. Inspect
-Matrix's `sync_jobs` and `sync_runs` in its disposable database and wait for
-both jobs to finish; the initial counts should be 8 tickets and 12 policies:
+The landing source uses source-native access because its file adapter cannot
+bind a class-specific credential. Introspection must report a passing posture.
+Sync only queues jobs. Inspect Matrix's `sync_jobs` and `sync_runs` in its
+disposable database and wait for both jobs to finish; the initial counts should
+be 8 tickets and 12 policies:
 
 ```powershell
 docker compose -p lens3-lab exec -T matrix-db psql -U lab -d matrix -c 'SELECT source_name,state,records_read,documents_uploaded,refusal_json FROM matrix.sync_runs ORDER BY started_at;'
@@ -243,8 +242,8 @@ docker compose -p lens3-lab exec -T matrix-db psql -U lab -d matrix -c 'SELECT s
 The source reader has `SELECT` and `REPLICATION`, no DML or table ownership.
 Its publication row filter mirrors its row-security policy because logical
 decoding bypasses RLS. A deletion is rendered as a tombstone at the row path,
-not an absence. Refer to the [Matrix Mode A guide](https://github.com/iokaio/munarium-matrix/blob/main/docs/guides/mode-a-materialize.md)
-and [PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/main/docs/adapters/build-matrix.md#postgres).
+not an absence. Refer to the [Matrix Mode A guide](https://github.com/iokaio/munarium-matrix/blob/8e6d43dd9e409c3ff4b3762d51c3b94499278fdb/docs/guides/mode-a-materialize.md)
+and [PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/8e6d43dd9e409c3ff4b3762d51c3b94499278fdb/docs/adapters/build-matrix.md#postgres).
 
 Build and approve the initial hash indexes **before** changing the source. The
 run stops at each cutover; inspect the build and verify results and use the
@@ -271,8 +270,8 @@ Change the fictional source and folder, then publish a second immutable snapshot
 docker compose -p lens3-lab exec -T source-db psql -v ON_ERROR_STOP=1 -U lab -d source -c "INSERT INTO support_tickets VALUES (209,1,'Refund status','Confirmed the refund was issued.'); UPDATE support_tickets SET resolution='Sent an amended invoice.' WHERE id=201; DELETE FROM support_tickets WHERE id=208;"
 $file = Join-Path $docs '01-returns.md'
 $text = Get-Content -LiteralPath $file -Raw
-if (-not $text.Contains('30 calendar days')) { throw 'Unexpected starting document' }
-[IO.File]::WriteAllText($file, $text.Replace('30 calendar days','45 calendar days'), [Text.UTF8Encoding]::new($false))
+if (-not $text.Contains('45 calendar days')) { throw 'Unexpected starting document' }
+[IO.File]::WriteAllText($file, $text.Replace('45 calendar days','60 calendar days'), [Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText((Join-Path $docs '13-refunds.md'), "# Refund status`n`nBilling confirms completed refunds to the customer.`n", [Text.UTF8Encoding]::new($false))
 python export.py $docs exports synced-v2 --activate
 foreach ($s in @('tickets','policies')) {
