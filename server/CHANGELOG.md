@@ -18,6 +18,9 @@ for registry availability, digests and public signing instructions. The detailed
   page says when a window has no requests.
 - The Health page's concurrency caption wraps inside its tile, and an empty
   build queue shows "none pending" as caption text instead of a value.
+- Repository: `AGENTS.md` is now the only agent instruction file and points to
+  the AI documentation in `docs/ai/`. `CLAUDE.md` is removed, and the hygiene
+  and gate-equivalence checks reject it if it returns.
 
 ## 1.5.3 — unreleased
 

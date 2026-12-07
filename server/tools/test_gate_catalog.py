@@ -17,7 +17,7 @@ from unittest.mock import Mock, call, patch
 import test_validation
 from check_matrix_contract import VENDORED, check as check_matrix_contract
 from matrix_pin import PIN_RS, pin_matrix_root, tracked_values
-from check_gate_equivalence import BASELINE, ROOT, check
+from check_gate_equivalence import BASELINE, ROOT, check, check_agent_guidance
 from gate_catalog import boundaries, dependency_names, execute, load
 
 PIN_CHECKOUT = "munarium-matrix-pin"
@@ -359,6 +359,18 @@ class CatalogTests(unittest.TestCase):
         for kind in ("retrieval", "migrations"):
             with self.assertRaises(ValueError):
                 boundaries(kind, self.root)
+
+    def test_agent_guidance_is_agents_md_only(self):
+        check_agent_guidance(ROOT)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaises(ValueError):
+                check_agent_guidance(root)
+            (root / "AGENTS.md").write_text("guidance\n", encoding="utf-8")
+            check_agent_guidance(root)
+            (root / "CLAUDE.md").write_text("guidance\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                check_agent_guidance(root)
 
     def test_equivalence_positive_and_negative_controls(self):
         baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
