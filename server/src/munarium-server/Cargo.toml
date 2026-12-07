@@ -81,3 +81,7 @@ rustls-pemfile = "=2.2.0"
 ed25519-dalek = { workspace = true }
 tempfile = "=3.27.0"
 syn = { version = "2", features = ["full"] }
+# Test-only certificates generated per run for the page harness's stub
+# services (S-18). S-23 pins the same version as a runtime dependency for
+# `tls-init`; whichever lands second drops the duplicate.
+rcgen = { version = "=0.14.9", default-features = false, features = ["crypto", "pem", "ring"] }
