@@ -25,6 +25,22 @@ Munarium 1.6.0 ships Server, Matrix and Lens together.
 - **Operator identity reaches Matrix.** Matrix authorizes and audits each
   action per person. Server does not act on Matrix through one shared
   management token for everyone.
+- **HTTPS is the default between the products and on every listener.**
+  Added by the maintainer on 7 December 2026. Server, Matrix and Lens each
+  serve TLS from a certificate and key file, and Server and Matrix verify
+  the certificate chain and host name of what they call, against the
+  built-in roots plus an optional CA bundle. A generated self-signed set
+  is the default and corporate certificates replace it by swapping files.
+  Plain HTTP remains possible, for a deployment that runs everything on
+  one cluster or host, only through an explicit setting in each container
+  that uses it, and the console then says so on every page. HTTPS at a
+  load balancer with plain HTTP behind it is a supported pattern: the
+  console's configured public URL keeps its cookies `Secure` and HSTS on.
+  No forwarded header decides any of this. Nothing falls back from HTTPS
+  to HTTP. This is a breaking deployment change within
+  1.6.0: an unchanged 1.5 configuration does not start, and the
+  [upgrade steps](work-breakdown.md#upgrading-transport) give both ways
+  forward.
 
 The 1.5.4 release carries only the `serde_json` 1.0.157 fix. It is outside
 this plan, except that 1.6.0 builds on it and uses it as the release
@@ -37,8 +53,8 @@ baseline.
 | This page | Goals, sources, navigation, the page map, the main decisions in brief |
 | [Page specifications](pages.md) | Shared page rules, the action catalogue, and one specification per page |
 | [Settings and configuration](settings.md) | Every Server, Matrix and Lens setting, and which are viewable, editable or deploy-time |
-| [Integration, sign-in and security](integration.md) | The Matrix management client, identity pass-through, Matrix-side changes, Lens integration, sign-in, threat model and audit |
-| [Work breakdown](work-breakdown.md) | Defects, work units, waves, the test and qualification plan, compatibility, the release plan and the open questions |
+| [Integration, sign-in and security](integration.md) | The Matrix management client, identity pass-through, Matrix-side changes, Lens integration, sign-in, transport security, threat model and audit |
+| [Work breakdown](work-breakdown.md) | Defects, the 39 work units, the seven waves, the test and qualification plan, compatibility and the upgrade steps, the release plan, the settled decisions and the open questions |
 
 ## Sources
 
@@ -50,6 +66,11 @@ checkouts were read on 2026-12-07:
 | `iokaio/munarium` (Server, clients) | `198d117` plus the two documentation commits of `docs/ui-plan-1.5.4` | Repository-relative, for example `server/src/munarium-server/src/charts.rs:311`. Where a section says "console paths", the prefix `server/src/munarium-server/src/` is omitted. |
 | `iokaio/munarium-matrix` | `a4ed512` (source identical at `b73a408`, which adds documentation only) | Prefixed `matrix:`, for example `matrix:src/munarium-matrix-server/src/rest.rs:105` |
 | `iokaio/munarium-lens` | `5e30703` | Prefixed `lens:`, for example `lens:src/lib.rs:601` |
+
+The transport facts were read later the same day at Matrix `027d26f` and
+Lens `bb0a121`, each repository's `origin/main`. Matrix's source is
+identical at both revisions, and Lens differs in two lines of `Cargo.toml`,
+so the line numbers hold.
 
 The inputs are the two 1.5.3 console reviews and the sign-on record:
 
@@ -80,6 +101,9 @@ changing it and reports any difference in the pull request.
    refused, empty and error, and never shows a failed read as "none".
 6. No weakened check. No existing authorization, tenant, capability, CSRF or
    audit rule is relaxed.
+7. Encrypted by default. Every connection between the products, and every
+   listener, uses TLS unless a container's own configuration explicitly
+   says otherwise, and an opt-out is visible in the console.
 
 ## Non-goals
 
@@ -96,6 +120,8 @@ changing it and reports any difference in the pull request.
   one, it goes through the documented publisher and pin workflow.
 - Cloud or cluster qualification. All tests run on disposable local
   containers.
+- Mutual TLS between the products, certificate reload without a restart,
+  and expiry monitoring. Tokens stay the authentication.
 - Any work in `munarium-platform`.
 
 ## Success criteria
@@ -122,6 +148,12 @@ or by the [release gate](work-breakdown.md#what-makes-the-release-ready).
 9. Live sign-on qualification with oauth2-proxy and a real identity provider
    has passed, with a receipt that names no account or domain.
 10. Server, Matrix, Lens and all clients report 1.6.0.
+11. The integration stack runs with TLS on every connection and no
+    opt-out. In each product an untrusted certificate, a wrong host name
+    and a plaintext address are refused, with no fallback, and no listener
+    serves plain HTTP without its explicit setting.
+12. With every opt-out set, the stack still works, and the console shows
+    the banner, the settings marks and the "needs attention" items.
 
 ## Navigation
 
@@ -216,7 +248,7 @@ recommended answer.
 | # | Decision | Where |
 |---|---|---|
 | D1 | The console stays server-rendered with zero JavaScript. The author loop, export download and auto-refresh all work without scripts, as they do in Matrix today. | [Shared rules](pages.md#shared-rules) |
-| D2 | Server calls Matrix's management REST API over HTTP. There is no crate or path dependency. | [Matrix client](integration.md#the-matrix-management-client) |
+| D2 | Server calls Matrix's management REST API over HTTPS. There is no crate or path dependency. | [Matrix client](integration.md#the-matrix-management-client) |
 | D3 | **Identity pass-through: option (a).** Server forwards the operator's verified OIDC ID token on each Matrix call, and Matrix verifies it itself and applies its own mapping. Server stores no operator token. | [Identity](integration.md#identity-pass-through) |
 | D4 | Token sign-in is the labelled shared-credential mode. Reads use a configured Matrix service token. Every Matrix write needs a Matrix `rw` token typed by the operator for that action. Pages carry a notice that actions are recorded against a credential, not a person. | [Identity](integration.md#shared-credential-mode) |
 | D5 | Matrix advertises capabilities on `/version`. Server hides an action Matrix does not advertise and refuses to submit it. | [Discovery](integration.md#discovery-and-version-compatibility) |
@@ -225,6 +257,7 @@ recommended answer.
 | D8 | Proxy sign-on gains a `view` role. First-run bootstrap is opt-in. Token sign-in can be disabled only in proxy mode and only explicitly. | [Sign-in](integration.md#sign-in) |
 | D9 | Lens gets one additive change: its version in `/readyz`. Server adds a free live check (`/readyz` and `/v1/models`) and records attempt latency. | [Lens](integration.md#lens-and-inference-integration) |
 | D10 | The Matrix console is deleted in the last wave, after the Server pages pass a parity check against it. | [Unit M-07](work-breakdown.md#m-07-remove-the-matrix-console) |
+| D11 | HTTPS by default on every listener and between the products, with certificate verification, a generated or corporate certificate set, and plain HTTP only by an explicit, visible setting per container. Settled by the maintainer. | [Transport security](integration.md#transport-security) |
 
 ## Riskiest part
 
@@ -233,3 +266,9 @@ verification, and the two mappings agreeing. It crosses three processes and
 depends on how a real identity provider issues and refreshes ID tokens.
 [Unit X-01](work-breakdown.md#x-01-identity-chain-prototype) prototypes it
 first, before any page work depends on it.
+
+The transport default is the riskiest part for an existing deployment, not
+for the build. It is contained by failing at startup with a message that
+names the setting, by the two tested upgrade paths, and by five units
+(S-22, S-23, M-09, M-10 and L-02) that land before anything depends on
+them. The plan has 39 units in seven waves.

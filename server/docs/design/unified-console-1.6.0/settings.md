@@ -61,8 +61,58 @@ these. They are recorded now so the 1.6.0 pages do not block them.
 7. **Precedence** is documented: which wins, environment or stored.
 
 Nothing security-sensitive qualifies: authentication mode, tokens, token
-secret, revocation check, listener addresses, console sign-in mode, the
-identity mapping and credential references stay deploy-time.
+secret, revocation check, listener addresses, transport security,
+certificate and bundle files, console sign-in mode, the identity mapping
+and credential references stay deploy-time.
+
+## Transport security
+
+These settings are new in 1.6.0. The design is in
+[transport security](integration.md#transport-security). All are class
+**Deploy**: read once at startup and changed by restarting.
+
+| Setting | Product | Default | Required | Secret |
+|---|---|---|---|---|
+| `MUNARIUM_TLS` | Server | `enabled` | No. `disabled` is the explicit plaintext opt-out for the REST listener (API, MCP, console) and the direct gRPC listener. | No |
+| `MUNARIUM_TLS_CERT_FILE` | Server | none | Yes, when `MUNARIUM_TLS` is `enabled` and the platform profile is off | No: a path. The file is a public certificate chain. |
+| `MUNARIUM_TLS_KEY_FILE` | Server | none | Yes, with the certificate file | The path is not. The file's contents are, and are never read for display. |
+| `MUNARIUM_CONSOLE_PUBLIC_URL` | Server | none | No. Set it when a load balancer, ingress or proxy terminates TLS in front of a plaintext Server: an `https://` origin makes the console issue `Secure` cookies, HSTS and `https://` links. | No |
+| `MUNARIUM_OUTBOUND_TLS` | Server | `required` | No. `optional` is the explicit opt-out that accepts `http://` Matrix, inference and issuer addresses. | No |
+| `MUNARIUM_CA_BUNDLE_FILE` | Server | none: the built-in public roots only | No. Needed for a generated or corporate CA. | No: a path to public certificates |
+| `MUNARIUM_MATRIX_TLS` | Matrix | `enabled` | No. `disabled` is the explicit plaintext opt-out for the REST and gRPC listeners. | No |
+| `MUNARIUM_MATRIX_TLS_CERT_FILE` | Matrix | none | Yes, when `MUNARIUM_MATRIX_TLS` is `enabled` | No: a path |
+| `MUNARIUM_MATRIX_TLS_KEY_FILE` | Matrix | none | Yes, with the certificate file | The path is not; the contents are |
+| `MUNARIUM_MATRIX_OUTBOUND_TLS` | Matrix | `required` | No. `optional` accepts an `http://` `MUNARIUM_MATRIX_SERVER_URL` or issuer address. | No |
+| `MUNARIUM_MATRIX_CA_BUNDLE_FILE` | Matrix, and `mxctl` | none | No | No: a path |
+| `LENS_TLS` | Lens | `enabled` | No. `disabled` is the explicit plaintext opt-out. | No |
+| `LENS_TLS_CERT_FILE` | Lens | none | Yes, when `LENS_TLS` is `enabled` | No: a path |
+| `LENS_TLS_KEY_FILE` | Lens | none | Yes, with the certificate file | The path is not; the contents are |
+| `MUNARIUMCTL_CA_BUNDLE_FILE` | `mmctl` | none | No | No: a path |
+
+One existing setting changes meaning: `MUNARIUM_CONSOLE_COOKIE_SECURE`
+(`console_sessions.rs:161-177`) applies only when Server's listener is
+plaintext and no `https://` public URL is set. Otherwise the cookie is
+always `Secure`. Server had no public-address setting to reuse, so
+`MUNARIUM_CONSOLE_PUBLIC_URL` is new.
+
+**How the settings pages show them.**
+
+- A setting that holds a file path shows the path and `present` or
+  `absent`, meaning whether the file existed and was readable at startup.
+  It never shows the file's contents, size, hash, subject or expiry. This
+  applies to the certificate, key and bundle settings here, and to the
+  file settings the console already lists.
+- `MUNARIUM_TLS=disabled`, `MUNARIUM_OUTBOUND_TLS=optional` and their
+  Matrix counterparts are shown with a warning mark and the words "plain
+  HTTP, by explicit setting", and each is a "needs attention" item. With
+  an `https://` `MUNARIUM_CONSOLE_PUBLIC_URL`, Server's listener row reads
+  "plain HTTP, TLS terminated upstream" and shows the public URL.
+- Each inference endpoint row shows the scheme of its address. An
+  `http://` endpoint is marked the same way. Lens's own settings are not
+  visible to Server, so the scheme of the address is what the console
+  knows.
+- With the platform profile on, the Server rows read "set by the platform
+  profile" and show that profile's file paths as paths.
 
 ## Server
 
@@ -76,11 +126,13 @@ secret. `MUNARIUM_` is omitted from names.
 | Store | `STORE`, `DB_MAX_CONNS` | Deploy | `config.rs:265,816` |
 | Store | `DATABASE_URL` | View (secret) | `config.rs:274` |
 | Listeners | `HTTP_ADDR`, `GRPC_ADDR`, `OPS_ADDR`, `SHUTDOWN_GRACE_SECS` | Deploy | `config.rs:278,368-385` |
+| Transport (new) | `TLS`, `OUTBOUND_TLS` | Deploy; an opt-out is marked | new, [above](#transport-security) |
+| Transport (new) | `TLS_CERT_FILE`, `TLS_KEY_FILE`, `CA_BUNDLE_FILE` | Deploy; the path and present or absent, never contents | new |
 | Authentication | `AUTH_MODE`, `REQUIRE_UID`, `TOKEN_TTL_SECS`, `TOKEN_REVOCATION_CHECK` | Deploy | `config.rs:282,340,355,389` |
 | Authentication | `STATIC_TOKENS`, `STATIC_TOKEN_FILE`, `TOKEN_SECRET`, `TOKEN_SECRET_FILE` | View (secret); for static tokens also the count per tenant and role | `config.rs:285-339` |
-| Console | `CONSOLE_SESSIONS`, `CONSOLE_SESSION_IDLE_SECS`, `CONSOLE_SESSION_MAX_SECS`, `CONSOLE_COOKIE_SECURE`; the fleet mode and epoch from the store | Deploy (fleet mode by `munarium-server console-fleet` only) | `console_sessions.rs:120-161` |
-| Console (new) | `CONSOLE_AUTH`, `CONSOLE_OIDC_ISSUER`, `CONSOLE_OIDC_AUDIENCE`, `CONSOLE_OIDC_JWKS_URL`, `CONSOLE_PROXY_TOKEN_HEADER`, `CONSOLE_IDENTITY_MAP_FILE`, `CONSOLE_TOKEN_SIGN_IN`, `CONSOLE_BOOTSTRAP`, `CONSOLE_MATRIX_SHARED` | Deploy | new |
-| Matrix | `MATRIX_BASE_URL`, `MATRIX_CONTROL_URL` (new) | Deploy | `config.rs:349` |
+| Console | `CONSOLE_SESSIONS`, `CONSOLE_SESSION_IDLE_SECS`, `CONSOLE_SESSION_MAX_SECS`, `CONSOLE_COOKIE_SECURE` (shown as "always on" when the listener serves TLS); the fleet mode and epoch from the store | Deploy (fleet mode by `munarium-server console-fleet` only) | `console_sessions.rs:120-161` |
+| Console (new) | `CONSOLE_PUBLIC_URL`, `CONSOLE_AUTH`, `CONSOLE_OIDC_ISSUER`, `CONSOLE_OIDC_AUDIENCE`, `CONSOLE_OIDC_JWKS_URL`, `CONSOLE_PROXY_TOKEN_HEADER`, `CONSOLE_IDENTITY_MAP_FILE`, `CONSOLE_TOKEN_SIGN_IN`, `CONSOLE_BOOTSTRAP`, `CONSOLE_MATRIX_SHARED` | Deploy | new |
+| Matrix | `MATRIX_BASE_URL`, `MATRIX_CONTROL_URL` (new); each must be `https://` unless `OUTBOUND_TLS=optional` | Deploy | `config.rs:349` |
 | Matrix | `MATRIX_TOKEN`, `MATRIX_CONSOLE_TOKEN_REF` (new) | View (secret) | `evidence_hierarchy.rs:235` |
 | Matrix | `MATRIX_ADMIN_URL` | Removed from use; a startup warning if set | `config.rs:352` |
 | Limits | `MAX_CONCURRENCY`, `CONTROL_RESERVE`, `HEAVY_CONCURRENCY`, `INTERACTION_BODY_MAX`, `IDEMPOTENCY_TTL_SECS`, `REGISTRY_TTL_SECS`, `SESSION_IDLE_TTL_SECS`, `EVIDENCE_PURGE_INTERVAL_SECS` | Deploy | `config.rs:393-411,864`; `admission.rs:295-296` |
@@ -135,6 +187,9 @@ and the console does not convert one authority into another.
   when it changes. A file that fails to parse keeps the last good mapping
   and raises a "needs attention" item.
 - `MUNARIUM_PLATFORM_CONFIG_FILE` is shown as a path.
+- The certificate, key and CA bundle files are shown as a path and present
+  or absent ([transport security](#transport-security)). They are read at
+  startup only.
 - There is no runtime TOML configuration.
 
 ## Matrix
@@ -154,7 +209,9 @@ adds `GET /v1/config/effective` (mgmt), and the settings page renders it.
 | `DATABASE_URL` | View (secret) | `:234-242` |
 | `DB_MAX_CONNS`, `MAX_CONCURRENCY` | Deploy | `:244,273` |
 | `HTTP_ADDR`, `OPS_ADDR`, `GRPC_ADDR` | Deploy | `:249-254` |
-| `SERVER_URL`, `TARGET_SERVER_VERSION` | Deploy | `:258,260` |
+| `TLS`, `OUTBOUND_TLS` (new) | Deploy; an opt-out is marked | new, [above](#transport-security) |
+| `TLS_CERT_FILE`, `TLS_KEY_FILE`, `CA_BUNDLE_FILE` (new) | Deploy; the path and present or absent, never contents | new |
+| `SERVER_URL`, `TARGET_SERVER_VERSION` | Deploy; the URL must be `https://` unless `OUTBOUND_TLS=optional` | `:258,260` |
 | `SERVER_TOKEN_REF` | View (secret): the reference and whether it resolves | `:259` |
 | `PROMOTION_MIN_IDENTITY_PRECISION`, `PROMOTION_MIN_VALUE_CONFORMANCE` | Deploy. Also shown on the mapping page beside the gates. | `:261-262` |
 | `ADMIN` | **Removed** with the console. If set, a startup warning says the console was removed in 1.6.0. | `:263-271` |
@@ -173,13 +230,15 @@ Promotion state changes through the mapping actions. Both are journaled.
 Tokens and tenants are deploy-time.
 
 The effective-configuration route reports ambient cloud credentials
-(`AZURE_*`, `AWS_*`) only as present or absent per adapter.
+(`AZURE_*`, `AWS_*`) only as present or absent per adapter. It reports each
+file setting as its path and whether the file was present at startup.
 
 ## Lens
 
 Lens has no configuration API and gets none. The console shows:
 
-- what Server's stored endpoint configuration says: base URL host, models,
+- what Server's stored endpoint configuration says: base URL host and
+  scheme (an `http://` endpoint is marked as plain HTTP), models,
   declared dimension, batch and size limits, attempts, placement, budgets
   (`server/src/munarium-providers/src/openai_compatible.rs:47-130`);
 - what the live check's `/readyz` discloses per stage: model, backend,
@@ -192,6 +251,7 @@ guide link, not read from the service:
 | Setting | Class | Read at (`lens:src/config.rs`) |
 |---|---|---|
 | `LENS_HOST`, `LENS_PORT`, `LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK` | Deploy; not visible to Server | `:267-275` |
+| `LENS_TLS`, `LENS_TLS_CERT_FILE`, `LENS_TLS_KEY_FILE` (new) | Deploy; Server sees only the scheme of the endpoint address and whether the handshake succeeded | new, [above](#transport-security) |
 | `LENS_SERVICE_BEARER_FILE` | Secret; Server knows only whether its own credential was accepted | `:313` |
 | `LENS_DEVICE` | Deploy; not disclosed | `:293` |
 | `LENS_EMBEDDING_BACKEND`, `LENS_RERANKING_BACKEND` | Deploy; disclosed by `/readyz` as `backend` | `:304-308` |

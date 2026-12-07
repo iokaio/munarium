@@ -32,10 +32,19 @@ consoles:
 
 Every page has, in order: the two-level navigation, the title, a one-line
 purpose, documentation links, and a context line with tenant, operator,
-role, instance, store and read time. Matrix and inference pages add the
+role, instance, store and read time. When Server's listener is plaintext
+(`MUNARIUM_TLS=disabled`), every page, the login page included, starts
+with the banner specified in
+[the console over HTTPS and over plain HTTP](integration.md#the-console-over-https-and-over-plain-http):
+"served without TLS", or "TLS terminated upstream" when
+`MUNARIUM_CONSOLE_PUBLIC_URL` is an `https://` origin. The banner comes
+from Server's own configuration and from no request header. Matrix and inference pages add the
 remote service's version and when it last answered. In
 [shared-credential mode](integration.md#shared-credential-mode) Matrix
-pages add the shared-token notice. Every page links at least one existing
+pages add the shared-token notice. When the Matrix address is `http://`
+and the operator signed in through the proxy, Matrix pages and action
+reviews add "Your sign-in token is forwarded to Matrix without TLS." Every
+page links at least one existing
 document, which `docs_coverage` enforces
 (`docs_coverage.rs:224`).
 
@@ -50,7 +59,7 @@ same condition reads the same on every page.
 | empty | Read succeeded, nothing to show | Neutral text that says what would appear here and what creates it. Never the bare word "none". |
 | not configured | The feature is off or its setting is unset | Grey. Names the setting and links the guide. Not an error. |
 | not supported | The remote service lacks the capability | Grey. Names the version. |
-| unreachable | No answer in time | Amber. Host, time of last good answer, a reload link. |
+| unreachable | No answer in time, or the TLS handshake failed | Amber. Host, time of last good answer, a reload link. A TLS failure adds its [reason](integration.md#failure-behaviour), for example "unreachable: certificate not trusted". |
 | refused | The service answered with a refusal | Red outline. The code, the service's message, who it saw, the request id. |
 | error | The read failed in Server or the service reported a fault | Red. A short message and the request id. No store or type text. |
 | stale sign-in | The operator token expired (proxy mode) | Amber. A link that reloads through the proxy. |
@@ -205,6 +214,12 @@ Every row also writes the Server console action record.
   | Token revocation recorded but not enforced | `MUNARIUM_TOKEN_REVOCATION_CHECK` (`config.rs:355`) |
   | Collections with no active index version | `op_collection_ops` |
   | Auth disabled on a non-loopback listener | `config.rs:282,368` |
+  | Server's listener serves plain HTTP (`MUNARIUM_TLS=disabled`), worded "TLS terminated upstream" when the public URL is `https://` | Server configuration |
+  | Server accepts `http://` targets (`MUNARIUM_OUTBOUND_TLS=optional`), with the targets in use | Server configuration |
+  | Matrix's listener serves plain HTTP, or Matrix accepts `http://` targets | the scheme of the Matrix address; `matrix:/v1/config/effective` |
+  | An inference endpoint is reached over `http://` | the stored configuration |
+  | A stored inference endpoint is refused because it is `http://` | the stored configuration and `MUNARIUM_OUTBOUND_TLS` |
+  | Matrix or an inference endpoint fails its TLS handshake (not trusted, name mismatch, expired) | management client; live check |
   | Bootstrap token still in use | bootstrap record |
   | Matrix configured but unreachable, or its breaker open | management client; `matrix_breaker` |
   | Matrix version or contract mismatch | `/version` |
@@ -318,6 +333,10 @@ All Matrix pages share these rules:
   ([discovery](integration.md#discovery-and-version-compatibility)).
 - Identity is per [identity pass-through](integration.md#identity-pass-through).
 - No page sends traffic to a source unless an action says so.
+- Every call to Matrix is HTTPS unless Server has opted out
+  ([transport security](integration.md#transport-security)). A certificate
+  failure is the unreachable state with its reason, never a plaintext
+  retry.
 
 ### Matrix status
 
@@ -563,8 +582,12 @@ All Matrix pages share these rules:
     value's source (environment, default) and a "restart to change" mark;
     then stored records for the tenant, each with its API call.
   - Matrix: `matrix:GET /v1/config/effective`.
-  - Inference: per endpoint, the stored configuration and what `/readyz`
-    disclosed (backend, limits, manifest digest, version).
+  - Inference: per endpoint, the stored configuration, the scheme of its
+    address, and what `/readyz` disclosed (backend, limits, manifest
+    digest, version).
+  - Transport: for Server and for Matrix, whether each listener serves
+    TLS, the outbound rule, and each certificate, key and bundle setting
+    as its path and present or absent. An opt-out is marked.
   - Versions: Server, Matrix, each endpoint, the pinned Matrix contract
     version, and client compatibility.
 - **Actions.** None in 1.6.0.

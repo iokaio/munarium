@@ -65,17 +65,24 @@ These facts shape every choice below.
   operator-run probe** (`inference.rs:1267-1436`). Nothing calls `/readyz`.
   Attempts, stage events and fallbacks are stored in tables from migration
   0080; latency is not stored per attempt (`inference.rs:588-669`).
+- **Nothing between the products is encrypted today.** Every listener is
+  plaintext and no caller is told what to trust. The code facts are in
+  [transport security](#what-the-code-does-today).
 
 ## The Matrix management client
 
 ### Shape
 
 A new Server module, `matrix_mgmt.rs`, is the only code that calls Matrix's
-management API. It is a typed HTTP client over `reqwest`, with its own DTOs
+management API. It is a typed HTTPS client over `reqwest`, with its own DTOs
 written from Matrix's published OpenAPI document. Server keeps no crate or
 path dependency on Matrix, and builds and tests from a clean clone without a
 Matrix checkout.
 
+- **Transport.** The client is built by Server's outbound client builder
+  ([transport security](#transport-security)), as the data-plane calls are
+  from 1.6.0. It verifies Matrix's certificate chain and host name. An
+  `http://` address is used only when `MUNARIUM_OUTBOUND_TLS=optional`.
 - **Base URL.** `MUNARIUM_MATRIX_BASE_URL`, the setting the data-plane calls
   already use (`config.rs:349`). The management routes exist only on a
   Matrix process whose role is `control` or `all`
@@ -158,7 +165,7 @@ outcomes, and every action result page and failed panel shows exactly one:
 | ok | 2xx | The result, the request id, and the Matrix journal link |
 | refused | 4xx with a refusal code, or 401/403 | "Matrix refused this: `code`", Matrix's own message, the operator and role Matrix saw, the request id, and the registry link for the code |
 | not supported | Capability missing | See the table above |
-| unreachable | Connect failure, timeout before a response, 502/503/504 | "Matrix did not answer", the address tried (host only), and the time of the last good answer |
+| unreachable | Connect failure, TLS failure, timeout before a response, 502/503/504 | "Matrix did not answer", or the [TLS reason](#failure-behaviour), the address tried (host only), and the time of the last good answer |
 | failed | Any other 5xx or an unparseable body | "Matrix reported an error", the request id. No stack or store text. |
 
 Matrix's refusal message is shown to the operator. This differs from the
@@ -445,9 +452,12 @@ bindings, probes and attempts are.
 
 ### The live check
 
-A new operation, `op_inference_status`, calls the endpoint with the
-configuration's `credentialRef`, resolved at call time as every inference
-call does (`openai_compatible.rs:366-396`):
+A new operation, `op_inference_status`, calls the endpoint over HTTPS with
+the configuration's `credentialRef`, resolved at call time as every
+inference call does (`openai_compatible.rs:366-396`). It uses the same
+outbound client builder as the inference calls, so it trusts what they
+trust and reports a certificate failure with the same
+[TLS reason](#failure-behaviour):
 
 1. `GET {base}/readyz`. A 200 gives per-stage model, backend, retrieval
    model, dimensions, manifest digest and limits
@@ -478,10 +488,11 @@ Properties:
 
 ### Lens changes
 
-One additive change: `/readyz` 200 responses gain a top-level `version`
-field with the crate version. Lens has no other way to report what build is
+Two changes. `/readyz` 200 responses gain a top-level `version` field with
+the crate version (unit L-01). Lens has no other way to report what build is
 running. The endpoint profile (`lens:docs/reference/endpoint-profile.md`)
-is updated to list it. No management API, no settings change, no UI.
+is updated to list it. Lens also serves TLS by default (unit L-02,
+[transport security](#transport-security)). No management API and no UI.
 
 ### Enrollment management
 
@@ -600,6 +611,428 @@ states plainly.
 | View-only roles in proxy mode? | Yes: `mgmt` and `view` |
 | Can token sign-in be disabled in proxy mode? | Yes, explicitly, and only in proxy mode. Break-glass stays the default. |
 
+## Transport security
+
+The maintainer settled this on 7 December 2026
+([decisions](work-breakdown.md#settled-on-7-december-2026)). The rule:
+
+> HTTPS is the default for every listener and every call between the
+> products. Plain HTTP is used only where a container's own configuration
+> says so explicitly. Nothing falls back from HTTPS to HTTP.
+
+### What the code does today
+
+Transport facts were re-read at Matrix `027d26f` and Lens `bb0a121`. Matrix
+source is identical to the `a4ed512` the rest of this plan cites. Lens
+differs from `5e30703` in two lines of `Cargo.toml` only.
+
+- **Server's listeners are plaintext** unless the experimental platform
+  profile is on. REST binds a plain `TcpListener` (`main.rs:329-355`,
+  console paths), and so does direct gRPC (`main.rs:419-446`). Only the
+  platform profile wraps them, in mutual TLS, from the certificate, key and
+  client CA files named in its own configuration file
+  (`platform_tls.rs:22-108`, `platform_api.rs:51-53`). The names
+  `MUNARIUM_GRPC_TLS_CERT` and `MUNARIUM_GRPC_TLS_KEY` were once documented
+  and never implemented (`server/docs/api/grpc.md:54-57`), so there is no
+  listener TLS setting to reuse.
+- **Server's TLS stack is rustls with the ring provider.** `tokio-rustls`
+  with `ring` and `rustls-pemfile`
+  (`server/src/munarium-server/Cargo.toml:77-78`), the provider chosen
+  explicitly (`platform_tls.rs:42`), `reqwest` with `rustls-tls`
+  (`server/Cargo.toml:81`) and `tonic` with `tls`
+  (`server/Cargo.toml:49`). OpenSSL and `native-tls` are banned
+  (`server/deny.toml:201-204`).
+- **Server's outbound clients trust the compiled-in public roots only.**
+  `reqwest` 0.12 with `rustls-tls` resolves to `webpki-roots` in
+  `server/Cargo.lock`, not to the operating system's store. No client adds
+  a root: the Matrix data-plane client (`evidence_providers.rs:264-272`),
+  the verify client (`runbooks_api.rs:301-304`), the inference client
+  (`server/src/munarium-providers/src/openai_compatible.rs:343-349`) and
+  the provider default (`server/src/munarium-providers/src/lib.rs:601-607`).
+  None disables verification either. So a private CA cannot be trusted
+  today, and HTTPS to a self-signed Matrix or Lens would fail.
+- **Server accepts `http://` targets without comment.** An inference
+  endpoint may be `http` or `https` (`openai_compatible.rs:288`), and
+  `MUNARIUM_MATRIX_BASE_URL` is not checked for a scheme (`config.rs:349`).
+- **The console cookie is `Secure` only on request.**
+  `MUNARIUM_CONSOLE_COOKIE_SECURE` defaults to false
+  (`console_sessions.rs:161-177`). No console response sends HSTS. Server
+  reads no `X-Forwarded-*` header anywhere. It has no setting for the
+  console's public address: console redirects are relative paths
+  (`dashboard/mod.rs:207,237`), so there is nothing to reuse and
+  `MUNARIUM_CONSOLE_PUBLIC_URL` is new.
+- **Matrix's listeners are plaintext.** REST (`matrix:src/munarium-matrix-server/src/lib.rs:220,295`),
+  gRPC (`matrix:src/munarium-matrix-server/src/grpc.rs:241-262`) and ops
+  (`lib.rs:232-236` there). Matrix already links rustls with ring
+  (`matrix:Cargo.toml:41`), `reqwest` with `rustls-tls` (`:75`) and `tonic`
+  with `tls` (`:78`), and bans OpenSSL (`matrix:deny.toml:82-84`).
+- **Matrix calls Server too.** The lockstep check and the Server client use
+  `MUNARIUM_MATRIX_SERVER_URL`
+  (`matrix:src/munarium-matrix-server/src/lib.rs:150-165`,
+  `matrix:src/munarium-matrix-server-client/src/http.rs:32-56`). The
+  default client assumes HTTP/2 by prior knowledge (`http.rs:37` there).
+- **Matrix's console is the one place that reads `X-Forwarded-Proto`**, to
+  decide the cookie's `Secure` flag
+  (`matrix:src/munarium-matrix-server/src/admin/mod.rs:423-428`). It goes
+  with the console in M-07.
+- **Matrix's callers default to plain HTTP.** `mxctl` defaults to
+  `http://localhost:8180` (`matrix:src/munarium-matrix-cli/src/main.rs:47,79`).
+  The Rust, Python and Java clients build their own HTTP client with no way
+  to add a root (`matrix:src/munarium-matrix-client/src/lib.rs:86-90`,
+  `matrix:clients/python/src/munarium_matrix/_client.py:331`,
+  `matrix:clients/java/src/main/java/io/ioka/munarium/matrix/MatrixClient.java:70`).
+  The .NET client accepts a caller's `HttpClient`
+  (`matrix:clients/dotnet/src/Ioka.Munarium.Matrix.Client/MatrixClient.cs:84-88`).
+- **Lens has no TLS stack and its dependency policy forbids one.** It
+  builds axum with `http1` only (`lens:Cargo.toml:12`) and serves a plain
+  `TcpListener` (`lens:src/main.rs:23`, `lens:src/lib.rs:671`). Its
+  `deny.toml` bans `rustls`, `rustls-webpki`, `webpki-roots` and `ring`,
+  under the comment "Serving has no model downloader, HTTP client or TLS
+  stack" (`lens:deny.toml:77-83`). Unit L-02 has to change that policy
+  ([Q20](work-breakdown.md#open-questions)).
+
+### Listeners
+
+Each container has one setting for its own listeners. Absent, the
+listeners serve TLS.
+
+| Product | Setting | Covers | Certificate and key |
+|---|---|---|---|
+| Server | `MUNARIUM_TLS` (`enabled` default, `disabled`) | The REST listener, which carries `/v1`, `/mcp`, `/docs` and the console, and the direct gRPC listener | `MUNARIUM_TLS_CERT_FILE`, `MUNARIUM_TLS_KEY_FILE` |
+| Matrix | `MUNARIUM_MATRIX_TLS` (`enabled` default, `disabled`) | The REST and gRPC listeners | `MUNARIUM_MATRIX_TLS_CERT_FILE`, `MUNARIUM_MATRIX_TLS_KEY_FILE` |
+| Lens | `LENS_TLS` (`enabled` default, `disabled`) | Its one listener | `LENS_TLS_CERT_FILE`, `LENS_TLS_KEY_FILE` |
+
+Rules, the same in all three:
+
+- With TLS enabled, both files are required. Each is PEM: the certificate
+  file holds the leaf first and then any intermediates, and the key file
+  holds one private key. A file that is unset, missing, unreadable or not
+  valid PEM, or a key that does not match the certificate, is a startup
+  error that names the setting. The process does not bind, and it never
+  serves plaintext in its place.
+- `disabled` is the only way to get a plaintext listener. Any other value
+  is a startup error. Certificate settings given together with `disabled`
+  are a startup error too, so a half-finished change cannot pass as an
+  encrypted one.
+- One port serves one protocol. A TLS listener does not answer plain HTTP
+  and does not redirect it; the handshake fails. There is no second
+  listener.
+- TLS 1.2 and 1.3 with rustls's safe defaults and the ring provider, in all
+  three products. Server and Matrix offer `h2` and `http/1.1`, as the
+  platform listener does (`platform_tls.rs:55`). Lens offers `http/1.1`
+  only, matching its build.
+- The certificate authenticates the listener. It does not authenticate the
+  caller. Service tokens, operator tokens and management tokens stay the
+  authentication, and 1.6.0 adds no mutual TLS.
+- The names follow the existing `_FILE` pattern (`MUNARIUM_STATIC_TOKEN_FILE`,
+  `LENS_SERVICE_BEARER_FILE`) and the `enabled`/`disabled` values of
+  `MUNARIUM_MCP`.
+
+**Server's platform profile is unchanged.** With
+`MUNARIUM_AUTHORITY_PROFILE=platform-v1` the listeners stay on the
+profile's mutual TLS and its own files. `MUNARIUM_TLS=disabled` together
+with that profile is a startup error, and the two certificate settings are
+not read.
+
+**The ops listeners are a stated boundary.** Server's port 9090 and
+Matrix's 9190 serve `/healthz`, `/readyz` and `/metrics` without
+authentication and carry no credential and no tenant data
+(`ops.rs:61-63`). They stay plaintext in 1.6.0 so that probes and scrapers
+need no trust configuration. This is [Q19](work-breakdown.md#open-questions).
+Probes aimed at the REST port (`server/deploy/helm/munarium/templates/deployment.yaml:69-71`,
+`matrix:deploy/helm/munarium-matrix/templates/deployment.yaml:91-93`) gain
+`scheme: HTTPS` when TLS is enabled.
+
+### Outbound calls and trust
+
+A product's outbound rule is separate from its listener, because the two
+ends of a connection are configured in different containers. A deployment
+may run an HTTPS Server in front of a plaintext Matrix, or the reverse.
+
+| Product | Setting | Default | Meaning |
+|---|---|---|---|
+| Server | `MUNARIUM_OUTBOUND_TLS` | `required` | `required`: every target below must be `https://`. `optional`: an `http://` target is accepted as written. |
+| Server | `MUNARIUM_CA_BUNDLE_FILE` | unset | A PEM file of extra trust anchors |
+| Matrix | `MUNARIUM_MATRIX_OUTBOUND_TLS` | `required` | The same, for Matrix's calls to Server and to the operator issuer |
+| Matrix | `MUNARIUM_MATRIX_CA_BUNDLE_FILE` | unset | A PEM file of extra trust anchors |
+
+Lens makes no outbound call and has neither setting.
+
+**Server does need its own setting to accept `http://` targets.** The
+listener's opt-out is in Matrix's or Lens's configuration, where Server
+cannot see it. Without a setting of its own, Server would either refuse a
+deliberately plaintext peer or follow whatever scheme a URL happens to
+carry, and a mistyped `http://` would then send a service token and an
+operator token in the clear without anyone having decided that. Matrix
+needs the same setting for the same reason, because it calls Server.
+
+What the outbound rule covers in Server:
+
+- `MUNARIUM_MATRIX_BASE_URL` and `MUNARIUM_MATRIX_CONTROL_URL`: the data
+  plane (execute, registry, verify) and the management client;
+- every `openai-compatible` endpoint: inference calls, the probe and the
+  live check. Server cannot tell Lens from another endpoint of that kind,
+  and a credential travels on each call;
+- the console's operator issuer: discovery and key fetch.
+
+Other provider kinds, object stores and Document Intelligence are not
+changed by 1.6.0 ([Q21](work-breakdown.md#open-questions)).
+
+Rules:
+
+- **Checked when configuration is read, and again when a call is made.**
+  With `required`, an `http://` value in an environment setting is a
+  startup error (exit status 2) that names the setting and the opt-out. An
+  `http://` endpoint in a provider configuration is refused by
+  `POST /v1/providers` with an invalid-input problem. A configuration
+  stored before the upgrade cannot fail startup, since it is a tenant row,
+  so each call to it is refused before any connection is made, and it is a
+  "needs attention" item that names the endpoint.
+- **`optional` relaxes the scheme and nothing else.** An `https://` target
+  is still verified in full. There is no skip-verification mode and no
+  loopback exception.
+- **No downgrade.** With `required` the client is HTTPS-only, so a redirect
+  to `http://` is an error. The clients that carry a credential already
+  refuse redirects (`openai_compatible.rs:346-347`).
+- **What is verified.** The certificate chain, to a trust anchor, and the
+  host name in the URL against the certificate's subject alternative
+  names. Both are what rustls does when nothing turns them off, and nothing
+  does. A source test in each repository fails if a
+  `danger_accept_invalid_*` call appears.
+- **Trust anchors.** The built-in public roots plus the bundle. Today the
+  built-in roots are the compiled-in set, not the operating system's store
+  ([above](#what-the-code-does-today)); 1.6.0 keeps that baseline so that
+  public endpoints behave as before ([Q18](work-breakdown.md#open-questions)).
+  A bundle that is set but missing, unreadable or empty is a startup error.
+- **One bundle per product, not one per peer.** A trust anchor says which
+  authorities this deployment accepts; the host name check is what ties a
+  connection to its peer. One corporate root or one generated CA usually
+  signs Matrix, Lens and Server alike, so a second setting would hold the
+  same file. A deployment with two authorities concatenates them.
+- **One builder.** Server gains one outbound client builder, in
+  `munarium-providers` so that the provider crate and the server crate both
+  reach it. It adds the bundle, sets HTTPS-only from the outbound setting,
+  and is the only place a Matrix, inference or issuer client is built. The
+  four clients listed above move to it.
+
+Matrix's rule covers `MUNARIUM_MATRIX_SERVER_URL` and the operator
+issuer's discovery and key URLs. Its connections to data sources and
+document sources keep each adapter's own transport settings.
+
+### Certificates: generated by default, replaceable
+
+**Mechanism: a subcommand of the Server binary.**
+
+```console
+munarium-server tls-init --out <directory> [--name <service>]... [--san <name>]... [--days <n>]
+```
+
+It writes `ca.crt`, and `<service>.crt` and `<service>.key` for each
+service. The default services are `server`, `matrix` and `lens`. Each
+leaf's subject alternative names are its service name, `localhost`,
+`127.0.0.1` and `::1`, plus any `--san` given, so the set covers the
+Compose service names and a browser or SDK on the host. Keys are ECDSA
+P-256. The CA's private key is generated in memory and never written, so
+the set cannot be extended later; a new set is generated instead. The
+command refuses to overwrite an existing file, prints each certificate's
+expiry date, and runs before the rest of the configuration is read, so it
+needs no other setting.
+
+Why a subcommand and not a script or an `openssl` sequence:
+
+- The Server image is the one thing every deployment already has. The
+  images are distroless and have no shell (`server/Dockerfile:55`), a
+  Windows host has no `openssl`, and a script would add an interpreter and
+  a cryptography package as prerequisites.
+- One `docker run`, or one Compose service that runs once, works the same
+  on Docker Desktop for Windows and macOS and on Linux.
+- The cost is one pure-Rust dependency, `rcgen` on the ring backend, used
+  by this subcommand and by tests. Its licence and provenance are recorded
+  in the notices, and the implementer confirms that its feature set keeps
+  `aws-lc-rs` and OpenSSL out of the graph.
+
+Lens cannot host the command: it refuses every argument
+(`lens:src/main.rs:6-8`).
+
+In Compose, a one-shot `tls-init` service writes to a volume that the three
+services mount read-only. Each service gets its own leaf and key, and
+`ca.crt` is the bundle for Server, Matrix, `mxctl`, `mmctl` and the SDKs.
+The Server and Lens images run as the same unprivileged user
+(`server/Dockerfile:66`, `lens:Dockerfile:69`). S-23 confirms in the
+Compose stack that each image can read its files and that no key is
+readable by anyone else.
+
+**Replacing the generated set with corporate certificates** changes files,
+not code or setting names:
+
+1. Put each service's certificate chain and key where its two settings
+   point.
+2. Point `MUNARIUM_CA_BUNDLE_FILE` and `MUNARIUM_MATRIX_CA_BUNDLE_FILE` at
+   the corporate root, or unset them if that root is already a public one.
+3. Restart.
+
+The certificate's names must include the host name each caller uses in its
+URL. A certificate for a different name fails the host name check, by
+design.
+
+**Never committed.** Certificates and keys are not tracked. Each
+repository's `.gitignore` gains the generated directory with a comment that
+says why. Every test that needs a certificate generates one for that run,
+in a temporary directory.
+
+### Rotation
+
+All three products read their configuration once at startup
+([settings](settings.md#the-model)), and that includes these files.
+Rotating a certificate, a key or a bundle is replacing the file and
+restarting the container. There is no reload signal and no file watch in
+1.6.0. To change the authority without an outage, add the new CA to the
+bundles and restart the callers first, then replace the leaves and restart
+the listeners, then remove the old CA.
+
+Expiry is not monitored by the console in 1.6.0. `tls-init` prints the
+dates, the guide tells the deployer to record them, and an expired
+certificate shows on the console as the "certificate expired" reason below.
+
+### Failure behaviour
+
+A TLS failure is never retried over plaintext. On a console page it is the
+[unreachable](pages.md#states) state with a reason, taken from the rustls
+error and not from the peer's text:
+
+| Cause | Reason shown | Example |
+|---|---|---|
+| No path to a trust anchor | certificate not trusted | "Matrix is unreachable: certificate not trusted. Check `MUNARIUM_CA_BUNDLE_FILE`." |
+| Name not in the certificate | certificate name mismatch | The reason, the host name used, and the note that the certificate must list it |
+| Outside its validity dates | certificate expired, or not yet valid | The reason and the host |
+| Any other handshake failure, including a plaintext peer behind an `https://` URL | TLS handshake failed | The reason and the host |
+| An `http://` target while `MUNARIUM_OUTBOUND_TLS=required` | plaintext refused | Names the setting. No connection is attempted. |
+
+The same reasons are used by the management client, the live check, the
+probe result and the recorded reason of an inference attempt, and they
+feed the "needs attention" items for Matrix and for inference endpoints.
+The data plane reports a TLS failure as it reports any transport failure,
+and it counts towards the breaker. Logs carry the reason and the host, and
+never a certificate's contents or a key.
+
+### The console over HTTPS and over plain HTTP
+
+Server has one REST listener and `MUNARIUM_TLS` decides how the console is
+served. What browsers see is stated by configuration, in one new setting:
+
+- `MUNARIUM_CONSOLE_PUBLIC_URL`: the origin at which browsers reach the
+  console, for example `https://console.example`. It is a scheme, a host
+  and an optional port, with no path, query or credentials. It is optional.
+
+Server decides from these two settings and from nothing else. It reads no
+`X-Forwarded-Proto`, `Forwarded`, `X-Forwarded-Ssl` or similar header for
+this or any other decision, in keeping with the rule that identity never
+comes from a forwarded header. A deployment that terminates TLS at a load
+balancer says so in configuration, and a request cannot say it instead.
+
+| | Listener serves TLS | Plaintext listener, public URL `https://` | Plaintext listener, no public URL or `http://` |
+|---|---|---|---|
+| Meaning | Server terminates TLS | TLS terminated upstream: a load balancer, ingress or proxy serves HTTPS and forwards plain HTTP | No TLS on the browser's path that Server knows of |
+| Session cookie | Always `Secure`, with the `__Host-` name (`console_sessions.rs:55,198-199`) | Always `Secure`, with the `__Host-` name | As configured by `MUNARIUM_CONSOLE_COOKIE_SECURE`, default not `Secure`, as in 1.5 |
+| HSTS | `Strict-Transport-Security: max-age=31536000` on every console response | The same | Never sent |
+| Redirects and sign-in links | Relative, or built from the public URL when it is set | Built from the public URL, so always `https://` | Relative |
+| Banner | None | On every page: "TLS terminated upstream. Browsers reach this console over HTTPS at *public URL*; the connection from the load balancer to Server is plain HTTP (`MUNARIUM_TLS=disabled`)." | On every page, sign-in included: "This console is served without TLS (`MUNARIUM_TLS=disabled`). Anything between your browser and Server can read this session." |
+| Needs attention | — | An item worded the same way as the banner | An item, linking the settings page |
+
+Details:
+
+- With a TLS listener or an `https://` public URL,
+  `MUNARIUM_CONSOLE_COOKIE_SECURE=false` is overridden with a startup
+  warning. The setting still decides the third column.
+- A TLS listener with an `http://` public URL is a startup error: the two
+  settings contradict each other.
+- With an `https://` public URL on a plaintext listener, a browser that
+  reaches Server directly over plain HTTP gets the pages but cannot keep a
+  session, because it will not return a `Secure` cookie. That is the
+  intended result. Scripts that send a bearer token are unaffected.
+- HSTS is left off when the public URL's host, or without a public URL the
+  request's `Host`, is `localhost` or an address literal. A browser
+  applies HSTS to a host name on every port, so sending it for `localhost`
+  would break an operator's other local services. This can only remove
+  the header.
+- Moving to the `Secure` cookie changes the cookie's name, so operators
+  sign in again after the upgrade. The upgrade guide says so.
+
+### Visibility of a plaintext opt-out
+
+Every opt-out is visible in four places:
+
+1. **A startup warning** in the product that has it, at warn level, naming
+   the setting: once for a plaintext listener and once for optional
+   outbound TLS.
+2. **The settings pages**: the Server rows directly, the Matrix rows
+   through `GET /v1/config/effective`, and for each inference endpoint the
+   scheme of its address.
+3. **"Needs attention"** on the overview: one item each for Server's
+   listener, Server's outbound setting together with the `http://` targets
+   in use, Matrix's listener, Matrix's outbound setting, and each inference
+   endpoint reached over `http://`.
+4. **The Matrix pages**, when the Matrix address is `http://` and the
+   operator signed in through the proxy: "Your sign-in token is forwarded
+   to Matrix without TLS." The notice is beside the shared-token notice,
+   and on every action review.
+
+### Proxy and ingress
+
+The sign-on proxy or the ingress is one more caller of Server's listener.
+Both paths are supported and the deployment guide documents both.
+
+**Path 1: Server serves TLS and the proxy re-encrypts.** This is the
+default. The proxy's upstream is `https://` and it must trust Server's
+certificate.
+
+- **oauth2-proxy.** Its documentation (7.15) lists no option that names a
+  CA for an upstream. `--provider-ca-file` is for connections to the
+  identity provider only. The one upstream TLS option is
+  `--ssl-upstream-insecure-skip-verify` (`insecureSkipTLSVerify` in the
+  alpha configuration), which this plan does not use and the guide warns
+  against. The upstream is therefore verified against the proxy process's
+  system trust store, so the CA goes there: mounted into the container's
+  certificate directory, or added in a derived image. The documentation
+  does not state this route, so [X-01](work-breakdown.md#x-01-identity-chain-prototype)
+  proves it against a generated CA, and proves that an untrusted upstream
+  is refused, before the guide prescribes it. If it cannot be made to work,
+  the guide offers a certificate from an authority the proxy already
+  trusts, or path 2. It never offers skipped verification.
+- **Kubernetes ingress (ingress-nginx).** The backend protocol annotation
+  set to `HTTPS` (and `GRPCS` for the gRPC service), a secret holding
+  `ca.crt` named by `nginx.ingress.kubernetes.io/proxy-ssl-secret`,
+  `proxy-ssl-verify: "on"` (its default is off, which would encrypt without
+  verifying), and `proxy-ssl-name` set to a name in Server's certificate.
+  The implementer confirms each annotation against the controller version
+  the guide names, including whether the secret also needs a client
+  certificate. Other controllers get one sentence each: re-encrypt, and
+  verify the backend against the CA.
+- The URL the proxy uses must carry a host name that the certificate lists.
+
+**Path 2: HTTPS at a load balancer, plain HTTP behind it.** This is a
+first-class deployment, confirmed by the maintainer, and the guide gives it
+its own section. A load balancer, ingress or sign-on proxy serves HTTPS to
+browsers and clients and forwards plain HTTP inside the cluster or host.
+The settings, per container:
+
+| Container | Settings |
+|---|---|
+| Server | `MUNARIUM_TLS=disabled`; `MUNARIUM_CONSOLE_PUBLIC_URL=https://<the console's public host>`; `MUNARIUM_OUTBOUND_TLS=optional` if Matrix or an inference endpoint is plaintext too |
+| Matrix | `MUNARIUM_MATRIX_TLS=disabled` if it is plaintext; `MUNARIUM_MATRIX_OUTBOUND_TLS=optional`, because its address for Server is `http://` |
+| Lens | `LENS_TLS=disabled` if it is plaintext |
+| Load balancer, ingress or proxy | An HTTPS listener with the public certificate; a plain HTTP upstream to Server; HTTP/2 to the gRPC port if gRPC is exposed |
+
+With the public URL set, Server issues `Secure` cookies, sends HSTS, and
+builds redirects and sign-in links with `https://`, so the console behaves
+for a browser as it does when Server terminates TLS. The banner and the
+"needs attention" item read "TLS terminated upstream", and each service's
+opt-out still shows on the settings page. The guide says what the pattern
+means: the hop from the load balancer to Server carries the session cookie
+and, with proxy sign-on, the operator's ID token in the clear, so it
+belongs on a network the deployment trusts. Each of Matrix and Lens may
+instead keep TLS in this pattern; the settings are independent.
+
 ## Security
 
 ### Threat model
@@ -607,7 +1040,7 @@ states plainly.
 | Threat | Why it matters here | Control | Test |
 |---|---|---|---|
 | **Proxy header spoofing.** A caller reaches Server or Matrix without the proxy and sends `X-Forwarded-User` or similar. | The console grants `mgmt` actions. | Neither product reads plain identity headers. Identity comes only from a signed token verified against the issuer's keys with exact issuer and audience. | Negative tests in both products for each common header, alone and with a session-less request. |
-| **Stolen ID token replayed to Server directly.** | An ID token passes through the browser. | Short expiry, audience check, and the session is bound to issuer and subject. Network policy should admit only the proxy; the guide says so. This is a residual risk and is documented. | Expired, wrong-audience and wrong-issuer tests. |
+| **Stolen ID token replayed to Server directly.** | An ID token passes through the browser. | Short expiry, audience check, and the session is bound to issuer and subject. The proxy-to-Server hop is HTTPS by default. Network policy should admit only the proxy; the guide says so. This is a residual risk and is documented. | Expired, wrong-audience and wrong-issuer tests. |
 | **Stolen ID token replayed to Matrix.** | Matrix now accepts operator tokens. | Matrix requires a valid service token as well. | Operator token without a service token is 401. |
 | **CSRF.** | More state-changing forms. | Unchanged controls: `SameSite=Strict`, the synchronizer token bound to the session (`dashboard/mod.rs:921-941`), and review plans bound to operator, tenant, action, target and revision (`mod.rs:970-988`). Every new POST uses them. | The harness posts every action without a token, with another session's token, and with a stale plan. |
 | **Cross-tenant read through the Matrix pages.** | Server relays another service's data. | The tenant comes from Matrix's own resolution, not from a parameter. Server compares `whoami.tenant` with the session tenant and renders nothing on a mismatch. No tenant data is cached. | Two-tenant fixture: operator A requests B's source, asset and job ids and gets 404. |
@@ -616,6 +1049,10 @@ states plainly.
 | **Server compromise.** | Server fronts three products. | Server holds no Matrix write credential and no signing key. It can replay tokens only of operators active during the compromise, until expiry, and only with their roles. The service token is `ro` in a proxy-only deployment. Lens credentials are references, resolved at call time. | Reviewed by design; the service-token role is checked by a Matrix test that an `ro` service token alone cannot write. |
 | **Injection through relayed content.** | Matrix YAML, refusal messages and source names are rendered by Server. | Everything passes `charts::esc` (`charts.rs:28`), which also makes hidden and bidirectional characters visible. The Content-Security-Policy stays script-free. | The harness feeds markup and bidi characters through each relayed field. |
 | **Secrets on pages.** | Settings pages show configuration. | Secrets render as present or absent. The typed `rw` token field is `type=password`, `autocomplete=off`, never echoed, and excluded from logs and action records. | A test asserts no configured secret value appears in any page or action row. |
+| **Interception between products.** Someone on the network reads or alters traffic between Server and Matrix, or Server and an inference endpoint. | Service tokens, operator ID tokens, typed `rw` tokens, endpoint credentials, evidence and document text travel on these calls. | HTTPS by default on every listener and every call ([transport security](#transport-security)). No fallback: a TLS failure is an error, and with `required` the client refuses `http://` targets and redirects to them. | In each product: a listener started with TLS answers no plaintext request. Server: an `http://` Matrix URL is a startup error, an `http://` endpoint is refused on apply and on call, and a stub that redirects `https` to `http` is not followed. An integration test fails Matrix's and Lens's certificates in turn and asserts that Server makes no plaintext attempt. |
+| **Certificate substitution.** An attacker, or a wrong service, answers with a certificate of its own. | A caller that does not verify sends its credentials to whoever answers. | The chain is verified to the built-in roots plus the configured bundle, and the host name against the certificate. There is no skip-verification setting in any product. | A certificate from an unlisted CA is refused; a certificate for another host name is refused; an expired certificate is refused. Each surfaces its own reason on the page. A source test in each repository fails on any `danger_accept_invalid_*` call. |
+| **The deployment opted into plaintext.** | An operator decides to run without TLS inside one cluster or host, or behind a load balancer that terminates it. The risk is that it happens by accident, or is forgotten. | Plaintext needs an explicit setting in each container that uses it: the listener's own, and the caller's own. Each one produces a startup warning, a settings-page row, a "needs attention" item and, on the console itself, a banner on every page. Where TLS is terminated upstream, the configured public URL keeps cookies `Secure` and HSTS on. | No plaintext without the setting: in each product, no certificate and no opt-out is a startup error; an unknown value is a startup error; `disabled` together with certificate settings is a startup error. With the setting and no public URL: the warning is logged, the banner is on every page in the harness, no `Secure` attribute and no HSTS header is sent, and each "needs attention" item appears. With the setting and an `https://` public URL: a plaintext listener issues `Secure` cookies and HSTS, and the banner reads "TLS terminated upstream". |
+| **Spoofed `X-Forwarded-Proto`.** A caller, or a misconfigured proxy, claims the request arrived over HTTPS, or over HTTP. | If Server believed it, a plaintext console could lose its banner, or a cookie's `Secure` flag could be chosen by the caller. | Server reads no forwarded header. Cookie attributes, HSTS, redirects and the banner come only from `MUNARIUM_TLS` and `MUNARIUM_CONSOLE_PUBLIC_URL`. Matrix's one reader of the header is deleted with its console. | On a plaintext listener with no public URL, a request with `X-Forwarded-Proto: https`, `Forwarded: proto=https` and `X-Forwarded-Ssl: on` still gets the "served without TLS" banner, no HSTS and the configured cookie. With an `https://` public URL, `X-Forwarded-Proto: http` does not remove `Secure` or HSTS. On a TLS listener it changes nothing. A source test fails if console or session code reads a forwarded-scheme header. |
 
 ### Authorization
 
@@ -677,8 +1114,11 @@ subject.
   not written to the session row, the action log, traces or error text.
 - New credentials are references (`MUNARIUM_MATRIX_CONSOLE_TOKEN_REF`),
   resolved at call time.
-- Test issuers, keys and tokens are generated per test run. Live
-  qualification secrets stay in ignored local files.
+- Private keys are files that only their own process reads. A setting that
+  holds a file path is shown as the path and whether the file is present,
+  never its contents ([settings](settings.md#transport-security)).
+- Test issuers, keys, certificates and tokens are generated per test run.
+  Live qualification secrets stay in ignored local files.
 
 ### Tenant isolation
 
