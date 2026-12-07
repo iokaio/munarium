@@ -154,6 +154,29 @@ production recovery. See the
 [publication record](../../CONTAINER.md#versions-and-verification) for digests
 and signature verification.
 
+## Server 1.5.3
+
+Upgrade all Server readers, writers and workers before rebuilding an affected
+collection. Server applies additive migration 0092 to record the origin of
+source bindings. Rerun the runbook and complete its normal cutover to restore
+search after a folder deletion or other source denial.
+
+The build records denied matches on the new index version. Cutover clears the
+collection vocabulary for regeneration when the new version records different
+retention exclusions. Affected old versions,
+including rollback targets, still return `source-denied`. Direct reads and
+explicitly bound denied sources also remain unavailable. Keep the retention
+journal when restoring a backup. Migration 0092 is additive, but the 1.5.2
+PostgreSQL binary refuses an applied migration it does not recognize. To return
+to 1.5.2 after applying 0092, restore a compatible pre-upgrade backup and replay
+the retention journal before serving.
+[Source retention](../ops/source-retention.md)
+
+Matrix 1.5.3 replaces declaration-order selection for interactive Mode B with
+a refusal when two or more permitted authorization classes tie at the highest
+access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/CHANGELOG.md#153--unreleased)
+with Server 1.5.3.
+
 ## Server 1.5.2
 
 [Munarium Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/main/README.md)

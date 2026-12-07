@@ -21,6 +21,7 @@ use munarium_core::{KernelError, Result};
 use munarium_datastore::shard::OpenShard;
 use munarium_datastore::store::ArtifactStore;
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
+use munarium_retrieval::backfill::BackfillOutcome;
 use munarium_retrieval::build_metrics::{
     BuildMetrics, BuildObserver, IndexBuildMetrics, IndexBuildObserver,
 };
@@ -717,14 +718,14 @@ pub async fn op_backfill_collection_fenced(
                     munarium_retrieval::RequiredReason::WithinHorizon => "within_horizon".into(),
                 },
                 outcome: match &v.result {
-                    Ok(o) => outcome_label(o).to_string(),
-                    Err(_) => "failed".to_string(),
+                    BackfillOutcome::Mirror(outcome) => outcome_label(outcome).into(),
+                    BackfillOutcome::RetentionUnavailable => "retention-unavailable".into(),
+                    BackfillOutcome::Failed(_) => "failed".into(),
                 },
-                error: v.result.as_ref().err().map(|e| {
-                    let mut m = e.clone();
-                    m.truncate(500);
-                    m
-                }),
+                error: match &v.result {
+                    BackfillOutcome::Failed(error) => Some(error.chars().take(500).collect()),
+                    _ => None,
+                },
             })
             .collect(),
     })

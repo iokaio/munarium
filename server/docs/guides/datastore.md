@@ -670,7 +670,7 @@ $backfill.versions | Format-Table index_version_id, reason, outcome, error
 if (-not $backfill.complete -or -not @($backfill.versions).Count) {
     throw 'Backfill incomplete; inspect per-version outcomes before continuing'
 }
-$requiredVersions = @($backfill.versions.index_version_id)
+$requiredVersions = @($backfill.versions | Where-Object { $_.outcome -ne 'retention-unavailable' } | Select-Object -ExpandProperty index_version_id)
 foreach ($indexId in $requiredVersions) {
     $verified = Send-DatastoreJson Post "/v1/index-artifacts/$indexId/verify" @{}
     if (-not @($verified.results).Count -or @($verified.results | Where-Object { -not $_.verified }).Count) {
@@ -683,6 +683,9 @@ foreach ($indexId in $requiredVersions) {
 `published`, `converged` and `already_built` report successful artifact outcomes;
 `deferred` means another node holds the build, so poll/retry and inspect final
 state. An HTTP success alone does not mean every required version is complete.
+A retired version marked `retention-unavailable` stays inaccessible and does
+not need an artifact for rollout. The active version must be permitted and
+have a verified serving artifact.
 Builds may fill an empty `staged` slot, but an existing candidate is not silently
 replaced. Status shows artifact states and slot generations; inspect them before
 choosing the candidate to serve.

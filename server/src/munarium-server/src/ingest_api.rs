@@ -62,18 +62,26 @@ fn matcher_targets(
     filename: &str,
     media_type: &str,
     content_hash: &str,
-) -> Vec<String> {
-    let mut targets = Vec::new();
+) -> Vec<(String, bool)> {
+    let mut targets: Vec<(String, bool)> = Vec::new();
     for doc in runbooks {
         if !access.permits_runbook(&doc.metadata.name) {
             continue;
         }
         for col in &doc.spec.collections {
             if let Some(binding) = &col.sources {
-                if binding_matches(binding, filename, media_type, content_hash)
-                    && !targets.contains(&col.name)
-                {
-                    targets.push(col.name.clone());
+                if binding_matches(binding, filename, media_type, content_hash) {
+                    let explicit = binding
+                        .content_hashes
+                        .iter()
+                        .any(|hash| hash == content_hash);
+                    if let Some((_, prior_explicit)) =
+                        targets.iter_mut().find(|(name, _)| *name == col.name)
+                    {
+                        *prior_explicit |= explicit;
+                    } else {
+                        targets.push((col.name.clone(), explicit));
+                    }
                 }
             }
         }
@@ -150,26 +158,32 @@ async fn ingest_one(
         .await?;
 
     let target_names = match &file.collections {
-        Some(names) => names.clone(),
+        Some(names) => names.iter().cloned().map(|name| (name, true)).collect(),
         None => matcher_targets(runbooks, access, &file.filename, &file.media_type, &hash),
     };
     let mut targets = Vec::with_capacity(target_names.len());
-    for name in &target_names {
-        let info = retrieval.collection_by_name(name).await?;
+    for (name, explicit) in target_names {
+        let info = retrieval.collection_by_name(&name).await?;
         if !access.permits(info.access_level, &info.compartments) {
             return Err(ApiError::Mesh(KernelError::Forbidden(format!(
                 "collection '{}' requires level {} {:?}; the ingest token does not clear it",
                 info.name, info.access_level, info.compartments
             ))));
         }
-        targets.push(info);
+        targets.push((info, explicit));
     }
 
     let mut bound_to = Vec::with_capacity(targets.len());
-    for info in targets {
-        retrieval
-            .bind_source(&info.id, &source_id, Some(&access.uid))
-            .await?;
+    for (info, explicit) in targets {
+        if explicit {
+            retrieval
+                .bind_source(&info.id, &source_id, Some(&access.uid))
+                .await?;
+        } else {
+            retrieval
+                .bind_expanded_source(&info.id, &source_id, &access.uid)
+                .await?;
+        }
         bound_to.push(info.name);
     }
 
@@ -1212,17 +1226,35 @@ mod tests {
         open.runbooks = None;
         let mut t = matcher_targets(&books, &open, "docs/x.md", "text/plain", "h");
         t.sort();
-        assert_eq!(t, vec!["alpha-c".to_string(), "beta-c".to_string()]);
+        assert_eq!(t, vec![("alpha-c".into(), false), ("beta-c".into(), false)]);
 
         // Allowlist restricts which runbooks' collections a token can reach.
         let mut restricted = AccessCtx::unrestricted("u", "t");
         restricted.runbooks = Some(vec!["alpha".to_string()]);
         assert_eq!(
             matcher_targets(&books, &restricted, "docs/x.md", "text/plain", "h"),
-            vec!["alpha-c".to_string()]
+            vec![("alpha-c".into(), false)]
         );
 
         // A non-matching file binds nothing.
         assert!(matcher_targets(&books, &open, "other/x.md", "text/plain", "h").is_empty());
+
+        let mut exact = rb("exact");
+        exact.spec.collections[0].name = "alpha-c".into();
+        exact.spec.collections[0]
+            .sources
+            .as_mut()
+            .unwrap()
+            .content_hashes
+            .push("h".into());
+        let both = [books[0].clone(), exact];
+        assert_eq!(
+            matcher_targets(&both, &open, "docs/x.md", "text/plain", "h"),
+            vec![("alpha-c".into(), true)]
+        );
+        assert_eq!(
+            matcher_targets(&both, &restricted, "docs/x.md", "text/plain", "h"),
+            vec![("alpha-c".into(), false)]
+        );
     }
 }

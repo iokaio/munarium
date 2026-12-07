@@ -30,10 +30,10 @@ and is not supported is in [SUPPORT.md](../SUPPORT.md); conduct is the Contribut
 
 ## Server 1.5 clients
 
-Server client packages **1.5.2** target **Server 1.5.2** and declare support
+The prepared client packages **1.5.3** target **Server 1.5.3** and declare support
 for Server minors **1.5 and 1.4**, as recorded in
-[`compatibility.json`](compatibility.json). The Rust package uses the 1.5.2
-wire crates from crates.io; checkout builds use the adjacent Server tree.
+[`compatibility.json`](compatibility.json). Rust checkout builds use the 1.5.3
+wire crates from the adjacent Server tree.
 The complete API carries semantic bindings as JSON. Server 1.5.2 accepts endpoint
 dimensions from 64 through 4,096, including Lens at 768; Server 1.5.1 accepts
 1,024 for semantic indexing. See the [inference guide](../server/docs/guides/inference-endpoints.md).

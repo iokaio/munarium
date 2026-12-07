@@ -1737,6 +1737,9 @@ pub async fn op_rollback(
         ));
     }
     if let Some(prior) = &b.prior_index_id {
+        retrieval
+            .assert_collection_version_readable(&collection, prior)
+            .await?;
         if retrieval
             .active_collection_index(&collection)
             .await?

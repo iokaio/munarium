@@ -45,6 +45,7 @@ use std::sync::Arc;
 
 use index_build_metrics::{IndexBuildKind, IndexBuildObserver, IndexBuildPhase, IndexBuildTimer};
 
+mod collection_retention;
 mod collections;
 pub mod direct;
 pub mod export;
@@ -78,7 +79,7 @@ pub const LOCAL_EMBEDDER: &str = "local-hash@1";
 pub const EMBED_DIMS: usize = 256;
 
 pub(crate) fn storage_err(e: sqlx::Error) -> KernelError {
-    KernelError::Storage(e.to_string())
+    munarium_store_pg::source_retention::storage_or_denied(e)
 }
 
 fn pg_watermark(value: u64) -> Result<i64> {
@@ -1030,6 +1031,7 @@ impl PgRetrieval {
     /// on a shape that a v2 collection also uses never deactivates the
     /// collection's index — the two active pointers are independent.
     pub async fn activate_index(&self, shape_ref: &str, index_id: &str) -> Result<()> {
+        self.assert_scope_readable("shape", shape_ref).await?;
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
         sqlx::query(
             "UPDATE index_versions SET active = false, deactivated_at = now()

@@ -27,12 +27,32 @@ or prevent ordinary replacement uploads while the source remains readable.
 ## Read and rebuild behavior
 
 Denied content returns `source-denied` (HTTP 410, typed/native gRPC
-`FAILED_PRECONDITION`) through supported source metadata/sample reads, retrieval,
-original-publication authorization and checked-answer composition. A collection
-bound to a denied source is conservatively unavailable as a whole, including its
-vocabulary. A legacy shape containing that source is also unavailable. Build a
-new collection from permitted sources to continue serving the unaffected corpus;
-there is no implicit removal of another collection owner's bindings.
+`FAILED_PRECONDITION`) through supported source metadata and sample reads,
+retrieval, original-publication authorization and checked-answer composition.
+An affected collection and its vocabulary remain unavailable until a permitted
+index version becomes active. Legacy shape scopes continue to refuse reads
+while they contain a denied source.
+
+Starting in Server 1.5.3, rerun the runbook that binds the collection by
+filename prefix or media type. The build skips denied matches and records them
+in the version manifest under `retention_exclusions`. Each entry maps the
+tenant-local retention record's source ID to its logical path. A build that
+excludes every eligible source can activate an empty index. Its Datastore
+artifact verifies that the record and lexical indexes are empty. After cutover,
+search uses the permitted corpus. When the new version records different
+retention exclusions, cutover clears the collection vocabulary for regeneration
+from permitted sources. Semantic indexing excludes denied sources when selecting
+chunks for embedding.
+
+Explicit bindings, including content hashes declared in the runbook, still
+refuse rebuilds with `source-denied`. For bindings created before 1.5.3, the
+runbook records matching binding origins when it resolves sources. Earlier
+bindings without a recorded origin or a matching selector continue to refuse
+rebuilds. Index versions built with a now-denied source remain unavailable
+through retained pins, exports and rollback after a successful rebuild. Datastore
+backfill reports retired versions refused by retention as `retention-unavailable`.
+Those versions require no artifact for rollout. The current version still needs
+to pass its retention and artifact checks.
 
 The check reads durable state outside artifact caches. Warm L0, reopened L1,
 cold hydration and historical/retired pins cannot bypass it. Source reads,
@@ -101,8 +121,9 @@ to retained object artifacts remain trusted operational boundaries.
 The store fixtures test holds, shared owners, real delete failure/rollback,
 idempotent retry, hold-versus-cleanup races, cross-tenant isolation, resurrection
 denial, application kill/restart with PostgreSQL alive, and a controlled restored
-state followed by journal replay. The retrieval fixture covers warm/cold caches,
-retired pins, shared collections and rebuild denial with an allowed-source control.
+state followed by journal replay. The retrieval fixture covers warm and cold
+caches, retired pins, shared collections, rebuild exclusions and refusal of
+rollback to an affected version.
 Server fixtures cover REST/native management authority, typed/public session
 denial, retained audit history and zero provider calls after denial.
 

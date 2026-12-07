@@ -139,6 +139,11 @@ close→turn refusal and UNIMPLEMENTED tenant RPCs captured.
 
 ## Status codes
 
+Source retention reports `FAILED_PRECONDITION` with `source-denied` for
+affected index versions, direct reads and explicit-bind rebuild failures.
+Prefix- and media-bound rebuilds record exclusions and can activate a new
+version under the same rules as REST. [Source retention](../ops/source-retention.md#read-and-rebuild-behavior)
+
 Full mapping in [errors.md](errors.md). Every error status carries structured details in
 `grpc-status-details-bin`: a `google.rpc.Status` with one `google.rpc.ErrorInfo` whose
 `reason` is the problem slug, `domain` is `mmp.ioka.io`, and `metadata` mirrors the REST

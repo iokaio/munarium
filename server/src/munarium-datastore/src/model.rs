@@ -54,6 +54,9 @@ pub struct BuildSpec {
     pub reconstructed: bool,
 }
 
+/// The digest of the logical index's durable source-retention exclusions.
+pub const RETENTION_EXCLUSIONS_SHA256: &str = "retention_exclusions_sha256";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scope {
     pub kind: ScopeKind,

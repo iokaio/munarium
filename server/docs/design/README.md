@@ -148,6 +148,9 @@ For the full corpus, let `F` be the number of authorized content-bearing files a
 
 ## Decision register
 
+The maintainer accepted [post-denial collection rebuilds](post-denial-collection-rebuild.md)
+on 7 December 2026 for Server 1.5.3.
+
 The following product choices were recorded on **19 November 2026**. The linked section owns the detailed behavior and acceptance cases. Hub decision records 0020–0028, which hold the shared contract rows, were **accepted as written on 20 November 2026**; each row's contract export remains pending until its owner links the exported revision here. Local behavior and measurement rows use their component review and release receipts. Formal contract acceptance and scheduling have their own records.
 
 Earlier planning notes used `L1/L2` for `LENS-D1/LENS-D2`, `S1` for `REL1`, `UI1` for `LOGIN1`, and `D1/D2` for `ART1/ART2`. R, IR and U identify engineering work. SCALE-1–3 identify deployment work, and SC1–2 identify scaling and placement decisions. In the Datastore guide L0/L1/L2 refer to cache and storage tiers.

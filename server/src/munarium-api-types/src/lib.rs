@@ -3188,9 +3188,9 @@ pub struct IndexArtifactBackfillRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct IndexArtifactBackfillVersionDto {
     pub index_version_id: String,
-    /// active | within_horizon — why this version is serving-required.
+    /// active | within_horizon — why this version was considered.
     pub reason: String,
-    /// published | converged | already_built | deferred | failed
+    /// published | converged | already_built | deferred | retention-unavailable | failed
     pub outcome: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -3201,8 +3201,8 @@ pub struct IndexArtifactBackfillResponse {
     pub collection_id: String,
     /// The `required_versions_policy` the scope's rollout row declares.
     pub policy: String,
-    /// True only when EVERY required version has a verified artifact. A scope
-    /// with no required versions is not complete.
+    /// True when at least one version has a verified artifact and every other
+    /// version has one or is retired and unavailable under retention.
     pub complete: bool,
     pub versions: Vec<IndexArtifactBackfillVersionDto>,
 }

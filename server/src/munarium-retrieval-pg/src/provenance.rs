@@ -371,7 +371,7 @@ impl PgRetrieval {
         let collection: Option<String> = row.get("collection_id");
         let shape: String = row.get("shape_ref");
         if let Some(id) = &collection {
-            self.assert_scope_readable("collection", id).await?;
+            self.assert_collection_version_readable(id, index).await?;
         } else {
             self.assert_scope_readable("shape", &shape).await?;
         }

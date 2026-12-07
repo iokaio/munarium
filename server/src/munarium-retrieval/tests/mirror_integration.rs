@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use munarium_datastore::shard::{OpenShard, MANIFEST};
 use munarium_datastore::store::ArtifactStore;
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
-use munarium_retrieval::backfill::{backfill_collection, backfill_one};
+use munarium_retrieval::backfill::{backfill_collection, backfill_one, BackfillOutcome};
 use munarium_retrieval::build_metrics::{BuildMetrics, BuildObserver};
 use munarium_retrieval::mirror::{
     mirror_index, mirror_plan, reconcile_attempts, reconstructed_spec, BuildPhase,
@@ -72,6 +72,10 @@ struct Harness {
 /// Build a real collection through the ordinary path, then wire a mirror
 /// context over temporary local stores.
 async fn harness(tenant: &str, docs: usize) -> Harness {
+    harness_with_binding(tenant, docs, false).await
+}
+
+async fn harness_with_binding(tenant: &str, docs: usize, prefix: bool) -> Harness {
     let url = url().expect("guarded");
     let store = PgStore::connect(&url, tenant).await.unwrap();
     let pg = PgRetrieval::new(store.pool().clone(), tenant);
@@ -95,7 +99,14 @@ async fn harness(tenant: &str, docs: usize) -> Harness {
             )
             .await
             .unwrap();
-        pg.bind_source(&col.id, &source_id, None).await.unwrap();
+        if !prefix {
+            pg.bind_source(&col.id, &source_id, None).await.unwrap();
+        }
+    }
+    if prefix {
+        pg.bind_matching_sources(&col.id, Some("corpus/"), &[])
+            .await
+            .unwrap();
     }
     let version = pg
         .build_collection_index(&col.id, 400, 1, true)
@@ -1128,10 +1139,10 @@ async fn retention_rebuild_excludes_old_text_but_preserves_pins_and_shared_sourc
 
 /// Explicit denial overrides artifact caches and historical pins after rebuild.
 #[tokio::test]
-async fn source_denial_blocks_warm_cold_retired_pins_and_shared_rebuilds() {
+async fn source_denial_allows_prefix_rebuild_and_blocks_warm_cold_old_pins() {
     guard!();
     use munarium_store_pg::source_retention as retention;
-    let mut h = harness(&unique("source-denial"), 1).await;
+    let mut h = harness_with_binding(&unique("source-denial"), 1, true).await;
     let old_version = h.version_id.clone();
     let artifact = match h.mirror().await.unwrap() {
         MirrorOutcome::Published { artifact_id, .. } => artifact_id,
@@ -1188,6 +1199,7 @@ async fn source_denial_blocks_warm_cold_retired_pins_and_shared_rebuilds() {
         other => panic!("{other:?}"),
     };
     h.promote_to_serving(&next).await;
+    let denied_active = h.version_id.clone();
     h.pg.retire_old_collection(&h.collection_id, 0)
         .await
         .unwrap();
@@ -1208,12 +1220,19 @@ async fn source_denial_blocks_warm_cold_retired_pins_and_shared_rebuilds() {
     )
     .await
     .unwrap();
+    let policy = RequiredVersionsPolicy::ActivePinnedAndHorizon;
+    let blocked = backfill_collection(&h.ctx, &h.pg, &h.collection_id, policy, HORIZON)
+        .await
+        .unwrap();
+    assert!(!blocked.is_complete());
+    assert!(blocked.versions.iter().any(|version| {
+        version.index_version_id == denied_active
+            && version.result == BackfillOutcome::RetentionUnavailable
+    }));
     let cold = tempfile::tempdir().unwrap();
-    for retrieval in [
-        warm,
-        h.serving_retrieval(cache.path()),
-        h.serving_retrieval(cold.path()),
-    ] {
+    let reopened_cache = h.serving_retrieval(cache.path());
+    let cold_cache = h.serving_retrieval(cold.path());
+    for retrieval in [&warm, &reopened_cache, &cold_cache] {
         for pin in [
             None,
             Some(old_version.as_str()),
@@ -1227,7 +1246,7 @@ async fn source_denial_blocks_warm_cold_retired_pins_and_shared_rebuilds() {
         }
     }
     let reopened = PgStore::connect(&url().unwrap(), &h.tenant).await.unwrap();
-    let pg = PgRetrieval::new(reopened.pool().clone(), &h.tenant);
+    let pg = PgRetrieval::new(reopened.pool().clone(), &h.tenant).with_extraction_reuse(true);
     assert!(pg.source_info(&hit.source_id).await.is_err());
     assert!(pg.source_sample(&hit.source_id, 200).await.is_err());
     assert!(pg
@@ -1237,7 +1256,9 @@ async fn source_denial_blocks_warm_cold_retired_pins_and_shared_rebuilds() {
     assert!(pg
         .build_collection_index(&shared.id, 400, 3, true)
         .await
-        .is_err());
+        .unwrap_err()
+        .to_string()
+        .contains("source-denied"));
     assert!(pg
         .extract_collection_prepared(&shared.id, 400)
         .await
@@ -1268,6 +1289,106 @@ async fn source_denial_blocks_warm_cold_retired_pins_and_shared_rebuilds() {
             .unwrap(),
         "shared owners retain original bytes"
     );
+
+    let (permitted, _, _) = pg
+        .put_source(
+            "",
+            "text/markdown",
+            "corpus/permitted.md",
+            Some("para"),
+            b"Tea in Boston harbour was transported in chests.",
+        )
+        .await
+        .unwrap();
+    pg.bind_matching_sources(&h.collection_id, Some("corpus/"), &[])
+        .await
+        .unwrap();
+    let rebuilt = pg
+        .build_collection_index(&h.collection_id, 400, 3, false)
+        .await
+        .unwrap();
+    assert_ne!(rebuilt.id, denied_active);
+    assert_eq!(
+        rebuilt.manifest["retention_exclusions"][&hit.source_id],
+        hit.source_path
+    );
+    assert!(pg
+        .search_collection_prepared(&h.collection_id, &prepared, None)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("source-denied"));
+    pg.verify_collection_index(&rebuilt.id).await.unwrap();
+    h.version_id = rebuilt.id;
+    pg.activate_collection_index(&h.collection_id, &h.version_id)
+        .await
+        .unwrap();
+    let report = backfill_collection(&h.ctx, &pg, &h.collection_id, policy, HORIZON)
+        .await
+        .unwrap();
+    assert!(report.is_complete(), "{report:?}");
+    assert_eq!(report.complete_count(), 1);
+    for prior in [&old_version, &denied_active] {
+        assert!(report.versions.iter().any(|version| {
+            &version.index_version_id == prior
+                && version.result == BackfillOutcome::RetentionUnavailable
+        }));
+    }
+    let current = report
+        .versions
+        .iter()
+        .find(|version| version.index_version_id == h.version_id)
+        .unwrap();
+    let BackfillOutcome::Mirror(MirrorOutcome::Published { artifact_id, .. }) = &current.result
+    else {
+        panic!("{current:?}");
+    };
+    h.promote_to_serving(artifact_id).await;
+    for retrieval in [&warm, &reopened_cache, &cold_cache] {
+        let result = retrieval
+            .search_collection_prepared(&h.collection_id, &prepared, None)
+            .await
+            .unwrap();
+        assert!(!result.hits.is_empty());
+        assert!(result.hits.iter().all(|h| h.source_id == permitted));
+        for pin in [&old_version, &denied_active] {
+            assert!(retrieval
+                .search_collection_prepared(&h.collection_id, &prepared, Some(pin))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("source-denied"));
+        }
+    }
+    for prior in [&old_version, &denied_active] {
+        assert!(pg
+            .activate_collection_index_cas(&h.collection_id, prior, Some(&h.version_id))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("source-denied"));
+        assert!(pg
+            .activate_collection_index(&h.collection_id, prior)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("source-denied"));
+    }
+    assert_eq!(
+        pg.active_collection_index(&h.collection_id).await.unwrap(),
+        Some(h.version_id.clone())
+    );
+    let direct = pg
+        .extract_collection_prepared(&h.collection_id, 400)
+        .await
+        .unwrap();
+    assert_eq!(direct.sources.len(), 1);
+    assert_eq!(direct.sources[0].source_id, permitted);
+    assert_eq!(
+        direct.summary().exclusions.get(&hit.source_id),
+        Some(&hit.source_path)
+    );
+
     let control = pg
         .ensure_collection("allowed-control", "para", 0, &[], None)
         .await
@@ -1292,6 +1413,42 @@ async fn source_denial_blocks_warm_cold_retired_pins_and_shared_rebuilds() {
         .unwrap()
         .hits
         .is_empty());
+
+    retention::change(pg.pool(), &h.tenant, "corpus/permitted.md", "deny")
+        .await
+        .unwrap();
+    h.version_id = pg
+        .build_collection_index(&h.collection_id, 400, 4, false)
+        .await
+        .unwrap()
+        .id;
+    pg.verify_collection_index(&h.version_id).await.unwrap();
+    let empty_artifact = match h.mirror().await.unwrap() {
+        MirrorOutcome::Published {
+            artifact_id,
+            chunks: 0,
+            ..
+        } => artifact_id,
+        other => panic!("{other:?}"),
+    };
+    h.promote_to_serving(&empty_artifact).await;
+    warm.activate_collection_index(&h.collection_id, &h.version_id)
+        .await
+        .unwrap();
+    let empty = warm
+        .search_collection_prepared(&h.collection_id, &prepared, None)
+        .await
+        .unwrap();
+    assert!(empty.hits.is_empty());
+    assert_eq!(empty.envelope.index_version, h.version_id);
+    let direct =
+        munarium_retrieval::direct::build_collection_direct(&h.ctx, &pg, &h.collection_id, 400, 5)
+            .await
+            .unwrap();
+    assert!(matches!(
+        direct.artifact,
+        MirrorOutcome::Published { chunks: 0, .. }
+    ));
 }
 
 /// The full stage 6 sequence against real infrastructure: mirror → promote

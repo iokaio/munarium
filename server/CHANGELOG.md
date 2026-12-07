@@ -5,6 +5,22 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
+## 1.5.3 — unreleased
+
+- Rebuilding a prefix- or media-bound collection skips denied sources and
+  records each exclusion on the new index version. Search resumes after
+  cutover with permitted content only. Affected historical versions, direct
+  reads and explicit bindings still return `source-denied`.
+  [Upgrade notes](docs/guides/server-1.5.md#server-153)
+- Datastore backfill reports denied historical versions as
+  `retention-unavailable` and continues with the current version.
+- Semantic indexing skips denied sources.
+
+Matrix 1.5.3 replaces declaration-order selection for interactive Mode B with
+a refusal when two or more permitted authorization classes tie at the highest
+access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/CHANGELOG.md#153--unreleased)
+with Server 1.5.3.
+
 ## 1.5.2 — 2026-12-06
 
 The image and client packages are published. See the

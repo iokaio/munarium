@@ -476,9 +476,6 @@ impl crate::Retrieval {
                 .search_collection_dispatch(collection_id, prepared, index_version)
                 .await;
         };
-        self.pg
-            .assert_scope_readable("collection", collection_id)
-            .await?;
         let revision = plan.policy_revision;
         let (index_id, _) = self
             .pg
@@ -1267,13 +1264,7 @@ impl crate::Retrieval {
             let Ok(endpoint) = &stage.endpoint else {
                 continue;
             };
-            if self.mode == crate::RetrievalMode::Datastore
-                || self
-                    .pg
-                    .assert_scope_readable("collection", collection_id)
-                    .await
-                    .is_err()
-            {
+            if self.mode == crate::RetrievalMode::Datastore {
                 continue;
             }
             let Ok((index_id, _)) = self.pg.resolve_index_version(collection_id, pin).await else {

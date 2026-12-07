@@ -66,7 +66,7 @@ public sealed class MunariumClient : IAsyncDisposable
 {
     /// <summary>The server version this client tracks (lockstep with the
     /// repo workspace).</summary>
-    public const string TargetServerVersion = "1.5.2";
+    public const string TargetServerVersion = "1.5.3";
 
     public ICommandsPlane Commands => _transport;
     public IQueryPlane Query => _transport;

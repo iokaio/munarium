@@ -19,10 +19,11 @@
 //! honest report is per-version and the completeness judgement belongs to
 //! whoever reads it.
 
-use munarium_core::Result;
+use munarium_core::{KernelError, Result};
 use munarium_retrieval_pg::required::{RequiredReason, RequiredVersionsPolicy};
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::jobs::ProgressPhase;
+use munarium_store_pg::source_retention::DENIED_PREFIX;
 
 use crate::mirror::{
     mirror_index, mirror_plan, reconstructed_spec, MirrorContext, MirrorOutcome, MirrorTarget,
@@ -33,10 +34,14 @@ use crate::mirror::{
 pub struct VersionOutcome {
     pub index_version_id: String,
     pub reason: RequiredReason,
-    /// `Ok` for every terminal mirror outcome, including `AlreadyBuilt` and
-    /// `Converged`, which are successes. `Err` carries the failure MESSAGE, not
-    /// the error, so a report can be serialized and stored.
-    pub result: std::result::Result<MirrorOutcome, String>,
+    pub result: BackfillOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BackfillOutcome {
+    Mirror(MirrorOutcome),
+    RetentionUnavailable,
+    Failed(String),
 }
 
 impl VersionOutcome {
@@ -48,10 +53,18 @@ impl VersionOutcome {
     pub fn is_complete(&self) -> bool {
         matches!(
             self.result,
-            Ok(MirrorOutcome::Published { .. })
-                | Ok(MirrorOutcome::Converged { .. })
-                | Ok(MirrorOutcome::AlreadyBuilt { .. })
+            BackfillOutcome::Mirror(
+                MirrorOutcome::Published { .. }
+                    | MirrorOutcome::Converged { .. }
+                    | MirrorOutcome::AlreadyBuilt { .. }
+            )
         )
+    }
+
+    fn is_covered(&self) -> bool {
+        self.is_complete()
+            || (self.reason == RequiredReason::WithinHorizon
+                && self.result == BackfillOutcome::RetentionUnavailable)
     }
 }
 
@@ -64,13 +77,15 @@ pub struct BackfillReport {
 }
 
 impl BackfillReport {
-    /// True only when every required version has a verified artifact.
+    /// True when all versions have a verified artifact or are retired and
+    /// retention-unavailable, and at least one version has an artifact.
     ///
     /// An empty required set is NOT complete: a collection with no active
     /// version has nothing to serve, and reporting it as ready for datastore
     /// selection would let the CAS pass on a scope that cannot answer a query.
     pub fn is_complete(&self) -> bool {
-        !self.versions.is_empty() && self.versions.iter().all(VersionOutcome::is_complete)
+        self.versions.iter().all(VersionOutcome::is_covered)
+            && self.versions.iter().any(VersionOutcome::is_complete)
     }
 
     pub fn complete_count(&self) -> usize {
@@ -123,9 +138,17 @@ pub async fn backfill_collection(
         )
         .await?;
         let target = MirrorTarget::Collection { collection_id };
-        let result = backfill_one(ctx, pg, target, &v.index_version_id)
-            .await
-            .map_err(|e| e.to_string());
+        let result = if v.retention_unavailable {
+            BackfillOutcome::RetentionUnavailable
+        } else {
+            match backfill_one(ctx, pg, target, &v.index_version_id).await {
+                Ok(outcome) => BackfillOutcome::Mirror(outcome),
+                Err(KernelError::InvalidInput(message)) if message.starts_with(DENIED_PREFIX) => {
+                    BackfillOutcome::RetentionUnavailable
+                }
+                Err(error) => BackfillOutcome::Failed(error.to_string()),
+            }
+        };
         versions.push(VersionOutcome {
             index_version_id: v.index_version_id,
             reason: v.reason,
@@ -166,7 +189,7 @@ pub async fn backfill_one(
     let facts = pg.version_facts(index_version_id).await?;
     match target {
         MirrorTarget::Collection { collection_id } => {
-            pg.assert_scope_readable("collection", collection_id)
+            pg.assert_collection_version_readable(collection_id, index_version_id)
                 .await?
         }
         MirrorTarget::LegacyShape { shape_ref } => {
@@ -183,7 +206,7 @@ pub async fn backfill_one(
     let dims = facts
         .embedded
         .then_some(munarium_retrieval_pg::EMBED_DIMS as u32);
-    let spec = reconstructed_spec(
+    let mut spec = reconstructed_spec(
         target,
         &facts.shape_ref,
         facts.watermark_seq,
@@ -198,6 +221,19 @@ pub async fn backfill_one(
             .as_deref()
             .unwrap_or("unknown"),
     );
+    if let MirrorTarget::Collection { collection_id } = target {
+        if let Some(exclusions) = pg
+            .retention_empty_exclusions(index_version_id, Some(collection_id))
+            .await?
+        {
+            use munarium_datastore::model::{Param, RETENTION_EXCLUSIONS_SHA256};
+            use sha2::Digest as _;
+            spec.extractor.config.insert(
+                RETENTION_EXCLUSIONS_SHA256.into(),
+                Param::Text(hex::encode(sha2::Sha256::digest(exclusions.to_string()))),
+            );
+        }
+    }
     let plan = mirror_plan(facts.embedded);
     // ClearView R6: a queued rebuild selects its one version; inside a
     // backfill the set is already recorded and this is a no-op.
@@ -217,7 +253,7 @@ pub async fn backfill_one(
 mod tests {
     use super::*;
 
-    fn outcome(result: std::result::Result<MirrorOutcome, String>) -> VersionOutcome {
+    fn outcome(result: BackfillOutcome) -> VersionOutcome {
         VersionOutcome {
             index_version_id: "idx-a".into(),
             reason: RequiredReason::Active,
@@ -229,19 +265,23 @@ mod tests {
     /// would make a healthy re-run of a backfill look like an outage.
     #[test]
     fn convergence_counts_as_coverage_and_a_held_lease_does_not() {
-        assert!(outcome(Ok(MirrorOutcome::Converged {
+        assert!(outcome(BackfillOutcome::Mirror(MirrorOutcome::Converged {
             artifact_id: "a".into()
         }))
         .is_complete());
-        assert!(outcome(Ok(MirrorOutcome::AlreadyBuilt {
-            artifact_id: "a".into()
-        }))
-        .is_complete());
-        assert!(!outcome(Ok(MirrorOutcome::AlreadyRunning {
-            owner_node_id: "n".into()
-        }))
-        .is_complete());
-        assert!(!outcome(Err("boom".into())).is_complete());
+        assert!(
+            outcome(BackfillOutcome::Mirror(MirrorOutcome::AlreadyBuilt {
+                artifact_id: "a".into()
+            }))
+            .is_complete()
+        );
+        assert!(
+            !outcome(BackfillOutcome::Mirror(MirrorOutcome::AlreadyRunning {
+                owner_node_id: "n".into()
+            }))
+            .is_complete()
+        );
+        assert!(!outcome(BackfillOutcome::Failed("boom".into())).is_complete());
     }
 
     /// A scope with no required versions is not a covered scope. Reporting it
@@ -264,12 +304,12 @@ mod tests {
             scope_id: "col".into(),
             policy: "active",
             versions: vec![
-                outcome(Ok(MirrorOutcome::Published {
+                outcome(BackfillOutcome::Mirror(MirrorOutcome::Published {
                     artifact_id: "a".into(),
                     chunks: 3,
                     bound_staged: true,
                 })),
-                outcome(Err("export failed".into())),
+                outcome(BackfillOutcome::Failed("export failed".into())),
             ],
         };
         assert!(!report.is_complete());

@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 
 use crate::{
+    collection_retention::RetentionExclusions,
     direct::{PreparedSource, RecordBuffer, SpoolSourceBudget},
     index_build_metrics::{ExtractionCacheReason, SourceReadMetrics},
     storage_err, Cancellation, PgRetrieval,
@@ -22,6 +23,7 @@ const MAX_COORDINATE_BYTES: usize = 1024 * 1024;
 
 struct CacheKey<'a> {
     collection: &'a str,
+    exclusions: &'a RetentionExclusions,
     source: &'a PreparedSource,
     content: [u8; 32],
     descriptor: [u8; 32],
@@ -39,20 +41,9 @@ impl PgRetrieval {
         }
     }
 
-    pub(crate) async fn assert_collection_build_readable(&self, collection_id: &str) -> Result<()> {
-        let result = self
-            .assert_scope_readable("collection", collection_id)
-            .await;
-        if matches!(&result, Err(KernelError::InvalidInput(message)) if message.starts_with(source_retention::DENIED_PREFIX))
-        {
-            self.observe_cache(ExtractionCacheReason::BlockedRetention);
-        }
-        result
-    }
-
     pub(crate) async fn read_collection_extraction(
         &self,
-        collection: &str,
+        (collection, exclusions): (&str, &RetentionExclusions),
         source: &PreparedSource,
         budget: Option<SpoolSourceBudget>,
         stop: Option<&Cancellation>,
@@ -82,6 +73,7 @@ impl PgRetrieval {
             ]);
             Some(CacheKey {
                 collection,
+                exclusions,
                 source,
                 content,
                 descriptor: Sha256::digest(descriptor.to_string()).into(),
@@ -259,15 +251,14 @@ impl PgRetrieval {
         key: &CacheKey<'_>,
     ) -> Result<()> {
         let denied: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                SELECT 1 FROM source_retention r
-                WHERE r.tenant_id=$1 AND r.denied AND (r.source_id=$3 OR EXISTS(
-                    SELECT 1 FROM collection_sources s WHERE s.tenant_id=r.tenant_id
-                    AND s.collection_id=$2 AND s.source_id=r.source_id)))",
+            "SELECT collection_retention_denied($1, $2, $4) OR EXISTS (
+                SELECT 1 FROM source_retention
+                 WHERE tenant_id=$1 AND source_id=$3 AND denied)",
         )
         .bind(&self.tenant_id)
         .bind(key.collection)
         .bind(&key.source.source_id)
+        .bind(sqlx::types::Json(key.exclusions))
         .fetch_one(&mut **tx)
         .await
         .map_err(storage_err)?;

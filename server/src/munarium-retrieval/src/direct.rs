@@ -309,6 +309,19 @@ async fn build_direct_inner(
     // when the logical commit converged on an existing PostgreSQL version.
     let target = MirrorTarget::Collection { collection_id };
     let artifact = match (preparation, limits.and_then(|limits| limits.seal_bytes)) {
+        (_, _) if sources == 0 => {
+            direct_index_with_feed(
+                ctx,
+                pg,
+                target,
+                &index_version_id,
+                &spec,
+                &direct_plan(false, 0, &ctx.vector_policy),
+                ChunkFeed::Prepared(Vec::new()),
+                Some(timer),
+            )
+            .await?
+        }
         (Preparation::Memory(build), _) => {
             let plan = direct_plan(true, build.chunks.len() as u64, &ctx.vector_policy);
             let chunks = build.chunks.into_iter().map(artifact_chunk).collect();
@@ -406,6 +419,8 @@ fn direct_spec(
     build: &PreparedSummary<'_>,
     pg: &PgRetrieval,
 ) -> Result<munarium_datastore::model::BuildSpec> {
+    use sha2::Digest as _;
+
     let mut chunker = Chunker {
         name: "para".into(),
         version: CHUNKER_VERSION.into(),
@@ -429,6 +444,15 @@ fn direct_spec(
         extractor_config.insert(
             "profile_sha256".into(),
             Param::Text(pg.extraction_profile_sha256()),
+        );
+    }
+    if !build.exclusions.is_empty() {
+        extractor_config.insert(
+            munarium_datastore::model::RETENTION_EXCLUSIONS_SHA256.into(),
+            Param::Text(hex::encode(sha2::Sha256::digest(
+                serde_json::to_vec(build.exclusions)
+                    .map_err(|error| KernelError::Storage(error.to_string()))?,
+            ))),
         );
     }
     Ok(munarium_datastore::model::BuildSpec {
@@ -473,7 +497,7 @@ fn direct_spec(
                 })
                 .collect(),
         },
-        embedder: Some(Embedder {
+        embedder: (!build.sources.is_empty()).then(|| Embedder {
             model: munarium_retrieval_pg::LOCAL_EMBEDDER.into(),
             dimensions: munarium_retrieval_pg::EMBED_DIMS as u32,
             normalization: Normalization::L2,

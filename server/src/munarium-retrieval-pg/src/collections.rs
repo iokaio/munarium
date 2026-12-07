@@ -728,24 +728,54 @@ impl PgRetrieval {
         source_ids: &[String],
         bound_by_uid: Option<&str>,
     ) -> Result<u64> {
+        self.bind_sources_with_origin(collection_id, source_ids, bound_by_uid, true)
+            .await
+    }
+
+    pub async fn bind_sources_with_origin(
+        &self,
+        collection_id: &str,
+        source_ids: &[String],
+        bound_by_uid: Option<&str>,
+        explicit: bool,
+    ) -> Result<u64> {
         if source_ids.is_empty() {
             return Ok(0);
         }
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        sqlx::query(
+            "INSERT INTO collection_source_binding_origins
+                (tenant_id, collection_id, source_id, explicit)
+             SELECT tenant_id, $2, source_id, $4 FROM sources
+              WHERE tenant_id=$1 AND source_id=ANY($3)
+              ORDER BY source_id
+             ON CONFLICT (tenant_id, collection_id, source_id)
+                 DO UPDATE SET explicit=true WHERE excluded.explicit",
+        )
+        .bind(&self.tenant_id)
+        .bind(collection_id)
+        .bind(source_ids)
+        .bind(explicit)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage_err)?;
         let inserted = sqlx::query(
             "INSERT INTO collection_sources (tenant_id, collection_id, source_id, bound_by_uid)
              SELECT s.tenant_id, $2, s.source_id, $4
                FROM sources s
               WHERE s.tenant_id = $1 AND s.source_id = ANY($3)
+             ORDER BY s.source_id
              ON CONFLICT (tenant_id, collection_id, source_id) DO NOTHING",
         )
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(source_ids)
         .bind(bound_by_uid)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?
         .rows_affected();
+        tx.commit().await.map_err(storage_err)?;
         Ok(inserted)
     }
 
@@ -769,21 +799,9 @@ impl PgRetrieval {
                 id: source_id.to_string(),
             });
         }
-        let inserted = sqlx::query(
-            "INSERT INTO collection_sources (tenant_id, collection_id, source_id, bound_by_uid)
-             VALUES ($1,$2,$3,$4)
-             ON CONFLICT (tenant_id, collection_id, source_id) DO NOTHING",
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(source_id)
-        .bind(bound_by_uid)
-        .execute(&self.pool)
-        .await
-        .map_err(storage_err)?
-        .rows_affected()
-            > 0;
-        Ok(inserted)
+        self.bind_sources(collection_id, &[source_id.to_owned()], bound_by_uid)
+            .await
+            .map(|inserted| inserted > 0)
     }
 
     pub async fn collection_source_count(&self, collection_id: &str) -> Result<i64> {
@@ -873,24 +891,11 @@ impl PgRetrieval {
         use crate::index_build_metrics::IndexBuildPhase;
 
         let max_chars = self.chunk_limit(max_chars);
-        self.assert_collection_build_readable(collection_id).await?;
         let watermark_seq = crate::pg_watermark(watermark_seq)?;
         let info = self.collection_by_id(collection_id).await?;
-        let sources = sqlx::query(
-            "SELECT s.source_id, s.filename, s.content_hash, s.media_type
-               FROM collection_sources cs
-               JOIN sources s
-                 ON s.tenant_id = cs.tenant_id AND s.source_id = cs.source_id
-              WHERE cs.tenant_id = $1 AND cs.collection_id = $2
-              ORDER BY s.source_id",
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
+        let (sources, exclusions) = self.collection_build_sources(collection_id).await?;
         timer.intended_sources(sources.len());
-        if sources.is_empty() {
+        if sources.is_empty() && exclusions.is_empty() {
             return Err(KernelError::InvalidInput(format!(
                 "no sources bound to collection '{}' — ingest or bind sources first",
                 info.name
@@ -938,6 +943,11 @@ impl PgRetrieval {
             "max_chars": max_chars,
         });
         self.bind_reuse_recipe(&mut identity, &mut manifest, max_chars);
+        if !exclusions.is_empty() {
+            manifest["retention_exclusions"] = serde_json::json!(exclusions);
+            identity.push_str("|retention-exclusions:");
+            identity.push_str(&manifest["retention_exclusions"].to_string());
+        }
         let (index_id, exists) = self.resolve_recipe_version(&identity).await?;
         if self.exact_max_chars.is_some() {
             manifest["location_coverage_sources"] = serde_json::json!(sources.len());
@@ -983,7 +993,13 @@ impl PgRetrieval {
                 // through. A failure is recorded per source and the build
                 // continues — one bad document never fails the build.
                 let extracted = self
-                    .read_collection_extraction(collection_id, &source, None, None, timer)
+                    .read_collection_extraction(
+                        (collection_id, &exclusions),
+                        &source,
+                        None,
+                        None,
+                        timer,
+                    )
                     .await?;
                 deferred.observe(sid, &extracted.extracted)?;
                 timer.phase(IndexBuildPhase::Prepare);
@@ -1026,6 +1042,8 @@ impl PgRetrieval {
                 .flush(&mut tx, &self.tenant_id, collection_id, &index_id)
                 .await?;
             self.record_deferred(&mut *tx, &index_id, &deferred).await?;
+            self.assert_build_retention(&mut tx, collection_id, &exclusions)
+                .await?;
             timer.phase(IndexBuildPhase::Commit);
             tx.commit().await.map_err(storage_err)?;
             timer.committed();
@@ -1081,6 +1099,10 @@ impl PgRetrieval {
         index_id: &str,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        self.lock_collection_activation(&mut tx, collection_id)
+            .await?;
+        self.prepare_collection_activation(&mut tx, collection_id, index_id)
+            .await?;
         // `deactivated_at` anchors the serving-required horizon (0030): the
         // superseded version stays required for one pin horizon from NOW,
         // not from when it was built.
@@ -1117,6 +1139,7 @@ impl PgRetrieval {
 
     /// Deterministic verification over the partitioned store.
     pub async fn verify_collection_index(&self, index_id: &str) -> Result<serde_json::Value> {
+        let coverage = self.index_location_coverage(index_id).await?;
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $2",
         )
@@ -1126,6 +1149,15 @@ impl PgRetrieval {
         .await
         .map_err(storage_err)?;
         if count == 0 {
+            if self
+                .retention_empty_exclusions(index_id, None)
+                .await?
+                .is_some()
+            {
+                return Ok(serde_json::json!({
+                    "chunks": 0, "self_probe_hits": 0, "location_coverage": coverage,
+                }));
+            }
             return Err(KernelError::InvalidInput(format!(
                 "index {index_id} has zero chunks"
             )));
@@ -1158,7 +1190,7 @@ impl PgRetrieval {
         .map_err(storage_err)?;
         Ok(
             serde_json::json!({ "chunks": count, "self_probe_hits": hits,
-            "location_coverage": self.index_location_coverage(index_id).await? }),
+            "location_coverage": coverage }),
         )
     }
 
@@ -1369,7 +1401,7 @@ impl PgRetrieval {
         collection_id: &str,
         index_version: Option<&str>,
     ) -> Result<(String, i64, bool)> {
-        match index_version {
+        let resolved: Option<(String, i64, bool)> = match index_version {
             Some(id) => {
                 let row = sqlx::query(
                     "SELECT id, watermark_seq FROM index_versions
@@ -1400,11 +1432,20 @@ impl PgRetrieval {
                 .map_err(storage_err)?;
                 row.map(|r| (r.get("id"), r.get("watermark_seq"), r.get("restored")))
             }
-        }
-        .ok_or_else(|| KernelError::NotFound {
-            kind: "index",
-            id: collection_id.to_string(),
-        })
+        };
+        let Some(resolved) = resolved else {
+            if index_version.is_none() {
+                self.assert_scope_readable("collection", collection_id)
+                    .await?;
+            }
+            return Err(KernelError::NotFound {
+                kind: "index",
+                id: collection_id.to_string(),
+            });
+        };
+        self.assert_collection_version_readable(collection_id, &resolved.0)
+            .await?;
+        Ok(resolved)
     }
 
     pub async fn search_collection_prepared(
@@ -1431,8 +1472,6 @@ impl PgRetrieval {
         // A prepared query with no lexical plan still has to name the text it
         // came from; an empty plan is the caller asking for the vector leg
         // alone, which the SQL below already handles as an empty tsquery.
-        self.assert_scope_readable("collection", collection_id)
-            .await?;
         let empty_plan;
         let plan = match prepared.lexical.as_ref() {
             Some(plan) => plan,
@@ -1801,13 +1840,14 @@ impl PgRetrieval {
         // search fan-out, and a per-collection EXISTS was 110+ sequential
         // queries on a deployment for a question whose answer is almost
         // always "all scanned".
-        let active: Vec<(String, String, bool)> = sqlx::query_as(
+        let active: Vec<(String, String, bool, bool)> = sqlx::query_as(
             "SELECT v.collection_id, v.id,
                     EXISTS(SELECT 1 FROM index_number_lexemes n
                             WHERE n.tenant_id = v.tenant_id
                               AND n.collection_id = v.collection_id
                               AND n.index_version_id = v.id
-                              AND n.digits = '') AS scanned
+                              AND n.digits = '') AS scanned,
+                    collection_retention_denied(v.tenant_id, v.collection_id, v.manifest->'retention_exclusions')
                FROM index_versions v
               WHERE v.tenant_id = $1 AND v.active AND v.collection_id = ANY($2)",
         )
@@ -1816,12 +1856,15 @@ impl PgRetrieval {
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
-        for (collection_id, index_id, scanned) in &active {
+        if active.iter().any(|(_, _, _, denied)| *denied) {
+            return Err(munarium_store_pg::source_retention::denied());
+        }
+        for (collection_id, index_id, scanned, _) in &active {
             if !scanned {
                 self.record_number_lexemes(collection_id, index_id).await?;
             }
         }
-        let index_ids: Vec<String> = active.into_iter().map(|(_, idx, _)| idx).collect();
+        let index_ids: Vec<String> = active.into_iter().map(|(_, idx, _, _)| idx).collect();
         let forms: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT lexeme FROM index_number_lexemes
               WHERE tenant_id = $1 AND index_version_id = ANY($2)
