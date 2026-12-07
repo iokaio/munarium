@@ -12,8 +12,8 @@
 //!   ends with, for either CLI (`mmctl` or `mxctl`).
 //! - [`timestamp`] and [`timestamp_text`]: the one timestamp format,
 //!   `YYYY-MM-DD HH:MM:SS UTC`, with the full stored value in `title`.
-//! - [`stacked_table`]: a data table whose cells carry `data-label`, which
-//!   the stylesheet turns into stacked records at phone width.
+//! - [`stacked_table`]: a data table whose cells carry `data-label` when it
+//!   has more than four columns, so it becomes stacked records at phone width.
 //! - [`stub`]: the "not yet available" page a planned route serves until
 //!   the unit that owns it lands.
 //!
@@ -178,6 +178,9 @@ pub(crate) enum Panel<'a> {
         /// Who the service saw, as it reported.
         seen_as: Option<&'a str>,
         request_id: &'a str,
+        /// The code's row in the service's error registry, when known
+        /// (integration.md, "How Matrix refusals surface").
+        registry: Option<&'a str>,
     },
     /// The read failed in Server, or the service reported a fault. The
     /// message is short and operator-facing: no store or type text.
@@ -321,16 +324,22 @@ impl Panel<'_> {
                 message,
                 seen_as,
                 request_id,
+                registry,
             } => {
                 let seen = seen_as
                     .map(|s| format!(" · seen as <code>{}</code>", esc(s)))
                     .unwrap_or_default();
+                let code = match registry {
+                    Some(href) => {
+                        format!(r#"<code><a href="{}">{}</a></code>"#, esc(href), esc(code))
+                    }
+                    None => format!("<code>{}</code>", esc(code)),
+                };
                 boxed(
                     "card",
                     format!(
-                        r#"{} refused this: <code>{}</code>. {}{seen} · request id <code>{}</code>"#,
+                        r#"{} refused this: {code}. {}{seen} · request id <code>{}</code>"#,
                         esc(service),
-                        esc(code),
                         esc(message),
                         esc(request_id)
                     ),
@@ -360,13 +369,14 @@ impl Panel<'_> {
 
 /// The proxy's sign-in start, returning to `page`. Only a console path is
 /// accepted as the return target, so the link can never send an operator
-/// to another site; anything else returns to `/admin`.
+/// to another site; anything else returns to `/admin`. A query is kept,
+/// on `/admin` itself as on any page below it.
 pub(crate) fn stale_sign_in_href(page: &str) -> String {
-    let local = page == "/admin"
-        || (page.starts_with("/admin/")
-            && !page.contains("//")
-            && !page.contains('\\')
-            && !page.chars().any(char::is_control));
+    let path = page.split('?').next().unwrap_or(page);
+    let local = (path == "/admin" || path.starts_with("/admin/"))
+        && !page.contains("//")
+        && !page.contains('\\')
+        && !page.chars().any(char::is_control);
     let target = if local { page } else { "/admin" };
     format!("/oauth2/start?rd={}", super::path_segment(target))
 }
@@ -403,14 +413,20 @@ pub(crate) async fn stub(
 // tables
 // ---------------------------------------------------------------------------
 
-/// A data table whose cells are TRUSTED HTML (callers escape), each cell
-/// labelled with its column name in `data-label` so the phone-width rule
-/// can stack the row into a record. An empty table renders `empty`, which
-/// should be a [`Panel::Empty`].
+/// Tables with more columns than this stack at phone width (pages.md,
+/// "Phone width"; the same threshold as `charts::data_table`).
+pub(crate) const STACK_ABOVE_COLUMNS: usize = 4;
+
+/// A data table whose cells are TRUSTED HTML (callers escape). A table of
+/// more than [`STACK_ABOVE_COLUMNS`] columns labels each cell with its
+/// column name in `data-label`, so the phone-width rule can stack the row
+/// into a record; a narrower table fits and carries no labels. An empty
+/// table renders `empty`, which should be a [`Panel::Empty`].
 pub(crate) fn stacked_table(headers: &[&str], rows: &[Vec<String>], empty: &str) -> String {
     if rows.is_empty() {
         return empty.to_string();
     }
+    let stack = headers.len() > STACK_ABOVE_COLUMNS;
     let mut out = String::from(r#"<table class="data"><tr>"#);
     for h in headers {
         out.push_str(&format!("<th>{}</th>", esc(h)));
@@ -420,8 +436,12 @@ pub(crate) fn stacked_table(headers: &[&str], rows: &[Vec<String>], empty: &str)
         debug_assert_eq!(row.len(), headers.len(), "one cell per column");
         out.push_str("<tr>");
         for (i, cell) in row.iter().enumerate() {
-            let label = headers.get(i).copied().unwrap_or("");
-            out.push_str(&format!(r#"<td data-label="{}">{cell}</td>"#, esc(label)));
+            match headers.get(i).filter(|_| stack) {
+                Some(label) => {
+                    out.push_str(&format!(r#"<td data-label="{}">{cell}</td>"#, esc(label)))
+                }
+                None => out.push_str(&format!("<td>{cell}</td>")),
+            }
         }
         out.push_str("</tr>");
     }
@@ -812,8 +832,21 @@ mod tests {
                     message: "needs <rw>",
                     seen_as: Some("alice (mgmt)"),
                     request_id: "req-1",
+                    registry: None,
                 },
                 "Matrix refused this: <code>role_insufficient</code>. needs &lt;rw&gt; · seen as <code>alice (mgmt)</code> · request id <code>req-1</code>",
+                "badge bad",
+            ),
+            (
+                Panel::Refused {
+                    service: "Matrix",
+                    code: "role_insufficient",
+                    message: "needs rw",
+                    seen_as: None,
+                    request_id: "req-3",
+                    registry: Some("https://example.test/errors.md#role_insufficient&x"),
+                },
+                r#"Matrix refused this: <code><a href="https://example.test/errors.md#role_insufficient&amp;x">role_insufficient</a></code>. needs rw · request id <code>req-3</code>"#,
                 "badge bad",
             ),
             (
@@ -905,10 +938,20 @@ mod tests {
             stale_sign_in_href("/admin/matrix?x=1"),
             "/oauth2/start?rd=%2Fadmin%2Fmatrix%3Fx%3D1"
         );
+        // The overview keeps its query too.
+        assert_eq!(
+            stale_sign_in_href("/admin?range=24h"),
+            "/oauth2/start?rd=%2Fadmin%3Frange%3D24h"
+        );
         for hostile in [
             "https://evil.example/",
             "//evil.example/admin",
             "/admin//evil.example",
+            "/admin?next=//evil.example",
+            "/admin?x=\\evil",
+            "/admin?x=\r\nSet-Cookie:a",
+            "/administrator?x=1",
+            "/admin.evil?x=1",
             "/admin/\\evil",
             "/administrator",
             "/admin/\nx",
@@ -923,22 +966,85 @@ mod tests {
     }
 
     #[test]
-    fn stacked_tables_label_every_cell_and_never_say_none() {
+    fn wide_tables_label_every_cell_and_none_say_none() {
         let empty = Panel::Empty {
             appears: "Console actions appear here.",
             creates: "Any console action creates one.",
         }
         .render();
         assert_eq!(stacked_table(&["a"], &[], &empty), empty);
+        // Four columns fit at phone width: no labels.
         let html = stacked_table(
-            &["when", "who <x>"],
-            &[vec!["1".into(), "<code>a</code>".into()]],
+            &["when", "who <x>", "c", "d"],
+            &[vec![
+                "1".into(),
+                "<code>a</code>".into(),
+                "3".into(),
+                "4".into(),
+            ]],
             &empty,
         );
         assert_eq!(
             html,
-            r#"<table class="data"><tr><th>when</th><th>who &lt;x&gt;</th></tr><tr><td data-label="when">1</td><td data-label="who &lt;x&gt;"><code>a</code></td></tr></table>"#
+            r#"<table class="data"><tr><th>when</th><th>who &lt;x&gt;</th><th>c</th><th>d</th></tr><tr><td>1</td><td><code>a</code></td><td>3</td><td>4</td></tr></table>"#
         );
+        // Five stack: every cell is labelled, escaped.
+        let html = stacked_table(
+            &["when", "who <x>", "c", "d", "e"],
+            &[vec![
+                "1".into(),
+                "<code>a</code>".into(),
+                "3".into(),
+                "4".into(),
+                "5".into(),
+            ]],
+            &empty,
+        );
+        assert_eq!(
+            html,
+            r#"<table class="data"><tr><th>when</th><th>who &lt;x&gt;</th><th>c</th><th>d</th><th>e</th></tr><tr><td data-label="when">1</td><td data-label="who &lt;x&gt;"><code>a</code></td><td data-label="c">3</td><td data-label="d">4</td><td data-label="e">5</td></tr></table>"#
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_page_has_its_status_marker_and_way_back() {
+        use axum::body::to_bytes;
+        for (refusal, status) in [
+            (FormRefusal::ReadOnly, 403),
+            (FormRefusal::Csrf, 403),
+            (FormRefusal::TypedMismatch, 422),
+            (FormRefusal::StalePlan, 409),
+        ] {
+            let resp = refusal_page(
+                &admin(),
+                "tokens",
+                "revoke a token",
+                refusal,
+                ("/admin/tokens?a=1&b=2", "back to <tokens>"),
+            );
+            assert_eq!(resp.status().as_u16(), status, "{refusal:?}");
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let html = String::from_utf8(body.to_vec()).unwrap();
+            assert!(
+                html.contains(&format!(
+                    r#"<div class="notice" data-refusal="{status}">{}</div>"#,
+                    esc(refusal.message())
+                )),
+                "{refusal:?}: {html}"
+            );
+            assert_eq!(html.matches("data-refusal=").count(), 1, "{html}");
+            assert!(
+                html.contains(r#"<a href="/admin/tokens?a=1&amp;b=2">back to &lt;tokens&gt;</a>"#),
+                "{html}"
+            );
+            assert!(
+                refusal.message().contains("Nothing was done"),
+                "{refusal:?}"
+            );
+            let label = format!("{refusal:?}");
+            super::super::tests::assert_classes_styled(&label, &html);
+            super::super::html_checks::assert_operable(&label, &html);
+        }
     }
 
     #[test]
