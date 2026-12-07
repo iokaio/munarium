@@ -51,7 +51,7 @@ Per-language READMEs: [Rust](../../clients/rust/README.md),
 ## Matrix: structured evidence
 
 Matrix is a separate service in
-[iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix). It reads PostgreSQL, MySQL,
+[iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/README.md). It reads PostgreSQL, MySQL,
 SQL Server or immutable file exports and returns governed result tables. It is published as
 `docker.io/iokaio/munarium-matrix`. Matrix 1.5.3 was published on 7 December 2026 with index
 digest `sha256:87f90cd6e427bc3fa136209ec796925295df48925a57d2cae09c27d7bdb93c2a`. For setup and configuration, read the

@@ -6,7 +6,7 @@ that applications can show alongside an answer.
 
 Two components live in this repository, both under the Apache License 2.0. Munarium
 Matrix is developed and released independently from its
-[standalone repository](https://github.com/iokaio/munarium-matrix).
+[standalone repository](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/README.md).
 
 | | What it is | Start here |
 |---|---|---|
@@ -104,7 +104,7 @@ The public [iokaio/munarium image on Docker Hub](https://hub.docker.com/r/iokaio
 contains **Munarium Server and the `/mmctl` client**. It supports `linux/amd64` and
 `linux/arm64`; Docker selects the platform automatically. On Windows, use Docker Desktop
 in Linux container mode. Matrix is deployed separately; see the
-[Matrix setup guide](https://github.com/iokaio/munarium-matrix#run-it).
+[Matrix quickstart](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/README.md#quickstart).
 
 ```console
 docker pull iokaio/munarium:1.5.3
@@ -305,10 +305,10 @@ and operational history preceding that release is excluded.
 
 **The 1.x compatibility policy** covers additive-only migrations, a stable wire contract under the N/N−1
 policy, and a stable `MUNARIUM_*` configuration contract. Matrix maintains its adapter compatibility
-policy in its [standalone repository](https://github.com/iokaio/munarium-matrix). Commercial support is separate; the open-source license
+policy in its [standalone repository](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/README.md). Commercial support is separate; the open-source license
 does not provide a support service. Current limitations and release changes are in
 [server/CHANGELOG.md](server/CHANGELOG.md), [clients/CHANGELOG.md](clients/CHANGELOG.md), and the
-[Matrix changelog](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/CHANGELOG.md).
+[Matrix changelog](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/CHANGELOG.md).
 
 ## Licensing
 

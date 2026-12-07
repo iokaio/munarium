@@ -32,8 +32,8 @@ that application code cannot skip them. Source: [README.md](../../README.md),
 |---|---|---|
 | Server | `iokaio/munarium`, `server/` | The service. Rust. Published as `docker.io/iokaio/munarium` |
 | Clients | `iokaio/munarium`, `clients/` | SDKs for Rust, Python, .NET and Java over REST and gRPC |
-| Matrix | [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix) | Optional. Structured evidence from databases and file exports, and since Matrix 1.5.2 a local folder source and dated query documents. Published separately as `docker.io/iokaio/munarium-matrix` |
-| Lens | [iokaio/munarium-lens](https://github.com/iokaio/munarium-lens) | Optional. A self-hosted embedding and reranking endpoint, published as `docker.io/iokaio/munarium-lens`. The recommended companion for semantic search; Server works without it |
+| Matrix | [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/README.md) | Optional. Structured evidence from databases and file exports, and since Matrix 1.5.2 a local folder source and dated query documents. Published separately as `docker.io/iokaio/munarium-matrix` |
+| Lens | [iokaio/munarium-lens](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md) | Optional. A self-hosted embedding and reranking endpoint, published as `docker.io/iokaio/munarium-lens`. The recommended companion for semantic search |
 | Demo | [iokaio/munarium-demo](https://github.com/iokaio/munarium-demo) | Example applications and datasets |
 
 Use Server alone for document search, grounded chat and the fact ledger. Add Matrix when answers
