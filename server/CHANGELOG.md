@@ -13,6 +13,22 @@ for registry availability, digests and public signing instructions. The detailed
   reads and explicit bindings still return `source-denied`.
   [Upgrade notes](docs/guides/server-1.5.md#server-153)
 
+### Known issue
+
+Munarium Matrix 1.5.2 has an authorization gap in interactive Mode B
+(verified queries), classified as CWE-863 (incorrect authorization). Matrix
+chooses the highest access level among the `DataSource` classes the caller's
+session dominates. If several classes share that level, Matrix uses the first
+one declared on the source. The query can therefore use a
+different credential and scope than the operator intended. Sync, reconcile,
+and query documents select classes by exact name and are unaffected.
+
+Review existing `DataSource` definitions for equal-level classes. Give each
+class on a source a distinct access level, or put equal-level classes on
+separate sources so a session can qualify for at most one class at each level
+on a given source. A fix is planned for Matrix 1.5.4 alongside Server 1.5.4.
+[Matrix 1.5.2 known limits](https://github.com/iokaio/munarium-matrix/blob/ca85443ff50a298308e6d042dcc4708d6a4099e7/CHANGELOG.md#known-limits)
+
 ## 1.5.2 — 2026-12-06
 
 The image and client packages are published. See the
