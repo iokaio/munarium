@@ -34,13 +34,21 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: agent guidance parity
+      # AGENTS.md is the single agent instruction file. Claude Code reads it
+      # when no CLAUDE.md exists, so a CLAUDE.md anywhere would shadow it.
+      - name: agent guidance is AGENTS.md only
         run: |
           python3 - <<'PY'
-          from pathlib import Path
+          import subprocess
           import sys
-          if Path("AGENTS.md").read_bytes() != Path("CLAUDE.md").read_bytes():
-              sys.exit("AGENTS.md and CLAUDE.md must be identical")
+          tracked = subprocess.run(
+              ["git", "ls-files"], check=True, capture_output=True, text=True
+          ).stdout.splitlines()
+          found = [p for p in tracked if p.rsplit("/", 1)[-1] == "CLAUDE.md"]
+          if found:
+              sys.exit("remove CLAUDE.md; AGENTS.md is the agent guidance: " + ", ".join(found))
+          if "AGENTS.md" not in tracked:
+              sys.exit("AGENTS.md is missing at the repository root")
           PY
 
       # README.md says the private research behind Munarium is deliberately not

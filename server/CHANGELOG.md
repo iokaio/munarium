@@ -8,6 +8,9 @@ for registry availability, digests and public signing instructions. The detailed
 ## Unreleased
 
 - Update `serde_json` to 1.0.157.
+- Repository: `AGENTS.md` is now the only agent instruction file and points to
+  the AI documentation in `docs/ai/`. `CLAUDE.md` is removed, and the hygiene
+  and gate-equivalence checks reject it if it returns.
 - Outbound calls to Matrix and to `openai-compatible` inference endpoints
   require HTTPS by default (`MUNARIUM_OUTBOUND_TLS=required`). An `http://`
   `MUNARIUM_MATRIX_BASE_URL` stops startup, `POST /v1/providers` refuses an
