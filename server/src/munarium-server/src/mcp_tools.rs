@@ -1475,7 +1475,9 @@ async fn finish_execution(
             problem_result(p),
         ),
         Dispatched::Http(status, bytes) => {
-            let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let parsed = serde_json::from_slice::<munarium_api_types::json::LiteralValue>(&bytes)
+                .map(|value| value.0)
+                .unwrap_or(Value::Null);
             if (200..300).contains(&status) {
                 let session_id = parsed
                     .get("session_id")
