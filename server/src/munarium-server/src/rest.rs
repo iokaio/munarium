@@ -1039,8 +1039,8 @@ struct ShapeApplyQuery {
     version_id: Option<String>,
 }
 
-/// Content-addressed source upload: raw bytes body; the server verifies
-/// X-Content-Sha256 (when present) before commit.
+/// Upload current source bytes by tenant and logical path. The server verifies
+/// X-Content-Sha256 (when present) before commit; re-upload replaces the bytes.
 #[utoipa::path(put, path = "/v1/sources",
     params(("X-Content-Sha256" = Option<String>, Header, description = "declared hex sha-256, verified before commit"),
            ("X-Filename" = Option<String>, Header, description = "original filename"),
@@ -1407,7 +1407,7 @@ h1{{font-size:20px}} li{{margin:4px 0}} code{{background:#f4f4f0;padding:1px 5px
 (generated from the handlers, CI drift-checked). The surface, by tag:</p>
 <ul>
 <li><strong>command / query</strong> — versions, claims, events, promises, anchors, counters, digests, facts, lineage, context (every read takes <code>as_of_seq</code>)</li>
-<li><strong>shapes / ingest / retrieval</strong> — shape publication, content-addressed sources, index build/cutover, hybrid search</li>
+<li><strong>shapes / ingest / retrieval</strong> — shape publication, hash-verified source uploads, index build/cutover, hybrid search</li>
 <li><strong>providers</strong> — BYOK completion/embedding with invocation provenance; <a href="/healthai">/healthai</a> live-probes the default models (paid)</li>
 <li><strong>runbooks / sessions</strong> — checkpointed step machines with approval gates; multiturn access-filtered sessions</li>
 <li><strong>access-tokens / reports / collections</strong> — the management plane (mgmt role), including the dashboard report views</li>

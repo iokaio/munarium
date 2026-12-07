@@ -1,7 +1,10 @@
 # munarium-client (Java)
 
-Client **1.5.1** targets **Munarium Server 1.5.1** and declares support for
+Client **1.5.2** targets **Munarium Server 1.5.2** and declares support for
 Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
+
+The complete API carries inference bindings as JSON. Server 1.5.2 supports
+semantic endpoint dimensions from 64 through 4,096, including Lens at 768.
 
 Official Java client for [munarium-server](../../server/): the ten-plane
 surface on both transports (REST via `java.net.http`, gRPC via
@@ -39,7 +42,7 @@ problem-slug registry, and the head-conflict write loop built in.
 
 ## Install
 
-The registry examples below pin the published **1.5.1** client release, which
+The registry examples below pin the published **1.5.2** client release, which
 supports Server 1.5 and 1.4. Published 1.4.0 retains its Server 1.4/1.3 range.
 
 Add the published package to your application's Gradle build (Java 21+):
@@ -47,7 +50,7 @@ Add the published package to your application's Gradle build (Java 21+):
 ```kotlin
 // build.gradle.kts
 repositories { mavenCentral() }
-dependencies { implementation("io.ioka.munarium:munarium-client:1.5.1") }
+dependencies { implementation("io.ioka.munarium:munarium-client:1.5.2") }
 ```
 
 For Maven:
@@ -56,11 +59,11 @@ For Maven:
 <dependency>
   <groupId>io.ioka.munarium</groupId>
   <artifactId>munarium-client</artifactId>
-  <version>1.5.1</version>
+  <version>1.5.2</version>
 </dependency>
 ```
 
-Maven Central's published 1.5.1 POM and JAR were verified on 2026-12-06 UTC. The published
+Maven Central's published 1.5.2 POM and JAR were verified on 2026-12-06 UTC. The published
 jar includes the generated gRPC stubs; the source instructions build the same version.
 
 ### Install from source
@@ -72,7 +75,7 @@ application's Gradle build, adjusting the path for your checkout:
 // settings.gradle.kts
 includeBuild("path/to/munarium/clients/java")
 // build.gradle.kts
-dependencies { implementation("io.ioka.munarium:munarium-client:1.5.1") }
+dependencies { implementation("io.ioka.munarium:munarium-client:1.5.2") }
 ```
 
 ## Quickstart

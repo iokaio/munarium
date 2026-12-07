@@ -23,17 +23,15 @@ Use **Server** for document search, grounded chat and a governed fact ledger. Ad
 immutable file exports. The separate [Munarium Demo](https://github.com/iokaio/munarium-demo)
 provides six working applications and bundled datasets for evaluation.
 
-Server **1.5.1** and its client libraries **1.5.1** are published; see the [1.5 release and upgrade guide](server/docs/guides/server-1.5.md).
-Inference is opt-in and defaults to disabled. [Munarium Lens](https://github.com/iokaio/munarium-lens), the
-self-hosted embedding and reranking endpoint for that option, is coming: it is
-developed in its own repository, is not yet released and is not required for
-Server 1.5. Matrix **1.5.1** is published
+Server **1.5.2** and its client libraries **1.5.2** are published; see the [1.5 release and upgrade guide](server/docs/guides/server-1.5.md).
+Inference is opt-in and defaults to disabled; Server works without Lens.
+Matrix **1.5.1** is published
 separately as `docker.io/iokaio/munarium-matrix:1.5.1`, `:1.5` and `:latest` for
 AMD64 and ARM64. The signed image index digest is
 `sha256:8387a0fb6be06a8beb62fb8a9817edb0fb32e7a10e0ee4d041f29d800dfcb1ba`.
 
-**Published versions:** Server **1.5.1** and all four Server client libraries
-**1.5.1**. Matrix 1.5.1 and its 1.5.1 clients are released from
+**Published versions:** Server **1.5.2** and all four Server client libraries
+**1.5.2**. Matrix 1.5.1 and its 1.5.1 clients are released from
 [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix).
 Server 1.2 adds configurable collection vocabularies, checked
 narrative answers and the [complete API on REST/gRPC](clients/docs/guides/server-1.2.md).
@@ -41,11 +39,11 @@ Server 1.3 adds durable command recovery, governance profiles, usage and monetar
 accounting, source retention, and provider controls. Read the detailed
 [Server 1.3.0 release notes](server/docs/guides/release-notes-1.3.0.md) for all
 42 PRs since 1.2.1, compatibility changes and upgrade guidance.
-Server **1.5.1** is published on Docker Hub. Client **1.5.1** packages are
-published on [NuGet (.NET)](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.1),
-[Maven Central (Java)](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.1),
-[PyPI (Python)](https://pypi.org/project/munarium-client/1.5.1/), and
-[crates.io (Rust)](https://crates.io/crates/munarium-client/1.5.1). See the
+Server **1.5.2** is published on Docker Hub. Client **1.5.2** packages are
+published on [NuGet (.NET)](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.2),
+[Maven Central (Java)](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.2),
+[PyPI (Python)](https://pypi.org/project/munarium-client/1.5.2/), and
+[crates.io (Rust)](https://crates.io/crates/munarium-client/1.5.2). See the
 [publication record](server/CONTAINER.md#versions-and-verification) and
 [client installation guide](clients/README.md#installation-and-publication).
 
@@ -54,6 +52,17 @@ inference endpoint, an opt-in MCP endpoint, scale-out build jobs, format-specifi
 citation locators and revocable console sessions. Server **1.4.0** added Haiku 5.5
 compatibility and experimental Governance Platform support; see the
 [1.4 release and upgrade guide](server/docs/guides/server-1.4.md).
+
+## Semantic search with Lens
+
+For questions that use different words from the source material, add
+[Munarium Lens](https://github.com/iokaio/munarium-lens), the recommended
+self-hosted embedding and reranking companion. Server combines its semantic matches with
+lexical search, then can rerank the candidates so useful evidence is more
+likely to reach the top results. The [Lens guide](server/docs/guides/lens.md)
+includes [scenarios](server/docs/guides/lens.md#when-it-helps) and a
+[deployment decision checklist](server/docs/guides/lens.md#is-lens-right-for-my-deployment);
+inference is opt-in and Lens production qualification is pending.
 
 ## Documentation
 
@@ -81,6 +90,8 @@ Docker image and client libraries in code you are asked to build.
   AI providers, Docker secrets and PostgreSQL access; verify, rotate and revoke credentials.
 - **[Local Ollama](server/docs/guides/ollama.md)** — run a small local model in Docker
   Desktop and use Server 1.1 chat and embedding APIs without a cloud provider key.
+- **[Semantic search with Lens](server/docs/guides/lens.md)** — evaluate, deploy and
+  enroll the semantic search and reranking companion.
 - **[Datastore](server/docs/guides/datastore.md)** — configure derived search artifacts,
   build and verify indexes, roll out Datastore retrieval, and roll back to PostgreSQL.
 - **[Measuring performance](server/docs/guides/measuring-performance.md)** — measure
@@ -88,7 +99,7 @@ Docker image and client libraries in code you are asked to build.
 
 ## Run with Docker
 
-The examples below use the published **1.5.1** image. For local development,
+The examples below use the published **1.5.2** image. For local development,
 see the [source build instructions](server/CONTAINER.md#building-from-source).
 
 The public [iokaio/munarium image on Docker Hub](https://hub.docker.com/r/iokaio/munarium)
@@ -98,10 +109,10 @@ in Linux container mode. Matrix is deployed separately; see the
 [Matrix setup guide](https://github.com/iokaio/munarium-matrix#run-it).
 
 ```console
-docker pull iokaio/munarium:1.5.1
+docker pull iokaio/munarium:1.5.2
 ```
 
-`1.5.1` is immutable; `1.5` and `latest` can advance. Pin the verified digest
+`1.5.2` is immutable; `1.5` and `latest` can advance. Pin the verified digest
 for reproducible deployments.
 
 The image includes license notices, SBOM and build provenance attestations.
@@ -113,7 +124,7 @@ for image digests and public signing instructions. There is no trial key or time
 Run this single-line command in PowerShell or a Unix shell:
 
 ```console
-docker run --rm --name munarium-evaluation -p 127.0.0.1:8080:8080 -p 127.0.0.1:50051:50051 -e MUNARIUM_STORE=memory -e MUNARIUM_SOURCE_STORE=mem -e MUNARIUM_AUTH_MODE=static -e MUNARIUM_STATIC_TOKENS=evaluation-token:evaluation:rw iokaio/munarium:1.5.1
+docker run --rm --name munarium-evaluation -p 127.0.0.1:8080:8080 -p 127.0.0.1:50051:50051 -e MUNARIUM_STORE=memory -e MUNARIUM_SOURCE_STORE=mem -e MUNARIUM_AUTH_MODE=static -e MUNARIUM_STATIC_TOKENS=evaluation-token:evaluation:rw iokaio/munarium:1.5.2
 ```
 
 Open `http://localhost:8080/admin` for the dashboard or `http://localhost:8080/docs` for
@@ -171,7 +182,7 @@ services:
       retries: 20
 
   server:
-    image: iokaio/munarium:1.5.1
+    image: iokaio/munarium:1.5.2
     restart: unless-stopped
     depends_on:
       postgres:

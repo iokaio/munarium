@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "1.5.1"
+    "version": "1.5.2"
   },
   "paths": {
     "/healthai": {
@@ -5777,7 +5777,7 @@
         "tags": [
           "ingest"
         ],
-        "summary": "Content-addressed source upload: raw bytes body; the server verifies\nX-Content-Sha256 (when present) before commit.",
+        "summary": "Upload current source bytes by tenant and logical path. The server verifies\nX-Content-Sha256 (when present) before commit; re-upload replaces the bytes.",
         "operationId": "put_source",
         "parameters": [
           {
@@ -11240,7 +11240,7 @@
       },
       "IngestFileRequest": {
         "type": "object",
-        "description": "One file for the ingest plane. Content is base64 (JSON-safe); the\ndeclared sha256, when present, is verified before commit (same\ncontent-addressing contract as PUT /v1/sources).",
+        "description": "One file for the ingest plane. Content is base64 (JSON-safe); the\ndeclared sha256, when present, is verified before commit. As with\nPUT /v1/sources, re-uploading a logical path replaces its current bytes.",
         "required": [
           "filename",
           "media_type",
@@ -15834,7 +15834,7 @@
     },
     {
       "name": "ingest",
-      "description": "Content-addressed source upload + ingest events"
+      "description": "Hash-verified source upload by tenant and path + ingest events"
     },
     {
       "name": "retrieval",

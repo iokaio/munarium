@@ -7,6 +7,7 @@ not prove workflow commands, branch protection, or environment policy safe.
 Secret-based privilege applies to release workflows; all workflows are checked
 for unapproved job-level write permissions.
 """
+import ast
 import copy
 import re
 import sys
@@ -19,6 +20,29 @@ GUARD = "inputs.publish == true && github.ref == 'refs/heads/main'"
 WRITE_ALLOWLIST = {'server-release.yml': {'publish-candidate', 'promote'}}
 FORBIDDEN_EXPRESSION = re.compile(r'\binputs\b|\bgithub\s*(?:\.\s*event\b|\[\s*[\"\']event[\"\']\s*\])|\btoJSON\s*\(', re.IGNORECASE)
 PIN = re.compile(r"^[\w.-]+/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}$")
+SEMANTIC_UPGRADE_CHECKS = frozenset({
+    'legacy-1024-fixture-searchable-after-upgrade',
+    'semantic-768-fixture-searchable-after-upgrade',
+    'legacy-1024-fixture-searchable-after-restore',
+    'semantic-768-fixture-searchable-after-restore',
+})
+
+
+def inspect_upgrade_evidence(path):
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    assignments = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                   and any(isinstance(t, ast.Name) and t.id == 'UPGRADE_CHECKS' for t in node.targets)]
+    if (len(assignments) != 1 or not isinstance(assignments[0], ast.Call)
+            or not isinstance(assignments[0].func, ast.Name)
+            or assignments[0].func.id != 'frozenset' or assignments[0].keywords
+            or len(assignments[0].args) != 1):
+        raise ValueError(f'{path}: missing static upgrade check inventory')
+    try:
+        checks = ast.literal_eval(assignments[0].args[0])
+    except (TypeError, ValueError) as error:
+        raise ValueError(f'{path}: invalid upgrade check inventory') from error
+    if not isinstance(checks, set) or not SEMANTIC_UPGRADE_CHECKS <= checks:
+        raise ValueError(f'{path}: semantic upgrade evidence is incomplete')
 
 
 class Loader(yaml.SafeLoader):
@@ -159,9 +183,10 @@ def inspect(path):
 
 def main():
     try:
+        inspect_upgrade_evidence(ROOT / 'server/deploy/publication/evidence.py')
         for path in sorted((ROOT / '.github/workflows').glob('*.y*ml')):
             inspect(path)
-    except (ValueError, OSError, yaml.YAMLError) as error:
+    except (ValueError, OSError, SyntaxError, yaml.YAMLError) as error:
         print(error, file=sys.stderr)
         return 1
     print('release workflow lint: passed')

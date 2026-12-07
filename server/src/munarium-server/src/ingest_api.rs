@@ -110,7 +110,7 @@ async fn load_matcher_runbooks(
         .collect())
 }
 
-/// Ingest one file: store (content-addressed, idempotent), resolve targets,
+/// Ingest one file: store by logical path, resolve targets,
 /// then bind. Clearance is checked for EVERY target BEFORE any bind commits,
 /// so a forbidden collection can never leave a partial binding behind.
 async fn ingest_one(
@@ -134,7 +134,7 @@ async fn ingest_one(
     }
     let retrieval = state.retrieval_for(&access.tenant_id)?;
 
-    // Store the (content-addressed, idempotent) bytes first — a source with
+    // Store the current bytes first — a source with
     // no binding is harmless (sources are not compartmentalized; only
     // collection bindings are). Then resolve targets with the real hash and
     // CHECK CLEARANCE FOR ALL of them before ANY bind commits, so a

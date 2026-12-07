@@ -1234,6 +1234,29 @@ impl PgRetrieval {
         .execute(&self.pool)
         .await
         .map_err(storage_err)?;
+        // Other semantic dimensions use the companion table from migration 0091.
+        sqlx::query(
+            r#"
+            DELETE FROM semantic_chunk_vectors_any
+             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id IN (
+                SELECT id FROM index_versions
+                 WHERE tenant_id = $1 AND collection_id = $2 AND NOT active
+                   AND id NOT IN (
+                       -- ClearView IR-4: the enrolled semantic index and the
+                       -- prior approved index rollback restores are kept.
+                       SELECT p FROM collection_inference_bindings b,
+                              unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
+                        WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
+                 ORDER BY built_at DESC OFFSET $3
+             )
+            "#,
+        )
+        .bind(&self.tenant_id)
+        .bind(collection_id)
+        .bind(keep as i64)
+        .execute(&self.pool)
+        .await
+        .map_err(storage_err)?;
         let retired = sqlx::query(
             r#"
             DELETE FROM collection_chunks

@@ -129,7 +129,7 @@ public final class Params {
         }
     }
 
-    /** Metadata for a content-addressed source upload. */
+    /** Metadata for a hash-verified, path-keyed source upload. */
     public record SourceMeta(
             String declaredSha256, String mediaType, String filename, String shapeRef) {
         /** {@code filename} is REQUIRED by the server — identity + matcher key. */

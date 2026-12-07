@@ -73,12 +73,21 @@ def check(root: Path) -> list[str]:
         for path, key in (
             ("server/docs/api/openapi.json", ("info", "version")),
             ("clients/server-api.json", ("server_version",)),
-            ("clients/compatibility.json", ("target_server",)),
         ):
             value = json.loads(read(path))
             for part in key:
                 value = value[part]
             equal(path, value, source)
+
+        # SDKs release independently. Their last tested patch may predate the
+        # prepared Server patch, but it must name the same supported minor.
+        target = json.loads(read("clients/compatibility.json"))["target_server"]
+        if not isinstance(target, str) or not re.fullmatch(r"\d+\.\d+\.\d+", target):
+            raise ValueError("clients/compatibility.json: invalid target_server")
+        source_parts = tuple(map(int, source.split(".")))
+        target_parts = tuple(map(int, target.split(".")))
+        if target_parts[:2] != source_parts[:2] or target_parts > source_parts:
+            errors.append("clients/compatibility.json: target must be an existing patch of the prepared Server minor")
 
         equal(
             "server/deploy/helm/munarium/Chart.yaml appVersion",

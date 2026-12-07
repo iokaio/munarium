@@ -34,14 +34,18 @@ This workflow does not create tags, release notes, or a GitHub release.
   approved publication, and revoking the old token. When `munarium-int` retires,
   remove its obsolete Docker Hub publishing secrets and revoke any token used
   only by that repository; retain this repository's active token.
-  Once the single-environment workflow change merges, the old `release-promote`
-  environment and its secret can be deleted.
-- Review the previous-release baseline input. For the first run it is the
-  immutable 1.5.0 digest recorded in the workflow; changing it requires a code
+- Review the previous-release baseline input. For 1.5.2 it is the
+  immutable 1.5.1 digest recorded in the workflow; changing it requires code
   review and matching updates to the verifier and its reviewed target version.
-  The first target is 1.5.1. Do not infer a baseline from a mutable registry tag.
+  Do not infer a baseline from a mutable registry tag.
 
 ## Rehearse and review
+
+Server 1.5.2's image builds from this source tree. The maintainer also plans to
+publish the 1.5.2 wire crates and clients through the separate clients publisher:
+use `server-crates-v1.5.2` first, then `clients-v1.5.2`, on the verified merged
+source commit. The currently published Rust client 1.5.1 continues to use its
+compatible 1.5.1 crates.io wire dependencies.
 
 Dispatch from `main` with the version, candidate number and reviewed baseline.
 Leave `publish` false for a rehearsal. The plan checks the baseline and target
@@ -51,6 +55,11 @@ and job logs: the native builds and OCI audit, platform container and pinned
 Ollama tests, scans,
 source CI, and the amd64 pre-upgrade backup, prior-release restore and activated
 policy recovery checks. A missing or failed check is not release evidence.
+The upgrade rehearsal prepares synthetic collection and source rows with SQL;
+the 1.5.1 Server builds and enrolls the 1,024-dimension index through its
+semantic job API. The 768-dimension vector fixture is seeded with SQL. The
+candidate Server must return vector hits for both fixtures after upgrade and
+compatible restore. These fixtures do not qualify a production recovery.
 The runners measure the actual hosted resource limits; repeat a failed rehearsal
 after correcting the cause. A rehearsal does not create a candidate tag.
 

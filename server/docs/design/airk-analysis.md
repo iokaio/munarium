@@ -376,7 +376,7 @@ These AIRK patterns were examined and found to have a Server equivalent of compa
 - The budget-enforcing SQLite VFS, WAL allowances and the on-disk quota ledger. PostgreSQL owns its WAL. The underlying idea (reserve space durably before the first write) is sound, and the one place it might apply is the builder's local staging directory, which this review did not find any free-space check for. That is a possible follow-up, not a recommendation.
 - Quarantining a stuck in-process owner and leaking its thread until a manual service restart. A Server replica that cannot drain should exit and be replaced, which [`supervision.rs`](../../src/munarium-server/src/supervision.rs) already arranges.
 - The single-current-index model with in-place journaled publication. Server's immutable artifacts with retained versions are what AIRK had in its v2 line and gave up. For reproducing past answers, Server's model is the stronger of the two.
-- Verifying cited sources by hashing local files. Server's sources are content-addressed in a store it controls, and the hash is checked before commit.
+- Verifying cited sources by hashing local files. Server records a content hash and checks a declared hash before commit; its source store keeps current bytes by tenant and logical path, while retained index versions keep their indexed hashes and text.
 - Unauthenticated loopback access. AIRK removed agent tokens in favour of "any local process can read every index". That is a defensible choice for a desktop tool and the opposite of Server's tenant, level and compartment model.
 
 **Mechanisms that conflict with stateless replicas.**

@@ -32,7 +32,7 @@ v1.4 response. The new wire fields are release ready by maintainer decision of
 ## API and SDK compatibility
 
 MMP remains major 1; existing paths, protobuf tags and defaults are unchanged.
-SDK packages and their version-handshake targets are published at **1.5.1**,
+SDK packages and their version-handshake targets are published at **1.5.2**,
 declaring the N/N-1 range **1.5/1.4**: `munarium-client` on crates.io and PyPI,
 `Ioka.Munarium.Client` on NuGet, `io.ioka.munarium:munarium-client` on Maven
 Central, and the `munarium-proto` and `munarium-api-types` wire crates on
@@ -127,7 +127,7 @@ columns, and fenced build state written by 1.5.0 is unsafe for a v1.4 builder.
 Server 1.5.1 is a published maintenance release. Its release workflow rehearsed
 an upgrade from the immutable 1.5.0 image and restored a pre-upgrade backup
 into 1.5.0. Take and verify your own backup before upgrading. The
-[publication record](../../CONTAINER.md#last-published-image-151) gives the
+[publication record](../../CONTAINER.md#previous-image-151) gives the
 image digest, qualification and signing identity.
 
 ## Testing and release
@@ -153,3 +153,17 @@ Cluster and Azure qualification is deferred, and these results do not certify
 production recovery. See the
 [publication record](../../CONTAINER.md#versions-and-verification) for digests
 and signature verification.
+
+## Server 1.5.2
+
+[Munarium Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/main/README.md)
+is the recommended companion for semantic search; see the [Lens guide](lens.md).
+
+To switch a collection to gte, configure and probe the 768-dimension endpoint,
+then bind it and build a new semantic index version. Verify coverage and search
+quality before approving and enrolling it. Existing vectors are never converted;
+the old index remains a separate version. See [inference endpoints](inference-endpoints.md).
+
+Before upgrading, back up the database, source and artifact stores. Rolling
+back to 1.5.1 requires restoring a compatible pre-upgrade backup: 1.5.1 cannot
+see vectors in the new table. Verify the restored index before resuming service.

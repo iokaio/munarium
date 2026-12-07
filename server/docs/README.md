@@ -55,7 +55,7 @@ and API references when applying them to a new deployment.
 | Document | What it is |
 |---|---|
 | [guides/releasing.md](guides/releasing.md) | Maintainer rehearsal, image certification, approvals, promotion and manual publication steps |
-| [guides/server-1.5.md](guides/server-1.5.md) | Published 1.5.0 (2026-12-05): changes since 1.4.0, migrations 0043–0090, backup before upgrade and rollback by backup restore |
+| [guides/server-1.5.md](guides/server-1.5.md) | Server 1.5 changes, published 1.5.1 and prepared 1.5.2, migrations through 0091, upgrade and rollback by backup restore |
 | [guides/server-1.4.md](guides/server-1.4.md) | Published 1.4.0 (2026-10-09): Haiku 5.5, Governance Platform changes, upgrade, testing, CI and release/deployment checklist |
 | [guides/collection-vocabularies.md](guides/collection-vocabularies.md) | Versioned vocabulary generation, scoped search, collection queries, publication governance, checked answers, original-file authorization and upgrade/rollback |
 | [guides/getting-started.md](guides/getting-started.md) | From the published Docker image to a persistent corpus application: authenticated writes, shapes, runbooks, ingestion, index approval and evidence retrieval, with optional model completion |
@@ -73,6 +73,7 @@ and API references when applying them to a new deployment.
 | [guides/retrieval-sizing.md](guides/retrieval-sizing.md) | Sizing the search over those documents (2026-08-30): why the engine defaults are a compatibility floor and not a recommendation, the topK / candidateN / contextCharBudget / maxTokens arithmetic to do before writing a `retrieval:` block, which of history-revolution's knobs are corpus-specific and must not be copied, and why a capable model's refusal is a retrieval measurement rather than a prompt bug |
 | [guides/source-stores.md](guides/source-stores.md) | Where document bytes live: Azure Blob / S3 / GCS / file / pg / mem, per-backend setup and credentials |
 | [guides/ollama.md](guides/ollama.md) | Local Ollama chat and embeddings, Docker Desktop setup, model routing, credential-free endpoints and integration checks |
+| [guides/lens.md](guides/lens.md) | Semantic search with Lens: deployment, indexing, shadow comparison, enrollment, security and rollback |
 | [guides/inference-endpoints.md](guides/inference-endpoints.md) | **ClearView IR-0 to IR-4**: semantic indexing and reranking through a self-hosted inference endpoint such as Munarium Lens: probe, bind, queued semantic build, shadow comparison, enrollment, outage policy, rollback, budgets and the wire protocol Server speaks |
 | [tokenbudgets.md](tokenbudgets.md) | **Token budgets (2026-09-02)**: the eight per-call `max_tokens` ceilings, their built-ins, the `MUNARIUM_MAX_TOKENS_*` environment, runbook precedence, and `GET`/`POST /v1/max-tokens` (whole-object replace, no partial update) with the client calls |
 | [guides/document-intelligence.md](guides/document-intelligence.md) | The paid OCR escalation: why it is off by default, and how to turn it on deliberately; also the opt-in isolated PDF extraction profile |

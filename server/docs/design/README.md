@@ -183,6 +183,25 @@ Earlier planning notes used `L1/L2` for `LENS-D1/LENS-D2`, `S1` for `REL1`, `UI1
 | [ART2 · Repair](airk-analysis.md#art2) | A preauthorized workflow clears the current block after two fresh independent digest matches and records the clearance. | Hub ADR 0028 accepted; export pending |
 | [Matrix source review · Server and Matrix](competitive-alignment.md#matrix-submodule-decision) | Consult the separate Matrix checkout or public repository. The submodule was removed. | Superseding decision, 4 December 2026 |
 
+## Semantic dimensions decision (6 December 2026)
+
+**Status: accepted by the maintainer.** Server accepts semantic embedding dimensions
+from 64 through 4,096 at binding. The existing 1,024-dimension table, identity
+serialization and `endpoint/{identity}/{dims}` fingerprint remain unchanged.
+Other dimensions use an additive dimensionless-vector table, selected from the
+index version's recorded dimension. Each index version holds one dimension;
+changing models or dimensions requires a new index. No existing vectors are rewritten.
+
+The range bounds storage and exact-scan work while covering the 768-dimension
+Lens model; scan cost grows with dimensions and indexed chunks. See the
+[sizing guide](../guides/retrieval-sizing.md). A single dimensionless table for
+all vectors was rejected because it would change the established 1,024 storage
+path. A separate table per dimension would add operational complexity.
+
+Rollback to 1.5.1 requires restoring a pre-upgrade backup: the older binary
+cannot see the new table or serve its vectors. Restore and verify the database
+and associated source and artifact stores together before serving traffic.
+
 ## Open items
 
 These values and designs still need evidence or a contract record. The component roles below own the next step. Freeze thresholds before running the held-out evaluation, and put the outcome in the implementing repository.

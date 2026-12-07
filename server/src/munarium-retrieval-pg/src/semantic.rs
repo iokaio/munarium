@@ -2,16 +2,17 @@
 //! Semantic index storage (ClearView IR-2).
 //!
 //! A semantic index is an ordinary collection index version whose identity
-//! also names a semantic embedding space, plus one companion vector per chunk
-//! in `semantic_chunk_vectors` (migration 0080). The existing `VECTOR(256)`
+//! also names a semantic embedding space, plus one companion vector per chunk.
+//! Migration 0080 stores 1,024-dimensional vectors in `semantic_chunk_vectors`;
+//! migration 0091 stores other supported dimensions in `semantic_chunk_vectors_any`.
+//! The existing `VECTOR(256)`
 //! columns, their HNSW indexes and the hash embedder are untouched: the
 //! semantic index is a NEW index id built beside the existing one and
 //! activated by the same pointer swap, so rollback is the reverse swap.
 //!
-//! The companion column is fixed at [`SEMANTIC_DIMS`] (the 1,024-dimension
-//! first trial the design proposes). The vector leg over it is an exact scan
-//! of one index version's rows: correct for any corpus size, and the place an
-//! approximate index goes once I3 measurements justify one.
+//! The legacy 1,024-dimension companion column is unchanged. Other supported
+//! dimensions use a separate dimensionless column. Both use exact scans of one
+//! index version; approximate indexing remains future work.
 
 use munarium_core::retrieval::{IndexVersion, PreparedSearchQuery, SearchResult};
 use munarium_core::{KernelError, Result};
@@ -20,8 +21,11 @@ use sqlx::Row;
 
 use crate::{storage_err, PgRetrieval};
 
-/// The one supported semantic dimension (migration 0080's column type).
+/// The legacy dimension stored in migration 0080's fixed-width column.
 pub const SEMANTIC_DIMS: usize = 1024;
+
+/// Supported semantic dimensions, bounded for exact-scan storage and cost.
+pub const SEMANTIC_DIMENSIONS: std::ops::RangeInclusive<usize> = 64..=4096;
 
 /// A semantic embedding space: what a passage vector in a semantic index
 /// means. Two spaces with different identities are never compared.
@@ -41,9 +45,11 @@ impl SemanticSpace {
     /// Derive a space from its descriptor. The identity is the digest of the
     /// descriptor's canonical (sorted-key) JSON text.
     pub fn from_descriptor(descriptor: serde_json::Value, dimensions: usize) -> Result<Self> {
-        if dimensions != SEMANTIC_DIMS {
+        if !SEMANTIC_DIMENSIONS.contains(&dimensions) {
             return Err(KernelError::InvalidInput(format!(
-                "semantic indexes support {SEMANTIC_DIMS} dimensions; the binding declares {dimensions}"
+                "semantic indexes support {} to {} dimensions; the binding declares {dimensions}",
+                SEMANTIC_DIMENSIONS.start(),
+                SEMANTIC_DIMENSIONS.end()
             )));
         }
         use sha2::Digest as _;
@@ -156,6 +162,27 @@ impl PgRetrieval {
         }))
     }
 
+    async fn semantic_dimensions(&self, collection_id: &str, index_id: &str) -> Result<usize> {
+        let dims: Option<i32> = sqlx::query_scalar(
+            "SELECT (manifest->'semantic'->>'dims')::int FROM index_versions
+              WHERE tenant_id = $1 AND collection_id = $2 AND id = $3",
+        )
+        .bind(&self.tenant_id)
+        .bind(collection_id)
+        .bind(index_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?
+        .flatten();
+        let dims = dims
+            .and_then(|d| usize::try_from(d).ok())
+            .filter(|d| SEMANTIC_DIMENSIONS.contains(d))
+            .ok_or_else(|| {
+                KernelError::InvalidInput("semantic index dimension unavailable".into())
+            })?;
+        Ok(dims)
+    }
+
     /// Up to `limit` chunks of a semantic index that have no vector yet, in
     /// chunk order. The build loop embeds these and writes them back.
     pub async fn semantic_chunks_pending(
@@ -164,22 +191,32 @@ impl PgRetrieval {
         index_id: &str,
         limit: i64,
     ) -> Result<Vec<(String, String)>> {
-        let rows = sqlx::query(
+        let dims = self.semantic_dimensions(collection_id, index_id).await?;
+        let sql = if dims == SEMANTIC_DIMS {
             "SELECT c.chunk_id, c.text FROM collection_chunks c
               WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
                 AND NOT EXISTS (
                     SELECT 1 FROM semantic_chunk_vectors v
                      WHERE v.tenant_id = c.tenant_id AND v.index_version_id = c.index_version_id
                        AND v.chunk_id = c.chunk_id)
-              ORDER BY c.chunk_id LIMIT $4",
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(index_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
+              ORDER BY c.chunk_id LIMIT $4"
+        } else {
+            "SELECT c.chunk_id, c.text FROM collection_chunks c
+              WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
+                AND NOT EXISTS (
+                    SELECT 1 FROM semantic_chunk_vectors_any v
+                     WHERE v.tenant_id = c.tenant_id AND v.index_version_id = c.index_version_id
+                       AND v.chunk_id = c.chunk_id)
+              ORDER BY c.chunk_id LIMIT $4"
+        };
+        let rows = sqlx::query(sql)
+            .bind(&self.tenant_id)
+            .bind(collection_id)
+            .bind(index_id)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
         Ok(rows
             .into_iter()
             .map(|r| (r.get("chunk_id"), r.get("text")))
@@ -196,7 +233,8 @@ impl PgRetrieval {
         rows: &[(String, Vec<f32>)],
         fence: Option<&munarium_store_pg::jobs::JobFence>,
     ) -> Result<()> {
-        if rows.iter().any(|(_, v)| v.len() != SEMANTIC_DIMS) {
+        let dims = self.semantic_dimensions(collection_id, index_id).await?;
+        if rows.iter().any(|(_, v)| v.len() != dims) {
             return Err(KernelError::InvalidInput(
                 "semantic vectors must have the supported dimension".into(),
             ));
@@ -210,21 +248,28 @@ impl PgRetrieval {
         }
         let ids: Vec<String> = rows.iter().map(|(id, _)| id.clone()).collect();
         let vectors: Vec<Vector> = rows.iter().map(|(_, v)| Vector::from(v.clone())).collect();
-        sqlx::query(
+        let sql = if dims == SEMANTIC_DIMS {
             "INSERT INTO semantic_chunk_vectors
                  (tenant_id, collection_id, index_version_id, chunk_id, embedding)
              SELECT $1, $2, $3, u.chunk_id, u.embedding
                FROM UNNEST($4::text[], $5::vector[]) AS u(chunk_id, embedding)
-             ON CONFLICT (tenant_id, index_version_id, chunk_id) DO NOTHING",
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(index_id)
-        .bind(&ids)
-        .bind(&vectors)
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_err)?;
+             ON CONFLICT (tenant_id, index_version_id, chunk_id) DO NOTHING"
+        } else {
+            "INSERT INTO semantic_chunk_vectors_any
+                 (tenant_id, collection_id, index_version_id, chunk_id, dims, embedding)
+             SELECT $1, $2, $3, u.chunk_id, vector_dims(u.embedding), u.embedding
+               FROM UNNEST($4::text[], $5::vector[]) AS u(chunk_id, embedding)
+             ON CONFLICT (tenant_id, index_version_id, chunk_id) DO NOTHING"
+        };
+        sqlx::query(sql)
+            .bind(&self.tenant_id)
+            .bind(collection_id)
+            .bind(index_id)
+            .bind(&ids)
+            .bind(&vectors)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
         tx.commit().await.map_err(storage_err)
     }
 
@@ -234,19 +279,27 @@ impl PgRetrieval {
         collection_id: &str,
         index_id: &str,
     ) -> Result<SemanticCoverage> {
-        let row = sqlx::query(
+        let dims = self.semantic_dimensions(collection_id, index_id).await?;
+        let sql = if dims == SEMANTIC_DIMS {
             "SELECT
                 (SELECT count(*) FROM collection_chunks
                   WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3) AS chunks,
                 (SELECT count(*) FROM semantic_chunk_vectors
-                  WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3) AS vectors",
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(index_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(storage_err)?;
+                  WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3) AS vectors"
+        } else {
+            "SELECT
+                (SELECT count(*) FROM collection_chunks
+                  WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3) AS chunks,
+                (SELECT count(*) FROM semantic_chunk_vectors_any
+                  WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3) AS vectors"
+        };
+        let row = sqlx::query(sql)
+            .bind(&self.tenant_id)
+            .bind(collection_id)
+            .bind(index_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(storage_err)?;
         Ok(SemanticCoverage {
             chunks: row.get("chunks"),
             vectors: row.get("vectors"),
@@ -262,7 +315,8 @@ impl PgRetrieval {
         index_id: &str,
         query: &SemanticQuery,
     ) -> Result<SearchResult> {
-        if query.vector.len() != SEMANTIC_DIMS {
+        let dims = self.semantic_dimensions(collection_id, index_id).await?;
+        if query.vector.len() != dims {
             return Err(KernelError::InvalidInput(
                 "a semantic query vector must have the supported dimension".into(),
             ));
@@ -281,7 +335,13 @@ impl PgRetrieval {
         limit: i64,
         demotions_json: &serde_json::Value,
     ) -> Result<Vec<sqlx::postgres::PgRow>> {
-        sqlx::query(
+        // The entry point validated this length against the immutable index manifest.
+        let table = if query.vector.len() == SEMANTIC_DIMS {
+            "semantic_chunk_vectors"
+        } else {
+            "semantic_chunk_vectors_any"
+        };
+        let sql = format!(
             "WITH rules AS (
                 SELECT (rule->>'vector_distance_penalty')::double precision AS penalty,
                        CASE WHEN rule->>'match' = 'phrase'
@@ -301,7 +361,7 @@ impl PgRetrieval {
                FROM (
                     SELECT c.chunk_id, c.source_id, c.source_hash, c.text, c.ts,
                            (v.embedding <=> $4) AS raw_distance
-                      FROM semantic_chunk_vectors v
+                      FROM {table} v
                       JOIN collection_chunks c
                         ON c.tenant_id = v.tenant_id AND c.collection_id = v.collection_id
                        AND c.index_version_id = v.index_version_id AND c.chunk_id = v.chunk_id
@@ -309,23 +369,47 @@ impl PgRetrieval {
                      ORDER BY v.embedding <=> $4, v.chunk_id
                      LIMIT $5
                ) AS candidates
-              ORDER BY distance, candidates.chunk_id",
-        )
-        .bind(&self.tenant_id)
-        .bind(collection_id)
-        .bind(index_id)
-        .bind(Vector::from(query.vector.clone()))
-        .bind(limit)
-        .bind(demotions_json)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)
+              ORDER BY distance, candidates.chunk_id"
+        );
+        sqlx::query(&sql)
+            .bind(&self.tenant_id)
+            .bind(collection_id)
+            .bind(index_id)
+            .bind(Vector::from(query.vector.clone()))
+            .bind(limit)
+            .bind(demotions_json)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_1024_identity_is_byte_stable() {
+        use sha2::Digest as _;
+        let descriptor = serde_json::json!({
+            "provider_config": "test-config", "endpoint": "test-endpoint", "model": "test-model",
+            "dims": 1024, "query_instruction": "", "passage_instruction": "",
+            "normalize": "l2", "truncation": "refuse",
+        });
+        let canonical = descriptor.to_string();
+        assert_eq!(
+            canonical,
+            r#"{"dims":1024,"endpoint":"test-endpoint","model":"test-model","normalize":"l2","passage_instruction":"","provider_config":"test-config","query_instruction":"","truncation":"refuse"}"#
+        );
+        assert_eq!(
+            hex::encode(sha2::Sha256::digest(canonical.as_bytes())),
+            "c254604e653e6d8903e8eccc4182198e5248829c3fffc5a09165f9f77073663b"
+        );
+        let space = SemanticSpace::from_descriptor(descriptor, 1024).unwrap();
+        assert_eq!(space.identity, "sem-c254604e653e6d89");
+        assert_eq!(space.fingerprint(), "endpoint/sem-c254604e653e6d89/1024");
+        assert_eq!(space.manifest()["descriptor"].to_string(), canonical);
+    }
 
     #[test]
     fn the_identity_digests_every_descriptor_parameter() {
@@ -350,6 +434,11 @@ mod tests {
             "an instruction change is a new space"
         );
         assert!(a.identity.starts_with("sem-") && a.identity.len() == 20);
-        assert!(SemanticSpace::from_descriptor(serde_json::json!({}), 768).is_err());
+        for dims in [64, 384, 768, 1024, 4096] {
+            assert!(SemanticSpace::from_descriptor(serde_json::json!({}), dims).is_ok());
+        }
+        for dims in [0, 63, 4097] {
+            assert!(SemanticSpace::from_descriptor(serde_json::json!({}), dims).is_err());
+        }
     }
 }

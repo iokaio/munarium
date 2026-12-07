@@ -81,6 +81,19 @@ class ReleaseVersionTests(unittest.TestCase):
                 self.files[name] = original
                 self.write()
 
+    def test_client_target_can_precede_source_patch_only(self):
+        for target, valid in (("2.3.9", False), ("2.4.1", False), ("2.4.0", True)):
+            with self.subTest(target=target):
+                self.files["clients/compatibility.json"] = json.dumps({"target_server": target})
+                self.write()
+                self.assertEqual(not check(self.root), valid)
+        self.files["server/Cargo.toml"] = self.files["server/Cargo.toml"].replace(SOURCE, "2.4.1")
+        for name in ("server/release-versions.json", "server/Dockerfile", "server/docs/api/openapi.json", "clients/server-api.json", "server/deploy/helm/munarium/Chart.yaml"):
+            self.files[name] = self.files[name].replace(SOURCE, "2.4.1")
+        self.files["clients/compatibility.json"] = json.dumps({"target_server": "2.4.0"})
+        self.write()
+        self.assertEqual(check(self.root), [])
+
     def test_prepared_source_mismatch_fails(self):
         self.files["server/release-versions.json"] = json.dumps(
             {"published_image": PUBLISHED, "prepared_source": PUBLISHED}

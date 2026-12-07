@@ -122,6 +122,19 @@ class WireCompatibilityTest {
     }
 
     @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {64, 768, 1024, 4096})
+    void semanticBindingAndIndexMetadataRoundTrip(int dims) throws Exception {
+        var payload = Json.MAPPER.readTree("{\"index_version\":\"iv-fixture\",\"manifest\":{\"semantic\":{\"dims\":" + dims
+                + "}},\"provider_config\":\"lens\",\"embedding\":{\"model\":\"gte\"}}");
+        var request = ServerApiTransport.ApiRequest.json(payload, Map.of());
+        var proto = mmp.v1.ServerApi.ServerApiRequest.newBuilder()
+                .setBody(com.google.protobuf.ByteString.copyFrom(request.body())).build();
+        var response = new ServerApiTransport.ApiResponse(200, "application/json",
+                mmp.v1.ServerApi.ServerApiRequest.parseFrom(proto.toByteArray()).getBody().toByteArray());
+        assertEquals(payload, response.json());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"", ",\"usage\":null",
             ",\"usage\":{\"quality\":\"future_quality\",\"input_tokens\":null}"})
     void previousAndAdditiveCurrentCompletionShapesRemainReadable(String additions) throws Exception {

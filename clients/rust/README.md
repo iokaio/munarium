@@ -1,7 +1,10 @@
 # munarium-client (Rust)
 
-Client **1.5.1** targets **Munarium Server 1.5.1** and declares support for
+Client **1.5.2** targets **Munarium Server 1.5.2** and declares support for
 Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
+
+The complete API carries inference bindings as JSON. Server 1.5.2 supports
+semantic endpoint dimensions from 64 through 4,096, including Lens at 768.
 
 Official Rust client for munarium-server: the full ten-plane surface
 (`commands`, `query`, `ingest`, `retrieval`, `runbooks`, `providers`,
@@ -13,14 +16,14 @@ are absolute because it is also the crate's README on crates.io.)
 
 ## Install
 
-The registry example below selects the published **1.5.1** client release, which
+The registry example below selects the published **1.5.2** client release, which
 supports Server 1.5 and 1.4. Published 1.4.0 retains its Server 1.4/1.3 range.
 
 Install [munarium-client from crates.io](https://crates.io/crates/munarium-client):
 
 ```toml
 [dependencies]
-munarium-client = "1.5.1"
+munarium-client = "1.5.2"
 ```
 
 Or from a full checkout, with a path relative to your application's `Cargo.toml`:
