@@ -161,12 +161,15 @@ collection. Server applies additive migration 0092 to record the origin of
 source bindings. Rerun the runbook and complete its normal cutover to restore
 search after a folder deletion or other source denial.
 
-The build records denied matches on the new index version, and cutover clears
-the previous collection vocabulary for regeneration. Affected old versions,
+The build records denied matches on the new index version. Cutover clears the
+collection vocabulary for regeneration when the new version records different
+retention exclusions. Affected old versions,
 including rollback targets, still return `source-denied`. Direct reads and
 explicitly bound denied sources also remain unavailable. Keep the retention
-journal when restoring a backup. A binary downgrade to 1.5.2 requires restoring
-a compatible pre-upgrade backup and replaying the journal before serving.
+journal when restoring a backup. Migration 0092 is additive, but the 1.5.2
+PostgreSQL binary refuses an applied migration it does not recognize. To return
+to 1.5.2 after applying 0092, restore a compatible pre-upgrade backup and replay
+the retention journal before serving.
 [Source retention](../ops/source-retention.md)
 
 Matrix 1.5.3 replaces declaration-order selection for interactive Mode B with

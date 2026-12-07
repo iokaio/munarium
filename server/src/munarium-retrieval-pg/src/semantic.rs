@@ -183,8 +183,8 @@ impl PgRetrieval {
         Ok(dims)
     }
 
-    /// Up to `limit` chunks of a semantic index that have no vector yet, in
-    /// chunk order. The build loop embeds these and writes them back.
+    /// Up to `limit` permitted chunks without vectors, in chunk order. Apply
+    /// retention in the same statement that reads the text for embedding.
     pub async fn semantic_chunks_pending(
         &self,
         collection_id: &str,
@@ -192,24 +192,24 @@ impl PgRetrieval {
         limit: i64,
     ) -> Result<Vec<(String, String)>> {
         let dims = self.semantic_dimensions(collection_id, index_id).await?;
-        let sql = if dims == SEMANTIC_DIMS {
-            "SELECT c.chunk_id, c.text FROM collection_chunks c
-              WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
-                AND NOT EXISTS (
-                    SELECT 1 FROM semantic_chunk_vectors v
-                     WHERE v.tenant_id = c.tenant_id AND v.index_version_id = c.index_version_id
-                       AND v.chunk_id = c.chunk_id)
-              ORDER BY c.chunk_id LIMIT $4"
+        let vectors = if dims == SEMANTIC_DIMS {
+            "semantic_chunk_vectors"
         } else {
+            "semantic_chunk_vectors_any"
+        };
+        let sql = format!(
             "SELECT c.chunk_id, c.text FROM collection_chunks c
               WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
                 AND NOT EXISTS (
-                    SELECT 1 FROM semantic_chunk_vectors_any v
+                    SELECT 1 FROM source_retention r
+                     WHERE r.tenant_id = c.tenant_id AND r.source_id = c.source_id AND r.denied)
+                AND NOT EXISTS (
+                    SELECT 1 FROM {vectors} v
                      WHERE v.tenant_id = c.tenant_id AND v.index_version_id = c.index_version_id
                        AND v.chunk_id = c.chunk_id)
               ORDER BY c.chunk_id LIMIT $4"
-        };
-        let rows = sqlx::query(sql)
+        );
+        let rows = sqlx::query(&sql)
             .bind(&self.tenant_id)
             .bind(collection_id)
             .bind(index_id)

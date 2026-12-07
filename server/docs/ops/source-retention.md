@@ -39,15 +39,20 @@ in the version manifest under `retention_exclusions`. Each entry maps the
 tenant-local retention record's source ID to its logical path. A build that
 excludes every eligible source can activate an empty index. Its Datastore
 artifact verifies that the record and lexical indexes are empty. After cutover,
-search uses the permitted corpus, and the previous collection vocabulary is
-cleared so it can be regenerated from permitted sources.
+search uses the permitted corpus. When the new version records different
+retention exclusions, cutover clears the collection vocabulary for regeneration
+from permitted sources. Semantic indexing excludes denied sources when selecting
+chunks for embedding.
 
 Explicit bindings, including content hashes declared in the runbook, still
 refuse rebuilds with `source-denied`. For bindings created before 1.5.3, the
 runbook records matching binding origins when it resolves sources. Earlier
 bindings without a recorded origin or a matching selector continue to refuse
 rebuilds. Index versions built with a now-denied source remain unavailable
-through retained pins, exports and rollback after a successful rebuild.
+through retained pins, exports and rollback after a successful rebuild. Datastore
+backfill reports retired versions refused by retention as `retention-unavailable`.
+Those versions require no artifact for rollout. The current version still needs
+to pass its retention and artifact checks.
 
 The check reads durable state outside artifact caches. Warm L0, reopened L1,
 cold hydration and historical/retired pins cannot bypass it. Source reads,

@@ -10177,7 +10177,7 @@
           },
           "complete": {
             "type": "boolean",
-            "description": "True only when EVERY required version has a verified artifact. A scope\nwith no required versions is not complete."
+            "description": "True when at least one version has a verified artifact and every other\nversion has one or is retired and unavailable under retention."
           },
           "policy": {
             "type": "string",
@@ -10210,11 +10210,11 @@
           },
           "outcome": {
             "type": "string",
-            "description": "published | converged | already_built | deferred | failed"
+            "description": "published | converged | already_built | deferred | retention-unavailable | failed"
           },
           "reason": {
             "type": "string",
-            "description": "active | within_horizon — why this version is serving-required."
+            "description": "active | within_horizon — why this version was considered."
           }
         }
       },

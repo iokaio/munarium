@@ -701,6 +701,115 @@ async fn semantic_dimensions_in_workspace_postgres() {
     }
 }
 
+async fn check_semantic_media_rebuild_after_denial() {
+    let corpus = Corpus::new("text/plain", b"Fictional denied harbor notes.".as_slice())
+        .await
+        .expect("MUNARIUM_TEST_DATABASE_URL is required");
+    let other = Corpus::new("text/plain", corpus.bytes.clone())
+        .await
+        .unwrap();
+    let pg = &corpus.pg;
+    let collection = pg
+        .ensure_collection("media-only", "para", 0, &[], None)
+        .await
+        .unwrap()
+        .id;
+    let media = ["text/plain".to_string()];
+    let permitted_text = "Fictional permitted meadow notes.";
+    pg.put_source(
+        "",
+        "text/plain",
+        "unrelated-prefix/meadow",
+        Some("para"),
+        permitted_text.as_bytes(),
+    )
+    .await
+    .unwrap();
+    pg.bind_matching_sources(&collection, None, &media)
+        .await
+        .unwrap();
+    let spaces = [1024, 768].map(|dims| {
+        SemanticSpace::from_descriptor(json!({"model": "fixture", "dims": dims}), dims).unwrap()
+    });
+    let mut old_versions = Vec::new();
+    for space in &spaces {
+        let old = pg
+            .build_semantic_index(&collection, JOB_MAX_CHARS, WATERMARK, space)
+            .await
+            .unwrap();
+        let pending = pg
+            .semantic_chunks_pending(&collection, &old.id, 100)
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 2);
+        old_versions.push(old);
+    }
+    let other_index = other.build_semantic(&spaces[0]).await;
+    source_retention::change(pg.pool(), &corpus.tenant, PATH, "deny")
+        .await
+        .unwrap();
+    assert!(matches!(
+        other
+            .pg
+            .build_semantic_index(&collection, JOB_MAX_CHARS, WATERMARK, &spaces[0])
+            .await,
+        Err(KernelError::NotFound {
+            kind: "collection",
+            ..
+        })
+    ));
+    let other_pending = other
+        .pg
+        .semantic_chunks_pending(&other.collection, &other_index.id, 100)
+        .await
+        .unwrap();
+    assert_eq!(other_pending.len(), 1);
+
+    pg.bind_matching_sources(&collection, None, &media)
+        .await
+        .unwrap();
+    for (space, old) in spaces.iter().zip(old_versions) {
+        let pending = pg
+            .semantic_chunks_pending(&collection, &old.id, 100)
+            .await
+            .unwrap();
+        assert_eq!(
+            pending.len(),
+            1,
+            "only permitted text may reach the provider"
+        );
+        assert_eq!(pending[0].1, permitted_text);
+        let rebuilt = pg
+            .build_semantic_index(&collection, JOB_MAX_CHARS, WATERMARK, space)
+            .await
+            .unwrap();
+        assert_ne!(rebuilt.id, old.id);
+        assert_eq!(
+            rebuilt.manifest["retention_exclusions"][&corpus.source_id],
+            PATH
+        );
+        let pending = pg
+            .semantic_chunks_pending(&collection, &rebuilt.id, 100)
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1, permitted_text);
+    }
+}
+
+#[tokio::test]
+async fn semantic_media_rebuild_in_workspace_postgres() {
+    if std::env::var_os("MUNARIUM_TEST_DATABASE_URL").is_some() {
+        check_semantic_media_rebuild_after_denial().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn semantic_media_rebuild_in_explicit_postgres_tier() {
+    check_semantic_media_rebuild_after_denial().await;
+}
+
 #[tokio::test]
 #[ignore = "requires PostgreSQL"]
 async fn semantic_dimensions_in_explicit_postgres_tier() {

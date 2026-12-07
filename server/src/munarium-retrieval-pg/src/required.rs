@@ -60,6 +60,8 @@ pub enum RequiredReason {
 pub struct RequiredVersion {
     pub index_version_id: String,
     pub reason: RequiredReason,
+    /// This historical or active collection version is refused by retention.
+    pub retention_unavailable: bool,
     /// The version's own watermark, carried so a reconstructed `BuildSpec`
     /// states the snapshot the version was actually built at.
     pub watermark_seq: u64,
@@ -123,6 +125,8 @@ impl PgRetrieval {
         // the old rule stated honestly rather than a guess.
         let rows = sqlx::query(
             "SELECT id, active, watermark_seq, shape_ref,
+                    collection_retention_denied($1, $2, manifest->'retention_exclusions')
+                        AS retention_unavailable,
                     (activated_at IS NOT NULL
                      AND COALESCE(deactivated_at, built_at)
                          > now() - make_interval(secs => $3)) AS within_horizon
@@ -173,7 +177,7 @@ impl PgRetrieval {
         // Same never-activated exclusion and deactivation-anchored horizon as
         // the collection form above.
         let rows = sqlx::query(
-            "SELECT id, active, watermark_seq, shape_ref,
+            "SELECT id, active, watermark_seq, shape_ref, false AS retention_unavailable,
                     (activated_at IS NOT NULL
                      AND COALESCE(deactivated_at, built_at)
                          > now() - make_interval(secs => $3)) AS within_horizon
@@ -208,6 +212,7 @@ fn row_to_required(r: sqlx::postgres::PgRow) -> Result<RequiredVersion> {
             KernelError::Storage("an index version has a negative watermark".into())
         })?,
         shape_ref: r.get("shape_ref"),
+        retention_unavailable: r.get("retention_unavailable"),
     })
 }
 

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use munarium_datastore::shard::{OpenShard, MANIFEST};
 use munarium_datastore::store::ArtifactStore;
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
-use munarium_retrieval::backfill::{backfill_collection, backfill_one};
+use munarium_retrieval::backfill::{backfill_collection, backfill_one, BackfillOutcome};
 use munarium_retrieval::build_metrics::{BuildMetrics, BuildObserver};
 use munarium_retrieval::mirror::{
     mirror_index, mirror_plan, reconcile_attempts, reconstructed_spec, BuildPhase,
@@ -1220,6 +1220,15 @@ async fn source_denial_allows_prefix_rebuild_and_blocks_warm_cold_old_pins() {
     )
     .await
     .unwrap();
+    let policy = RequiredVersionsPolicy::ActivePinnedAndHorizon;
+    let blocked = backfill_collection(&h.ctx, &h.pg, &h.collection_id, policy, HORIZON)
+        .await
+        .unwrap();
+    assert!(!blocked.is_complete());
+    assert!(blocked.versions.iter().any(|version| {
+        version.index_version_id == denied_active
+            && version.result == BackfillOutcome::RetentionUnavailable
+    }));
     let cold = tempfile::tempdir().unwrap();
     let reopened_cache = h.serving_retrieval(cache.path());
     let cold_cache = h.serving_retrieval(cold.path());
@@ -1311,14 +1320,30 @@ async fn source_denial_allows_prefix_rebuild_and_blocks_warm_cold_old_pins() {
         .contains("source-denied"));
     pg.verify_collection_index(&rebuilt.id).await.unwrap();
     h.version_id = rebuilt.id;
-    let artifact = match h.mirror().await.unwrap() {
-        MirrorOutcome::Published { artifact_id, .. } => artifact_id,
-        other => panic!("{other:?}"),
-    };
-    h.promote_to_serving(&artifact).await;
     pg.activate_collection_index(&h.collection_id, &h.version_id)
         .await
         .unwrap();
+    let report = backfill_collection(&h.ctx, &pg, &h.collection_id, policy, HORIZON)
+        .await
+        .unwrap();
+    assert!(report.is_complete(), "{report:?}");
+    assert_eq!(report.complete_count(), 1);
+    for prior in [&old_version, &denied_active] {
+        assert!(report.versions.iter().any(|version| {
+            &version.index_version_id == prior
+                && version.result == BackfillOutcome::RetentionUnavailable
+        }));
+    }
+    let current = report
+        .versions
+        .iter()
+        .find(|version| version.index_version_id == h.version_id)
+        .unwrap();
+    let BackfillOutcome::Mirror(MirrorOutcome::Published { artifact_id, .. }) = &current.result
+    else {
+        panic!("{current:?}");
+    };
+    h.promote_to_serving(artifact_id).await;
     for retrieval in [&warm, &reopened_cache, &cold_cache] {
         let result = retrieval
             .search_collection_prepared(&h.collection_id, &prepared, None)

@@ -358,6 +358,9 @@ pub async fn warm_once(
 
         let catalog = ArtifactCatalog::new(pool.clone(), tenant);
         for version in &required {
+            if version.retention_unavailable {
+                continue;
+            }
             // The serving set gates readiness; the staged set prewarms and
             // never does (§9.1).
             for (slot, residency, gate) in [
@@ -859,6 +862,12 @@ pub async fn op_rollout_set(
         let damage = ArtifactDamageLedger::new(pool.clone(), tenant);
         let mut missing = Vec::new();
         for version in &required {
+            if version.retention_unavailable {
+                if version.reason == munarium_retrieval::RequiredReason::Active {
+                    return Err(munarium_store_pg::source_retention::denied());
+                }
+                continue;
+            }
             match catalog
                 .binding(&version.index_version_id, BindingSlot::Serving)
                 .await?
@@ -1004,6 +1013,107 @@ pub async fn rollout_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rollout_requires_the_rebuilt_binding_but_skips_denied_history() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+            return;
+        };
+        let tenant = format!("retention-rollout-{}", uuid::Uuid::new_v4().simple());
+        let state = crate::providers_api::usage_tests::test_state_with_auth(
+            Some(url),
+            crate::config::AuthMode::Static(vec![("admin".into(), tenant.clone(), "mgmt".into())]),
+        )
+        .await;
+        let pg = state.retrieval_for(&tenant).unwrap();
+        let pg = pg.reference();
+        let collection = pg
+            .ensure_collection("rollout", "para", 0, &[], None)
+            .await
+            .unwrap();
+        for path in ["corpus/retired.txt", "corpus/permitted.txt"] {
+            pg.put_source("", "text/plain", path, Some("para"), path.as_bytes())
+                .await
+                .unwrap();
+        }
+        pg.bind_matching_sources(&collection.id, Some("corpus/"), &[])
+            .await
+            .unwrap();
+        let old = pg
+            .build_collection_index(&collection.id, 400, 1, true)
+            .await
+            .unwrap();
+        let pool = state.pg_pool().unwrap();
+        munarium_store_pg::source_retention::change(pool, &tenant, "corpus/retired.txt", "deny")
+            .await
+            .unwrap();
+        let req = dto::RetrievalRolloutSetRequest {
+            scope_kind: "collection".into(),
+            scope_id: collection.id.clone(),
+            serving: "datastore".into(),
+            prewarm_staged: false,
+            required_versions_policy: None,
+            expected_generation: None,
+            reason: None,
+        };
+        let denied = op_rollout_set(&state, &tenant, &req, "test")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.to_string(),
+            munarium_store_pg::source_retention::denied().to_string()
+        );
+        let rebuilt = pg
+            .build_collection_index(&collection.id, 400, 2, true)
+            .await
+            .unwrap();
+        let missing = op_rollout_set(&state, &tenant, &req, "test")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            missing.contains(&rebuilt.id) && missing.contains("no serving binding"),
+            "{missing}"
+        );
+        assert!(!missing.contains(&old.id), "{missing}");
+
+        let catalog = ArtifactCatalog::new(pool.clone(), &tenant);
+        let artifact_id = "a".repeat(64);
+        catalog
+            .insert_sealed(&munarium_store_pg::artifacts::NewArtifact {
+                index_version_id: rebuilt.id.clone(),
+                artifact_id: artifact_id.clone(),
+                engine_id: "tantivy".into(),
+                format_version: 1,
+                artifact_uri: "test-artifact".into(),
+                artifact_plan: serde_json::json!({}),
+                artifact_plan_sha256: "b".repeat(64),
+                artifact_manifest: serde_json::json!({}),
+                bytes_len: 1,
+                file_count: 1,
+                built_by: None,
+                attempt_id: None,
+            })
+            .await
+            .unwrap();
+        catalog
+            .mark_verified(&rebuilt.id, &artifact_id, "test")
+            .await
+            .unwrap();
+        catalog
+            .bind_new(
+                &rebuilt.id,
+                BindingSlot::Serving,
+                &artifact_id,
+                "test",
+                None,
+            )
+            .await
+            .unwrap();
+        let selected = op_rollout_set(&state, &tenant, &req, "test").await.unwrap();
+        assert_eq!(selected.serving, "datastore");
+    }
 
     #[test]
     fn a_poisoned_readiness_diagnostic_still_records_and_reports() {
