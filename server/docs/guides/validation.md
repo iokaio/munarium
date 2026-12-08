@@ -86,6 +86,15 @@ removing, reordering or weakening either Matrix command, removing or retargeting
 compat tests, disabling or moving the pinned checkout, and advancing the audited
 ref. A fixture shows that `--check` refuses a clean checkout at another revision.
 
+S-08 advances only the consumer publisher checkout and adds
+`tools/check_matrix_management.py` to `contract.matrix` after both
+existing publisher checks. The new check reads the pinned Matrix OpenAPI
+and checks the management client’s methods, journal filter parameters,
+response content and DTO fields. The catalog tests reject removing the
+check and reject a schema with a missing operation or nested field. The
+OpenAPI check establishes the published shape. TLS stubs and live tests
+supply transport, authorization and behavior evidence.
+
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public
 mirror fallback for the two Server CI services, client conformance and the
 independent `cargo-deny` action. To opt in, set repository Actions secrets

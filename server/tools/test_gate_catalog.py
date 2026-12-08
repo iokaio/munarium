@@ -17,6 +17,7 @@ from unittest.mock import Mock, call, patch
 import test_validation
 from check_matrix_contract import VENDORED, check as check_matrix_contract
 from matrix_pin import PIN_RS, pin_matrix_root, tracked_values
+from check_matrix_management import CLIENT, DTO, errors as management_errors
 from check_gate_equivalence import BASELINE, ROOT, check, check_agent_guidance
 from gate_catalog import boundaries, dependency_names, execute, load
 
@@ -24,6 +25,7 @@ PIN_CHECKOUT = "munarium-matrix-pin"
 MATRIX_COMMANDS = [
     ["{python}", "tools/check_matrix_contract.py"],
     ["{python}", "tools/matrix_pin.py", "--check"],
+    ["{python}", "tools/check_matrix_management.py"],
 ]
 COMPAT_COMMANDS = [
     [
@@ -166,6 +168,30 @@ class CatalogTests(unittest.TestCase):
         )
         # One root for each checker: nothing redirects check_matrix_contract.py.
         self.assertNotIn("MUNARIUM_MATRIX_ROOT", workflow)
+
+    def test_matrix_management_checker_rejects_missing_routes_and_response_fields(self):
+        source = CLIENT.read_text(encoding="utf-8")
+        dto = DTO.read_text(encoding="utf-8")
+        doc = {
+            "paths": {
+                "/v1/reports/queues": {"get": {"responses": {"200": {
+                    "content": {"application/json": {"schema": {"properties": {
+                        "queues": {"type": "array", "items": {"properties": {
+                            "queue": {}, "state": {}, "count": {}, "oldest_age_seconds": {}
+                        }}}
+                    }}}}
+                }}}}
+            }
+        }
+        baseline = list(management_errors(doc, source, dto))
+        self.assertIn("GET /v1/whoami: operation missing", baseline)
+        self.assertFalse(any(item.startswith("GET /v1/reports/queues") for item in baseline))
+        schema = doc["paths"]["/v1/reports/queues"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        del schema["properties"]["queues"]["items"]["properties"]["count"]
+        self.assertIn(
+            "GET /v1/reports/queues.queues[].count: field missing",
+            list(management_errors(doc, source, dto)),
+        )
 
     def test_configured_pin_root_never_falls_back(self):
         fallback = self.root / "munarium-matrix"
@@ -386,9 +412,11 @@ class CatalogTests(unittest.TestCase):
             lambda c: c["steps"][0].update(depends_on=["format"]),
             lambda c: c["steps"][0].update(commands=[["true"]]),
             lambda c: c["boundaries"]["munarium-core"].update(banned=[]),
-            # The Matrix gate keeps both checkers, in order, with --check.
+            # The Matrix gate keeps all three checkers, in order, with --check.
             lambda c: catalog_step(c, "contract.matrix")["commands"].pop(),
             lambda c: catalog_step(c, "contract.matrix")["commands"].pop(0),
+            lambda c: catalog_step(c, "contract.matrix")["commands"].pop(1),
+            lambda c: catalog_step(c, "contract.matrix")["commands"][2].__setitem__(1, "tools/matrix_pin.py"),
             lambda c: catalog_step(c, "contract.matrix")["commands"].reverse(),
             lambda c: catalog_step(c, "contract.matrix")["commands"][1].remove("--check"),
             lambda c: catalog_step(c, "contract.matrix")["commands"][1].__setitem__(2, "--write"),
@@ -440,7 +468,7 @@ class CatalogTests(unittest.TestCase):
             ("repository: iokaio/munarium-matrix", "repository: missing/matrix"),
             # The pinned Matrix checkout, its path and the variable that selects it.
             (
-                "ref: 67074b7692ed0e80553aba2c735a378932966a95",
+                f'ref: {tracked_values()["publisher_revision"]}',
                 "ref: feat/clearview",
             ),
             ("path: munarium-matrix-pin", "path: munarium-matrix-other"),

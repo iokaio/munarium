@@ -1,33 +1,214 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Operators (`/admin/operators`): the sign-in mode and the loaded identity
-//! mapping, read-only.
-//!
-//! Until unit S-06 lands, each route serves the "not yet available"
-//! panel under its registered navigation entry (unit S-01). The owning unit
-//! replaces the handlers and adds its detail and action routes to
-//! [`routes`], so the console's route table in `dashboard/mod.rs` does not
-//! change.
+//! Read-only comparison of the identity resolved by Server and Matrix.
 
+use super::states::{stacked_table, Panel, TlsReason};
+use super::{admin_auth_for_page, render, AdminCtx, SignInKind};
+use crate::charts::esc;
+use crate::matrix_mgmt::Error;
 use crate::state::AppState;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
+use munarium_providers::outbound;
 use std::sync::Arc;
 
-/// This module's console routes, merged into the console router.
+const PAGE: &str = "/admin/operators";
+const GUIDE: &str = "guides/evidence-hierarchy.md";
+
 pub(super) fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/admin/operators", get(page))
+    Router::new().route(PAGE, get(page))
 }
 
 pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    super::states::stub(
-        &state,
-        &headers,
-        "operators",
-        "Operators",
-        Some(("/admin/console-sessions", "console sessions")),
-    )
-    .await
+    let admin = match admin_auth_for_page(&state, &headers, None).await {
+        Ok(admin) => admin,
+        Err(response) => return response,
+    };
+    let body = comparison(&state, &admin).await;
+    render(&admin, "operators", "Operators", &body)
+}
+
+/// S-06 supplies the issuer, audience and loaded mapping above this section.
+pub(super) async fn comparison(state: &AppState, admin: &AdminCtx) -> String {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let identity = match &state.matrix_management {
+        Some(client) => client.whoami(admin, &request_id).await,
+        None => Err(Error::NotConfigured("MUNARIUM_MATRIX_BASE_URL")),
+    };
+    comparison_html(admin, &identity)
+}
+
+fn comparison_html(
+    admin: &AdminCtx,
+    identity: &crate::matrix_mgmt::ResultOf<crate::matrix_mgmt::dto::WhoAmIResponse>,
+) -> String {
+    let proxy_operator = admin
+        .operator
+        .as_ref()
+        .filter(|person| person.sign_in == SignInKind::Proxy);
+    let mode = if proxy_operator.is_some() {
+        "Proxy sign-on"
+    } else {
+        "Signed in with a shared token. Matrix records these actions against a credential, not a person. Configure proxy sign-on for per-person audit."
+    };
+    let server = match proxy_operator {
+        Some(person) => [
+            admin.tenant.tenant_id.as_str(),
+            &person.issuer,
+            &person.subject,
+            &person.display,
+            person.role.as_str(),
+        ],
+        None => [
+            admin.tenant.tenant_id.as_str(),
+            "—",
+            "—",
+            "Shared credential",
+            admin.tenant.role.as_str(),
+        ],
+    };
+    let (matrix, panel) = match identity {
+        Ok(matrix) => (
+            [
+                matrix.tenant.as_str(),
+                matrix.issuer.as_deref().unwrap_or("—"),
+                matrix.subject.as_deref().unwrap_or("—"),
+                matrix.display_name.as_deref().unwrap_or(&matrix.actor),
+                "",
+            ],
+            String::new(),
+        ),
+        Err(error) => (["—"; 5], failure_panel(error)),
+    };
+    let matrix_roles = identity
+        .as_ref()
+        .map_or_else(|_| "—".into(), |caller| caller.roles.join(", "));
+    let fields = ["Tenant", "Issuer", "Subject", "Display name", "Roles"];
+    let rows: Vec<_> = fields
+        .iter()
+        .enumerate()
+        .map(|(i, field)| {
+            vec![
+                esc(field),
+                esc(server[i]),
+                esc(if i == 4 { &matrix_roles } else { matrix[i] }),
+            ]
+        })
+        .collect();
+    let table = stacked_table(&["Identity", "Server", "Matrix"], &rows, "");
+    format!("<h2>Your identity</h2><p>{}</p>{panel}{table}", esc(mode))
+}
+
+fn failure_panel(error: &Error) -> String {
+    let panel = match error {
+        Error::NotConfigured(setting) => Panel::NotConfigured {
+            feature: "Matrix identity comparison",
+            setting,
+            guide: GUIDE,
+        },
+        Error::StaleSignIn => Panel::StaleSignIn { page: PAGE },
+        Error::NotSupported { version, feature } => Panel::NotSupported {
+            service: "Matrix",
+            version,
+            capability: feature,
+        },
+        Error::Unreachable {
+            host,
+            last_good,
+            tls,
+            ..
+        } => Panel::Unreachable {
+            service: "Matrix",
+            host,
+            last_good: *last_good,
+            reload: PAGE,
+            tls: tls.map(panel_tls),
+        },
+        Error::Refused {
+            code,
+            message,
+            seen_as,
+            request_id,
+            ..
+        } => Panel::Refused {
+            service: "Matrix",
+            code,
+            message,
+            seen_as: seen_as.as_deref(),
+            request_id,
+            registry: Some("https://github.com/iokaio/munarium-matrix/blob/main/docs/errors.md"),
+        },
+        Error::Failed { request_id } => Panel::Error {
+            message: "Matrix reported an error",
+            request_id,
+        },
+    };
+    panel.render()
+}
+
+fn panel_tls(reason: outbound::TlsReason) -> TlsReason {
+    match reason {
+        outbound::TlsReason::NotTrusted => TlsReason::NotTrusted,
+        outbound::TlsReason::NameMismatch => TlsReason::NameMismatch,
+        outbound::TlsReason::Expired => TlsReason::Expired,
+        outbound::TlsReason::NotYetValid => TlsReason::NotYetValid,
+        outbound::TlsReason::HandshakeFailed => TlsReason::HandshakeFailed,
+        outbound::TlsReason::PlaintextRefused => TlsReason::PlaintextRefused,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dashboard::{ConsoleRole, Operator};
+    use crate::state::TenantCtx;
+
+    #[test]
+    fn comparison_escapes_matrix_identity_and_preserves_server_context_on_refusal() {
+        let admin = AdminCtx {
+            tenant: TenantCtx {
+                tenant_id: "tenant-a".into(),
+                role: "mgmt".into(),
+                disabled_mode: false,
+            },
+            view_only: false,
+            csrf: String::new(),
+            binding: String::new(),
+            session: None,
+            instance: "test".into(),
+            store: "memory",
+            operator: Some(Operator {
+                issuer: "https://issuer.example.invalid".into(),
+                subject: "operator-a".into(),
+                display: "Server display name".into(),
+                role: ConsoleRole::Mgmt,
+                sign_in: SignInKind::Proxy,
+            }),
+            operator_token: None,
+        };
+        let fixture = include_str!("../../../../tests/fixtures/matrix-management/whoami.json");
+        let mut matrix: crate::matrix_mgmt::dto::WhoAmIResponse =
+            serde_json::from_str(fixture).unwrap();
+        matrix.display_name = Some("<script>Matrix display</script>".into());
+        let html = comparison_html(&admin, &Ok(matrix));
+        assert!(html.contains("Server display name"));
+        assert!(html.contains("&lt;script&gt;Matrix display&lt;/script&gt;"));
+        assert!(!html.contains("<script>"));
+
+        let html = comparison_html(
+            &admin,
+            &Err(Error::Refused {
+                code: "operator_tenant_mismatch".into(),
+                class: None,
+                message: "Server and Matrix resolved different tenants.".into(),
+                seen_as: None,
+                request_id: "comparison-1".into(),
+            }),
+        );
+        assert!(html.contains("Server display name"));
+        assert!(html.contains("operator_tenant_mismatch"));
+        assert!(html.contains("comparison-1"));
+    }
 }

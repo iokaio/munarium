@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- The unified console discovers Matrix capabilities over verified HTTPS and
+  compares the current operator with Matrix on the Operators page. Split-role
+  deployments can set a separate Matrix control address.
+
 - Management callers can check live inference readiness and model discovery
   without spending inference budget, and report tenant-scoped attempts,
   fallbacks and measured latency. Migration 0096 adds nullable attempt latency.
