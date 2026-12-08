@@ -450,12 +450,12 @@ async fn a_redirect_to_plain_http_on_the_same_host_and_port_is_not_followed() {
         "no bearer in clear text"
     );
 
-    // Control: the stub does detect the leak. A client on the same trust
-    // anchors with reqwest's default redirect policy and no HTTPS-only rule
-    // (what `client_builder` must never hand out) follows the downgrade and
-    // sends the bearer in clear text.
-    let leaky = policy_with_bundle(&ca.pem, true)
-        .trust_builder()
+    // Control: the stub does detect the leak. A plain reqwest client trusting
+    // the same CA, with reqwest's default redirect policy and no HTTPS-only
+    // rule (what neither outbound builder may hand out), follows the
+    // downgrade and sends the bearer in clear text.
+    let leaky = reqwest::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(ca.pem.as_bytes()).unwrap())
         .resolve(HOST, stub.addr)
         .timeout(Duration::from_secs(10))
         .build()

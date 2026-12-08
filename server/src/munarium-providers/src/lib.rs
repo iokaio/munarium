@@ -1171,6 +1171,85 @@ pub fn build_provider(doc: &ProviderConfigDoc) -> Result<Box<dyn ModelProvider>>
 mod tests {
     use super::*;
 
+    /// The shared provider client (Ollama, OpenAI, OpenRouter, Anthropic)
+    /// follows no redirect: a provider endpoint that answers with a redirect
+    /// to another host gets its answer returned, and the other host never
+    /// sees a request or a credential. Plain `http://` is still accepted (Q21
+    /// keeps these kinds outside the scheme rule). The control shows the leak
+    /// a following client would cause: reqwest strips `Authorization` across
+    /// hosts but forwards `x-api-key`.
+    #[tokio::test]
+    async fn the_shared_provider_client_follows_no_redirect() {
+        use std::sync::{Arc, Mutex};
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let record = seen.clone();
+        let target = axum::Router::new().fallback(move |headers: axum::http::HeaderMap| {
+            let record = record.clone();
+            async move {
+                let mut line = String::from("request");
+                for name in ["authorization", "x-api-key"] {
+                    if let Some(v) = headers.get(name) {
+                        line.push_str(&format!(" {name}={}", v.to_str().unwrap_or("?")));
+                    }
+                }
+                record.lock().unwrap().push(line);
+                "{}"
+            }
+        });
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Another host name for the same loopback address, so the redirect
+        // crosses hosts as far as the client is concerned.
+        let location = format!(
+            "http://localhost:{}/elsewhere",
+            target_listener.local_addr().unwrap().port()
+        );
+        tokio::spawn(async move { axum::serve(target_listener, target).await.unwrap() });
+        let provider = axum::Router::new().fallback(move || {
+            let location = location.clone();
+            async move {
+                (
+                    axum::http::StatusCode::TEMPORARY_REDIRECT,
+                    [(axum::http::header::LOCATION, location)],
+                )
+            }
+        });
+        let provider_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!(
+            "http://{}/v1/messages",
+            provider_listener.local_addr().unwrap()
+        );
+        tokio::spawn(async move { axum::serve(provider_listener, provider).await.unwrap() });
+
+        let response = http_client()
+            .post(&endpoint)
+            .bearer_auth("provider-token")
+            .header("x-api-key", "provider-key")
+            .body("{}")
+            .send()
+            .await
+            .expect("plain http is accepted for these kinds");
+        assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "the redirect was not followed"
+        );
+
+        let following = reqwest::Client::new()
+            .post(&endpoint)
+            .bearer_auth("provider-token")
+            .header("x-api-key", "provider-key")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert!(following.status().is_success());
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["request x-api-key=provider-key"],
+            "control: a following client carries the key to the other host"
+        );
+    }
+
     #[test]
     fn config_parses_and_rejects() {
         let yaml = r#"

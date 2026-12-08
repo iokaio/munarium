@@ -33,6 +33,10 @@ for registry availability, digests and public signing instructions. The detailed
   name mismatch, expired, not yet valid, handshake failed, plaintext
   refused). **Breaking for deployments that call Matrix or an inference
   endpoint over plain HTTP:** set the opt-out or move the peer to HTTPS.
+  Outbound clients no longer follow redirects: Matrix, inference, Ollama,
+  OpenAI, OpenRouter and Anthropic calls treat a redirect answer as a
+  failed call instead of carrying credentials to the new address. Point
+  the configured endpoint at its final address.
 - Add the console page-test harness: every console page is rendered in
   each listed state against loopback Matrix and inference stubs, and
   checked for scripts, labels, CSRF fields, styles, state markers, secret

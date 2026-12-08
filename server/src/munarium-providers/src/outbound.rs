@@ -259,11 +259,18 @@ impl OutboundPolicy {
             .redirect(reqwest::redirect::Policy::none())
     }
 
-    /// The trust anchors only, with no scheme rule: for provider kinds the
-    /// outbound rule does not reach in 1.6.0 (Ollama and the cloud provider
-    /// APIs). A bundle still adds trust; nothing is verified less.
+    /// The trust anchors with no scheme rule: for provider kinds the outbound
+    /// rule does not reach in 1.6.0 (Ollama and the cloud provider APIs). A
+    /// bundle still adds trust; nothing is verified less.
+    ///
+    /// Redirects are not followed here either. These clients carry
+    /// credentials (`Authorization: Bearer`, `x-api-key`) to configurable
+    /// endpoints, and a followed redirect could take them to another host or
+    /// to plain HTTP. A redirect answer is returned as the response.
     pub fn trust_builder(&self) -> reqwest::ClientBuilder {
-        let mut builder = reqwest::Client::builder().tls_built_in_root_certs(true);
+        let mut builder = reqwest::Client::builder()
+            .tls_built_in_root_certs(true)
+            .redirect(reqwest::redirect::Policy::none());
         for c in self.roots.iter() {
             builder = builder.add_root_certificate(c.clone());
         }
