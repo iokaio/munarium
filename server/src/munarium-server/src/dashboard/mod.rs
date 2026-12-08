@@ -1236,7 +1236,7 @@ pub(crate) const NAV: &[NavGroup] = &[
                 "/admin/matrix/author",
                 "matrix author",
                 "author",
-                "Draft, validate and diff a Matrix asset, then export it to commit or apply it in place.", &["guides/evidence-hierarchy.md"]),
+                "Draft, validate and diff a Matrix asset, then export it to commit or apply it in place.", &["guides/console.md"]),
         ],
     },
     NavGroup {
@@ -2562,6 +2562,44 @@ mod tests {
         let rows = audit_rows(state, &tenant.tenant_id, "sign-out").await;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].outcome, "failed");
+
+        let apply = audit::begin(
+            state,
+            &tenant,
+            None,
+            operator.sign_in,
+            Some(&operator),
+            ServerAction::MatrixAuthor {
+                action: audit::MatrixAuthorAction::Apply,
+                target: Some("sample@2"),
+                decision_id: Some("decision-42"),
+            },
+        )
+        .await
+        .unwrap();
+        let apply_id = apply.id();
+        apply.finish(state, Completion::Ok).await.unwrap();
+        let report = audit::list_matching(
+            state,
+            &tenant.tenant_id,
+            &ReportQuery::default(),
+            Some(apply_id),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].id, apply_id);
+        assert_eq!(report.rows[0].product, "matrix");
+        assert_eq!(report.rows[0].decision_id.as_deref(), Some("decision-42"));
+        let report = audit::list_matching(
+            state,
+            &other.tenant_id,
+            &ReportQuery::default(),
+            Some(apply_id),
+        )
+        .await
+        .unwrap();
+        assert!(report.rows.is_empty());
 
         audit::record_unscoped_signin_refusal(
             state,

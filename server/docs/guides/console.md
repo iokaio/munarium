@@ -53,3 +53,30 @@ to that kind and version. Older Matrix versions and legacy journal records
 can report drift with only a `name@version` reference. Every matching registry
 asset then shows “drift reported for name@version; Matrix did not report the
 kind.”
+
+### Author assets
+
+Open **Matrix → Author**. Choose a data source to seed a query contract,
+load a stored asset version, or paste asset YAML. **Validate and diff**
+shows Matrix findings and compares the draft with the latest applied
+version. The editor accepts up to 256 KiB. Drafts travel with the form
+between steps, so save a local copy before leaving the page.
+
+1. Select **Export for git** to download the YAML and its SHA-256 manifest.
+   Save both files together if you want to verify the YAML with
+   `sha256sum -c <file.yaml.sha256>`. Commit the YAML and apply it through
+   the normal Git-managed workflow.
+2. To apply immediately, expand **Review apply in place**, type the
+   displayed `name@version`, and enter a decision ID and reason. A proxy
+   sign-in needs a Matrix `rw` grant. With token sign-in, provide a Matrix
+   `rw` token for the operation. If the latest version has changed since
+   review, validate again and review the new diff.
+3. Use the result page's request ID to find the operation in the Matrix
+   journal. The result also shows the decision ID. A console apply flags
+   drift on the registry version. Applying that version from git clears it.
+
+| Author operation | CLI equivalent |
+|---|---|
+| Seed from a source | `mxctl introspect <source> --draft` |
+| Validate YAML | `mxctl validate -f <file.yaml> --remote` |
+| Apply a version through the API | `mxctl apply -f <file.yaml>` |

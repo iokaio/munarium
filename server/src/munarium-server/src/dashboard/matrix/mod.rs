@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Routes and shared registry read context for the unified Matrix console.
 
+mod author;
 mod document_sources;
 mod jobs;
 mod sources;
 pub(super) mod status;
 
-use super::states::stub;
 use crate::state::AppState;
 use axum::{
-    extract::State,
     http::HeaderMap,
     response::{IntoResponse, Response},
     routing::get,
@@ -41,18 +40,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
             "/admin/matrix/registry/{kind}/{name}",
             get(registry::detail),
         )
-        .route("/admin/matrix/author", get(author))
-}
-
-pub(super) async fn author(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    stub(
-        &state,
-        &headers,
-        "matrix author",
-        "Matrix author",
-        Some(("/admin/matrix", "Matrix status")),
-    )
-    .await
+        .merge(author::routes())
 }
 
 use super::states::{self, Panel, TlsReason};

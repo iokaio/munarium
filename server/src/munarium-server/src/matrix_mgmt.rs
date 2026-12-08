@@ -24,6 +24,9 @@ const SHARED: &str = "MUNARIUM_CONSOLE_MATRIX_SHARED";
 const REQUEST_ID: &str = "x-munarium-request-id";
 const OPERATOR_TOKEN: &str = "x-munarium-operator-token";
 const CONSOLE_SESSION: &str = "x-munarium-console-session";
+const DECISION_ID: &str = "x-munarium-decision-id";
+const EXPECTED_ASSET_VERSION: &str = "x-munarium-expected-asset-version";
+pub(crate) const CONDITIONAL_ASSET_APPLY: &str = "conditional-asset-apply";
 const READ: Duration = Duration::from_secs(5);
 const WRITE: Duration = Duration::from_secs(30);
 const LONG_ACTION: Duration = Duration::from_secs(60);
@@ -270,6 +273,7 @@ struct Call<'a> {
     name: Option<&'a str>,
     query: Query<'a>,
     body: Body,
+    asset_review: Option<AssetApplyReview<'a>>,
 }
 
 impl<'a> Call<'a> {
@@ -279,6 +283,7 @@ impl<'a> Call<'a> {
             name: None,
             query: &[],
             body: Body::Empty,
+            asset_review: None,
         }
     }
 }
@@ -673,6 +678,12 @@ impl Client {
             .timeout(call.operation.timeout)
             .header(REQUEST_ID, id)
             .query(call.query);
+        if let Some(review) = call.asset_review {
+            request = request.header(DECISION_ID, review.decision_id).header(
+                EXPECTED_ASSET_VERSION,
+                review.latest.unwrap_or(0).to_string(),
+            );
+        }
         if let Some(credentials) = credentials {
             let sensitive = |value: &str| {
                 let mut header = HeaderValue::from_str(value).map_err(|_| failure(id))?;
@@ -1094,11 +1105,18 @@ impl Client {
         admin: &AdminCtx,
         id: &str,
         draft: String,
+        review: AssetApplyReview<'_>,
         token: Option<&Secret>,
     ) -> ResultOf<ApplyResponse> {
         let call = Call {
+            asset_review: Some(review),
             body: draft_body(draft, id)?,
-            ..Call::new(Operation::post("/v1/assets", None, Plane::Control, WRITE))
+            ..Call::new(Operation::post(
+                "/v1/assets",
+                Some(CONDITIONAL_ASSET_APPLY),
+                Plane::Control,
+                WRITE,
+            ))
         };
         self.action(call, admin, id, ActionRole::Rw, token).await
     }
@@ -1165,6 +1183,11 @@ impl Client {
         };
         self.action(call, admin, id, ActionRole::Rw, token).await
     }
+}
+
+pub(crate) struct AssetApplyReview<'a> {
+    pub decision_id: &'a str,
+    pub latest: Option<u32>,
 }
 
 impl AssetKind {

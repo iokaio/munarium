@@ -330,7 +330,20 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/inference/bindings").expect(&["not-configured"]),
         Case::page("/admin/inference/fixture").expect(&["not-configured"]),
         // matrix
-        Case::page("/admin/matrix/author").expect(NOT_YET),
+        Case::page("/admin/matrix/author").expect(&["not-configured"]),
+        Case::page("/admin/matrix/author/apply"),
+        Case::page("/admin/matrix/author")
+            .matrix(Tls, Healthy)
+            .expect(&["ok"]),
+        Case::page("/admin/matrix/author")
+            .matrix(Tls, OldVersion)
+            .expect(&["not-supported"]),
+        Case::page("/admin/matrix/author")
+            .matrix(Tls, Refusing)
+            .expect(&["refused"]),
+        Case::page("/admin/matrix/author")
+            .matrix(Tls, Unavailable)
+            .expect(&["unreachable"]),
         Case::page("/admin/providers")
             .inference(Transport::Tls, Condition::Healthy)
             .waive(PROVIDERS_TABLES),
@@ -602,9 +615,13 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
         let operations = is_matrix_operations(case.path);
         let registry = is_matrix_registry(case.path);
         let settings = case.path.starts_with("/admin/settings");
-        if operations || registry || settings || case.path == "/admin/operators" {
+        let author = case.path.starts_with("/admin/matrix/author");
+        if operations || registry || settings || author || case.path == "/admin/operators" {
             let token = self::matrix::configure(&mut config, pki, stub)?;
             self::matrix::replies(stub, condition, case.matrix_empty, operations, None);
+            if author && condition == Condition::Healthy {
+                self::matrix::author_fixtures(stub);
+            }
             if registry && condition == Condition::Healthy {
                 registry_fixtures(stub, case.matrix_registry_data);
             }

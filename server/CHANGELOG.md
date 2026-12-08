@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- Matrix Author in the Server console seeds, validates and diffs asset YAML,
+  exports the draft and its SHA-256 manifest, and supports reviewed applies
+  with a decision ID and protection against stale registry state.
+  [Matrix author guide](docs/guides/console.md#author-assets)
+
 - The console adds opt-in, one-time bootstrap on PostgreSQL, management-token
   guidance, and operator, role and sign-in kind columns in Console sessions.
   Console HSTS, plaintext banners and public-origin sign-in links follow

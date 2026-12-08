@@ -35,6 +35,30 @@ pub(crate) enum ServerAction<'a> {
     SignIn,
     SignOut,
     SignInRefused,
+    MatrixAuthor {
+        action: MatrixAuthorAction,
+        target: Option<&'a str>,
+        decision_id: Option<&'a str>,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MatrixAuthorAction {
+    Seed,
+    Validate,
+    Export,
+    Apply,
+}
+
+impl MatrixAuthorAction {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Seed => "matrix.source.introspect",
+            Self::Validate => "matrix.asset.validate",
+            Self::Export => "matrix.asset.export",
+            Self::Apply => "matrix.asset.apply",
+        }
+    }
 }
 
 impl ServerAction<'_> {
@@ -52,6 +76,7 @@ impl ServerAction<'_> {
             Self::SignIn => ("sign-in", None),
             Self::SignOut => ("sign-out", None),
             Self::SignInRefused => ("sign-in.refused", None),
+            Self::MatrixAuthor { action, target, .. } => (action.key(), target.map(str::to_owned)),
         }
     }
 }
@@ -107,6 +132,8 @@ pub(crate) struct ConsoleAction {
     pub(crate) product: String,
     pub(crate) action: String,
     pub(crate) target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) decision_id: Option<String>,
     pub(crate) outcome: String,
     pub(crate) refusal_code: Option<String>,
     detail: Option<String>,
@@ -144,6 +171,7 @@ pub(crate) enum Completion {
     Refused(&'static str),
     Unreachable(&'static str),
     Failed,
+    Unknown,
 }
 
 impl Completion {
@@ -193,11 +221,16 @@ pub(crate) async fn begin(
         display_name: operator.map(|o| o.display.clone()),
         product: match action {
             ServerAction::InferenceCheck(_) | ServerAction::InferenceProbe(_) => "inference",
+            ServerAction::MatrixAuthor { .. } => "matrix",
             _ => "server",
         }
         .into(),
         action: action_key.into(),
         target,
+        decision_id: match action {
+            ServerAction::MatrixAuthor { decision_id, .. } => decision_id.map(str::to_owned),
+            _ => None,
+        },
         outcome: "unknown".into(),
         refusal_code: None,
         detail: None,
@@ -212,8 +245,8 @@ pub(crate) async fn begin(
         };
         sqlx::query(
             "INSERT INTO console_actions (tenant_id, id, at, instance_id, session_id,
-                 auth_kind, issuer, subject, display_name, product, action, target, outcome, token_sign_in_kind)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'unknown', $13)",
+                 auth_kind, issuer, subject, display_name, product, action, target, outcome, token_sign_in_kind, decision_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'unknown', $13, $14)",
         )
         .bind(&row.tenant_id)
         .bind(row.id)
@@ -228,6 +261,7 @@ pub(crate) async fn begin(
         .bind(&row.action)
         .bind(&row.target)
         .bind(token_sign_in_kind)
+        .bind(&row.decision_id)
         .execute(pool)
         .await
         .map_err(|_| audit_unavailable())?;
@@ -247,6 +281,10 @@ pub(crate) async fn begin(
 }
 
 impl Attempt {
+    pub(crate) fn id(&self) -> Uuid {
+        self.key.1
+    }
+
     /// Finish only the row opened by this attempt. Storage failures leave
     /// the initial outcome visible for investigation.
     pub(crate) async fn finish(self, state: &AppState, completion: Completion) -> Result<()> {
@@ -256,6 +294,7 @@ impl Attempt {
             Completion::Refused(code) => ("refused", Some(code), None),
             Completion::Unreachable(code) => ("unreachable", Some(code), None),
             Completion::Failed => ("failed", None, None),
+            Completion::Unknown => ("unknown", None, None),
         };
         let duration = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
         if let Some(pool) = state.pg_pool() {
@@ -431,7 +470,7 @@ pub(crate) async fn list_matching(
         sqlx::query_as::<_, ConsoleAction>(
             "SELECT tenant_id, id, at, instance_id, session_id,
                     COALESCE(token_sign_in_kind, auth_kind) AS auth_kind, issuer, subject,
-                    display_name, product, action, target, outcome, refusal_code, detail, duration_ms
+                    display_name, product, action, target, decision_id, outcome, refusal_code, detail, duration_ms
                FROM console_actions WHERE tenant_id = $1
                 AND ($2::text IS NULL OR subject = $2)
                 AND ($3::text IS NULL OR product = $3)

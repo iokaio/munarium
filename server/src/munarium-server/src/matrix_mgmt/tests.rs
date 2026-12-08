@@ -369,9 +369,40 @@ async fn document_administration_requires_mgmt_in_both_sign_in_modes() {
 }
 
 #[tokio::test]
+async fn asset_apply_refuses_matrix_without_conditional_review_support() {
+    let f = Fixture::new();
+    let stub = f.matrix().await;
+    let client = f.client(&stub);
+    let typed = Secret::new(TYPED.into());
+    let result = client
+        .apply(
+            &admin(false),
+            ID,
+            "{}".into(),
+            AssetApplyReview {
+                decision_id: "fixture-decision",
+                latest: None,
+            },
+            Some(&typed),
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(Error::Refused { from_matrix: false, ref code, .. }) if code == "matrix_capability_missing"
+    ));
+    assert!(!stub.seen().iter().any(|call| call.method == "POST"));
+}
+
+#[tokio::test]
 async fn other_actions_enforce_the_catalogue_and_decisions_use_the_console_request_id() {
     let f = Fixture::new();
     let stub = f.matrix().await;
+    let mut conditional_version = version();
+    conditional_version["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(CONDITIONAL_ASSET_APPLY));
+    stub.set("GET", "/version", Reply::Json(200, conditional_version));
     let client = f.client(&stub);
     let mut admin = admin(false);
     // Exercise the Matrix check on each call even though validation is cacheable.
@@ -435,7 +466,16 @@ async fn other_actions_enforce_the_catalogue_and_decisions_use_the_console_reque
                 .await
                 .map(|_| ()),
             client
-                .apply(&admin, ID, "{}".into(), token)
+                .apply(
+                    &admin,
+                    ID,
+                    "{}".into(),
+                    AssetApplyReview {
+                        decision_id: "fixture-decision",
+                        latest: None,
+                    },
+                    token,
+                )
                 .await
                 .map(|_| ()),
             client
@@ -458,6 +498,11 @@ async fn other_actions_enforce_the_catalogue_and_decisions_use_the_console_reque
             .collect();
         if role == "rw" {
             assert_eq!(posts.len(), results.len());
+            let apply = posts.iter().find(|r| r.path == "/v1/assets").unwrap();
+            assert_eq!(header(apply, REQUEST_ID), Some(ID));
+            assert_eq!(header(apply, DECISION_ID), Some("fixture-decision"));
+            assert_eq!(header(apply, EXPECTED_ASSET_VERSION), Some("0"));
+
             for action in ["promote", "demote", "rollback"] {
                 let path = format!("/v1/mappings/mapping/{action}");
                 let request = posts.iter().find(|r| r.path == path).unwrap();

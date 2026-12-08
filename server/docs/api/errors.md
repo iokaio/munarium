@@ -36,6 +36,11 @@ The [console actions report](rest.md#console-actions-report) uses
 `storage-error` when the audit store cannot be read. A row's
 `refusal_code` describes the action's recorded outcome.
 
+[Matrix Author](../guides/console.md#author-assets) returns an HTML refusal
+with HTTP 413 for drafts over 256 KiB. A confirmation that no longer matches
+the review or a Matrix `stale_review` returns HTTP 409. Validate the draft
+again to review the current applied version.
+
 The [live inference status](rest.md#inference-status-and-report) represents
 upstream failures in its response body. The TLS reason codes shared with
 inference probes and attempts are `tls_not_trusted`, `tls_name_mismatch`,
