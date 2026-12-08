@@ -187,6 +187,11 @@ proto3 zero-sentinel rules, and surface the documented transport gaps as typed e
 provide the same management operations, tenant scope and response payloads as
 the [REST inference routes](rest.md#inference-status-and-report).
 
+`ServerApiService.ConsoleActionsReport` serves the
+[console actions report](rest.md#console-actions-report) with the same
+management authorization, filters and response as REST. Pass the filters
+as `query_parameters` and send the management bearer and uid as metadata.
+
 - Server 1.2 supplies a named `ServerApiService` RPC for every documented REST
   operation, including reports, findings, chronology rules, provider budgets,
   authoring, bulk ingest, artifact administration and streaming turns. Operator

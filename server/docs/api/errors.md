@@ -26,6 +26,11 @@ diagnostics record a redacted reason such as `groups_overage`, separately
 from the API problem slugs in this registry. See the
 [proxy sign-on guide](../guides/console-proxy-sign-on.md).
 
+The [console actions report](rest.md#console-actions-report) uses
+`invalid-input` for an invalid cursor, limit or time window and
+`storage-error` when the audit store cannot be read. A row's
+`refusal_code` describes the action's recorded outcome.
+
 The [live inference status](rest.md#inference-status-and-report) represents
 upstream failures in its response body. The TLS reason codes shared with
 inference probes and attempts are `tls_not_trusted`, `tls_name_mismatch`,

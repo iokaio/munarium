@@ -240,6 +240,7 @@ impl Modify for SecurityAddon {
         crate::inference::probe_provider,
         crate::inference::inference_status,
         crate::inference::report::inference_report,
+        crate::console_audit::console_actions_report,
         crate::inference::get_inference,
         crate::inference::put_inference,
         crate::inference::enroll_inference,

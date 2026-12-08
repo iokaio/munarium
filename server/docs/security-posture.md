@@ -308,3 +308,23 @@ enabling it anywhere new.
 - [ ] Decide `MUNARIUM_TOKEN_REVOCATION_CHECK` per compliance posture.
 - [ ] Leave `MUNARIUM_MCP` unset unless agents need the endpoint; if enabled, set `MUNARIUM_TOKEN_REVOCATION_CHECK=true`, restrict `MUNARIUM_MCP_ALLOWED_ORIGINS`, and have the broker issue `mcp` only with the narrowest data-plane scopes ([operator guide](ops/mcp.md)).
 - [ ] Postgres credentials distinct from any app secret; the DBA deletion runbook (`docs/ops/index-deletion-runbook.md`) gated by change control.
+
+## Console action audit
+
+The console records token issuance, token revocation, console session
+revocation and run step approval under the verified tenant. The console
+actions page and [management report](api/rest.md#console-actions-report)
+show attempts, including refusals such as failed CSRF or role checks.
+Records exclude credentials, CSRF values, review plans and typed
+confirmations. The operator subject is recorded when the console has
+verified a person. Token sign-in identifies a credential.
+
+An attempt starts with outcome `unknown`. It receives its final outcome
+after the operation. An interruption can therefore leave an `unknown`
+row. A write cannot proceed if the console cannot open its audit row.
+
+S-06 connects sign-in and sign-out to the same writer. A refused sign-in
+with a verified tenant has a tenant audit row. Before tenant verification,
+the sign-in integration emits a redacted structured log and increments
+`munarium_console_signin_refused_total{reason}`. Invalid tokens, unverifiable
+identity tokens and identities with no tenant mapping create no tenant rows.

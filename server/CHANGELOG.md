@@ -12,6 +12,11 @@ for registry availability, digests and public signing instructions. The detailed
   revocable session to the mapped operator, tenant and role. Migration 0093
   adds the session identity fields.
 
+- The console records token issues, token and console session revocations,
+  and run step approvals, including tenant-scoped refusals. View the records
+  in the console or through the management report on REST and gRPC. Token
+  issuance records the operator subject when the console has resolved one.
+
 - Management callers can check live inference readiness and model discovery
   without spending inference budget, and report tenant-scoped attempts,
   fallbacks and measured latency. Migration 0096 adds nullable attempt latency.

@@ -1269,6 +1269,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def console_actions_report(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reports/console-actions"""
+        return self._call(
+            "ConsoleActionsReport",
+            "GET",
+            "/v1/reports/console-actions",
+            "application/json",
+            request,
+        )
+
     def cost(
         self,
         request: ApiRequest | None = None,
@@ -3217,6 +3230,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "Budgets",
             "GET",
             "/v1/reports/budgets",
+            "application/json",
+            request,
+        )
+
+    async def console_actions_report(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reports/console-actions"""
+        return await self._call(
+            "ConsoleActionsReport",
+            "GET",
+            "/v1/reports/console-actions",
             "application/json",
             request,
         )

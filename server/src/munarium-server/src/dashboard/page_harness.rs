@@ -245,7 +245,10 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/findings"),
         Case::page("/admin/mcp"),
         Case::page("/admin/console-sessions"),
-        Case::page("/admin/console-actions").expect(NOT_YET),
+        Case::page("/admin/console-actions").expect(&["empty"]),
+        Case::page("/admin/console-actions?from=bad")
+            .status(400)
+            .expect(&["error"]),
         Case::page("/admin/operators"),
         // platform
         Case::page("/admin/providers").waive(PROVIDERS_TABLES),

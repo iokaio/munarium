@@ -12,6 +12,7 @@ use super::{
     stale_form, store_note, window_of, CsrfOnlyForm, Tone,
 };
 use crate::charts::{self, esc};
+use crate::console_audit::{self, Completion, ServerAction};
 use crate::reports_api;
 use crate::state::AppState;
 use axum::extract::{Form, Path, Query, State};
@@ -1102,22 +1103,49 @@ fn csv(s: &str) -> Vec<String> {
 pub(super) async fn token_issue(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Form(form): Form<IssueForm>,
+    form: Result<Form<IssueForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers).await {
+    let action = ServerAction::TokenIssue;
+    let admin = match super::console_actions::action_auth(&state, &headers, action).await {
         Ok(c) => c,
         Err(r) => return r,
     };
-    if admin.view_only {
-        return notice(
-            &admin,
+    token_issue_as(&state, &admin, form).await
+}
+
+pub(super) async fn token_issue_as(
+    state: &AppState,
+    admin: &super::AdminCtx,
+    form: Result<Form<IssueForm>, axum::extract::rejection::FormRejection>,
+) -> Response {
+    console_audit::record_action(
+        state,
+        admin,
+        ServerAction::TokenIssue,
+        issue_token(state, admin, form),
+    )
+    .await
+}
+
+async fn issue_token(
+    state: &AppState,
+    admin: &super::AdminCtx,
+    form: Result<Form<IssueForm>, axum::extract::rejection::FormRejection>,
+) -> (Completion, Response) {
+    if admin.read_only() {
+        return super::console_actions::view_refusal(
+            admin,
             "tokens",
             "Tokens",
             "view-only passthrough — issue tokens on the server's own /admin",
         );
     }
-    if !csrf_ok(&admin, &form._csrf) {
-        return stale_form(&admin, "tokens", "Tokens");
+    let Form(form) = match form {
+        Ok(form) => form,
+        Err(error) => return Completion::Refused("invalid-form").respond(error.into_response()),
+    };
+    if !csrf_ok(admin, &form._csrf) {
+        return Completion::Refused("csrf").respond(stale_form(admin, "tokens", "Tokens"));
     }
     let mut scopes = Vec::new();
     if form.scope_query.is_some() {
@@ -1135,11 +1163,11 @@ pub(super) async fn token_issue(
         runbook_refs: (!runbook_refs.is_empty()).then_some(runbook_refs),
         ttl_secs: parse_num(&form.ttl_secs),
     };
-    // `issued_by` is the audit column the REST path fills with the caller's
-    // asserted uid; the console has no uid, so it names itself.
-    match crate::tokens_api::op_issue_token(&state, "admin-console", &admin.tenant.tenant_id, req)
-        .await
-    {
+    let issued_by = admin
+        .operator
+        .as_ref()
+        .map_or("admin-console", |operator| operator.subject.as_str());
+    match crate::tokens_api::op_issue_token(state, issued_by, &admin.tenant.tenant_id, req).await {
         Ok(resp) => {
             let body = format!(
                 r#"<div class="notice">token minted — copy it now; it is shown once and never stored (the audit keeps only the jti and claims).</div>
@@ -1154,9 +1182,11 @@ pub(super) async fn token_issue(
                     ),
                 ])
             );
-            render(&admin, "tokens", "Token minted", &body)
+            Completion::Issued(resp.jti).respond(render(admin, "tokens", "Token minted", &body))
         }
-        Err(e) => notice(&admin, "tokens", "Tokens", &e.to_string()),
+        Err(e) => {
+            Completion::from_error(&e).respond(notice(admin, "tokens", "Tokens", &e.to_string()))
+        }
     }
 }
 
@@ -1350,37 +1380,43 @@ pub(super) async fn token_revoke_confirm(
     State(state): State<Arc<AppState>>,
     Path(jti): Path<String>,
     headers: HeaderMap,
-    Form(form): Form<ConfirmForm>,
+    form: Result<Form<ConfirmForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers).await {
+    let action = ServerAction::TokenRevoke(&jti);
+    let admin = match super::console_actions::action_auth(&state, &headers, action).await {
         Ok(c) => c,
         Err(r) => return r,
     };
-    if admin.view_only {
-        return notice(
+    console_audit::record_action(&state, &admin, action, async {
+    if admin.read_only() {
+        return super::console_actions::view_refusal(
             &admin,
             "tokens",
             "Tokens",
             "view-only passthrough — revoke on the server's own /admin",
         );
     }
+    let Form(form) = match form {
+        Ok(form) => form,
+        Err(error) => return Completion::Refused("invalid-form").respond(error.into_response()),
+    };
     if !csrf_ok(&admin, &form._csrf) {
-        return stale_form(&admin, "tokens", "Tokens");
+        return Completion::Refused("csrf").respond(stale_form(&admin, "tokens", "Tokens"));
     }
     if form.confirm.trim() != jti {
-        return render_review(
+        return Completion::Refused("confirmation-mismatch").respond(render_review(
             &state,
             &admin,
             &jti,
             StatusCode::UNPROCESSABLE_ENTITY,
             Some("The identifier you typed does not match this token's jti. Nothing was revoked."),
         )
-        .await;
+        .await);
     }
     let title = review_title(&jti);
     let t = match reports_api::op_get_token(&state, &admin.tenant.tenant_id, &jti).await {
         Ok(t) => t,
-        Err(e) => return error_panel(&admin, "tokens", &title, &e),
+        Err(e) => return Completion::from_error(&e).respond(error_panel(&admin, "tokens", &title, &e)),
     };
     let conflict = |msg: String| {
         (
@@ -1399,23 +1435,24 @@ pub(super) async fn token_revoke_confirm(
             .into_response()
     };
     if let Some(at) = &t.revoked_at {
-        return conflict(format!(
+        return Completion::Refused("already-revoked").respond(conflict(format!(
             "This token was already revoked at {at}. Nothing changed."
-        ));
+        )));
     }
     if !super::plan_ok(&admin, REVOKE_ACTION, &jti, &token_revision(&t), &form.plan) {
-        return conflict(
+        return Completion::Refused("stale-plan").respond(conflict(
             "This confirmation no longer matches the token, operator or server it was reviewed against (the token changed, another credential is submitting it, or the server restarted). Nothing was revoked; review it again."
                 .into(),
-        );
+        ));
     }
     match reports_api::op_revoke_token_if_unrevoked(&state, &admin.tenant.tenant_id, &jti).await {
-        Ok(true) => Redirect::to("/admin/tokens").into_response(),
+        Ok(true) => Completion::Ok.respond(Redirect::to("/admin/tokens").into_response()),
         Ok(false) => {
-            conflict("This token was revoked by another request first. Nothing changed.".into())
+            Completion::Refused("already-revoked").respond(conflict("This token was revoked by another request first. Nothing changed.".into()))
         }
-        Err(e) => notice(&admin, "tokens", "Tokens", &e.to_string()),
+        Err(e) => Completion::from_error(&e).respond(notice(&admin, "tokens", "Tokens", &e.to_string())),
     }
+    }).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1470,7 +1507,7 @@ pub(super) async fn audit(
         before: non_empty(&q.before),
     };
     let form = format!(
-        r#"<form class="action" method="get" action="/admin/audit"><label>uid <input type="text" name="uid" value="{}"></label><label>session <input type="text" name="session" value="{}"></label><label>runbook <input type="text" name="runbook" value="{}"></label><button type="submit">filter</button></form>"#,
+        r#"<p>See <a href="/admin/console-actions">console actions</a> for operator actions and the <a href="/admin/matrix/journal">Matrix journal</a> for Matrix operations.</p><form class="action" method="get" action="/admin/audit"><label>uid <input type="text" name="uid" value="{}"></label><label>session <input type="text" name="session" value="{}"></label><label>runbook <input type="text" name="runbook" value="{}"></label><button type="submit">filter</button></form>"#,
         esc(filter.uid.as_deref().unwrap_or_default()),
         esc(filter.session_id.as_deref().unwrap_or_default()),
         esc(filter.runbook.as_deref().unwrap_or_default()),

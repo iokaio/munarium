@@ -12,6 +12,7 @@ use super::{
     notice, pill, render, short, stale_form, Tone,
 };
 use crate::charts::esc;
+use crate::console_audit::{self, Completion, ServerAction};
 use crate::console_sessions::{self as store, SessionRecord};
 use crate::state::AppState;
 use axum::extract::{Form, Path, State};
@@ -286,37 +287,43 @@ pub(super) async fn revoke_confirm(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
-    Form(form): Form<RevokeConfirmForm>,
+    form: Result<Form<RevokeConfirmForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers).await {
+    let action = ServerAction::SessionRevoke(&session_id);
+    let admin = match super::console_actions::action_auth(&state, &headers, action).await {
         Ok(c) => c,
         Err(r) => return r,
     };
-    if admin.view_only {
-        return notice(
+    console_audit::record_action(&state, &admin, action, async {
+    if admin.read_only() {
+        return super::console_actions::view_refusal(
             &admin,
             ACTIVE,
             "Console sessions",
             "view-only passthrough — revoke on the server's own /admin",
         );
     }
+    let Form(form) = match form {
+        Ok(form) => form,
+        Err(error) => return Completion::Refused("invalid-form").respond(error.into_response()),
+    };
     if !csrf_ok(&admin, &form._csrf) {
-        return stale_form(&admin, ACTIVE, "Console sessions");
+        return Completion::Refused("csrf").respond(stale_form(&admin, ACTIVE, "Console sessions"));
     }
     if form.confirm.trim() != session_id {
-        return render_review(
+        return Completion::Refused("confirmation-mismatch").respond(render_review(
             &state,
             &admin,
             &session_id,
             StatusCode::UNPROCESSABLE_ENTITY,
             Some("The identifier you typed does not match this session's id. Nothing was revoked."),
         )
-        .await;
+        .await);
     }
     let title = review_title(&session_id);
     let r = match store::get(&state, &admin.tenant.tenant_id, &session_id).await {
         Ok(r) => r,
-        Err(e) => return error_panel(&admin, ACTIVE, &title, &e),
+        Err(e) => return Completion::from_error(&e).respond(error_panel(&admin, ACTIVE, &title, &e)),
     };
     let conflict = |msg: &str| {
         (
@@ -335,7 +342,7 @@ pub(super) async fn revoke_confirm(
             .into_response()
     };
     if r.revoked_at.is_some() {
-        return conflict("This session was already ended. Nothing changed.");
+        return Completion::Refused("already-revoked").respond(conflict("This session was already ended. Nothing changed."));
     }
     if !super::plan_ok(
         &admin,
@@ -344,13 +351,14 @@ pub(super) async fn revoke_confirm(
         &session_revision(&r),
         &form.plan,
     ) {
-        return conflict(
+        return Completion::Refused("stale-plan").respond(conflict(
             "This confirmation no longer matches the session or operator it was reviewed against (the session changed, another credential is submitting it, or the server restarted). Nothing was revoked; review it again.",
-        );
+        ));
     }
     match store::revoke_if_unrevoked(&state, &admin.tenant.tenant_id, &session_id).await {
-        Ok(true) => Redirect::to(LIST).into_response(),
-        Ok(false) => conflict("This session was ended by another request first. Nothing changed."),
-        Err(e) => notice(&admin, ACTIVE, "Console sessions", &e.to_string()),
+        Ok(true) => Completion::Ok.respond(Redirect::to(LIST).into_response()),
+        Ok(false) => Completion::Refused("already-revoked").respond(conflict("This session was ended by another request first. Nothing changed.")),
+        Err(e) => Completion::from_error(&e).respond(notice(&admin, ACTIVE, "Console sessions", &e.to_string())),
     }
+    }).await
 }

@@ -300,6 +300,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/reports/budgets */
     public ApiResponse budgets(ApiRequest request) { return call("Budgets", "GET", "/v1/reports/budgets", "application/json", request); }
     public CompletableFuture<ApiResponse> budgetsAsync(ApiRequest request) { return async(() -> budgets(request)); }
+    /** GET /v1/reports/console-actions */
+    public ApiResponse consoleActionsReport(ApiRequest request) { return call("ConsoleActionsReport", "GET", "/v1/reports/console-actions", "application/json", request); }
+    public CompletableFuture<ApiResponse> consoleActionsReportAsync(ApiRequest request) { return async(() -> consoleActionsReport(request)); }
     /** GET /v1/reports/cost */
     public ApiResponse cost(ApiRequest request) { return call("Cost", "GET", "/v1/reports/cost", "application/json", request); }
     public CompletableFuture<ApiResponse> costAsync(ApiRequest request) { return async(() -> cost(request)); }
