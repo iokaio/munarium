@@ -781,7 +781,7 @@ pub struct CollectionOps {
     pub builds_pending: i64,
     /// When a source was last bound to the collection, as
     /// `YYYY-MM-DD HH:MM:SS UTC`; `None` when nothing is bound.
-    pub last_ingest_at: Option<String>,
+    pub last_bound_at: Option<String>,
     /// The inference binding's state (`bound`, `enrolled`, `rolled_back`);
     /// `None` when the collection has no binding.
     pub inference_state: Option<String>,
@@ -850,7 +850,7 @@ pub async fn op_collection_ops(
                 serving_artifact,
                 run,
                 pend,
-                last_ingest_at,
+                last_bound_at,
                 inference_state,
             )| CollectionOps {
                 collection_id,
@@ -859,7 +859,7 @@ pub async fn op_collection_ops(
                 serving_artifact,
                 builds_running: run,
                 builds_pending: pend,
-                last_ingest_at,
+                last_bound_at,
                 inference_state,
             },
         )

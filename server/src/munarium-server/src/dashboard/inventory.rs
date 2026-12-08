@@ -185,7 +185,7 @@ pub(super) struct CollectionFacts {
     /// Build jobs for the collection, running and queued, each labeled.
     pub builds: String,
     /// When a source was last bound to the collection.
-    pub last_ingest: String,
+    pub last_bound: String,
     /// The inference binding's state, or that there is none.
     pub inference: String,
 }
@@ -252,7 +252,7 @@ pub(super) fn collection_facts(
             pill("none", Tone::Warn)
         ),
     };
-    let (engine, residency, builds, last_ingest, inference) = match ops {
+    let (engine, residency, builds, last_bound, inference) = match ops {
         Err(reason) => (
             unavailable(reason),
             unavailable(reason),
@@ -292,7 +292,7 @@ pub(super) fn collection_facts(
                 },
                 o.builds_pending
             );
-            let last_ingest = match &o.last_ingest_at {
+            let last_bound = match &o.last_bound_at {
                 Some(at) => esc(at),
                 None => r#"<span class="muted">no document bound yet</span>"#.to_string(),
             };
@@ -309,7 +309,7 @@ pub(super) fn collection_facts(
                     },
                 ),
             };
-            (engine, residency, builds, last_ingest, inference)
+            (engine, residency, builds, last_bound, inference)
         }
     };
     CollectionFacts {
@@ -318,7 +318,7 @@ pub(super) fn collection_facts(
         engine,
         residency,
         builds,
-        last_ingest,
+        last_bound,
         inference,
     }
 }
@@ -337,7 +337,7 @@ fn collection_row(c: &dto::CollectionDto, f: CollectionFacts) -> Vec<String> {
         f.status,
         f.active_index,
         c.source_count.to_string(),
-        f.last_ingest,
+        f.last_bound,
         f.inference,
     ]
 }
@@ -347,7 +347,7 @@ const COLLECTION_HEADERS: &[&str] = &[
     "status",
     "active index",
     "documents",
-    "last ingest",
+    "last source bound",
     "inference",
 ];
 
@@ -381,7 +381,7 @@ pub(super) async fn collections(
                 .collect();
             let note = match &ops {
                 Err(e) if !rows.is_empty() => format!(
-                    r#"<div class="notice">last ingest and inference unavailable: {}</div>"#,
+                    r#"<div class="notice">last source bound and inference unavailable: {}</div>"#,
                     esc(e)
                 ),
                 _ => String::new(),
@@ -430,7 +430,7 @@ pub(super) async fn collections(
     };
     let body = format!(
         r#"<h2>collections</h2><div class="card">{table}</div>
-<div class="legend"><span>documents = sources bound to the collection; last ingest = when one was last bound. Open a collection for its shape, access level, compartments, serving engine, whether its serving artifact is in this replica's cache, and its build jobs. Physical index data is never deleted by any API — retirement is soft.</span></div>
+<div class="legend"><span>documents = sources bound to the collection; last source bound = when one was last bound. Open a collection for its shape, access level, compartments, serving engine, whether its serving artifact is in this replica's cache, and its build jobs. Physical index data is never deleted by any API — retirement is soft.</span></div>
 <h2>recent bulk upload sessions</h2><div class="card">{bulk}</div>"#
     );
     render(&admin, "collections", "Collections", &body)
@@ -740,6 +740,35 @@ pub(super) async fn sessions(
     render(&admin, "sessions", "Sessions", &body)
 }
 
+/// What a turn skipped and why (F3), from the recorded turn. A turn
+/// recorded before Server 1.6.0 has no record, which is said rather than
+/// shown as "none skipped".
+fn skipped_cell(skipped: Option<&[dto::SkippedCollectionDto]>) -> String {
+    match skipped {
+        None => r#"<span class="muted">not recorded: this turn predates Server 1.6.0</span>"#
+            .to_string(),
+        Some([]) => r#"<span class="muted">no permitted collection was skipped</span>"#.to_string(),
+        Some(list) => list
+            .iter()
+            .map(|c| {
+                let why = match c.reason.as_str() {
+                    crate::sessions_api::SKIPPED_NO_ACTIVE_INDEX => {
+                        "no active index version, so there was nothing to search"
+                    }
+                    _ => "skipped",
+                };
+                format!(
+                    r#"{} <span class="muted">— {} (<code>{}</code>)</span>"#,
+                    esc(&c.collection),
+                    why,
+                    esc(&c.reason)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("<br>"),
+    }
+}
+
 pub(super) async fn session(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -797,6 +826,7 @@ pub(super) async fn session(
             kv(&[
                 ("query", esc(&t.query)),
                 ("collections searched", list_or_dash(&t.collections_searched)),
+                ("collections skipped", skipped_cell(t.skipped.as_deref())),
             ]),
             json_block(&t.hits),
         ));
@@ -1880,7 +1910,7 @@ mod tests {
             serving_artifact: artifact.map(String::from),
             builds_running: 1,
             builds_pending: 2,
-            last_ingest_at: None,
+            last_bound_at: None,
             inference_state: None,
         }
     }
@@ -1966,7 +1996,7 @@ mod tests {
             &f.engine,
             &f.residency,
             &f.builds,
-            &f.last_ingest,
+            &f.last_bound,
             &f.inference,
         ] {
             assert!(v.contains(">unavailable</span>"), "{v}");
@@ -1991,12 +2021,12 @@ mod tests {
                 "status",
                 "active index",
                 "documents",
-                "last ingest",
+                "last source bound",
                 "inference"
             ]
         );
         let mut o = ops(Some("iv-1"), None, None);
-        o.last_ingest_at = Some("2026-12-07 15:37:19 UTC".into());
+        o.last_bound_at = Some("2026-12-07 15:37:19 UTC".into());
         o.inference_state = Some("enrolled".into());
         let c = collection("active", Some("iv-1"));
         let row = collection_row(&c, collection_facts(&c, Ok(&o), &never));
@@ -2047,6 +2077,29 @@ mod tests {
         assert_eq!(
             super::super::storage::split_legends(PROVIDERS_LEGEND),
             Vec::<String>::new()
+        );
+    }
+
+    /// F3: each recorded state of a turn's skipped list reads differently:
+    /// not recorded, none skipped, and each skipped collection with its
+    /// reason. Names are escaped; an unknown reason is still shown.
+    #[test]
+    fn a_turns_skipped_collections_render_with_their_reasons() {
+        assert!(skipped_cell(None).contains("not recorded"));
+        assert!(skipped_cell(Some(&[])).contains("no permitted collection was skipped"));
+        let list = [
+            dto::SkippedCollectionDto {
+                collection: "a<b".into(),
+                reason: "no_active_index".into(),
+            },
+            dto::SkippedCollectionDto {
+                collection: "c".into(),
+                reason: "later_reason".into(),
+            },
+        ];
+        assert_eq!(
+            skipped_cell(Some(&list)),
+            r#"a&lt;b <span class="muted">— no active index version, so there was nothing to search (<code>no_active_index</code>)</span><br>c <span class="muted">— skipped (<code>later_reason</code>)</span>"#
         );
     }
 }

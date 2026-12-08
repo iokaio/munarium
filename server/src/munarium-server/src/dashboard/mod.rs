@@ -2804,7 +2804,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// Against PostgreSQL: the collections list shows status, active index
-    /// version, documents, last ingest and inference as separate columns
+    /// version, documents, last source bound and inference as separate columns
     /// (F5: six in all), the recent bulk uploads count stored and skipped
     /// files apart (F15), and a collection's page shows serving engine,
     /// residency on this replica and build jobs, read from the tables.
@@ -2892,7 +2892,7 @@ mod tests {
         let body = body_string(get(&state, "/admin/collections", Some("m"), false).await).await;
         assert!(
             body.contains(
-                "<tr><th>collection</th><th>status</th><th>active index</th><th>documents</th><th>last ingest</th><th>inference</th></tr>"
+                "<tr><th>collection</th><th>status</th><th>active index</th><th>documents</th><th>last source bound</th><th>inference</th></tr>"
             ),
             "{body}"
         );
@@ -2955,6 +2955,220 @@ mod tests {
         assert!(body.contains("0 running · 1 queued"), "{body}");
         assert_classes_styled("/admin/collections/{id}", &body);
         assert_status_cues_have_text("/admin/collections/{id}", &body);
+    }
+
+    // -----------------------------------------------------------------------
+    // S-04 (1.6.0): the inventory page defects, at page level
+    // -----------------------------------------------------------------------
+
+    /// A PostgreSQL-backed console state for one fresh tenant, with a mgmt
+    /// token `m`; `None` when no test database is configured.
+    async fn s04_pg_state(prefix: &str) -> Option<(Arc<AppState>, String)> {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!(
+                "console S-04 {prefix} PostgreSQL test NOT RUN: MUNARIUM_TEST_DATABASE_URL unset"
+            );
+            return None;
+        };
+        let tenant = format!("console-{prefix}-{}", uuid::Uuid::new_v4().simple());
+        let mut cfg = test_config(AuthMode::Static(vec![(
+            "m".into(),
+            tenant.clone(),
+            "mgmt".into(),
+        )]));
+        cfg.store = StoreKind::Postgres;
+        cfg.database_url = Some(url);
+        Some((AppState::new(cfg).await.expect("state"), tenant))
+    }
+
+    /// F3, against PostgreSQL: a turn records each permitted collection it
+    /// skipped and why (migration 0097). The REST transcript, its gRPC twin
+    /// and the session page all show the record, and a turn written before
+    /// the migration reads as "not recorded", never as "none skipped".
+    #[tokio::test]
+    async fn a_turn_keeps_its_skipped_collections_on_postgres() {
+        let Some((state, tenant)) = s04_pg_state("f3").await else {
+            return;
+        };
+        let retrieval = state.retrieval_for(&tenant).unwrap();
+        let indexed = retrieval
+            .ensure_collection("indexed", "article@1", 0, &[], None)
+            .await
+            .unwrap();
+        let (source, _, _) = retrieval
+            .put_source(
+                "",
+                "text/plain",
+                "fixture/orchid.txt",
+                None,
+                b"Fictional orchid nebula notes.",
+            )
+            .await
+            .unwrap();
+        retrieval
+            .bind_source(&indexed.id, &source, None)
+            .await
+            .unwrap();
+        retrieval
+            .build_collection_index(&indexed.id, 400, 1, true)
+            .await
+            .unwrap();
+        // Permitted, but never indexed: the turn must skip it.
+        retrieval
+            .ensure_collection("pending", "article@1", 0, &[], None)
+            .await
+            .unwrap();
+        crate::runbooks_api::op_apply_runbook(
+            &state,
+            &tenant,
+            "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: { name: f3-session, version: 1 }\nspec:\n  collections: [{ name: indexed, shape: article@1 }, { name: pending, shape: article@1 }]\n  steps: [{ buildIndex: {} }]\n",
+        )
+        .await
+        .unwrap();
+        let access = munarium_access::AccessCtx::unrestricted("analyst", &tenant);
+        let session = crate::sessions_api::op_create_session(&state, &access, "f3-session")
+            .await
+            .unwrap()
+            .session_id;
+        let request =
+            serde_json::from_value(serde_json::json!({"query": "orchid", "complete": false}))
+                .unwrap();
+        let (turn, _) = crate::sessions_api::op_turn(&state, &access, &session, request, None)
+            .await
+            .unwrap();
+        assert_eq!(turn.skipped, vec!["pending".to_string()]);
+        // A turn written by a pre-1.6.0 Server: the column is NULL.
+        sqlx::query(
+            "INSERT INTO session_turns
+               (tenant_id, session_id, ordinal, uid, query, collections_searched,
+                hits, envelope)
+             VALUES ($1, $2, 2, 'analyst', 'before 1.6.0', '{indexed}', '[]', '[]')",
+        )
+        .bind(&tenant)
+        .bind(&session)
+        .execute(state.pg_pool().unwrap())
+        .await
+        .unwrap();
+
+        // REST: the recorded turn carries the record; the old one omits it.
+        let saved = crate::sessions_api::op_get_session(&state, &tenant, &session)
+            .await
+            .unwrap();
+        assert_eq!(saved.turns.len(), 2);
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(
+            json["turns"][0]["skipped"],
+            serde_json::json!([{"collection": "pending", "reason": "no_active_index"}])
+        );
+        assert!(json["turns"][1].get("skipped").is_none(), "{json}");
+        // gRPC: the same array, and empty for not recorded.
+        let pb = crate::grpc_platform::session_to_pb(saved);
+        let twin: serde_json::Value = serde_json::from_str(&pb.turns[0].skipped_json).unwrap();
+        assert_eq!(twin, json["turns"][0]["skipped"]);
+        assert_eq!(pb.turns[1].skipped_json, "");
+
+        // The page names the skipped collection and the reason.
+        let body = body_string(
+            get(
+                &state,
+                &format!("/admin/sessions/{session}"),
+                Some("m"),
+                false,
+            )
+            .await,
+        )
+        .await;
+        assert!(
+            body.contains(r#"<tr><td>collections skipped</td><td>pending <span class="muted">— no active index version, so there was nothing to search (<code>no_active_index</code>)</span></td></tr>"#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<tr><td>collections skipped</td><td><span class="muted">not recorded: this turn predates Server 1.6.0</span></td></tr>"#),
+            "{body}"
+        );
+        assert_classes_styled("/admin/sessions/{id}", &body);
+        assert_status_cues_have_text("/admin/sessions/{id}", &body);
+    }
+
+    /// F6, F9, F12 and F13 at page level, against PostgreSQL: the audit
+    /// request id wraps, the storage legends keep their emphasis inside the
+    /// sentence, an empty build jobs list explains in-process builds, and a
+    /// runbook's API line shows `@`.
+    #[tokio::test]
+    async fn inventory_page_defects_are_fixed_on_postgres() {
+        let Some((state, tenant)) = s04_pg_state("s04").await else {
+            return;
+        };
+        let pool = state.pg_pool().expect("pool").clone();
+        sqlx::query(
+            "INSERT INTO interactions
+               (tenant_id, id, uid, request_id, plane, method, status, latency_ms)
+             VALUES ($1, 'int-s04', 'u', 'req-01a2512720bb78b1b2b60090000000000', 'rest',
+                     'GET /v1/collections', 200, 3)",
+        )
+        .bind(&tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::runbooks_api::op_apply_runbook(
+            &state,
+            &tenant,
+            "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: { name: handbook-qa, version: 1 }\nspec:\n  collections: [{ name: handbook, shape: article@1 }]\n  steps: [{ buildIndex: {} }]\n",
+        )
+        .await
+        .unwrap();
+
+        // F6
+        let body = body_string(get(&state, "/admin/audit", Some("m"), false).await).await;
+        assert!(
+            body.contains(r#"<code style="overflow-wrap:anywhere">req-01a2512720bb78b1b2b60090000000000</code>"#),
+            "{body}"
+        );
+        // F9
+        let body = body_string(get(&state, "/admin/storage", Some("m"), false).await).await;
+        assert!(body.contains("<em>as of last verification</em>"), "{body}");
+        assert_eq!(
+            storage::split_legends(&body),
+            Vec::<String>::new(),
+            "{body}"
+        );
+        // F12
+        let body = body_string(get(&state, "/admin/build-jobs", Some("m"), false).await).await;
+        assert!(
+            body.contains("<code>buildIndex</code> step builds in-process"),
+            "{body}"
+        );
+        assert!(body.contains(r#"href="/admin/runbooks#runs""#), "{body}");
+        let runbooks = body_string(get(&state, "/admin/runbooks", Some("m"), false).await).await;
+        assert!(
+            runbooks.contains(r#"<h2 id="runs">runs</h2>"#),
+            "{runbooks}"
+        );
+        // F13
+        let body =
+            body_string(get(&state, "/admin/runbooks/handbook-qa@1", Some("m"), false).await).await;
+        assert!(
+            body.contains("<code class=\"cmd\">GET /v1/runbooks/handbook-qa@1</code>"),
+            "{body}"
+        );
+        assert!(!body.contains("handbook-qa%401"), "{body}");
+    }
+
+    /// F8 at page level: the providers legend is one block, so its sentence
+    /// does not split into columns at the inline `<code>`.
+    #[tokio::test]
+    async fn the_providers_legend_renders_as_one_block() {
+        let state = state(static_auth()).await;
+        let body = body_string(get(&state, "/admin/providers", Some("m"), false).await).await;
+        assert!(
+            body.contains("The reserved config name <code>default</code> resolves"),
+            "{body}"
+        );
+        assert_eq!(
+            storage::split_legends(&body),
+            Vec::<String>::new(),
+            "{body}"
+        );
     }
 
     // -----------------------------------------------------------------------
