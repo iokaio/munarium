@@ -198,6 +198,16 @@ jobs:
   conformance:
     runs-on: ubuntu-latest
     needs: [rust, python, dotnet, java]
+    strategy:
+      fail-fast: false
+      matrix:
+        listener: [tls, plaintext]
+    env:
+      MUNARIUM_TOKEN: citoken
+      MUNARIUM_MGMT_TOKEN: cimgmt
+      MUNARIUM_OTHER_MGMT_TOKEN: ciother
+      MUNARIUM_OPERATOR_PROVIDER: c01-private-endpoint
+      LISTENER: ${{ matrix.listener }}
     # No id-token: this job builds the server from source and needs no registry
     # credential.
     permissions:
@@ -238,18 +248,36 @@ jobs:
         run: cargo build -p munarium-client-conformance
       - name: start server built from source
         working-directory: server
-        # Server serves TLS by default from 1.6.0. The SDK conformance runs
-        # over loopback plain HTTP through the explicit opt-out until the
-        # clients' HTTPS support lands (unit C-01).
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          MUNARIUM_TLS=disabled \
+          curl_tls=()
+          if [[ "$LISTENER" == tls ]]; then
+            tls_dir="$RUNNER_TEMP/c01-tls"
+            ./target/debug/munarium-server tls-init --out "$tls_dir" --name server
+            export MUNARIUM_TLS_CERT_FILE="$tls_dir/server.crt"
+            export MUNARIUM_TLS_KEY_FILE="$tls_dir/server.key"
+            ca="$tls_dir/ca.crt"
+            curl_tls=(--cacert "$ca")
+            scheme=https
+            # The wrong certificate name still routes to the same listener.
+            echo '127.0.0.1 c01-wrong.test' | sudo tee -a /etc/hosts
+            echo "MUNARIUM_TEST_WRONG_TLS_HOST=c01-wrong.test" >> "$GITHUB_ENV"
+            echo "MUNARIUM_TEST_CA_BUNDLE_FILE=$ca" >> "$GITHUB_ENV"
+          else
+            export MUNARIUM_TLS=disabled
+            scheme=http
+          fi
+          rest="$scheme://127.0.0.1:8080"
+          echo "MUNARIUM_REST_URL=$rest" >> "$GITHUB_ENV"
+          echo "MUNARIUM_GRPC_URL=$scheme://127.0.0.1:50051" >> "$GITHUB_ENV"
           MUNARIUM_HTTP_ADDR=127.0.0.1:8080 MUNARIUM_GRPC_ADDR=127.0.0.1:50051 \
           MUNARIUM_OPS_ADDR=127.0.0.1:9090 MUNARIUM_STORE=postgres MUNARIUM_SOURCE_STORE=pg \
           MUNARIUM_DATABASE_URL="postgres://munarium:munarium-dev@localhost:5433/munarium" \
           MUNARIUM_AUTH_MODE=static \
-          MUNARIUM_STATIC_TOKENS="citoken:ci-clients:rw,cimgmt:ci-clients:mgmt" \
+          MUNARIUM_STATIC_TOKENS="citoken:ci-clients:rw,cimgmt:ci-clients:mgmt,ciother:ci-other:mgmt" \
           MUNARIUM_TOKEN_SECRET=ci-clients-conformance-hs256-key-0001 \
-          ./target/debug/munarium-server & echo $! > /tmp/server.pid
+          ./target/debug/munarium-server & echo $! > "$RUNNER_TEMP/c01-server.pid"
           # cimgmt: SAME tenant, mgmt role — the platform smokes mint
           # capability JWTs (hence MUNARIUM_TOKEN_SECRET) and prove the role
           # partition; sharing the tenant keeps that a ROLE boundary test.
@@ -257,16 +285,38 @@ jobs:
           # all three client libraries send X-Munarium-Uid / munarium-uid, so the
           # earlier rollout bridge is no longer needed.
           for i in $(seq 1 30); do
-            curl -sf http://127.0.0.1:8080/healthz > /dev/null && break
+            curl -sf "${curl_tls[@]}" "$rest/healthz" > /dev/null && break
             sleep 1
           done
-          curl -sf http://127.0.0.1:8080/healthz > /dev/null || { echo "::error::server never became ready"; exit 1; }
-      - name: rust client conformance + smokes (both transports)
+          curl -sf "${curl_tls[@]}" "$rest/healthz" > /dev/null ||
+            { echo "::error::server never became ready"; exit 1; }
+          curl -fsS "${curl_tls[@]}" -X POST "$rest/v1/providers" \
+            -H "Authorization: Bearer $MUNARIUM_TOKEN" -H 'X-Munarium-Uid: c01-setup' \
+            -H 'Content-Type: text/yaml' --data-binary @- <<YAML
+          apiVersion: munarium.ioka.io/v1
+          kind: ProviderConfig
+          metadata: {name: $MUNARIUM_OPERATOR_PROVIDER}
+          spec:
+            provider: openai-compatible
+            endpoint: https://127.0.0.1:1
+            models: {embed: [c01-fixture-model]}
+            inference: {embedDimensions: 64, allowTestBackend: true}
+            budgets: {dailyTotalTokens: 1000000}
+          YAML
+          docker exec -i "$POSTGRES_CONTAINER" psql -v ON_ERROR_STOP=1 -U munarium -d munarium \
+            < ../clients/conformance/operator-fixture.sql
+      - name: Rust operator conformance over REST and gRPC
+        if: matrix.listener == 'tls'
         working-directory: clients/rust
         run: |
           ./target/debug/munarium-client-conformance \
-            --rest http://127.0.0.1:8080 --grpc http://127.0.0.1:50051 \
-            --token citoken --mgmt-token cimgmt --smoke
+            --rest "$MUNARIUM_REST_URL" --grpc "$MUNARIUM_GRPC_URL" --operator-conformance
+      - name: rust client conformance + smokes (both transports)
+        if: matrix.listener == 'plaintext'
+        working-directory: clients/rust
+        run: |
+          ./target/debug/munarium-client-conformance \
+            --rest "$MUNARIUM_REST_URL" --grpc "$MUNARIUM_GRPC_URL" --mgmt-env --smoke
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
@@ -274,17 +324,20 @@ jobs:
         working-directory: clients/python
         run: |
           pip install -e ".[dev]"
-          MUNARIUM_REST_URL=http://127.0.0.1:8080 MUNARIUM_GRPC_URL=127.0.0.1:50051 \
-          MUNARIUM_TOKEN=citoken MUNARIUM_MGMT_TOKEN=cimgmt python -m pytest conformance -q
+          if [[ "$LISTENER" == tls ]]; then
+            python -m pytest conformance/test_server_api_conformance.py -k test_operator_conformance -q
+          else
+            python -m pytest conformance -q
+          fi
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
           dotnet-version: "10.0.x"
       - name: dotnet client conformance + smokes (both transports)
         working-directory: clients/dotnet
         run: |
-          MUNARIUM_REST_URL=http://127.0.0.1:8080 MUNARIUM_GRPC_URL=http://127.0.0.1:50051 \
-          MUNARIUM_TOKEN=citoken MUNARIUM_MGMT_TOKEN=cimgmt \
-          dotnet test tests/Ioka.Munarium.Client.Conformance -v q
+          args=()
+          if [[ "$LISTENER" == tls ]]; then args=(--filter FullyQualifiedName~OperatorConformance); fi
+          dotnet test tests/Ioka.Munarium.Client.Conformance --logger 'console;verbosity=normal' "${args[@]}"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
@@ -293,10 +346,12 @@ jobs:
       - name: java client conformance + platform smokes (both transports)
         working-directory: clients/java
         run: |
-          MUNARIUM_REST_URL=http://127.0.0.1:8080 MUNARIUM_GRPC_URL=127.0.0.1:50051 \
-          MUNARIUM_TOKEN=citoken MUNARIUM_MGMT_TOKEN=cimgmt ./gradlew conformanceTest
+          args=()
+          if [[ "$LISTENER" == tls ]]; then args=(--tests '*ServerApiTest.operatorConformance'); fi
+          ./gradlew conformanceTest "${args[@]}"
       - name: stop server
         if: always()
         run: |
-          kill "$(cat /tmp/server.pid 2>/dev/null)" 2>/dev/null || true
-          docker stop munarium-server 2>/dev/null || true
+          if [[ -f "$RUNNER_TEMP/c01-server.pid" ]]; then
+            kill "$(cat "$RUNNER_TEMP/c01-server.pid")" 2>/dev/null || true
+          fi

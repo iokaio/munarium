@@ -138,6 +138,10 @@ internal static class Errors
             // A per-attempt deadline is a transport-level timeout — the same
             // retry class as the REST request deadline.
             StatusCode.DeadlineExceeded => new MunariumTransportException(detail),
+            // Grpc.Net.Client can wrap a TLS handshake failure as INTERNAL.
+            // The local HTTP exception distinguishes it from Server storage failures.
+            StatusCode.Internal when e.Status.DebugException is HttpRequestException
+                { HttpRequestError: HttpRequestError.SecureConnectionError } => new MunariumTransportException(detail),
             StatusCode.Internal => new MunariumStorageException(detail),
             _ => new UnexpectedServerException($"{e.StatusCode}: {detail}"),
         };

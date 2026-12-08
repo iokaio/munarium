@@ -79,12 +79,25 @@ dependencies { implementation("io.ioka.munarium:munarium-client:1.5.3") }
 
 ## Quickstart
 
+Server 1.6 starts with TLS on REST and gRPC. Use an `https://` URL
+whose hostname matches the Server certificate. For a private CA, use `withCaBundleFile(Path.of("ca.crt"))`.
+The examples use `ca.crt` from `munarium-server tls-init`. A bare host and
+port also use TLS. For a plaintext test Server, set `MUNARIUM_TLS=disabled`
+and use an explicit `http://` URL.
+
+For management reads over either transport, `ServerApiClient` exposes
+`consoleActionsReport`, `inferenceStatus`, and `inferenceReport`. Supply a tenant management token and use
+the provider configuration name as the `name` path parameter for inference
+status. [Management report reference](https://github.com/iokaio/munarium/blob/main/server/docs/api/rest.md#console-actions-report)
+
 ```java
 import io.ioka.munarium.client.*;
 import io.ioka.munarium.client.model.Ledger;
+import java.nio.file.Path;
 
 try (var client = MunariumClient.rest(
-        MunariumClientOptions.of("http://127.0.0.1:8080")
+        MunariumClientOptions.of("https://127.0.0.1:8080")
+                .withCaBundleFile(Path.of("ca.crt"))
                 .withToken("devtoken")
                 .withUid("user-1"))) {   // the uid contract: required by default
     String v = client.commands.createVersion();
@@ -165,7 +178,7 @@ result only".
 
 # Live conformance (the 7 ported scenarios × both transports + async
 # round-trips + the 10 platform smokes) against a pg-backed server:
-MUNARIUM_REST_URL=http://127.0.0.1:18080 MUNARIUM_GRPC_URL=127.0.0.1:15051 \
+MUNARIUM_REST_URL=http://127.0.0.1:18080 MUNARIUM_GRPC_URL=http://127.0.0.1:15051 \
 MUNARIUM_TOKEN=devtoken MUNARIUM_MGMT_TOKEN=devmgmt ./gradlew conformanceTest
 ```
 

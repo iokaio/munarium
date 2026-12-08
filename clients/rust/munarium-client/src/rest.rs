@@ -11,8 +11,10 @@
 //! - non-idempotent un-keyed writes (turns, provider calls, ingest, …): sent
 //!   exactly once.
 use crate::error::{MunariumError, Result};
+use crate::new_idem_key;
 use crate::planes::*;
-use crate::{new_idem_key, MunariumClientOptions};
+#[cfg(test)]
+use crate::MunariumClientOptions;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use munarium_api_types as dto;
@@ -126,7 +128,9 @@ fn pin_query(as_of_seq: Option<u64>) -> Vec<(&'static str, String)> {
 }
 
 impl RestTransport {
-    pub fn new(options: MunariumClientOptions) -> Result<Self> {
+    pub fn new(connection: impl Into<crate::ClientConnectionOptions>) -> Result<Self> {
+        let connection = connection.into().normalize()?;
+        let options = &connection.options;
         // Auth + uid are default headers: parsed and validated once, free per
         // call, and cloned into both the unary and streaming clients so the
         // uid contract covers PUT /v1/sources too.
@@ -146,26 +150,27 @@ impl RestTransport {
             })?;
             headers.insert("x-munarium-uid", value);
         }
-        let http = reqwest::Client::builder()
+        let roots = connection.rest_roots()?;
+        let http = connection
+            .rest_builder(&roots)
             .default_headers(headers.clone())
-            .connect_timeout(options.connect_timeout)
             .timeout(options.request_timeout)
             .build()
             .map_err(|e| MunariumError::Transport {
                 detail: e.to_string(),
                 may_have_reached_server: false,
             })?;
-        let http_stream = reqwest::Client::builder()
+        let http_stream = connection
+            .rest_builder(&roots)
             .default_headers(headers.clone())
-            .connect_timeout(options.connect_timeout)
             .build()
             .map_err(|e| MunariumError::Transport {
                 detail: e.to_string(),
                 may_have_reached_server: false,
             })?;
-        let http_sse = reqwest::Client::builder()
+        let http_sse = connection
+            .rest_builder(&roots)
             .default_headers(headers)
-            .connect_timeout(options.connect_timeout)
             .read_timeout(std::time::Duration::from_secs(60))
             .build()
             .map_err(|e| MunariumError::Transport {
@@ -1907,6 +1912,37 @@ mod max_tokens_tests {
                 .read_retries(0),
         )
         .expect("transport builds")
+    }
+
+    #[tokio::test]
+    async fn typed_rest_does_not_follow_a_307_to_http() {
+        let (destination, mut captured) =
+            canned_responder(200, "application/json", "{}".into()).await;
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", origin.local_addr().unwrap());
+        let response = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {destination}/version\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let client = crate::MunariumClient::rest(
+            MunariumClientOptions::new(url).request_timeout(std::time::Duration::from_secs(2)),
+        )
+        .unwrap();
+        assert!(client.meta.server_version().await.is_err());
+        server.await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut captured)
+                .await
+                .is_err()
+        );
+        captured.abort();
     }
 
     fn budgets() -> dto::MaxTokensBudgets {

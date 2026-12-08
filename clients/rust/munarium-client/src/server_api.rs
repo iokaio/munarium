@@ -47,7 +47,10 @@ impl ApiResponse {
 }
 enum Backend {
     #[cfg(feature = "rest")]
-    Rest(reqwest::Client),
+    Rest {
+        client: reqwest::Client,
+        base: std::result::Result<String, &'static str>,
+    },
     #[cfg(feature = "grpc")]
     Grpc(tonic::transport::Channel),
 }
@@ -101,11 +104,13 @@ fn uri(template: &str, input: &ApiRequest) -> Result<String> {
 impl ServerApiClient {
     /// Use an application-configured HTTP transport, including a private CA and
     /// client certificate. Keep certificate validation enabled and redirects disabled.
+    /// An invalid endpoint is reported on the first request.
     #[cfg(feature = "rest")]
     pub fn rest_with_client(options: MunariumClientOptions, client: reqwest::Client) -> Self {
+        let base = crate::normalize_endpoint(&options.endpoint);
         Self {
             options,
-            backend: Backend::Rest(client),
+            backend: Backend::Rest { client, base },
         }
     }
     /// Use an authenticated channel configured with tonic's ClientTlsConfig.
@@ -120,30 +125,30 @@ impl ServerApiClient {
         }
     }
     #[cfg(feature = "rest")]
-    pub fn rest(options: MunariumClientOptions) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(options.connect_timeout)
-            .redirect(reqwest::redirect::Policy::none())
+    pub fn rest(connection: impl Into<crate::ClientConnectionOptions>) -> Result<Self> {
+        let connection = connection.into().normalize()?;
+        let client = connection
+            .rest_builder(&connection.rest_roots()?)
             .build()
             .map_err(transport)?;
         Ok(Self {
-            options,
-            backend: Backend::Rest(client),
+            backend: Backend::Rest {
+                client,
+                base: Ok(connection.options.endpoint.clone()),
+            },
+            options: connection.options,
         })
     }
     #[cfg(feature = "grpc")]
-    pub async fn grpc(options: MunariumClientOptions) -> Result<Self> {
-        let mut endpoint = tonic::transport::Channel::from_shared(options.endpoint.clone())
-            .map_err(transport)?
-            .connect_timeout(options.connect_timeout);
-        if options.endpoint.starts_with("https://") {
-            endpoint = endpoint
-                .tls_config(tonic::transport::ClientTlsConfig::new().with_native_roots())
-                .map_err(transport)?;
-        }
-        let channel = endpoint.connect().await.map_err(transport)?;
+    pub async fn grpc(connection: impl Into<crate::ClientConnectionOptions>) -> Result<Self> {
+        let connection = connection.into().normalize()?;
+        let channel = connection
+            .grpc_endpoint()?
+            .connect()
+            .await
+            .map_err(transport)?;
         Ok(Self {
-            options,
+            options: connection.options,
             backend: Backend::Grpc(channel),
         })
     }
@@ -194,12 +199,13 @@ impl ServerApiClient {
     async fn http(
         &self,
         client: &reqwest::Client,
+        base: &str,
         method: &str,
         path: &str,
         media: &str,
         input: ApiRequest,
     ) -> Result<reqwest::Response> {
-        let url = self.options.endpoint.trim_end_matches('/').to_string() + &uri(path, &input)?;
+        let url = base.trim_end_matches('/').to_string() + &uri(path, &input)?;
         let mut request = client.request(method.parse().map_err(transport)?, url);
         if let Some(token) = &self.options.token {
             request = request.bearer_auth(token);
@@ -259,8 +265,9 @@ impl ServerApiClient {
         }
         match &self.backend {
             #[cfg(feature = "rest")]
-            Backend::Rest(client) => {
-                let response = self.http(client, method, path, media, input).await?;
+            Backend::Rest { client, base } => {
+                let base = base.as_deref().map_err(|detail| invalid(detail))?;
+                let response = self.http(client, base, method, path, media, input).await?;
                 let status = response.status().as_u16();
                 let content_type = response
                     .headers()
@@ -326,8 +333,9 @@ impl ServerApiClient {
         let _ = (path, media);
         match &self.backend {
             #[cfg(feature = "rest")]
-            Backend::Rest(client) => {
-                let response = self.http(client, method, path, media, input).await?;
+            Backend::Rest { client, base } => {
+                let base = base.as_deref().map_err(|detail| invalid(detail))?;
+                let response = self.http(client, base, method, path, media, input).await?;
                 let status = response.status().as_u16();
                 let content_type = response
                     .headers()
@@ -373,5 +381,35 @@ impl ServerApiClient {
                 })))
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "rest"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn borrowed_rest_client_normalizes_the_endpoint() {
+        let http = reqwest::Client::new();
+        for (input, expected) in [
+            ("fixture.test:8080", "https://fixture.test:8080"),
+            ("HTTPS://fixture.test:8080", "https://fixture.test:8080"),
+            ("HTTP://fixture.test:8080", "http://fixture.test:8080"),
+        ] {
+            let api =
+                ServerApiClient::rest_with_client(MunariumClientOptions::new(input), http.clone());
+            match api.backend {
+                Backend::Rest { base, .. } => assert_eq!(base.unwrap(), expected),
+                #[cfg(feature = "grpc")]
+                Backend::Grpc(_) => panic!("expected REST"),
+            }
+        }
+
+        let invalid =
+            ServerApiClient::rest_with_client(MunariumClientOptions::new("//fixture.test"), http);
+        assert!(matches!(
+            invalid.version_info(ApiRequest::default()).await,
+            Err(MunariumError::InvalidInput { .. })
+        ));
     }
 }

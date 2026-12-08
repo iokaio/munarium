@@ -40,6 +40,17 @@ Published versions are recorded in the
 
 ## Use
 
+Server 1.6 starts with TLS on REST and gRPC. Use an `https://` URL
+whose hostname matches the Server certificate. For a private CA, use `ClientOptions(url, ca_bundle_file="ca.crt")`.
+The examples use `ca.crt` from `munarium-server tls-init`. A bare host and
+port also use TLS. For a plaintext test Server, set `MUNARIUM_TLS=disabled`
+and use an explicit `http://` URL.
+
+For management reads over either transport, `ServerApiClient` exposes
+`console_actions_report`, `inference_status`, and `inference_report`. Supply a tenant management token and use
+the provider configuration name as the `name` path parameter for inference
+status. [Management report reference](https://github.com/iokaio/munarium/blob/main/server/docs/api/rest.md#console-actions-report)
+
 ```python
 from munarium_client import (
     AsyncMunariumClient,
@@ -49,11 +60,11 @@ from munarium_client import (
 )
 
 # sync + REST
-client = MunariumClient.rest(ClientOptions("http://127.0.0.1:8080", token="devtoken", uid="user-1"))
+client = MunariumClient.rest(ClientOptions("https://127.0.0.1:8080", token="devtoken", uid="user-1", ca_bundle_file="ca.crt"))
 # …or sync + gRPC / async + REST / async + gRPC
-client = MunariumClient.grpc(ClientOptions("127.0.0.1:50051", token="devtoken", uid="user-1"))
+client = MunariumClient.grpc(ClientOptions("https://127.0.0.1:50051", token="devtoken", uid="user-1", ca_bundle_file="ca.crt"))
 aclient = AsyncMunariumClient.rest(
-    ClientOptions("http://127.0.0.1:8080", token="devtoken", uid="user-1")
+    ClientOptions("https://127.0.0.1:8080", token="devtoken", uid="user-1", ca_bundle_file="ca.crt")
 )
 
 v = client.commands.create_version()
@@ -164,7 +175,7 @@ caller's credentials. Set `MUNARIUM_TOKEN` and `MUNARIUM_UID` in the environment
 before you run the CLI.
 
 ```console
-munarium-evidence create launch.zip --endpoint http://127.0.0.1:8080 --collection manuals --query "What is the launch window?"
+munarium-evidence create launch.zip --endpoint https://127.0.0.1:8080 --ca-bundle-file ca.crt --collection manuals --query "What is the launch window?"
 munarium-evidence verify launch.zip
 ```
 
@@ -253,7 +264,7 @@ python scripts/gen_protos.py
 
 ```bash
 pytest tests                                # offline unit tests
-MUNARIUM_REST_URL=http://127.0.0.1:18080 MUNARIUM_GRPC_URL=127.0.0.1:15051 \
+MUNARIUM_REST_URL=http://127.0.0.1:18080 MUNARIUM_GRPC_URL=http://127.0.0.1:15051 \
 MUNARIUM_TOKEN=devtoken MUNARIUM_MGMT_TOKEN=devmgmt \
 pytest conformance     # scenarios x {rest,grpc} x {sync,async} + smokes
                        # + the platform tests (skipped without the mgmt token)

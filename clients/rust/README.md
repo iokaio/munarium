@@ -45,15 +45,26 @@ default; disable one to drop its dependency tree.
 
 ## Use
 
+Server 1.6 starts with TLS on REST and gRPC. Use an `https://` URL
+whose hostname matches the Server certificate. For a private CA, use `with_ca_bundle_file("ca.crt")`.
+The examples use `ca.crt` from `munarium-server tls-init`. A bare host and
+port also use TLS. For a plaintext test Server, set `MUNARIUM_TLS=disabled`
+and use an explicit `http://` URL.
+
+For management reads over either transport, `ServerApiClient` exposes
+`console_actions_report`, `inference_status`, and `inference_report`. Supply a tenant management token and use
+the provider configuration name as the `name` path parameter for inference
+status. [Management report reference](https://github.com/iokaio/munarium/blob/main/server/docs/api/rest.md#console-actions-report)
+
 ```rust
 use munarium_client::{dto, ClaimOutcome, MunariumClient, MunariumClientOptions, WriteLoopOptions};
 
 // REST (:8080 demo posture / :443 behind gateways) …
 let client = MunariumClient::rest(
-    MunariumClientOptions::new("http://127.0.0.1:8080").token("devtoken").uid("user-1"))?;
-// … or direct gRPC (:50051; https:// enables TLS)
+    MunariumClientOptions::new("https://127.0.0.1:8080").with_ca_bundle_file("ca.crt").token("devtoken").uid("user-1"))?;
+// … or direct gRPC (:50051)
 let client = MunariumClient::grpc(
-    MunariumClientOptions::new("http://127.0.0.1:50051").token("devtoken").uid("user-1")).await?;
+    MunariumClientOptions::new("https://127.0.0.1:50051").with_ca_bundle_file("ca.crt").token("devtoken").uid("user-1")).await?;
 
 let v = client.commands.create_version(Default::default(), None).await?;
 

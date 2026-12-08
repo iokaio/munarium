@@ -56,6 +56,7 @@ from ._proto.mmp.v1 import (
     session_pb2,
     session_pb2_grpc,
 )
+from ._tls import grpc_roots
 
 _BUILD_INDEX_UNSUPPORTED = (
     "index builds have no gRPC RPC today — use the REST client (POST /v1/indexes/{shape_ref}/build)"
@@ -124,7 +125,9 @@ class _Core:
     def __init__(self, options: ClientOptions) -> None:
         target, use_tls = gc.target_from_endpoint(options.endpoint)
         if use_tls:
-            self.channel = grpc.secure_channel(target, grpc.ssl_channel_credentials())
+            self.channel = grpc.secure_channel(
+                target, grpc.ssl_channel_credentials(root_certificates=grpc_roots(options))
+            )
         else:
             self.channel = grpc.insecure_channel(target)
         self.token = options.token

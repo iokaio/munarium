@@ -226,3 +226,20 @@ Notes:
   (`None`/`null`) for "any runbook", or mint over REST.
 - `audit.next_before` is present only when the page was full — absence
   means the trail is exhausted, not an error.
+
+## Console actions and inference
+
+Use the complete `ServerApiClient` with a management token for the tenant
+whose data you want to read. Each method is available over REST and gRPC.
+
+| Operation | Rust and Python | .NET | Java |
+|---|---|---|---|
+| Console action audit | `console_actions_report` | `ConsoleActionsReportAsync` | `consoleActionsReport` |
+| Live inference status | `inference_status` | `InferenceStatusAsync` | `inferenceStatus` |
+| Inference attempt report | `inference_report` | `InferenceReportAsync` | `inferenceReport` |
+
+Pass the provider configuration as the `name` path parameter for live
+status. The inference report takes a `from` and `to` query window in RFC 3339.
+The console action report accepts filters such as `operator` and `outcome`.
+Pass its `next_cursor` back as `cursor` with the same filters to read the next
+page. [Server API reference](../../../server/docs/api/rest.md#console-actions-report)

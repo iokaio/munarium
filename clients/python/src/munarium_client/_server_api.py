@@ -22,6 +22,7 @@ from ._errors import InvalidInputError, TransportError, error_from_problem
 from ._options import ClientOptions
 from ._proto.mmp.v1 import server_api_pb2 as pb
 from ._proto.mmp.v1 import server_api_pb2_grpc as stubs
+from ._tls import grpc_roots, normalize_endpoint, rest_verify
 
 MAX_BYTES = 256 * 1024 * 1024
 
@@ -79,6 +80,7 @@ class _Base:
     def __init__(self, options: ClientOptions, *, grpc_transport: bool = False) -> None:
         self.options = options
         self.grpc_transport = grpc_transport
+        self.endpoint = normalize_endpoint(options.endpoint)
 
     @staticmethod
     def _prepare(request: ApiRequest | None, method: str) -> ApiRequest:
@@ -122,14 +124,19 @@ class BaseServerApi(_Base):
         self._owns_http = http_client is None
         self._owns_channel = channel is None
         self.http = (
-            http_client
+            None
+            if grpc_transport
+            else http_client
             if http_client is not None
-            else httpx.Client(timeout=httpx.Timeout(None, connect=options.connect_timeout))
+            else httpx.Client(
+                timeout=httpx.Timeout(None, connect=options.connect_timeout),
+                verify=rest_verify(options),
+            )
         )
         self.channel: Any = channel
         self.stub: Any = None
         if grpc_transport:
-            target, tls = gc.target_from_endpoint(options.endpoint)
+            target, tls = gc.target_from_endpoint(self.endpoint)
             channel_options = [
                 ("grpc.max_receive_message_length", MAX_BYTES + 65536),
                 ("grpc.max_send_message_length", MAX_BYTES + 65536),
@@ -139,7 +146,9 @@ class BaseServerApi(_Base):
                 if channel is not None
                 else (
                     grpc.secure_channel(
-                        target, grpc.ssl_channel_credentials(), options=channel_options
+                        target,
+                        grpc.ssl_channel_credentials(root_certificates=grpc_roots(options)),
+                        options=channel_options,
                     )
                     if tls
                     else grpc.insecure_channel(target, options=channel_options)
@@ -148,7 +157,7 @@ class BaseServerApi(_Base):
             self.stub = stubs.ServerApiServiceStub(self.channel)  # type: ignore[no-untyped-call]
 
     def close(self) -> None:
-        if self._owns_http:
+        if self.http is not None and self._owns_http:
             self.http.close()
         if self.channel is not None and self._owns_channel:
             self.channel.close()
@@ -169,10 +178,11 @@ class BaseServerApi(_Base):
                 return ApiResponse(response.status, response.content_type, response.body)
             except grpc.RpcError as error:
                 raise gc.decode_error(error) from None
+        assert self.http is not None
         try:
             with self.http.stream(
                 method,
-                self.options.endpoint.rstrip("/") + request.uri(path),
+                self.endpoint.rstrip("/") + request.uri(path),
                 headers=self._headers(request, media),
                 content=request.body,
                 timeout=self.options.request_timeout if method == "GET" else None,
@@ -207,10 +217,11 @@ class BaseServerApi(_Base):
             finally:
                 call.cancel()
             return
+        assert self.http is not None
         try:
             with self.http.stream(
                 method,
-                self.options.endpoint.rstrip("/") + request.uri(path),
+                self.endpoint.rstrip("/") + request.uri(path),
                 headers=self._headers(request, media),
                 content=request.body,
             ) as response:
@@ -242,14 +253,19 @@ class BaseAsyncServerApi(_Base):
         self._owns_http = http_client is None
         self._owns_channel = channel is None
         self.http = (
-            http_client
+            None
+            if grpc_transport
+            else http_client
             if http_client is not None
-            else httpx.AsyncClient(timeout=httpx.Timeout(None, connect=options.connect_timeout))
+            else httpx.AsyncClient(
+                timeout=httpx.Timeout(None, connect=options.connect_timeout),
+                verify=rest_verify(options),
+            )
         )
         self.channel: Any = channel
         self.stub: Any = None
         if grpc_transport:
-            target, tls = gc.target_from_endpoint(options.endpoint)
+            target, tls = gc.target_from_endpoint(self.endpoint)
             channel_options = [
                 ("grpc.max_receive_message_length", MAX_BYTES + 65536),
                 ("grpc.max_send_message_length", MAX_BYTES + 65536),
@@ -259,7 +275,9 @@ class BaseAsyncServerApi(_Base):
                 if channel is not None
                 else (
                     grpc.aio.secure_channel(
-                        target, grpc.ssl_channel_credentials(), options=channel_options
+                        target,
+                        grpc.ssl_channel_credentials(root_certificates=grpc_roots(options)),
+                        options=channel_options,
                     )
                     if tls
                     else grpc.aio.insecure_channel(target, options=channel_options)
@@ -268,7 +286,7 @@ class BaseAsyncServerApi(_Base):
             self.stub = stubs.ServerApiServiceStub(self.channel)  # type: ignore[no-untyped-call]
 
     async def close(self) -> None:
-        if self._owns_http:
+        if self.http is not None and self._owns_http:
             await self.http.aclose()
         if self.channel is not None and self._owns_channel:
             await self.channel.close()
@@ -289,10 +307,11 @@ class BaseAsyncServerApi(_Base):
                 return ApiResponse(response.status, response.content_type, response.body)
             except grpc.RpcError as error:
                 raise gc.decode_error(error) from None
+        assert self.http is not None
         try:
             async with self.http.stream(
                 method,
-                self.options.endpoint.rstrip("/") + request.uri(path),
+                self.endpoint.rstrip("/") + request.uri(path),
                 headers=self._headers(request, media),
                 content=request.body,
                 timeout=self.options.request_timeout if method == "GET" else None,
@@ -327,10 +346,11 @@ class BaseAsyncServerApi(_Base):
             finally:
                 call.cancel()
             return
+        assert self.http is not None
         try:
             async with self.http.stream(
                 method,
-                self.options.endpoint.rstrip("/") + request.uri(path),
+                self.endpoint.rstrip("/") + request.uri(path),
                 headers=self._headers(request, media),
                 content=request.body,
             ) as response:

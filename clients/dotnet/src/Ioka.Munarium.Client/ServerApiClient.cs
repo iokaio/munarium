@@ -36,16 +36,30 @@ public sealed partial class ServerApiClient : IAsyncDisposable
     private readonly bool _ownsTransport;
     private ServerApiClient(MunariumClientOptions options, bool grpc)
     {
+        options = ClientTls.Normalize(options);
         _options = options;
         _ownsTransport = true;
-        if (grpc) _channel = GrpcChannel.ForAddress(options.Endpoint, new GrpcChannelOptions { MaxReceiveMessageSize = MaxBytes + 65536, MaxSendMessageSize = MaxBytes + 65536 });
-        else _http = new HttpClient(new SocketsHttpHandler { ConnectTimeout = options.ConnectTimeout, AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
+        var handler = ClientTls.CreateHandler(options, grpc: grpc);
+        if (grpc)
+        {
+            _channel = GrpcChannel.ForAddress(options.Endpoint, new GrpcChannelOptions
+            {
+                DisposeHttpClient = true,
+                HttpHandler = handler,
+                MaxReceiveMessageSize = MaxBytes + 65536,
+                MaxSendMessageSize = MaxBytes + 65536,
+            });
+        }
+        else
+        {
+            _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        }
     }
     public static ServerApiClient Rest(MunariumClientOptions options) => new(options, false);
     public static ServerApiClient Grpc(MunariumClientOptions options) => new(options, true);
     private ServerApiClient(MunariumClientOptions options, HttpClient? http, GrpcChannel? channel)
     {
-        _options = options;
+        _options = ClientTls.Normalize(options);
         _http = http;
         _channel = channel;
         _ownsTransport = false;

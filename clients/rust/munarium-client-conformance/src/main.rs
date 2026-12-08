@@ -84,6 +84,19 @@ async fn main() {
         std::process::exit(2);
     }
 
+    if args.iter().any(|arg| arg == "--operator-conformance") {
+        let mut failures = 0;
+        for (endpoint, is_grpc) in [(rest, false), (grpc, true)] {
+            if let Some(endpoint) = endpoint {
+                failures += server_api::run_operator(&endpoint, &token, is_grpc).await;
+            }
+        }
+        if failures > 0 {
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let mut failed = 0;
     let mut rest_client: Option<MunariumClient> = None;
     let mut grpc_client: Option<MunariumClient> = None;
@@ -120,11 +133,20 @@ async fn main() {
     }
 
     if smoke {
-        if let Some(endpoint) = &rest {
-            failed += server_api::run(endpoint, &token, false).await;
-        }
-        if let Some(endpoint) = &grpc {
-            failed += server_api::run(endpoint, &token, true).await;
+        let operator_fixture = [
+            "MUNARIUM_MGMT_TOKEN",
+            "MUNARIUM_OTHER_MGMT_TOKEN",
+            "MUNARIUM_OPERATOR_PROVIDER",
+        ]
+        .iter()
+        .all(|key| std::env::var_os(key).is_some());
+        for (endpoint, is_grpc) in [(&rest, false), (&grpc, true)] {
+            if let Some(endpoint) = endpoint {
+                failed += server_api::run(endpoint, &token, is_grpc).await;
+                if operator_fixture {
+                    failed += server_api::run_operator(endpoint, &token, is_grpc).await;
+                }
+            }
         }
         match &rest_client {
             Some(rest) => {

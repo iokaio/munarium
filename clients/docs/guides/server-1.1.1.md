@@ -102,7 +102,7 @@ docker compose -p clients111-qualification -f clients/python/conformance/compose
 # Wait for Server to start, then verify the exact release before testing.
 Invoke-RestMethod http://127.0.0.1:38080/version
 $env:MUNARIUM_REST_URL = 'http://127.0.0.1:38080'
-$env:MUNARIUM_GRPC_URL = '127.0.0.1:35051'
+$env:MUNARIUM_GRPC_URL = 'http://127.0.0.1:35051'
 $env:MUNARIUM_TOKEN = 'citoken'
 $env:MUNARIUM_MGMT_TOKEN = 'cimgmt'
 $env:MUNARIUM_OLLAMA_FIXTURE_URL = 'http://127.0.0.1:38114'
