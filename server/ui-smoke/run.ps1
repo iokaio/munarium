@@ -21,7 +21,7 @@ $testEnvironment = @{
     SMOKE_MATRIX_RW = New-TestSecret
     SMOKE_OIDC_SECRET = New-TestSecret
     SMOKE_COOKIE = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).Replace('+', '-').Replace('/', '_')
-    SMOKE_INTERIM = [int]$Interim
+    SMOKE_INTERIM = if ($Interim.IsPresent) { '1' } else { '0' }
 }
 $previous = @{}
 foreach ($name in $testEnvironment.Keys) {
