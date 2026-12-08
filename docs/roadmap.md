@@ -24,16 +24,16 @@ credential reference. Keep the credential out of the source definition.
 In 1.6, the SQL Server adapter uses the SQL login in an ADO.NET or JDBC
 connection string. The PostgreSQL and MySQL adapters use the database
 login in their connection URLs.
-[SQL Server adapter](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/src/munarium-matrix-adapter-sqlserver/src/lib.rs#L173-L194) ·
-[PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/src/munarium-matrix-adapter-postgres/src/lib.rs#L56-L67) ·
-[MySQL adapter](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/src/munarium-matrix-adapter-mysql/src/lib.rs#L61-L73)
+[SQL Server adapter](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/src/munarium-matrix-adapter-sqlserver/src/lib.rs#L173-L194) ·
+[PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/src/munarium-matrix-adapter-postgres/src/lib.rs#L56-L67) ·
+[MySQL adapter](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/src/munarium-matrix-adapter-mysql/src/lib.rs#L61-L73)
 
 The Cosmos DB adapter and Azure Blob document connector support managed
 identity and workload identity. Their connector authentication modes
 have no option for a service principal secret or certificate.
-[Cosmos DB identity](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/docs/adapters/cosmos.md#identity-and-egress) ·
-[Azure Blob document sources](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/docs/adapters/document-object-stores.md#L73-L86) ·
-[Azure Blob document connector authentication](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/src/munarium-matrix-docsource-objstore/src/auth/azure.rs#L13-L62)
+[Cosmos DB identity](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/docs/adapters/cosmos.md#identity-and-egress) ·
+[Azure Blob document sources](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/docs/adapters/document-object-stores.md#L73-L86) ·
+[Azure Blob document connector authentication](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/src/munarium-matrix-docsource-objstore/src/auth/azure.rs#L13-L62)
 
 For 1.6, use a database login with only the grants the source needs and
 supply its connection string through a Matrix credential reference.
@@ -52,9 +52,9 @@ SAP HANA and legacy SAP ECC are follow-on options.
 | Legacy SAP ECC | Follow-on option | Use approved Gateway/OData services where available. Scope an RFC/BAPI connector only for a demonstrated requirement and operations verified as read-only. |
 
 **1.6 today.** Matrix has no SAP connector at `iokaio/munarium-matrix`
-revision `8034d4d`. The `msgraph` connector uses OData for Microsoft Graph.
-[Matrix adapter coverage](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/docs/adapters/build-matrix.md) ·
-[Microsoft Graph connector](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/docs/adapters/msgraph.md)
+revision `07b91ec`. The `msgraph` connector uses OData for Microsoft Graph.
+[Matrix adapter coverage](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/docs/adapters/build-matrix.md) ·
+[Microsoft Graph connector](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/docs/adapters/msgraph.md)
 
 **Workaround.** Where an existing adapter applies, use the landing
 adapter for extracts or a supported database adapter to read from a replica.

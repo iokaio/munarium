@@ -145,10 +145,7 @@ impl InferenceStatusCache {
                 ) && reason != Some("plaintext_refused"))
                 .then(|| status_label(state))
             }),
-            readiness_unavailable: matches!(
-                status.readiness.state,
-                StatusState::Error | StatusState::NotOffered
-            ),
+            readiness_unavailable: matches!(status.readiness.state, StatusState::Error),
             tls_issue: [status.readiness.reason, status.models.reason]
                 .into_iter()
                 .flatten()
@@ -897,7 +894,7 @@ fn status_label(state: &StatusState) -> &'static str {
     match state {
         StatusState::Ready => "ready",
         StatusState::NotReady => "not ready",
-        StatusState::NotOffered => "not supported",
+        StatusState::NotOffered => "not offered",
         StatusState::Refused => "refused",
         StatusState::Unreachable => "unreachable",
         StatusState::Error => "error",
@@ -929,12 +926,10 @@ fn render_status_check<T>(
             Panel::Ok(check.data.as_ref().map(render_data).unwrap_or_default()).render()
         }
         StatusState::NotReady => error_panel("The endpoint is not ready (backend_not_ready)."),
-        StatusState::NotOffered => Panel::NotSupported {
-            service: "This endpoint",
-            version,
-            capability: "/readyz",
-        }
-        .render(),
+        StatusState::NotOffered => format!(
+            r#"<div class="card" data-state="not-supported"><span class="badge">not offered</span> Endpoint version {} does not offer <code>/readyz</code>.</div>"#,
+            esc(version)
+        ),
         StatusState::Refused => {
             let code = check.reason.unwrap_or("service_auth_required");
             let message = if code == "credential_unavailable" {
@@ -1654,7 +1649,7 @@ mod tests {
         assert!(request(&state, ENDPOINTS, TOKEN, false, None)
             .await
             .1
-            .contains("not supported"));
+            .contains("not offered"));
         assert_eq!(stub.seen().len(), 4);
         let count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM console_actions WHERE tenant_id = $1")

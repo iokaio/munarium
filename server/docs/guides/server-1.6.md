@@ -157,7 +157,8 @@ resuming work.
 | Server | 0096 | Adds optional latency to inference attempts. Earlier and unfinished attempts have no measured duration. |
 | Server | 0097 | Records collections skipped during a turn. Earlier turns have no recorded skip list. |
 | Server | 0098 | Adds bootstrap issuance state and bootstrap and break-glass session or audit metadata. |
-| Server | 0099 | Stores the Matrix apply decision ID separately from the console action request UUID. Existing actions have no decision ID. |
+| Server | 0099 | Adds a nullable Matrix decision ID separate from the console action request UUID. Existing actions have no decision ID. |
+| Server | 0100 | Records an optional decision reason for console applies and mapping decisions. Accepts mapping decision IDs up to 256 characters. Existing rows have no reason. |
 | Matrix | 0017 | Adds operator display to the journal. |
 | Matrix | 0018 | Adds job error fields and moves legacy failure text out of run IDs. Legacy error codes remain unknown. |
 | Matrix | 0019 | Adds an index for journal lookup by asset. |
@@ -166,7 +167,7 @@ resuming work.
 
 The Matrix consumer wire contract is unchanged. For actions taken as an
 operator, Matrix takes the journal actor from the verified identity.
-[Matrix operator identity](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/docs/security/operator-identity.md)
+[Matrix operator identity](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/docs/security/operator-identity.md)
 
 The console enables Matrix writes according to the listener's advertised
 capabilities. Use matching 1.6 builds for reviewed writes, tenant checks

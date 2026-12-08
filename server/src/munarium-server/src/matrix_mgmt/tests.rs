@@ -432,6 +432,7 @@ async fn asset_apply_refuses_matrix_without_conditional_review_support() {
                 "{}".into(),
                 AssetApplyReview {
                     decision_id: "fixture-decision",
+                    reason: "Approved fixture",
                     latest: None,
                 },
                 Some(&typed),
@@ -526,6 +527,7 @@ async fn other_actions_enforce_the_catalogue_and_decisions_use_the_console_reque
                     "{}".into(),
                     AssetApplyReview {
                         decision_id: "fixture-decision",
+                        reason: "Approved fixture",
                         latest: None,
                     },
                     token,

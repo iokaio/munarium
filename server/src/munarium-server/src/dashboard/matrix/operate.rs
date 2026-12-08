@@ -647,13 +647,26 @@ pub(super) async fn submit(
     let audit_target = slice.map_or(Cow::Borrowed(target.as_str()), |slice| {
         Cow::Owned(format!("{target}/{slice}"))
     });
+    let decision = (action.decision()
+        && states::check_tier_a(&page.admin, &form.csrf).is_ok()
+        && valid_decision(&form))
+    .then(|| {
+        (
+            form.decision_id.as_str(),
+            (!form.reason.trim().is_empty()).then_some(form.reason.as_str()),
+        )
+    });
     let attempt = match console_audit::begin(
         &state,
         &page.admin.tenant,
         page.admin.session.as_deref(),
         sign_in,
         page.admin.operator.as_ref(),
-        ServerAction::Matrix(action.key(), &audit_target),
+        ServerAction::Matrix {
+            action: action.key(),
+            target: &audit_target,
+            decision,
+        },
     )
     .await
     {
@@ -696,6 +709,14 @@ async fn refusal(
         .respond(result_page(page, refused.status(), action, target, &body, None).await)
 }
 
+fn valid_decision(form: &Submission) -> bool {
+    !form.decision_id.trim().is_empty()
+        && form.decision_id.len() <= 256
+        && form.reason.len() <= 2048
+        && !form.decision_id.contains('\0')
+        && !form.reason.contains('\0')
+}
+
 async fn execute(
     page: &MatrixPage<'_>,
     action: Action,
@@ -727,11 +748,7 @@ async fn execute(
             .await,
         );
     }
-    if action.decision()
-        && (form.decision_id.trim().is_empty()
-            || form.decision_id.len() > 256
-            || form.reason.len() > 2048)
-    {
+    if action.decision() && !valid_decision(&form) {
         return Completion::Refused("decision_required").respond(
             result_page(
                 page,
@@ -818,6 +835,10 @@ async fn execute(
                     },
                     Completion::MatrixRefused(audit_refusal(code)),
                 ),
+                Error::Unreachable {
+                    outcome_unknown: true,
+                    ..
+                } => (StatusCode::BAD_GATEWAY, Completion::Unknown),
                 Error::Unreachable { .. } => (
                     StatusCode::BAD_GATEWAY,
                     Completion::Unreachable("matrix-unreachable"),
@@ -834,7 +855,7 @@ async fn execute(
                     (StatusCode::BAD_GATEWAY, Completion::Failed)
                 }
             };
-            let mut body = if matches!(error, Error::Failed { .. }) {
+            let body = if matches!(error, Error::Failed { .. }) {
                 states::Panel::Error {
                     message: "Matrix could not complete this action.",
                     request_id: id,
@@ -843,15 +864,6 @@ async fn execute(
             } else {
                 page.error(&error)
             };
-            if matches!(
-                error,
-                Error::Unreachable {
-                    outcome_unknown: true,
-                    ..
-                }
-            ) {
-                body.push_str("<p>The outcome is unknown. Check the Matrix journal before submitting again.</p>");
-            }
             completion.respond(result_page(page, status, action, target, &body, None).await)
         }
     }

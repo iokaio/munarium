@@ -28,6 +28,7 @@ const EXPECTED_TENANT: &str = "x-munarium-expected-tenant";
 const TENANT_GUARD: &str = "expected-tenant";
 const CONDITIONAL_DECISIONS: &str = "conditional-decisions";
 const DECISION_ID: &str = "x-munarium-decision-id";
+const DECISION_REASON: &str = "x-munarium-decision-reason";
 const EXPECTED_ASSET_VERSION: &str = "x-munarium-expected-asset-version";
 const DECISION_ID_CORRELATION: &str = "decision-id-correlation";
 pub(crate) const QUERY_DOCUMENT_RUNS: &str = "query-document-runs";
@@ -752,12 +753,15 @@ impl Client {
             .header(REQUEST_ID, id)
             .query(call.query);
         if let Some(review) = call.asset_review {
-            request = request.header(DECISION_ID, review.decision_id).header(
-                EXPECTED_ASSET_VERSION,
-                review
-                    .latest
-                    .map_or_else(|| "absent".to_owned(), |version| version.to_string()),
-            );
+            request = request
+                .header(DECISION_ID, review.decision_id)
+                .header(DECISION_REASON, review.reason)
+                .header(
+                    EXPECTED_ASSET_VERSION,
+                    review
+                        .latest
+                        .map_or_else(|| "absent".to_owned(), |version| version.to_string()),
+                );
         }
         if let Some(credentials) = credentials {
             let sensitive = |value: &str| {
@@ -796,16 +800,23 @@ impl Client {
             )
         })?;
         let status = response.status();
-        if matches!(
-            status,
-            StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
-        ) {
+        if (write && status.is_server_error())
+            || matches!(
+                status,
+                StatusCode::BAD_GATEWAY
+                    | StatusCode::SERVICE_UNAVAILABLE
+                    | StatusCode::GATEWAY_TIMEOUT
+            )
+        {
             return Err(self.unreachable(endpoint, id, None, write));
         }
         let body = read_body(&mut response)
             .await
             .map_err(|error| match error {
-                Some(error) if error.is_timeout() => self.unreachable(endpoint, id, None, write),
+                // A transport failure after response headers still occurred after send.
+                Some(_) if write => self.unreachable(endpoint, id, None, true),
+                None if write && status.is_success() => self.unreachable(endpoint, id, None, true),
+                Some(error) if error.is_timeout() => self.unreachable(endpoint, id, None, false),
                 _ => failure(id),
             })?;
         if status.is_success() {
@@ -1345,6 +1356,7 @@ impl Client {
 
 pub(crate) struct AssetApplyReview<'a> {
     pub decision_id: &'a str,
+    pub reason: &'a str,
     pub latest: Option<u32>,
 }
 

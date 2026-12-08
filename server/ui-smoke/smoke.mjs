@@ -22,14 +22,15 @@ async function visit(page, url, browserErrors) {
   if (!response || response.status() !== 200) throw new Error(`HTTP ${response?.status() ?? "unavailable"}`);
   const { pathname } = new URL(url);
   if (new URL(page.url()).pathname !== pathname) throw new Error("unexpected redirect");
-  if (pathname.startsWith("/admin/matrix") &&
-      await page.getByText("Matrix is not configured:", { exact: false }).count()) {
-    throw new Error("Matrix reads are not configured for the fixture");
-  }
   await requireSafePage(page, browserErrors);
 }
 
 async function requireSafePage(page, browserErrors) {
+  const { pathname } = new URL(page.url());
+  if ((pathname === "/admin/matrix" || pathname.startsWith("/admin/matrix/")) &&
+      await page.locator('[data-state="not-configured"]').count()) {
+    throw new Error("Matrix reads are not configured for the fixture");
+  }
   if (/<script[\s>]/i.test(await page.content())) throw new Error("page contains a script element");
   if (browserErrors.length) throw new Error(`${browserErrors.length} browser console or page error(s)`);
   if (await page.locator("h1").count() !== 1) throw new Error("expected one page heading");
