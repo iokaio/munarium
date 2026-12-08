@@ -634,8 +634,9 @@ async fn live_journal_lookup_filters_matrix_refusals_by_console_action_id() {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, Error::Refused { code, request_id, seen_as: Some(_), .. }
-            if code == "not-found" && request_id == *id)
+            matches!(&err, Error::Refused { code, request_id, seen_as: Some(_), .. }
+                if code == "not_covered" && request_id == id),
+            "unexpected Matrix refusal: {err:?}"
         );
     }
     let filters = JournalFilters {
@@ -648,6 +649,7 @@ async fn live_journal_lookup_filters_matrix_refusals_by_console_action_id() {
     let row = &journal.entries[0];
     assert_eq!(row.request_id.as_deref(), Some(primary.as_str()));
     assert_eq!(row.outcome, "refused");
+    assert_eq!(row.refusal_code.as_deref(), Some("not_covered"));
     assert_eq!(row.tenant, "tenant-a");
 }
 
