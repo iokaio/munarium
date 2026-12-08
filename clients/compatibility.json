@@ -42,5 +42,5 @@
       ]
     }
   },
-  "note": "Server client packages 1.5.3 are prepared for crates.io, PyPI, NuGet and Maven Central and target Server 1.5.3 with the declared N/N-1 range 1.5/1.4. Published 1.5.2 packages retain their release record. New platform operations require a Server implementing those operations and its enrolled platform profile; the compatibility range does not backport them to 1.4. Matrix client compatibility is maintained in iokaio/munarium-matrix."
+  "note": "Server client packages 1.5.3 target Server 1.5.3 with the declared N/N-1 range 1.5/1.4. See the client README for current registry availability. New platform operations require a Server implementing those operations and its enrolled platform profile; the compatibility range does not backport them to 1.4. Matrix client compatibility is maintained in iokaio/munarium-matrix."
 }

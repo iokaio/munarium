@@ -1,6 +1,6 @@
 # APIs and common tasks
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.2. The commands
+Part of the [agent documentation](README.md). Describes published Server 1.5.3. The commands
 below are taken from [getting started](../../server/docs/guides/getting-started.md) and the
 [platform walkthrough](../../server/docs/guides/platform-features.md), rewritten for `curl`. For
 anything not shown here, use the [REST route map](../../server/docs/api/rest.md) or the

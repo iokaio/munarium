@@ -58,7 +58,7 @@ and API references when applying them to a new deployment.
 | Document | What it is |
 |---|---|
 | [guides/releasing.md](guides/releasing.md) | Maintainer rehearsal, image certification, approvals, promotion and manual publication steps |
-| [guides/server-1.5.md](guides/server-1.5.md) | Server 1.5 changes, published 1.5.1 and prepared 1.5.2, migrations through 0091, upgrade and rollback by backup restore |
+| [guides/server-1.5.md](guides/server-1.5.md) | Server 1.5 changes, published 1.5.1 through 1.5.3, migrations through 0092, upgrade and rollback by backup restore |
 | [guides/server-1.4.md](guides/server-1.4.md) | Published 1.4.0 (2026-10-09): Haiku 5.5, Governance Platform changes, upgrade, testing, CI and release/deployment checklist |
 | [guides/collection-vocabularies.md](guides/collection-vocabularies.md) | Versioned vocabulary generation, scoped search, collection queries, publication governance, checked answers, original-file authorization and upgrade/rollback |
 | [guides/getting-started.md](guides/getting-started.md) | From the published Docker image to a persistent corpus application: authenticated writes, shapes, runbooks, ingestion, index approval and evidence retrieval, with optional model completion |

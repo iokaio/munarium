@@ -7,7 +7,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
-- Update `serde_json` to 1.0.157.
+- Update `serde_json` to 1.0.157 and fix literal JSON decoding from
+  `serde_json::Value` via `from_value`. With `preserve_order` enabled, literal
+  object keys now follow the input order.
 - The endpoints report (`GET /v1/reports/endpoints` and the console's
   Endpoints page) groups REST calls by route template, so requests to
   different ids are one row. Migration 0095 adds the nullable
@@ -27,7 +29,7 @@ for registry availability, digests and public signing instructions. The detailed
   markers, stacked-table labels, served links, `view` forms and the
   plaintext banner. A navigation page without cases fails. Test-only.
 
-## 1.5.3 — unreleased
+## 1.5.3 — 2026-12-07
 
 - Rebuilding a prefix- or media-bound collection skips denied sources and
   records each exclusion on the new index version. Search resumes after
@@ -36,11 +38,12 @@ for registry availability, digests and public signing instructions. The detailed
   [Upgrade notes](docs/guides/server-1.5.md#server-153)
 - Datastore backfill reports denied historical versions as
   `retention-unavailable` and continues with the current version.
-- Semantic indexing skips denied sources.
+- Semantic indexing skips denied chunks.
+- Migration 0092 is additive.
 
 Matrix 1.5.3 replaces declaration-order selection for interactive Mode B with
 a refusal when two or more permitted authorization classes tie at the highest
-access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/CHANGELOG.md#153--unreleased)
+access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/9d41986c6b69e88879a93896c2b8513cf1737983/CHANGELOG.md#153--released-2026-12-07)
 with Server 1.5.3.
 
 ## 1.5.2 — 2026-12-06
