@@ -136,7 +136,6 @@ against the operator's mapped roles (proxy sign-on) or the typed token
 | `matrix.source.introspect` | Matrix source, author | A | mgmt | Matrix `rw` | — | journal `introspect` |
 | `matrix.source.sync` | Matrix source | B | mgmt | Matrix `rw` | — | journal `schedule_sync`; job |
 | `matrix.docsource.sync` | Matrix document source | B | mgmt | Matrix `rw` | — | journal; job |
-| `matrix.querydoc.run` | Matrix document sources, Query documents | B | mgmt | Matrix `rw` | — | journal; job |
 | `matrix.docsource.reset-pass` | Matrix document source | C | mgmt | Matrix `mgmt` | source name | journal |
 | `matrix.denial.acknowledge` | Matrix document sources | C | mgmt | Matrix `mgmt` | denial id | journal |
 | `matrix.verify` | Matrix verification | B | mgmt | Matrix `rw` | — | journal `verify` |
@@ -390,12 +389,9 @@ All Matrix pages share these rules:
   `/{name}/skips`, and `GET /v1/document-denials`. Query documents are a
   second table: `GET /v1/query-documents`, `/{name}/slices`.
 - **Actions.** `matrix.docsource.sync` (B), `matrix.docsource.reset-pass`
-  (C), `matrix.denial.acknowledge` (C), and `matrix.querydoc.run` (B).
-  The query documents table offers **Review slice run** when Matrix
-  advertises query-document runs. The date defaults to today in UTC.
-  Confirmation sends `POST /v1/query-documents/{name}/runs` with
-  `{"slice":"YYYY-MM-DD"}`. The result links to the job and slice list.
-  The page also shows `mxctl query-documents run <name> --slice <YYYY-MM-DD>`.
+  (C), `matrix.denial.acknowledge` (C). Running a query document
+  (`POST /v1/query-documents/{name}/runs`) is not offered in 1.6.0; the
+  page shows the `mxctl` command.
 - **Connector coverage.** The page lists whatever kinds Matrix returns. It
   does not hard-code a connector list, so it makes no claim about which
   connectors are registered.

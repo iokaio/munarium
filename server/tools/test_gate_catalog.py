@@ -252,33 +252,13 @@ class CatalogTests(unittest.TestCase):
 
     def test_matrix_management_checker_rejects_reset_pass_type_drift(self):
         route = "/v1/document-sources/{name}/reset-pass"
-        principal = {
-            "type": "object",
-            "properties": {
-                **{key: {"type": "string"} for key in (
-                    "tenant", "issuer", "subject", "display_name", "actor", "via"
-                )},
-                "roles": {"type": "array", "items": {"type": "string"}},
-                "operator": {"type": "boolean"},
-                "auth_disabled": {"type": "boolean"},
-            },
-        }
         schema = {
             "type": "object",
-            "properties": {
-                "assetRef": {"type": "string"},
-                "reset": {"type": "boolean"},
-                "principal": principal,
-            },
+            "properties": {"assetRef": {"type": "string"}, "reset": {"type": "boolean"}},
         }
-        parameters = [
-            {"name": name, "in": "query"}
-            for name in ("expectedAssetRef", "expectedEnumerationId")
-        ]
-        doc = {"paths": {route: {"post": {
-            "parameters": parameters,
-            "responses": {"200": {"content": {"application/json": {"schema": schema}}}},
-        }}}}
+        doc = {"paths": {route: {"post": {"responses": {"200": {
+            "content": {"application/json": {"schema": schema}}
+        }}}}}}
         source = CLIENT.read_text(encoding="utf-8")
         dto = DTO.read_text(encoding="utf-8")
         self.assertFalse(any(
@@ -288,11 +268,6 @@ class CatalogTests(unittest.TestCase):
         self.assertIn(
             f"POST {route}.reset: expected integer, found boolean",
             list(management_errors(doc, source, previous_dto)),
-        )
-        parameters.pop()
-        self.assertIn(
-            f"POST {route}: missing query parameters expectedEnumerationId",
-            list(management_errors(doc, source, dto)),
         )
 
     def test_configured_pin_root_never_falls_back(self):

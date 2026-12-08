@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Mapping definitions, promotion gates, reconcile jobs and action controls.
+//! Read-only mapping definitions, promotion gates and reconcile jobs.
 
-use super::{
-    numbered_yaml,
-    operate::{self, Action},
-    section, MatrixPage, Panel,
-};
+use super::{numbered_yaml, section, MatrixPage, Panel};
 use crate::charts::esc;
 use crate::dashboard::{
     inventory::urlencode,
@@ -92,26 +88,6 @@ pub(super) async fn detail(
         client.effective_config(admin, id, &[]),
         mapping_jobs(client, &page, &name),
     );
-    let actions = if yaml.is_ok() {
-        let controls = operate::controls(
-            client,
-            admin,
-            id,
-            &[
-                Action::MappingRun,
-                Action::Promote,
-                Action::Demote,
-                Action::Rollback,
-            ],
-            false,
-            |available| available.target(&name),
-            |error| page.error(error),
-        )
-        .await;
-        section("Mapping actions", &controls)
-    } else {
-        String::new()
-    };
     if let Err(
         error @ Error::Refused {
             from_matrix: true,
@@ -142,7 +118,7 @@ pub(super) async fn detail(
         &name,
         &page.panel(yaml, |yaml| Panel::Ok(numbered_yaml(&yaml)).render()),
     ));
-    page.render(StatusCode::OK, body + &actions).await
+    page.render(StatusCode::OK, body).await
 }
 
 fn promotion_panel(status: PromotionStatus) -> String {

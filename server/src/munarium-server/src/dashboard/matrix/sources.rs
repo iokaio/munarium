@@ -7,7 +7,6 @@ use super::super::{
 };
 use super::{
     jobs::{checkpoint_table, job_table, sync_runs},
-    operate::{self, Action},
     status::{link, section, table, Page},
 };
 use crate::{
@@ -162,16 +161,6 @@ pub(super) async fn detail(
         client.jobs(admin, id, &sync_jobs),
         client.drift(admin, id, &[]),
     );
-    let controls = operate::controls(
-        client,
-        admin,
-        id,
-        &[Action::Probe, Action::Introspect, Action::Sync],
-        false,
-        |available| available.target(&name),
-        |error| page.failure(error),
-    )
-    .await;
     let body = [
         format!(
             "<p>{}</p><p>Source <code>{}</code></p>",
@@ -181,7 +170,6 @@ pub(super) async fn detail(
         section("Checkpoints", page.result(checkpoints, checkpoint_table)),
         section("Recent sync runs", page.result(runs, sync_runs)),
         section("Recent jobs", page.result(jobs, job_table)),
-        section("Source actions", controls),
         section(
             "Registry drift",
             page.result(drift, |r| {
@@ -215,7 +203,7 @@ pub(super) async fn detail(
     page.render(&body, None)
 }
 
-pub(super) fn asset_reference(yaml: &str) -> Option<String> {
+fn asset_reference(yaml: &str) -> Option<String> {
     #[derive(Deserialize)]
     struct AppliedAsset {
         metadata: Metadata,

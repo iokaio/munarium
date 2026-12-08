@@ -108,12 +108,6 @@ impl Transport {
 pub(crate) enum Reply {
     /// A JSON body with this status.
     Json(u16, Value),
-    /// Respond only when the caller sends the expected JSON body.
-    MatchJson {
-        request: Value,
-        status: u16,
-        response: Value,
-    },
     /// An applied asset served verbatim as YAML.
     Yaml(String),
     /// An RFC 9457 problem document with a refusal `code`, as Matrix and
@@ -139,24 +133,9 @@ impl Reply {
         }
     }
 
-    async fn respond(self, request: Request) -> Response {
+    async fn respond(self) -> Response {
         match self {
             Reply::Json(status, body) => (status_of(status), axum::Json(body)).into_response(),
-            Reply::MatchJson {
-                request: expected,
-                status,
-                response,
-            } => {
-                let received = axum::body::to_bytes(request.into_body(), 4096)
-                    .await
-                    .ok()
-                    .and_then(|body| serde_json::from_slice::<Value>(&body).ok());
-                if received.as_ref() == Some(&expected) {
-                    (status_of(status), axum::Json(response)).into_response()
-                } else {
-                    StatusCode::BAD_REQUEST.into_response()
-                }
-            }
             Reply::Yaml(body) => {
                 ([(header::CONTENT_TYPE, "text/yaml; charset=utf-8")], body).into_response()
             }
@@ -379,7 +358,7 @@ async fn handle(State(inner): State<Arc<Inner>>, req: Request) -> Response {
                 .cloned()
         })
         .unwrap_or_else(|| inner.fallback.lock().unwrap().clone());
-    reply.respond(req).await
+    reply.respond().await
 }
 
 struct PlainStubListener {

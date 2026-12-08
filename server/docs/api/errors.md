@@ -36,17 +36,6 @@ The [console actions report](rest.md#console-actions-report) uses
 `storage-error` when the audit store cannot be read. A row's
 `refusal_code` describes the action's recorded outcome.
 
-Matrix console actions record the Matrix refusal code when Matrix rejects a
-request. `tenant_mismatch` means the supplied credential belongs to a
-different tenant. `matrix_capability_missing` means the configured Matrix
-process does not advertise the feature required for the action.
-`stale_review` returns HTTP 409, and `typed-mismatch` returns HTTP 422.
-`invalid-slice-date` returns HTTP 422 when a query-document run has an
-invalid date. Enter the date in `YYYY-MM-DD` format.
-Open a fresh review to confirm a changed target. If the result says the
-outcome is unknown, check the Matrix journal by request ID before retrying.
-See [Matrix console actions](../guides/console.md#run-a-matrix-action).
-
 The [live inference status](rest.md#inference-status-and-report) represents
 upstream failures in its response body. The TLS reason codes shared with
 inference probes and attempts are `tls_not_trusted`, `tls_name_mismatch`,
