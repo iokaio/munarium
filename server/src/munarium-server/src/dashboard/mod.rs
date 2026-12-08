@@ -5696,18 +5696,22 @@ spec:
     // 1.6.0 unit S-01: foundations
     // -----------------------------------------------------------------------
 
-    /// Each planned page is served under its registered chrome with the
-    /// "not yet available" panel, refuses every role but mgmt, and Matrix
-    /// status keeps its 1.5.3 page until S-09.
+    /// Each 1.6.0 page is served under its registered chrome and refuses
+    /// callers without the management role. Matrix status keeps its 1.5.3
+    /// page until S-09.
     #[tokio::test]
-    async fn planned_pages_are_served_as_not_yet_available() {
+    async fn planned_pages_serve_their_current_state_and_require_management_access() {
         let state = state(static_auth()).await;
         for href in PAGES_1_6 {
             let resp = get(&state, href, Some("m"), false).await;
             assert_eq!(resp.status(), StatusCode::OK, "{href}");
             let body = body_string(resp).await;
+            let expected_state = match *href {
+                "/admin/operators" => "not-configured",
+                _ => "not-yet-available",
+            };
             assert!(
-                body.contains(r#"data-state="not-yet-available""#),
+                body.contains(&format!(r#"data-state="{expected_state}""#)),
                 "{href}: {body}"
             );
             assert_eq!(body.matches("data-state=").count(), 1, "{href}");
