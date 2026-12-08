@@ -232,6 +232,8 @@ Matrix operations use browser forms at `/admin/matrix/actions/{action}/{target}`
 Source probe and introspection use one CSRF-protected POST. Other actions
 open a GET review and submit a POST confirmation tied to that review. Reset,
 acknowledgement, and mapping decisions also require the typed target.
+Mapping confirmations carry the reviewed reconcile run or active promotion.
+Matrix returns HTTP 409 `stale_review` if that state changes before the write.
 Server records an attempt before calling Matrix and sends the Server audit
 row ID as `x-munarium-request-id`. For a shared credential, Server sends the
 typed bearer on the action with `X-Munarium-Expected-Tenant` set to the

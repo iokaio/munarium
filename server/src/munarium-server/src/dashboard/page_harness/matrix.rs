@@ -121,10 +121,11 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
     assert!(stub.seen().iter().all(|request| request.method != "POST"));
     for (reply, status, marker) in [
         (
-            Reply::Json(
-                200,
-                json!({"accepted":1,"jobs":["slice-job"],"detail":"queued"}),
-            ),
+            Reply::MatchJson {
+                request: json!({"slice":day}),
+                status: 200,
+                response: json!({"accepted":1,"jobs":["slice-job"],"detail":"queued"}),
+            },
             200,
             "/admin/matrix/jobs/slice-job",
         ),
@@ -250,6 +251,7 @@ async fn s11_matrix_actions_follow_the_catalogue_and_audit_the_submitted_request
             json!({"assetRef":"sample@2", "enumerationId":"pass-1"}),
         ),
     );
+    let promoted_at = "2026-12-08 12:00:00.123456+00";
     stub.set(
         "GET",
         "/v1/mappings/sample/promotion",
@@ -257,7 +259,7 @@ async fn s11_matrix_actions_follow_the_catalogue_and_audit_the_submitted_request
             200,
             json!({
                 "mapping":"sample@2", "mode":"authoritative", "promoted":true,
-                "promoted_version":2, "promoted_at":MATRIX_TIME, "authority_scopes":1,
+                "promoted_version":2, "promoted_at":promoted_at, "authority_scopes":1,
                 "latest_run":{"run_id":"reconcile-1","state":"ok","observations":2,
                               "discrepancies":0,"ambiguous":0,"findings_filed":0,"proposals":0},
                 "gates":{"identity_precision":1.0,"value_conformance":1.0,
@@ -425,8 +427,27 @@ async fn s11_matrix_actions_follow_the_catalogue_and_audit_the_submitted_request
             count,
             "{slug}"
         );
+        let expected_request = match slug {
+            "promote" => Some(json!({
+                "decision_id":"ticket", "reason":"reviewed",
+                "expected_run":{"mapping_version":2,"run_id":"reconcile-1"},
+            })),
+            "demote" | "rollback" => Some(json!({
+                "decision_id":"ticket", "reason":"reviewed",
+                "expected_promotion":{"mapping_version":2,"promoted_at":promoted_at},
+            })),
+            _ => None,
+        };
+        let success = match expected_request {
+            Some(request) => Reply::MatchJson {
+                request,
+                status: 200,
+                response: success,
+            },
+            None => Reply::Json(200, success),
+        };
         for (reply, expected, marker) in [
-            (Reply::Json(200, success), 200, "shared-fixture"),
+            (success, 200, "shared-fixture"),
             (
                 Reply::Json(
                     403,

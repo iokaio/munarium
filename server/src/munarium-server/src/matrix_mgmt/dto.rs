@@ -588,8 +588,7 @@ pub struct DriftedAssetRow {
     /// Absent on older Matrix versions and on legacy journal records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    /// The request id of the in-place apply: the decision id the console
-    /// recorded.
+    /// The request correlation ID of the in-place apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     pub applied_at: String,
