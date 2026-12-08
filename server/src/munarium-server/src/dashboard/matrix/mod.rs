@@ -8,7 +8,13 @@ pub(super) mod status;
 
 use super::states::stub;
 use crate::state::AppState;
-use axum::{extract::State, http::HeaderMap, response::{IntoResponse, Response}, routing::get, Router};
+use axum::{
+    extract::State,
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+    routing::get,
+    Router,
+};
 use std::sync::Arc;
 
 pub(super) fn routes() -> Router<Arc<AppState>> {

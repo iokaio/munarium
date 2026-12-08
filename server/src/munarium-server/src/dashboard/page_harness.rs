@@ -256,11 +256,8 @@ impl Case {
 }
 
 /// Tables of more than four columns that predate the `data-label` helper:
-/// the providers configuration table (`inventory.rs`), which the inference
-/// pages replace, and the live-replica table on health (`monitoring.rs`),
-/// which the settings unit reworks.
+/// the providers configuration table (`inventory.rs`).
 const PROVIDERS_TABLES: &[Waiver] = &[Waiver::WideTablesWithoutDataLabel { removed_by: "S-14" }];
-const HEALTH_TABLES: &[Waiver] = &[Waiver::WideTablesWithoutDataLabel { removed_by: "S-16" }];
 
 /// Every case. Page units add their pages' cases here: one per state the
 /// page can be in, and a `view` case.
@@ -303,8 +300,31 @@ pub(super) fn cases() -> Vec<Case> {
             .expect(&["refused"]),
         // platform
         Case::page("/admin/providers").waive(PROVIDERS_TABLES),
-        Case::page("/admin/health").waive(HEALTH_TABLES),
-        Case::page("/admin/settings").expect(NOT_YET),
+        Case::page("/admin/health"),
+        Case::page("/admin/settings").expect(&["not-configured"]),
+        Case::page("/admin/settings?product=matrix").expect(&["not-configured"]),
+        Case::page("/admin/settings?product=matrix")
+            .matrix(Tls, Healthy)
+            .expect(&["ok"]),
+        Case::page("/admin/settings?product=matrix")
+            .matrix(Tls, OldVersion)
+            .expect(&["not-supported"]),
+        Case::page("/admin/settings?product=matrix")
+            .matrix(Tls, Refusing)
+            .expect(&["refused"]),
+        Case::page("/admin/settings?product=matrix")
+            .matrix(Tls, Faulting)
+            .expect(&["error"]),
+        Case::page("/admin/settings?product=matrix")
+            .matrix(Tls, Unavailable)
+            .expect(&["unreachable"]),
+        Case::page("/admin/settings?product=matrix")
+            .matrix(UntrustedCertificate, Healthy)
+            .expect(&["unreachable"]),
+        Case::page("/admin/settings?product=inference").expect(&["not-configured"]),
+        Case::page("/admin/settings?product=inference")
+            .view()
+            .expect(&["not-configured"]),
         // inference
         Case::page("/admin/inference").expect(&["not-configured"]),
         Case::page("/admin/inference/bindings").expect(&["not-configured"]),
@@ -581,17 +601,27 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
     let matrix_token_file = if let (Some(stub), Peer::Stub(_, condition)) = (&matrix, case.matrix) {
         let operations = is_matrix_operations(case.path);
         let registry = is_matrix_registry(case.path);
-        if operations || registry || case.path == "/admin/operators" {
+        let settings = case.path.starts_with("/admin/settings");
+        if operations || registry || settings || case.path == "/admin/operators" {
             let token = self::matrix::configure(&mut config, pki, stub)?;
-            self::matrix::replies(
-                stub,
-                condition,
-                case.matrix_empty,
-                operations,
-                None,
-            );
+            self::matrix::replies(stub, condition, case.matrix_empty, operations, None);
             if registry && condition == Condition::Healthy {
                 registry_fixtures(stub, case.matrix_registry_data);
+            }
+            if settings && condition == Condition::Healthy {
+                stub.set(
+                    "GET", "/v1/config/effective", Reply::Json(200, serde_json::json!({
+                        "settings": [
+                            {"name": "TLS", "class": "deploy", "value": "disabled", "source": "environment"},
+                            {"name": "OUTBOUND_TLS", "class": "deploy", "value": "optional", "source": "environment"},
+                            {"name": "TLS_CERT_FILE", "class": "file", "value": "/matrix/cert.pem", "source": "environment", "detail": "present"},
+                            {"name": "TLS_KEY_FILE", "class": "file", "value": "/matrix/key.pem", "source": "environment", "detail": "absent"},
+                            {"name": "CA_BUNDLE_FILE", "class": "file", "value": "/matrix/ca.pem", "source": "environment", "detail": SECRET_MARKER},
+                            {"name": "DATABASE_URL", "class": "secret", "value": SECRET_MARKER, "source": "environment", "default": SECRET_MARKER}
+                        ],
+                        "secret_references": [], "ambient_credentials": [], "warnings": []
+                    })),
+                );
             }
             Some(token)
         } else {
@@ -1077,6 +1107,160 @@ mod tests {
         assert!(page.body.contains("<h2>Token sign-in</h2>"));
     }
 
+    #[tokio::test]
+    async fn settings_shows_only_matrix_reported_file_states_and_marks_opt_outs() {
+        let pki = RunPki::generate();
+        let healthy =
+            Case::page("/admin/settings?product=matrix").matrix(Transport::Tls, Condition::Healthy);
+        let page = run_case(&healthy, &pki).await.unwrap();
+        assert_eq!(page.status, 200);
+        assert!(page.body.contains("/matrix/cert.pem</code> · present"));
+        assert!(page.body.contains("/matrix/key.pem</code> · absent"));
+        assert!(page
+            .body
+            .contains("/matrix/ca.pem</code> · not reported by Matrix"));
+        assert_eq!(
+            page.body.matches("plain HTTP, by explicit setting").count(),
+            2
+        );
+        assert!(!page.body.contains(SECRET_MARKER));
+        let stub = page.matrix.as_ref().unwrap();
+        assert!(stub.saw_value(MATRIX_TOKEN));
+        stub.set(
+            "GET",
+            "/v1/whoami",
+            Reply::Json(
+                200,
+                serde_json::json!({
+                    "tenant": "other-tenant",
+                    "roles": ["mgmt"],
+                    "operator": false,
+                    "actor": "other-operator",
+                    "via": "server-console-shared",
+                    "auth_disabled": false
+                }),
+            ),
+        );
+        let (_, body) = fetch(&page.state, healthy.path, Role::Mgmt).await;
+        assert!(body.contains("operator_tenant_mismatch"));
+        assert!(!body.contains("/matrix/cert.pem"));
+        assert_eq!(
+            stub.seen()
+                .iter()
+                .filter(|request| request.path == "/v1/config/effective")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL via MUNARIUM_TEST_DATABASE_URL"]
+    async fn settings_postgres_harness_keeps_records_tenant_scoped() {
+        let database_url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("test database URL");
+        let tenant = format!("s16-{}", uuid::Uuid::new_v4());
+        let other_tenant = format!("{tenant}-other");
+        let config = crate::providers_api::usage_tests::test_config(
+            Some(database_url),
+            AuthMode::Static(vec![(MGMT_TOKEN.into(), tenant.clone(), "mgmt".into())]),
+            false,
+        );
+        let state = AppState::new(config).await.unwrap();
+        state.inference.set_enabled(true);
+        assert!(state.pg_pool().is_some());
+        let path = "/admin/settings?product=inference";
+        let (status, body) = fetch(&state, path, Role::Mgmt).await;
+        assert!(page_failures(&Case::page(path).expect(&["empty"]), status, &body).is_empty());
+        let (status, body) = fetch(&state, "/admin/settings", Role::SignedOut).await;
+        assert_eq!(status, 303);
+        assert!(!body.contains("Stored records"));
+
+        let pki = RunPki::generate();
+        let endpoint = stubs::inference(&pki, Transport::Plaintext, Condition::Healthy).await;
+        endpoint.set("GET", "/readyz", Reply::Json(200, serde_json::json!({
+            "version": "1.6.0-test",
+            "stages": [{
+                "stage": "embed",
+                "model": "stub-embed",
+                "backend": "fixture-backend",
+                "retrieval_model": true,
+                "dimensions": 768,
+                "manifest_sha256": "fixture-digest",
+                "limits": {"max_body_bytes": 4096, "max_items": 8, "max_input_tokens": 128, "max_batch_tokens": 256}
+            }]
+        })));
+        for (owner, name) in [
+            (&tenant, "your-endpoint"),
+            (&other_tenant, "other-endpoint"),
+        ] {
+            let yaml = format!(
+                "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: {name}}}\nspec:\n  provider: openai-compatible\n  endpoint: {}\n  models:\n    embed: [stub-embed]\n  inference: {{embedDimensions: 768, allowTestBackend: true}}\n  budgets: {{dailyTotalTokens: 5000}}\n",
+                endpoint.url()
+            );
+            state
+                .providers
+                .apply(&state, owner, &yaml)
+                .await
+                .expect("fixture provider must be accepted");
+        }
+        let (status, body) = fetch(&state, "/admin/settings", Role::Mgmt).await;
+        let failures = page_failures(&Case::page("/admin/settings"), status, &body);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert!(!body.contains("Could not read this set of stored records"));
+        assert!(body.contains("your-endpoint"));
+        assert!(!body.contains("other-endpoint"));
+
+        let (status, body) = fetch(&state, path, Role::Mgmt).await;
+        let healthy = Case::page(path).expect(&["ok"]);
+        let failures = page_failures(&healthy, status, &body);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        for visible in [
+            "your-endpoint",
+            "plain HTTP, by explicit setting",
+            "1.6.0-test",
+            "fixture-backend",
+            "fixture-digest",
+            "exceeds the disclosed",
+        ] {
+            assert!(body.contains(visible), "missing {visible}");
+        }
+        assert!(!body.contains("other-endpoint"));
+        assert_eq!(
+            endpoint
+                .seen()
+                .iter()
+                .filter(|r| r.path == "/readyz")
+                .count(),
+            1
+        );
+
+        let before = endpoint.seen().len();
+        let (status, body) = fetch(&state, path, Role::View).await;
+        assert!(page_failures(&healthy.view(), status, &body).is_empty());
+        assert!(body.contains("Live readiness and version need the mgmt role"));
+        assert_eq!(endpoint.seen().len(), before);
+
+        for (reply, outcome) in [
+            (
+                Reply::problem(404, "not_found", "No readiness route"),
+                "not-supported",
+            ),
+            (
+                Reply::problem(401, "unauthorized", SECRET_MARKER),
+                "refused",
+            ),
+            (Reply::problem(503, "unavailable", SECRET_MARKER), "error"),
+        ] {
+            endpoint.set("GET", "/readyz", reply);
+            let (status, body) = fetch(&state, path, Role::Mgmt).await;
+            assert_eq!(status, 200);
+            assert_eq!(
+                state_markers(&body),
+                BTreeSet::from(["ok".into(), outcome.into()])
+            );
+            assert!(!body.contains(SECRET_MARKER));
+        }
+    }
+
     /// A page registered in `NAV` without harness cases fails.
     #[test]
     fn every_nav_page_has_harness_cases() {
@@ -1192,7 +1376,7 @@ mod tests {
             "<main id=\"main\">",
             r#"<main id="main"><div class="notice" data-banner="plaintext">This console is served without TLS</div>"#,
         );
-        let waived = good_case().waive(HEALTH_TABLES);
+        let waived = good_case().waive(PROVIDERS_TABLES);
         let cases: Vec<(&str, Case, u16, String)> = vec![
             ("status", tls, 500, GOOD.into()),
             (

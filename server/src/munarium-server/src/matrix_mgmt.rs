@@ -437,6 +437,11 @@ impl Client {
         })
     }
 
+    /// Whether this client's management reads use the plaintext opt-out.
+    pub(crate) fn control_uses_plaintext(&self) -> bool {
+        self.control.url.scheme() == "http"
+    }
+
     /// Discovery is public. A 1.5.x response is useful to callers of this
     /// method, even though it cannot authorize further calls.
     pub(crate) async fn version(&self, id: &str) -> ResultOf<VersionResponse> {

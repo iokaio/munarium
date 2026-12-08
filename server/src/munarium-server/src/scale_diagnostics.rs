@@ -436,7 +436,7 @@ pub fn health_section(report: &ScaleReport) -> String {
             .collect();
         format!(
             r#"<div class="card">{}</div>"#,
-            crate::dashboard::html_table(
+            crate::dashboard::states::stacked_table(
                 &[
                     "live replica",
                     "version",
@@ -445,7 +445,8 @@ pub fn health_section(report: &ScaleReport) -> String {
                     "capabilities",
                     "last heartbeat"
                 ],
-                &rows
+                &rows,
+                "No live replica heartbeats were observed."
             )
         )
     } else {

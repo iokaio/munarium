@@ -63,3 +63,22 @@ sources are the guide chapters and script comments cited inline.
    span → `GET /v1/reports/audit` row (mgmt). One id, three surfaces.
 6. **`/healthai`** — six PAID model probes; a diagnostic, never a
    monitor loop.
+
+## Check effective configuration
+
+Open **Platform → Settings** from the console, or follow the link from
+**Health**. Select **Server**, **Matrix** or **Inference**.
+
+- **Server** shows startup settings and stored records for your tenant. Use
+  the API calls alongside the stored records to change them.
+- **Matrix** uses the console's Matrix management connection. When Matrix
+  supports effective configuration, the page shows the configuration and
+  file status it reports.
+- **Inference** shows the tenant's stored endpoints and transport schemes.
+  Management users also see the endpoint's live readiness, including version
+  and resource limits when the endpoint publishes them.
+
+Compare the transport rows when diagnosing a connection. A plaintext opt-out
+is marked explicitly. When a proxy terminates HTTPS for a plaintext Server,
+the Server row shows the configured public origin. Certificate, key and CA
+bundle rows show their paths and startup readability.
