@@ -14,12 +14,13 @@ description = "Official Rust client for munarium-server: one plane interface, tw
 
 [features]
 default = ["rest", "grpc"]
-rest = ["dep:reqwest", "dep:httpdate", "dep:bytes", "dep:rustls", "dep:rustls-pemfile"]
+rest = ["dep:reqwest", "dep:httpdate", "dep:bytes", "dep:rustls", "dep:rustls-pemfile", "dep:uuid"]
 grpc = [
     "dep:tonic",
     "dep:tonic-types",
     "dep:rustls",
     "dep:rustls-pemfile",
+    "dep:uuid",
     "dep:prost",
     "dep:munarium-proto",
     "dep:tokio-stream",
@@ -42,7 +43,7 @@ tokio-stream = { workspace = true, optional = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, optional = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
 futures-core = { workspace = true }
