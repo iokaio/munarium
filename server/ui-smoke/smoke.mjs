@@ -20,7 +20,12 @@ async function visit(page, url, browserErrors) {
   browserErrors.length = 0;
   const response = await page.goto(url, { waitUntil: "load", timeout: 30_000 });
   if (!response || response.status() !== 200) throw new Error(`HTTP ${response?.status() ?? "unavailable"}`);
-  if (new URL(page.url()).pathname !== new URL(url).pathname) throw new Error("unexpected redirect");
+  const { pathname } = new URL(url);
+  if (new URL(page.url()).pathname !== pathname) throw new Error("unexpected redirect");
+  if (pathname.startsWith("/admin/matrix") &&
+      await page.getByText("Matrix is not configured:", { exact: false }).count()) {
+    throw new Error("Matrix reads are not configured for the fixture");
+  }
   await requireSafePage(page, browserErrors);
 }
 
@@ -140,13 +145,18 @@ async function reviewUrl(page, source, label) {
   const links = typeof label === "string" ? page.locator(label)
     : page.getByRole("link", { name: label }).filter({ hasNotText: /documentation|guide/i });
   const buttons = page.locator('form[method="get" i]').getByRole("button", { name: label });
-  const target = await links.count() || typeof label === "string"
-    ? await links.first().getAttribute("href")
-    : await buttons.first().evaluate((button) => {
+  let target;
+  if (await links.count()) {
+    target = await links.first().getAttribute("href");
+  } else if (typeof label !== "string" && await buttons.count()) {
+    target = await buttons.first().evaluate((button) => {
       const url = new URL(button.form.action);
       url.search = new URLSearchParams(new FormData(button.form)).toString();
       return url.href;
     });
+  } else {
+    throw new Error("review control is missing from the console page");
+  }
   const review = new URL(target, proxy);
   if (review.origin !== proxy || !review.pathname.startsWith("/admin/") ||
       review.pathname === new URL(source, proxy).pathname) {
