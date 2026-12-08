@@ -32,6 +32,11 @@ inference probes and attempts are `tls_not_trusted`, `tls_name_mismatch`,
 `service_auth_required`, and a 404 from its readiness route produces
 `readyz_not_offered`.
 
+The inference console uses these TLS codes to explain an unreachable endpoint.
+The console records a probe confirmation against a changed configuration as
+`stale-plan` and returns HTTP 409. Open a fresh review to confirm the current
+configuration.
+
 **ClearView R11.** Some problems carry two optional members,
 identical in REST problem+json and as gRPC `ErrorInfo.metadata` keys of the
 same names (`"true"`/`"false"` and the action string):

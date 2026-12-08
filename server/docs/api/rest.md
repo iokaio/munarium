@@ -238,6 +238,11 @@ form secrets. See the [security posture](../security-posture.md#console-action-a
 | `GET /v1/providers/{name}/inference-status` | Fresh `readiness` and `models` checks for the named tenant configuration, with the configured `scheme` and `host`, replica `inference_enabled` flag and a per-model `comparison`. |
 | `GET /v1/reports/inference?from=&to=` | An inclusive RFC 3339 start and exclusive end, with `endpoints` grouped by provider configuration. Each row has attempt outcome and reason counts, fallback counts and reasons, latency sample count, and p50/p95 milliseconds. |
 
+Use `mmctl inference status <endpoint>` for the live status route or monitor
+stored observations in the [inference console](../guides/inference-endpoints.md#inference-in-the-operator-console).
+The console's reviewed probe and `mmctl inference probe <endpoint>` use
+the existing conformance probe operation.
+
 Live checks return their states and reason codes in the response body.
 The report defaults to the 24 hours ending now. See
 [live status and reporting](../guides/inference-endpoints.md#live-status-and-reporting).

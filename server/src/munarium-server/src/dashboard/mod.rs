@@ -51,6 +51,7 @@ mod console_sessions;
 #[cfg(test)]
 mod html_checks;
 mod inference;
+pub(crate) use inference::InferenceStatusCache;
 mod inventory;
 mod jobs;
 mod matrix;
@@ -6055,6 +6056,11 @@ spec:
     async fn planned_pages_are_served_as_not_yet_available() {
         let state = state(static_auth()).await;
         for href in PAGES_1_6 {
+            // Inference left the placeholder state in S-14; its page cases
+            // run in the harness and its PostgreSQL fixtures.
+            if href.starts_with("/admin/inference") {
+                continue;
+            }
             let resp = get(&state, href, Some("m"), false).await;
             assert_eq!(resp.status(), StatusCode::OK, "{href}");
             let body = body_string(resp).await;
