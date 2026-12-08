@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+version: 1
+operators:
+  - match: {subject: smoke-operator}
+    tenant: harbour
+    server: mgmt
+    matrix: [ro, rw, mgmt]
