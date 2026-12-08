@@ -130,7 +130,7 @@ fn render_rows(rows: &[console_audit::ConsoleAction]) -> String {
     let rows = rows.iter().map(|r| {
         let request_id = r.id.to_string();
         let request = if r.product == "matrix" {
-            format!(r#"<a href="/admin/matrix/journal?request_id={request_id}"><code>{request_id}</code></a>"#)
+            format!(r#"<code><a href="/admin/matrix/journal?request_id={request_id}">{request_id}</a></code>"#)
         } else {
             format!("<code>{request_id}</code>")
         };
@@ -163,10 +163,17 @@ fn render_rows(rows: &[console_audit::ConsoleAction]) -> String {
     )
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct PageQuery {
+    #[serde(flatten)]
+    report: ReportQuery,
+    request_id: Option<uuid::Uuid>,
+}
+
 pub(super) async fn page(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    query: Result<Query<ReportQuery>, QueryRejection>,
+    query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Response {
     let admin = match super::admin_auth(&state, &headers).await {
         Ok(admin) => admin,
@@ -187,8 +194,25 @@ pub(super) async fn page(
                 .into_response();
         }
     };
+    let PageQuery {
+        report: query,
+        request_id: filter_id,
+    } = query;
     let mut body = filter_form(&query);
-    let (status, panel) = match console_audit::list(&state, &admin.tenant.tenant_id, &query).await {
+    if let Some(id) = filter_id {
+        let _ = write!(
+            body,
+            r#"<p>Request <code>{id}</code> &middot; <a href="{PATH}">All console actions</a></p>"#
+        );
+    }
+    let (status, panel) = match console_audit::list_matching(
+        &state,
+        &admin.tenant.tenant_id,
+        &query,
+        filter_id,
+    )
+    .await
+    {
         Ok(report) if report.rows.is_empty() => (
             StatusCode::OK,
             Panel::Empty {
@@ -223,4 +247,92 @@ pub(super) async fn page(
     };
     body.push_str(&panel.render());
     (status, super::render(&admin, ACTIVE, TITLE, &body)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AuthMode, StoreKind};
+    use crate::dashboard::SignInKind;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    async fn request_filter(database: Option<String>) {
+        let auth = AuthMode::Static(vec![
+            ("s10-fixture-a".into(), "s10-a".into(), "mgmt".into()),
+            ("s10-fixture-b".into(), "s10-b".into(), "mgmt".into()),
+        ]);
+        let mut config = crate::providers_api::usage_tests::test_config(None, auth, false);
+        if let Some(url) = database {
+            config.store = StoreKind::Postgres;
+            config.database_url = Some(url);
+        }
+        let state = AppState::new(config).await.unwrap();
+        let tenant = state.authenticate(Some("s10-fixture-a")).unwrap();
+        let attempt = console_audit::begin(
+            &state,
+            &tenant,
+            None,
+            SignInKind::Token,
+            None,
+            ServerAction::SignOut,
+        )
+        .await
+        .unwrap();
+        attempt.finish(&state, Completion::Ok).await.unwrap();
+        let id = console_audit::list(&state, &tenant.tenant_id, &ReportQuery::default())
+            .await
+            .unwrap()
+            .rows[0]
+            .id;
+        console_audit::begin(
+            &state,
+            &tenant,
+            None,
+            SignInKind::Token,
+            None,
+            ServerAction::SignIn,
+        )
+        .await
+        .unwrap()
+        .finish(&state, Completion::Ok)
+        .await
+        .unwrap();
+
+        let path = format!("{PATH}?request_id={id}");
+        for (token, expected) in [("s10-fixture-a", true), ("s10-fixture-b", false)] {
+            let response = crate::rest::router(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(&path)
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body = std::str::from_utf8(&body).unwrap();
+            assert_eq!(body.contains(">sign-out</td>"), expected);
+            assert!(!body.contains(">sign-in</td>"));
+            assert_eq!(
+                body.contains("No console actions match these filters."),
+                !expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn s10_request_filter_is_tenant_scoped() {
+        request_filter(None).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL using MUNARIUM_TEST_DATABASE_URL"]
+    async fn s10_request_filter_postgres() {
+        request_filter(Some(std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap())).await;
+    }
 }

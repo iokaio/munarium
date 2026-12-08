@@ -150,6 +150,7 @@ pub(super) struct Case {
     pub inference: Peer,
     pub status: u16,
     pub expect: Expect,
+    matrix_registry_data: bool,
     pub waivers: &'static [Waiver],
 }
 
@@ -165,6 +166,7 @@ impl Case {
             inference: Peer::NotConfigured,
             status: 200,
             expect: Expect::Unmarked,
+            matrix_registry_data: false,
             waivers: &[],
         }
     }
@@ -185,6 +187,10 @@ impl Case {
     }
     pub(super) const fn inference(mut self, transport: Transport, condition: Condition) -> Self {
         self.inference = Peer::Stub(transport, condition);
+        self
+    }
+    const fn matrix_registry_data(mut self) -> Self {
+        self.matrix_registry_data = true;
         self
     }
     pub(super) const fn status(mut self, status: u16) -> Self {
@@ -271,10 +277,6 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/matrix/sources").expect(NOT_YET),
         Case::page("/admin/matrix/document-sources").expect(NOT_YET),
         Case::page("/admin/matrix/jobs").expect(NOT_YET),
-        Case::page("/admin/matrix/journal").expect(NOT_YET),
-        Case::page("/admin/matrix/verification").expect(NOT_YET),
-        Case::page("/admin/matrix/mappings").expect(NOT_YET),
-        Case::page("/admin/matrix/registry").expect(NOT_YET),
         Case::page("/admin/matrix/author").expect(NOT_YET),
         // Matrix over each transport and in each condition. The 1.5.3
         // Matrix page reads only Server's own store, so these pin that it
@@ -296,6 +298,45 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/login").role(Role::SignedOut),
     ];
     let mut cases = with_view_cases(cases);
+    for path in [
+        "/admin/matrix/journal",
+        "/admin/matrix/verification",
+        "/admin/matrix/mappings",
+        "/admin/matrix/mappings/sample",
+        "/admin/matrix/registry",
+        "/admin/matrix/registry/contracts/sample",
+    ] {
+        let case = Case::page(path);
+        let empty = match path {
+            "/admin/matrix/mappings/sample" => case.matrix(Tls, Healthy).expect(&["ok", "empty"]),
+            "/admin/matrix/registry/contracts/sample" => {
+                case.matrix(Tls, Healthy).status(404).expect(&["error"])
+            }
+            _ => case.matrix(Tls, Healthy).expect(&["empty"]),
+        };
+        cases.extend([
+            case.expect(&["not-configured"]),
+            case.matrix(Tls, OldVersion).expect(&["not-supported"]),
+            case.matrix(Tls, Refusing).expect(&["refused"]),
+            case.matrix(Tls, Faulting).expect(&["error"]),
+            case.matrix(UntrustedCertificate, Healthy)
+                .expect(&["unreachable"]),
+            empty,
+            case.matrix(Tls, Healthy)
+                .matrix_registry_data()
+                .expect(&["ok"]),
+            case.matrix(Tls, Healthy)
+                .matrix_registry_data()
+                .view()
+                .expect(&["ok"]),
+        ]);
+    }
+    cases.push(
+        Case::page("/admin/matrix/journal?refusals=invalid")
+            .status(400)
+            .expect(&["error"]),
+    );
+
     cases.extend([
         Case::page("/admin/tokens/issue").view(),
         Case::page("/admin/tokens/tok-x/revoke").view(),
@@ -395,12 +436,7 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
     config.instance_id = "s18-harness".into();
     config.matrix_base_url = matrix.as_ref().map(Stub::url);
     let mut matrix_token_file = None;
-    if let (
-        "/admin/operators",
-        Some(stub),
-        Peer::Stub(_, condition @ (Condition::Healthy | Condition::Refusing)),
-    ) = (case.path, &matrix, case.matrix)
-    {
+    if let (Some(stub), Peer::Stub(_, condition)) = (&matrix, case.matrix) {
         config.outbound = config.outbound.with_bundle_pem(pki.ca_pem().as_bytes())?;
         let mut token = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
         token
@@ -412,13 +448,25 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
                     .then(|| format!("file:{}", token.path().display()))
             })?;
         matrix_token_file = Some(token);
-        let version = include_str!("../../../../tests/fixtures/matrix-management/version.json");
-        stub.set(
-            "GET",
-            "/version",
-            Reply::Json(200, serde_json::from_str(version).unwrap()),
-        );
-        let reply = if condition == Condition::Healthy {
+        if matches!(
+            condition,
+            Condition::Healthy | Condition::Refusing | Condition::Faulting | Condition::OldVersion
+        ) {
+            let mut version: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../tests/fixtures/matrix-management/version.json"
+            ))
+            .unwrap();
+            version["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!("journal-filters"));
+            if condition == Condition::OldVersion {
+                version["version"] = serde_json::json!("1.5.3");
+                version.as_object_mut().unwrap().remove("capabilities");
+            }
+            stub.set("GET", "/version", Reply::Json(200, version));
+        }
+        let reply = if condition != Condition::Refusing {
             Reply::Json(
                 200,
                 serde_json::json!({
@@ -437,6 +485,9 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
             )
         };
         stub.set("GET", "/v1/whoami", reply);
+        if condition == Condition::Healthy && case.path.starts_with("/admin/matrix/") {
+            registry_fixtures(stub, case.matrix_registry_data);
+        }
     }
     let state = AppState::new(config)
         .await
@@ -450,6 +501,113 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
         inference,
         _matrix_token_file: matrix_token_file,
     })
+}
+
+const REQUEST_ID: &str = "11111111-1111-4111-8111-111111111111";
+const MATRIX_TIME: &str = "2026-12-08T12:00:00Z";
+
+fn registry_fixtures(stub: &Stub, populated: bool) {
+    use serde_json::json;
+    let set = |path: &str, body| stub.set("GET", path, Reply::Json(200, body));
+    for (path, kind) in [
+        ("datasources", "DataSource"),
+        ("document-sources", "DocumentSource"),
+        ("contracts", "QueryContract"),
+        ("query-documents", "QueryDocument"),
+        ("metricviews", "MetricView"),
+        ("dataviews", "DataView"),
+        ("mappings", "ClaimMapping"),
+    ] {
+        let mut assets = Vec::new();
+        if populated {
+            assets.push(json!({"asset_ref":"sample@2","name":"sample","version":2,"kind":kind,"created_at":MATRIX_TIME}));
+        }
+        if populated {
+            assets.push(json!({"asset_ref":"sample@1","name":"sample","version":1,"kind":kind,"created_at":MATRIX_TIME}));
+        }
+        set(&format!("/v1/{path}"), json!({"assets":assets}));
+    }
+    stub.set(
+        "GET",
+        "/v1/mappings/sample",
+        Reply::Text("mode: shadow\n".into()),
+    );
+    stub.set(
+        "GET",
+        "/v1/contracts/sample@2",
+        Reply::Text("text: <em>new</em>\n".into()),
+    );
+    stub.set(
+        "GET",
+        "/v1/contracts/sample@1",
+        Reply::Text("text: previous\n".into()),
+    );
+    let drift = if populated {
+        vec![json!({"asset_ref":"sample@2","applied_at":MATRIX_TIME})]
+    } else {
+        vec![]
+    };
+    set("/v1/reports/drift", json!({"assets":drift}));
+    let verification = if populated {
+        vec![json!({
+            "kind":"QueryContract", "name":"sample", "fingerprint":"0123456789abcdef0123456789abcdef",
+            "passed":2,"failed":0,"verified_at":MATRIX_TIME
+        })]
+    } else {
+        vec![]
+    };
+    set(
+        "/v1/reports/verifications",
+        json!({"verifications":verification}),
+    );
+    let mut journal = json!({"entries":[]});
+    if populated {
+        journal = json!({"entries":[{
+            "id":"jrn-11111111111111111111111111111111", "kind":"apply", "tenant":TENANT,
+            "asset_ref":"sample@2", "request_id":REQUEST_ID, "actor_display":"<em>operator</em>",
+            "via":"server-console", "outcome":"refused", "refusal_code":"fixture", "duration_ms":41,
+            "created_at":MATRIX_TIME
+        }],"next_before":"42.jrn-11111111111111111111111111111111"});
+    }
+    set("/v1/journal", journal);
+    set(
+        "/v1/mappings/sample/promotion",
+        json!({
+            "mapping":"sample","mode":"shadow","promoted":false,"authority_scopes":0
+        }),
+    );
+    let runs = if populated {
+        vec![json!({
+            "run_id":"run-1","state":"ok","observations":12,"ambiguous":0,"nonconforming":0,
+            "identity_precision":1.0,"value_conformance":1.0,"identity_margin":0.05,"value_margin":0.01,"would_pass":true
+        })]
+    } else {
+        vec![]
+    };
+    set(
+        "/v1/mappings/sample/gate-history",
+        json!({
+            "mapping":"sample","min_identity_precision":0.95,"min_value_conformance":0.99,
+            "runs":runs,"passing":usize::from(populated)
+        }),
+    );
+    let jobs = if populated {
+        vec![json!({
+            "id":"job-1", "queue":"reconcile","kind":"mapping","target":"sample","entity":"example",
+            "state":"refused","attempts":1,"error_code":"fixture","created_at":MATRIX_TIME,
+            "updated_at":MATRIX_TIME,"scheduled_at":MATRIX_TIME,"age_seconds":15
+        })]
+    } else {
+        vec![]
+    };
+    set("/v1/jobs", json!({"jobs":jobs}));
+    set(
+        "/v1/config/effective",
+        json!({"settings":[
+            {"name":"PROMOTION_MIN_IDENTITY_PRECISION","value":"0.95","source":"default","class":"deploy"},
+            {"name":"PROMOTION_MIN_VALUE_CONFORMANCE","value":"0.99","source":"default","class":"deploy"}
+        ],"secret_references":[],"ambient_credentials":[],"warnings":[]}),
+    );
 }
 
 /// The distinct `data-state` values on a page.
@@ -1007,4 +1165,124 @@ mod tests {
         let links: Vec<String> = local_links(body).into_iter().collect();
         assert_eq!(links, ["/admin/a?x=1&y=2"]);
     }
+}
+
+#[tokio::test]
+async fn s10_registry_lists_seven_kinds_and_escapes_applied_yaml() {
+    let pki = RunPki::generate();
+    let case = Case::page("/admin/matrix/registry")
+        .matrix(Transport::Tls, Condition::Healthy)
+        .matrix_registry_data()
+        .expect(&["ok"]);
+    let rendered = run_case(&case, &pki).await.unwrap();
+    let peers = rendered.matrix.as_ref().unwrap().seen();
+    for kind in [
+        "datasources",
+        "document-sources",
+        "contracts",
+        "query-documents",
+        "metricviews",
+        "dataviews",
+        "mappings",
+    ] {
+        assert!(
+            peers.iter().any(|seen| seen.path == format!("/v1/{kind}")
+                && seen.query.as_deref() == Some("all_versions=true")),
+            "{kind}"
+        );
+        assert!(rendered
+            .body
+            .contains(&format!("/admin/matrix/registry/{kind}/sample%402")));
+    }
+    assert_eq!(
+        rendered
+            .body
+            .matches("Matrix did not report the kind")
+            .count(),
+        7
+    );
+    let (status, body) = fetch(
+        &rendered.state,
+        "/admin/matrix/registry/contracts/sample",
+        Role::Mgmt,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(body.contains("&lt;em&gt;new&lt;/em&gt;"));
+    assert!(body.contains("@@ -1,1 +1,1 @@"));
+    let (status, body) = fetch(
+        &rendered.state,
+        "/admin/matrix/registry/contracts/foreign",
+        Role::Mgmt,
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert!(!body.contains("&lt;em&gt;new&lt;/em&gt;"));
+}
+
+#[tokio::test]
+async fn s10_journal_carries_filters_and_replays_the_cursor() {
+    let pki = RunPki::generate();
+    let case = Case::page("/admin/matrix/journal?kind=apply&source=example&asset=sample%402&refusals=true&from=2026-12-08T00%3A00%3A00Z&to=2026-12-09T00%3A00%3A00Z&request_id=11111111-1111-4111-8111-111111111111")
+        .matrix(Transport::Tls, Condition::Healthy).matrix_registry_data().expect(&["ok"]);
+    let rendered = run_case(&case, &pki).await.unwrap();
+    assert!(rendered.body.contains("&lt;em&gt;operator&lt;/em&gt;"));
+    assert!(rendered.body.contains("41 ms"));
+    assert!(rendered
+        .body
+        .contains(&format!("/admin/console-actions?request_id={REQUEST_ID}")));
+    let older = local_links(&rendered.body)
+        .into_iter()
+        .find(|href| href.starts_with("/admin/matrix/journal?cursor="))
+        .unwrap();
+    let stub = rendered.matrix.as_ref().unwrap();
+    stub.set(
+        "GET",
+        "/v1/journal",
+        Reply::Json(
+            200,
+            serde_json::json!({"entries":[{
+                "id":"jrn-22222222222222222222222222222222", "tenant":TENANT, "kind":"apply",
+                "asset_ref":"sample@2", "request_id":REQUEST_ID, "actor_display":"Older operator",
+                "outcome":"refused", "created_at":MATRIX_TIME
+            }]}),
+        ),
+    );
+    let (status, older_body) = fetch(&rendered.state, &older, Role::Mgmt).await;
+    assert_eq!(status, 200);
+    assert!(older_body.contains("Older operator"));
+    assert!(!older_body.contains("older journal entries"));
+    assert!(!older_body.contains("41 ms"));
+    let seen = stub.seen();
+    let reads: Vec<_> = seen.iter().filter(|r| r.path == "/v1/journal").collect();
+    assert_eq!(reads.len(), 2);
+    for read in &reads {
+        let query = read.query.as_deref().unwrap();
+        for term in [
+            "kind=apply",
+            "source=example",
+            "asset=sample%402",
+            "refusals=true",
+            "from=2026-12-08T00%3A00%3A00Z",
+            "to=2026-12-09T00%3A00%3A00Z",
+            "request_id=11111111-1111-4111-8111-111111111111",
+        ] {
+            assert!(
+                query.split('&').any(|part| part == term),
+                "missing {term} in {query}"
+            );
+        }
+    }
+    assert!(!reads[0].query.as_deref().unwrap().contains("cursor="));
+    assert!(reads[1]
+        .query
+        .as_deref()
+        .unwrap()
+        .contains("cursor=42.jrn-11111111111111111111111111111111"));
+    stub.set("GET", "/v1/journal", Reply::Json(200, serde_json::json!({"entries":[{
+        "id":"foreign-journal", "tenant":"other-tenant", "kind":"apply", "outcome":"ok", "created_at":MATRIX_TIME
+    }]})));
+    let (_, body) = fetch(&rendered.state, "/admin/matrix/journal", Role::Mgmt).await;
+    assert!(body.contains("operator_tenant_mismatch"));
+    assert!(!body.contains("foreign-journal"));
 }

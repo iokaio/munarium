@@ -379,6 +379,15 @@ pub(crate) struct Report {
 }
 
 pub(crate) async fn list(state: &AppState, tenant: &str, q: &ReportQuery) -> Result<Report> {
+    list_matching(state, tenant, q, None).await
+}
+
+pub(crate) async fn list_matching(
+    state: &AppState,
+    tenant: &str,
+    q: &ReportQuery,
+    request_id: Option<Uuid>,
+) -> Result<Report> {
     let limit = usize::from(q.limit.unwrap_or(50));
     if !(1..=200).contains(&limit) || matches!((q.from, q.to), (Some(from), Some(to)) if from >= to)
     {
@@ -416,11 +425,12 @@ pub(crate) async fn list(state: &AppState, tenant: &str, q: &ReportQuery) -> Res
                 AND ($6::timestamptz IS NULL OR at >= $6)
                 AND ($7::timestamptz IS NULL OR at < $7)
                 AND ($8::timestamptz IS NULL OR (at, id) < ($8, $9))
-              ORDER BY at DESC, id DESC LIMIT $10",
+              AND ($10::uuid IS NULL OR id = $10)
+              ORDER BY at DESC, id DESC LIMIT $11",
         )
         .bind(tenant).bind(operator).bind(product).bind(action).bind(outcome)
         .bind(q.from).bind(q.to).bind(cursor.map(|k| k.0)).bind(cursor.map(|k| k.1))
-        .bind((limit + 1) as i64)
+        .bind(request_id).bind((limit + 1) as i64)
         .fetch_all(pool).await.map_err(|_| audit_unavailable())?
     } else {
         state
@@ -430,7 +440,8 @@ pub(crate) async fn list(state: &AppState, tenant: &str, q: &ReportQuery) -> Res
             .into_iter()
             .flat_map(|rows| rows.values().rev())
             .filter(|r| {
-                cursor.is_none_or(|key| r.key() < key)
+                request_id.is_none_or(|id| r.id == id)
+                    && cursor.is_none_or(|key| r.key() < key)
                     && operator.is_none_or(|v| r.subject.as_deref() == Some(v))
                     && product.is_none_or(|v| r.product == v)
                     && action.is_none_or(|v| r.action == v)

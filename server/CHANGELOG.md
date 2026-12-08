@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- The Matrix console tabs in Server show the filterable journal, verification
+  history, mapping promotion gates and jobs, and all seven registry asset kinds.
+  Asset versions show applied YAML and a line-by-line diff with three lines of
+  context. Legacy drift entries are labelled when Matrix omits the asset kind.
+
 - The unified console discovers Matrix capabilities over verified HTTPS and
   compares the current operator with Matrix on the Operators page. Split-role
   deployments can set a separate Matrix control address. Document-source pass
