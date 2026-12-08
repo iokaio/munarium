@@ -9164,12 +9164,6 @@
           "auth_kind": {
             "type": "string"
           },
-          "decision_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "detail": {
             "type": [
               "string",
