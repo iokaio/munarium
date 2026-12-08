@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
+import ssl
 from pathlib import Path
 
+import httpx
 import pytest
 
 from munarium_client import (
@@ -12,7 +14,19 @@ from munarium_client import (
     ServerApiClient,
 )
 from munarium_client._grpc_common import target_from_endpoint
+from munarium_client._tls import _load_ca_bundle
 from munarium_client.evidence_package import cli
+
+
+def test_ca_bundle_accepts_utf8_comments_outside_pem(tmp_path: Path) -> None:
+    [certificate, *_] = httpx.create_ssl_context(trust_env=False).get_ca_certs(binary_form=True)
+    bundle = tmp_path / "bundle.pem"
+    bundle.write_text(
+        "# Autorité de certification\n" + ssl.DER_cert_to_PEM_cert(certificate), encoding="utf-8"
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    _load_ca_bundle(context, ClientOptions("https://fixture.test", ca_bundle_file=bundle))
+    assert context.get_ca_certs(binary_form=True) == [certificate]
 
 
 @pytest.mark.parametrize("grpc", [False, True])

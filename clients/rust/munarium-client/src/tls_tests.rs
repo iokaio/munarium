@@ -40,7 +40,7 @@ async fn empty_and_malformed_bundles_fail_on_both_transports() {
     for pem in [
         "",
         "not a certificate",
-        "-----BEGIN CERTIFICATE-----\\nYWJj\\n-----END CERTIFICATE-----",
+        "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n",
     ] {
         std::fs::write(&path, pem).unwrap();
         let options =

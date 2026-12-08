@@ -32,7 +32,7 @@ def _load_ca_bundle(context: ssl.SSLContext, options: ClientOptions) -> None:
     path = options.ca_bundle_file
     assert path is not None
     try:
-        pem = Path(path).read_text(encoding="ascii")
+        pem = Path(path).read_text(encoding="utf-8")
         inside = False
         certificates = 0
         for line in pem.splitlines():

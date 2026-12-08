@@ -193,18 +193,11 @@ impl ClientConnectionOptions {
     }
 
     fn normalize(mut self) -> Result<Self> {
-        let raw = &self.options.endpoint;
-        let (scheme, address) = raw.split_once("://").unwrap_or(("https", raw));
-        let scheme = scheme.to_ascii_lowercase();
-        if !matches!(scheme.as_str(), "https" | "http")
-            || address.is_empty()
-            || address.starts_with('/')
-        {
-            return Err(MunariumError::InvalidInput {
-                detail: "endpoint must use http or https and include a host".into(),
-            });
-        }
-        self.options.endpoint = format!("{scheme}://{address}");
+        self.options.endpoint = normalize_endpoint(&self.options.endpoint).map_err(|detail| {
+            MunariumError::InvalidInput {
+                detail: detail.into(),
+            }
+        })?;
         Ok(self)
     }
 
@@ -281,6 +274,19 @@ impl ClientConnectionOptions {
         }
         endpoint.tls_config(tls).map_err(transport)
     }
+}
+
+#[cfg(any(feature = "rest", feature = "grpc"))]
+fn normalize_endpoint(raw: &str) -> std::result::Result<String, &'static str> {
+    let (scheme, address) = raw.split_once("://").unwrap_or(("https", raw));
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "https" | "http")
+        || address.is_empty()
+        || address.starts_with('/')
+    {
+        return Err("endpoint must use http or https and include a host");
+    }
+    Ok(format!("{scheme}://{address}"))
 }
 
 /// Options for the head-conflict write loop.

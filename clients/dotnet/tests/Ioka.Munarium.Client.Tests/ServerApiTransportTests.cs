@@ -7,6 +7,13 @@ namespace Ioka.Munarium.Client.Tests;
 
 public class ServerApiTransportTests
 {
+    [Fact]
+    public void SdkOwnedRestHandlerDisablesRedirects()
+    {
+        using var handler = ClientTls.CreateHandler(new() { Endpoint = "https://fixture.test" });
+        Assert.False(handler.AllowAutoRedirect);
+    }
+
     [Theory]
     [InlineData("HTTPS://fixture.test:50051", "https")]
     [InlineData("fixture.test:50051", "https")]
