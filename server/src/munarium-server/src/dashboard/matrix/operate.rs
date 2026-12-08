@@ -290,9 +290,19 @@ pub(super) async fn controls(
             } else {
                 None
             };
-            let notice = conditional.as_ref().map_or_else(String::new, error);
+            let decision_ids =
+                if conditional.is_none() && actions.iter().any(|action| action.decision()) {
+                    client.decision_id_correlation(id).await.err()
+                } else {
+                    None
+                };
+            let notice = conditional
+                .as_ref()
+                .or(decision_ids.as_ref())
+                .map_or_else(String::new, error);
             render(Available {
                 conditional: conditional.is_none(),
+                decision_ids: decision_ids.is_none(),
                 admin,
                 roles,
                 actions,
@@ -307,13 +317,16 @@ pub(super) struct Available<'a> {
     roles: Option<&'a [String]>,
     actions: &'a [Action],
     conditional: bool,
+    decision_ids: bool,
 }
 
 impl Available<'_> {
     pub(super) fn target(&self, target: &str) -> String {
         let mut html = String::new();
         for &action in self.actions {
-            if action.tier() == Tier::C && !self.conditional {
+            if (action.tier() == Tier::C && !self.conditional)
+                || (action.decision() && !self.decision_ids)
+            {
                 continue;
             }
             let role = action.role().as_str();
@@ -405,6 +418,9 @@ async fn review_state(
     };
     if action.tier() == Tier::C {
         client.conditional_decisions(id).await?;
+    }
+    if action.decision() {
+        client.decision_id_correlation(id).await?;
     }
     if matches!(action, Action::QueryDocumentRun) {
         client.query_document_run_available(id).await?;

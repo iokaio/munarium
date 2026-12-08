@@ -40,6 +40,8 @@ Matrix console actions record the Matrix refusal code when Matrix rejects a
 request. `tenant_mismatch` means the supplied credential belongs to a
 different tenant. `matrix_capability_missing` means the configured Matrix
 process does not advertise the feature required for the action.
+`tenant_unverified` returns HTTP 403 when Matrix authentication is
+disabled and Matrix cannot verify the tenant for a shared-credential action.
 `stale_review` returns HTTP 409, and `typed-mismatch` returns HTTP 422.
 `invalid-slice-date` returns HTTP 422 when a query-document run has an
 invalid date. Enter the date in `YYYY-MM-DD` format.
