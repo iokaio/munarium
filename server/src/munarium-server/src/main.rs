@@ -102,6 +102,8 @@ mod source_retention_api;
 mod state;
 mod storage_api;
 mod supervision;
+#[cfg(test)]
+mod test_support;
 mod tokens_api;
 #[cfg(test)]
 mod v12_tests;

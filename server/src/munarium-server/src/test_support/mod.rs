@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Test-only support shared across the crate's unit tests (1.6.0 unit S-18).
+//!
+//! - [`certs`]: a certificate authority and leaves generated for one test
+//!   run, including each kind of bad certificate that the transport
+//!   failure reasons name. Nothing here is ever written to the repository.
+//! - [`stubs`]: loopback stub services, a Matrix and an OpenAI-compatible
+//!   inference endpoint, that answer in a chosen condition over a chosen
+//!   transport and record what reached them.
+//!
+//! The console page harness (`dashboard::page_harness`) uses both, and the
+//! management client, inference status and transport units build their own
+//! tests on them.
+
+pub(crate) mod certs;
+pub(crate) mod stubs;
