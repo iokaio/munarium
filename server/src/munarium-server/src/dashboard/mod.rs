@@ -1023,41 +1023,13 @@ pub(crate) struct NavPage {
 
 /// Where the console's documentation links point. The server serves no
 /// guides itself (`/docs` is the OpenAPI page), so links go to the public
-/// repository at the running Server's release tag, or the integration branch
-/// while the 1.6 console is still built with the previous package version.
-pub(crate) const DOCS_BASE: &str = console_docs_url(
-    env!("CARGO_PKG_VERSION"),
-    RELEASE_DOCS_BASE,
-    "https://github.com/iokaio/munarium/blob/integration/console-1.6.0/server/docs/",
-);
-pub(crate) const RELEASE_DOCS_BASE: &str = concat!(
+/// repository at the running Server's release tag.
+pub(crate) const DOCS_BASE: &str = concat!(
     "https://github.com/iokaio/munarium/blob/v",
     env!("CARGO_PKG_VERSION"),
     "/server/docs/"
 );
 const DOC_LINK_ATTRS: &str = r#" target="_blank" rel="noopener noreferrer""#;
-
-const fn console_docs_url<'a>(version: &str, release: &'a str, integration: &'a str) -> &'a str {
-    // v1.5.3 predates the unified console. This source only uses that package
-    // version until the 1.6 release bump.
-    if matches!(version.as_bytes(), b"1.5.3") {
-        integration
-    } else {
-        release
-    }
-}
-
-#[test]
-fn console_docs_use_integration_only_before_the_package_version_bump() {
-    assert_eq!(
-        console_docs_url("1.5.3", "release", "integration"),
-        "integration"
-    );
-    assert_eq!(
-        console_docs_url("1.6.0", "release", "integration"),
-        "release"
-    );
-}
 
 /// The error registry, under `DOCS_BASE`.
 pub(crate) const ERRORS_DOC: &str = "api/errors.md";

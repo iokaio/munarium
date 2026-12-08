@@ -1,5 +1,5 @@
 {
-  "server_version": "1.5.3",
+  "server_version": "1.6.0",
   "operations": [
     {
       "name": "healthai",

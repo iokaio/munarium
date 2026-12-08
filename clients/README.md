@@ -28,11 +28,11 @@ and is not supported is in [SUPPORT.md](../SUPPORT.md); conduct is the Contribut
 
 **The contract the clients build from is the server's own**: the eleven protos under [`server/proto/mmp/v1/`](../server/proto/mmp/v1/), the REST reference and problem-slug registry under [`server/docs/api/`](../server/docs/api/), and the two Rust wire crates under `server/src/`. A wire change on the server side reaches every client immediately, and `clients-ci` proves them against a server built from the same commit.
 
-## Server 1.5 clients
+## Server 1.6 clients
 
-The client packages **1.5.3** target **Server 1.5.3** and declare support
-for Server minors **1.5 and 1.4**, as recorded in
-[`compatibility.json`](compatibility.json). Rust checkout builds use the 1.5.3
+The prepared client packages **1.6.0** target **Server 1.6.0** and declare support
+for Server minors **1.6 and 1.5**, as recorded in
+[`compatibility.json`](compatibility.json). Rust checkout builds use the 1.6.0
 wire crates from the adjacent Server tree.
 The complete API carries semantic bindings as JSON. Server 1.5.2 accepts endpoint
 dimensions from 64 through 4,096, including Lens at 768; Server 1.5.1 accepts
@@ -114,8 +114,8 @@ the four Server client package versions are aligned with Server 1.3.0 for clarit
 `clients/check_compatibility.py` fails CI if `compatibility.json`'s recorded version for a
 language ever drifts from what that language's own manifest declares.
 
-The four Server client packages are **1.5.3**, targeting **Server 1.5.3**,
-with supported Server minors **1.5 and 1.4** recorded in
+The four prepared Server client packages are **1.6.0**, targeting **Server 1.6.0**,
+with supported Server minors **1.6 and 1.5** recorded in
 `compatibility.json`.
 `ServerApiClient` provides every documented operation over REST and native gRPC,
 including vocabulary, answers, source references and streaming turns. Read the

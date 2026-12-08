@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Rehearse a synthetic 1.5.2 backup, 1.5.3 upgrade, and compatible restore."""
+"""Rehearse a synthetic 1.5.3 backup, 1.6.0 upgrade, and compatible restore."""
 import argparse
 import hashlib
 import json
@@ -20,7 +20,11 @@ from oci_layout import extracted_layout
 
 PYTHON = 'python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89'
 PG = 'pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b'
-BASELINE_VERSION = '1.5.2'
+BASELINE_VERSION = '1.5.3'
+BASELINE_MIGRATION = 92
+CANDIDATE_MIGRATION = 100
+PLAINTEXT_OPT_OUT = ('-e', 'MUNARIUM_TLS=disabled', '-e', 'MUNARIUM_OUTBOUND_TLS=optional')
+TLS_REQUIRED_MESSAGE = 'MUNARIUM_TLS_CERT_FILE is not set. TLS is the default for the REST and gRPC listeners'
 
 
 def docker(*args, binary=False):
@@ -107,10 +111,20 @@ def verify_migrations(pg, expected_latest):
     require(latest == str(expected_latest), f'expected successful migrations through {expected_latest:04d}')
 
 
+def verify_tls_refusal(name):
+    result = subprocess.run(['docker', 'wait', name], check=True, capture_output=True,
+                            text=True, timeout=30)
+    status = result.stdout.strip()
+    require(status.isdecimal() and int(status) != 0, 'candidate did not fail without TLS configuration')
+    logs = subprocess.run(['docker', 'logs', name], check=True, capture_output=True, text=True)
+    require(TLS_REQUIRED_MESSAGE in (logs.stdout + logs.stderr),
+            'candidate did not report the default TLS requirement')
+
+
 def rehearse(archive, version, revision, output):
     require(not output.exists(), 'upgrade receipt already exists')
     require(platform.machine() == 'x86_64', 'upgrade rehearsal requires native amd64')
-    require(BASELINE.endswith('c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89'), 'baseline not reviewed')
+    require(BASELINE.endswith('35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb'), 'baseline not reviewed')
     index, manifests = audit_archive(archive, version, revision)
     prefix = 'munarium-upgrade-' + uuid.uuid4().hex[:16]
     pg = prefix + '-db'
@@ -119,12 +133,16 @@ def rehearse(archive, version, revision, output):
     network = False
     checks = {}
     image_loaded = False
-    def launch(name, image, expected_version):
+    server_env = (
+        '-e', 'MUNARIUM_STORE=postgres', '-e', 'MUNARIUM_SOURCE_STORE=pg',
+        '-e', 'MUNARIUM_INFERENCE=enabled', '-e', 'MUNARIUM_DATASTORE_BUILDER=enabled',
+        '-e', 'MUNARIUM_AUTH_MODE=static', '-e', 'MUNARIUM_STATIC_TOKENS=fixture-writer:fixture:rw,fixture-admin:fixture:mgmt',
+        '-e', f'MUNARIUM_DATABASE_URL=postgres://fixture:fixture-local@{pg}:5432/fixture',
+    )
+
+    def launch(name, image, expected_version, *, transport=()):
         docker('run', '-d', '--rm', '--name', name, '--network', prefix, '-p', '127.0.0.1::8080',
-               '-e', 'MUNARIUM_STORE=postgres', '-e', 'MUNARIUM_SOURCE_STORE=pg',
-               '-e', 'MUNARIUM_INFERENCE=enabled', '-e', 'MUNARIUM_DATASTORE_BUILDER=enabled',
-               '-e', 'MUNARIUM_AUTH_MODE=static', '-e', 'MUNARIUM_STATIC_TOKENS=fixture-writer:fixture:rw,fixture-admin:fixture:mgmt',
-               '-e', f'MUNARIUM_DATABASE_URL=postgres://fixture:fixture-local@{pg}:5432/fixture', image)
+               *server_env, *transport, image)
         containers.append(name)
         addr = published_loopback_port(name)
         base = 'http://' + addr
@@ -149,7 +167,7 @@ def rehearse(archive, version, revision, output):
         docker('exec', pg, 'createdb', '-U', 'fixture', 'fixture')
         docker('exec', pg, 'pg_restore', '-U', 'fixture', '-d', 'fixture', '--exit-on-error', '/tmp/' + name)
     def semantic_fixture(dims, base, *, seed=False):
-        # The 1.5.2 baseline builds both dimensions. SQL seeds only the source,
+        # The 1.5.3 baseline builds both dimensions. SQL seeds only the source,
         # hash index and bound inference configuration for the fixture.
         require(dims in (768, 1024), 'unexpected fixture dimension')
         name = f'semantic-upgrade-{dims}'
@@ -241,7 +259,8 @@ def rehearse(archive, version, revision, output):
         docker('pull', BASELINE)
         old = prefix + '-old'
         base = launch(old, BASELINE, BASELINE_VERSION)
-        verify_migrations(pg, 91)
+        verify_migrations(pg, BASELINE_MIGRATION)
+        checks['migration-0092-applied'] = True
         version_id = request(base, '/v1/versions', {})['version_id']
         request(base, f'/v1/versions/{version_id}/claims', {'claim_type': 'fact', 'subject': 'fixture', 'key': 'marker', 'value': 'before-upgrade'})
         semantic_fixture(1024, base, seed=True)
@@ -249,10 +268,17 @@ def rehearse(archive, version, revision, output):
         stop_container(old)
         pre_hash = backup('pre.dump')
         checks['pre-upgrade-backup'] = True
+        # Keep the stopped container until the exit status and startup log are inspected.
+        refused = prefix + '-tls-default'
+        containers.append(refused)
+        docker('run', '-d', '--name', refused, '--network', prefix, *server_env, candidate)
+        verify_tls_refusal(refused)
+        checks['tls-default-refuses-plaintext'] = True
         current = prefix + '-new'
-        base = launch(current, candidate, version)
-        verify_migrations(pg, 92)
-        checks['migration-0092-applied'] = True
+        base = launch(current, candidate, version, transport=PLAINTEXT_OPT_OUT)
+        checks['tls-opt-out-starts'] = True
+        verify_migrations(pg, CANDIDATE_MIGRATION)
+        checks['migration-0100-applied'] = True
         marker(base, version_id)
         semantic_fixture(1024, base)
         checks['legacy-1024-fixture-searchable-after-upgrade'] = True
@@ -263,14 +289,14 @@ def rehearse(archive, version, revision, output):
         restore('pre.dump')
         previous = prefix + '-restored-old'
         base = launch(previous, BASELINE, BASELINE_VERSION)
-        verify_migrations(pg, 91)
+        verify_migrations(pg, BASELINE_MIGRATION)
         marker(base, version_id)
         semantic_fixture(1024, base)
         semantic_fixture(768, base)
         checks['previous-release-restore'] = True
         stop_container(previous)
         active = prefix + '-active'
-        base = launch(active, candidate, version)
+        base = launch(active, candidate, version, transport=PLAINTEXT_OPT_OUT)
         policy = {'schema_version': 1, 'values': [{'subject': 'file', 'key': 'path', 'comparison': 'exact-string-v1'}]}
         profile = request(base, '/v1/versions', {'metadata': {'governance_policy': policy}})['version_id']
         request(base, f'/v1/versions/{profile}/claims', {'claim_type': 'fact', 'subject': 'file', 'key': 'path', 'value': '/fixture'})
@@ -299,7 +325,7 @@ def rehearse(archive, version, revision, output):
         checks['source-denial'] = True
         stop_container(active)
         reopened = prefix + '-reopened'
-        base = launch(reopened, candidate, version)
+        base = launch(reopened, candidate, version, transport=PLAINTEXT_OPT_OUT)
         verify_active(lambda path, body=None, **kw: request(base, path, body, **kw), profile, replay, source_id)
         marker(base, version_id)
         checks['process-reopen'] = True
@@ -308,8 +334,8 @@ def rehearse(archive, version, revision, output):
         active_hash = backup('active.dump')
         restore('active.dump')
         restored = prefix + '-restored-new'
-        base = launch(restored, candidate, version)
-        verify_migrations(pg, 92)
+        base = launch(restored, candidate, version, transport=PLAINTEXT_OPT_OUT)
+        verify_migrations(pg, CANDIDATE_MIGRATION)
         verify_active(lambda path, body=None, **kw: request(base, path, body, **kw), profile, replay, source_id)
         marker(base, version_id)
         semantic_fixture(1024, base)
@@ -333,7 +359,7 @@ def main():
     args = parser.parse_args()
     try:
         rehearse(args.archive, args.version, args.revision, args.output)
-    except (ValueError, OSError, subprocess.CalledProcessError, KeyError) as error:
+    except (ValueError, OSError, subprocess.SubprocessError, KeyError) as error:
         print(f'upgrade rehearsal failed: {error}', file=sys.stderr)
         return 1
     return 0

@@ -34,18 +34,18 @@ This workflow does not create tags, release notes, or a GitHub release.
   approved publication, and revoking the old token. When `munarium-int` retires,
   remove its obsolete Docker Hub publishing secrets and revoke any token used
   only by that repository; retain this repository's active token.
-- Review the previous-release baseline input. For 1.5.3 it is the
-  immutable [published 1.5.2 image digest](../../CONTAINER.md#last-published-image-152)
+- Review the previous-release baseline input. For 1.6.0 it is the
+  immutable [published 1.5.3 image digest](../../CONTAINER.md#last-published-image-153)
   recorded in the workflow. Changing the baseline requires code review and
   matching updates to the verifier and its reviewed target version.
   Do not infer a baseline from a mutable registry tag.
 
 ## Rehearse and review
 
-The Server 1.5.3 image builds from the existing annotated `v1.5.3` source tag.
+The Server 1.6.0 image builds from the annotated `v1.6.0` source tag.
 The workflow reads the reviewed release tooling from `main` and checks CI on
-the tagged source commit. The separate clients publisher uses the existing
-`server-crates-v1.5.3` tag first and then `clients-v1.5.3` on the same commit.
+the tagged source commit. The separate clients publisher uses
+`server-crates-v1.6.0` first and then `clients-v1.6.0` on the same commit.
 
 Dispatch from `main` with the version, candidate number and reviewed baseline.
 Leave `publish` false for a rehearsal. The plan checks the baseline and target
@@ -56,11 +56,18 @@ Ollama tests, scans,
 source CI, and the amd64 pre-upgrade backup, prior-release restore and activated
 policy recovery checks. A missing or failed check is not release evidence.
 The upgrade rehearsal prepares synthetic collection and source rows with SQL.
-The 1.5.2 Server builds and enrolls both the 1,024- and 768-dimension indexes
-through its semantic job API. The rehearsal verifies migration 0092 on the
-candidate and checks both indexes after the upgrade, the 1.5.2 backup restore,
-and the candidate backup restore. Use the separate production recovery
-procedures for a production database.
+The 1.5.3 Server builds and enrolls both the 1,024- and 768-dimension indexes
+through its semantic job API. The rehearsal checks migration 0092 on the
+baseline and 0100 on the candidate. It checks both indexes after the upgrade,
+the 1.5.3 backup restore, and the candidate backup restore. Use the separate
+production recovery procedures for a production database.
+
+The rehearsal starts the 1.6.0 candidate with the baseline configuration and
+requires a failed exit with the documented missing TLS certificate message.
+It then starts the candidate with `MUNARIUM_TLS=disabled` and
+`MUNARIUM_OUTBOUND_TLS=optional` and verifies its version over loopback HTTP.
+The remaining upgrade and native certification probes use these explicit
+settings for loopback probes and disposable HTTP providers.
 The runners measure the actual hosted resource limits; repeat a failed rehearsal
 after correcting the cause. A rehearsal does not create a candidate tag.
 

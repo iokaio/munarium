@@ -26,7 +26,12 @@ SEMANTIC_UPGRADE_CHECKS = frozenset({
     'legacy-1024-fixture-searchable-after-restore',
     'semantic-768-fixture-searchable-after-restore',
 })
-REQUIRED_UPGRADE_CHECKS = SEMANTIC_UPGRADE_CHECKS | {'migration-0092-applied'}
+REQUIRED_UPGRADE_CHECKS = SEMANTIC_UPGRADE_CHECKS | {
+    'migration-0092-applied',
+    'migration-0100-applied',
+    'tls-default-refuses-plaintext',
+    'tls-opt-out-starts',
+}
 
 
 def inspect_upgrade_evidence(path):
@@ -44,8 +49,9 @@ def inspect_upgrade_evidence(path):
         raise ValueError(f'{path}: invalid upgrade check inventory') from error
     if not isinstance(checks, set) or not SEMANTIC_UPGRADE_CHECKS <= checks:
         raise ValueError(f'{path}: semantic upgrade evidence is incomplete')
-    if not REQUIRED_UPGRADE_CHECKS <= checks:
-        raise ValueError(f'{path}: migration upgrade evidence is incomplete')
+    missing = REQUIRED_UPGRADE_CHECKS - checks
+    if missing:
+        raise ValueError(f'{path}: missing upgrade evidence: {", ".join(sorted(missing))}')
 
 
 class Loader(yaml.SafeLoader):

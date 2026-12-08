@@ -1,7 +1,7 @@
 # munarium-client (Java)
 
-The client **1.5.3** targets **Munarium Server 1.5.3** and declares support for
-Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
+The client source at **1.6.0** targets **Munarium Server 1.6.0** and declares support for
+Server minors **1.6 and 1.5**. See the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
 
 The complete API carries inference bindings as JSON. Server 1.5.2 supports
 semantic endpoint dimensions from 64 through 4,096, including Lens at 768.

@@ -5,9 +5,12 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
-## Unreleased
+## 1.6.0
 
-- Console help links open in a new tab and follow the Server release tag or the integration branch for pre-release 1.6 builds using the 1.5.3 package version.
+- The release rehearsal uses the published 1.5.3 image as its upgrade baseline
+  and checks migration 0100, the TLS startup default, and the explicit plaintext opt-out.
+
+- Console help links open in a new tab and follow the running Server version’s release tag.
 
 - See the [1.6 upgrade guide](docs/guides/server-1.6.md) for HTTPS
   defaults, settings and database migrations, and the

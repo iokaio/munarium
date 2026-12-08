@@ -74,7 +74,12 @@ def certify(archive, arch, version, revision, output, source_root=ROOT, pulled=F
         empty_ignore = tmp / 'empty.trivyignore'
         empty_ignore.write_text('', encoding='utf-8')
         overlay = tmp / 'compose.json'
-        overlay.write_text(json.dumps({'services': {'server': {'image': image, 'build': None}}}), encoding='utf-8')
+        # The loopback auth and persistence probes and the disposable Ollama
+        # service use plaintext within this certification fixture.
+        overlay.write_text(json.dumps({'services': {'server': {
+            'image': image, 'build': None,
+            'environment': {'MUNARIUM_TLS': 'disabled', 'MUNARIUM_OUTBOUND_TLS': 'optional'},
+        }}}), encoding='utf-8')
         compose = ['docker', 'compose', '-p', project, '-f', str(source_root / 'server/deploy/ollama/compose.yaml'), '-f', str(overlay)]
         try:
             if pulled:
