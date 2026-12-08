@@ -116,6 +116,11 @@ response schema. The CI checkout uses the same candidate revision as the
 generated pin. Move both to the merged Matrix commit before merging the
 Server integration PR into main.
 
+The [Matrix 1.6 review fixes](https://github.com/iokaio/munarium-matrix/commit/f85457dc4a6513e83fb767a5603f666ad32e7dd3)
+publish the asset-apply decision-reason header. The CI checkout advances to
+the same revision as the generated pin, with the existing contract checks
+intact. Q-01 reads the generated pin from the Server commit it builds.
+
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public
 mirror fallback for the two Server CI services, client conformance and the
 independent `cargo-deny` action. To opt in, set repository Actions secrets

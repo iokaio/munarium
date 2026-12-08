@@ -59,7 +59,6 @@ function Use-Settings {
     foreach ($key in $fixtures.Keys) { [Environment]::SetEnvironmentVariable($key, $fixtures[$key], 'Process') }
     $env:SMOKE_OIDC_SECRET = if ($dry) { $identity.Q01_CLIENT_SECRET } else { 'unused' }
     $env:SMOKE_COOKIE = $identity.Q01_COOKIE_SECRET
-    $env:SMOKE_MATRIX_REV = '07b91ec104bb41898b67e504b332142452c57bf1'
     $env:Q01_MODE = if ($dry) { 'dry' } else { 'live' }
     $env:Q01_HOST_PORT = if ($dry) { '0' } else { '4180' }
     $env:Q01_ORIGIN = if ($dry) { 'https://proxy:4180' } else { 'https://q01-console.localhost:4180' }
@@ -91,8 +90,18 @@ function Invoke-Browser([string]$Operation) {
     Invoke-Compose run --rm --no-deps browser bash /smoke/browser.sh /smoke/q01.mjs $Operation
 }
 
+function Get-PinnedMatrixRevision([string]$Revision) {
+    $pin = git -C $repo show "${Revision}:server/src/munarium-core/src/matrix_pin.rs" | Out-String
+    if ($pin -notmatch '(?m)^pub const PUBLISHER_REVISION: &str = "([0-9a-f]{40})";\r?$') {
+        throw "No Matrix publisher revision found in Server commit $Revision."
+    }
+    $Matches[1]
+}
+
 function Build-Images {
     $revision = git -C $repo rev-parse HEAD
+    $env:SMOKE_MATRIX_REV = Get-PinnedMatrixRevision $revision
+    Write-Host "Building Q-01 against Matrix $env:SMOKE_MATRIX_REV"
     $context = Join-Path $state 'build'
     New-Item -ItemType Directory -Path "$context/server" | Out-Null
     try {
@@ -203,7 +212,7 @@ function Check-Pass {
 function Write-Receipt([string]$Name) {
     $file = Join-Path $scratch "$Name-receipt.md"
     $revision = Get-Content -LiteralPath "$state/revision"
-    $matrixRevision = '07b91ec104bb41898b67e504b332142452c57bf1'
+    $matrixRevision = Get-PinnedMatrixRevision $revision
     $lensRevision = '5f6bca8d4dda0e29eac05e18777171854ea5aa07'
     $buildInfo = [Collections.Generic.List[string]]::new()
     $services = @('server', 'matrix', 'lens', 'proxy', 'postgres')

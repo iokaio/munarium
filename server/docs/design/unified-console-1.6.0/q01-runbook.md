@@ -4,6 +4,8 @@
 Run from the repository root in PowerShell 7.4 or later with Docker Desktop
 in Linux-container mode and Chromium or Edge. Reserve loopback port 4180.
 The main pass uses verified TLS on the credential-bearing connections.
+Both `Start` and `Dry` build the Matrix revision pinned in the Server commit
+they build. The receipt records that Matrix revision.
 Server and Matrix's unauthenticated operations listeners follow the
 [transport boundary](integration.md#listeners). The short second pass keeps
 the browser, proxy, Matrix listener, Lens and database on HTTPS or database
