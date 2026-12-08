@@ -27,6 +27,12 @@ const CONSOLE_SESSION: &str = "x-munarium-console-session";
 const EXPECTED_TENANT: &str = "x-munarium-expected-tenant";
 const TENANT_GUARD: &str = "expected-tenant";
 const CONDITIONAL_DECISIONS: &str = "conditional-decisions";
+const QUERY_DOCUMENT_RUN: Operation = Operation::post(
+    "/v1/query-documents/{name}/runs",
+    Some("query-document-run"),
+    Plane::Control,
+    WRITE,
+);
 const READ: Duration = Duration::from_secs(5);
 const WRITE: Duration = Duration::from_secs(30);
 const LONG_ACTION: Duration = Duration::from_secs(60);
@@ -486,6 +492,10 @@ impl Client {
     pub(crate) async fn conditional_decisions(&self, id: &str) -> ResultOf<()> {
         let version = self.discover(&self.control, id).await?;
         Operation::post("", Some(CONDITIONAL_DECISIONS), Plane::Control, WRITE).check(&version)
+    }
+
+    pub(crate) async fn query_document_run_available(&self, id: &str) -> ResultOf<()> {
+        QUERY_DOCUMENT_RUN.check(&self.discover(&self.control, id).await?)
     }
 
     /// Discovery is public. A 1.5.x response is useful to callers of this
@@ -1026,6 +1036,33 @@ impl Client {
             admin,
             id,
             ActionRole::Mgmt,
+            token,
+        )
+        .await
+    }
+
+    pub(crate) async fn run_query_document(
+        &self,
+        admin: &AdminCtx,
+        id: &str,
+        name: &str,
+        slice: chrono::NaiveDate,
+        token: Option<&Secret>,
+    ) -> ResultOf<JobAccepted> {
+        self.action(
+            Call {
+                name: Some(name),
+                body: json_body(
+                    &RunSliceRequest {
+                        slice: slice.to_string(),
+                    },
+                    id,
+                )?,
+                ..Call::new(QUERY_DOCUMENT_RUN)
+            },
+            admin,
+            id,
+            ActionRole::Rw,
             token,
         )
         .await

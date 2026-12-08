@@ -283,6 +283,11 @@ pub struct QueryDocumentSlices {
     pub slices: Vec<QueryDocumentSliceStatus>,
 }
 
+#[derive(Serialize)]
+pub struct RunSliceRequest {
+    pub slice: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingDocumentDenial {

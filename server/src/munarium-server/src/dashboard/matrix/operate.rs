@@ -15,7 +15,7 @@ use crate::matrix_mgmt::dto::{
 use crate::matrix_mgmt::{ActionRole, AssetKind, Client, Error, ResultOf, VerificationKind};
 use crate::state::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Form,
@@ -23,6 +23,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -31,6 +32,7 @@ pub(super) enum Action {
     Introspect,
     Sync,
     DocumentSync,
+    QueryDocumentRun,
     ResetPass,
     Acknowledge,
     VerifyContract,
@@ -50,11 +52,12 @@ enum Tier {
 }
 
 impl Action {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Probe,
         Self::Introspect,
         Self::Sync,
         Self::DocumentSync,
+        Self::QueryDocumentRun,
         Self::ResetPass,
         Self::Acknowledge,
         Self::VerifyContract,
@@ -72,6 +75,7 @@ impl Action {
             Self::Introspect => "introspect",
             Self::Sync => "sync",
             Self::DocumentSync => "document-sync",
+            Self::QueryDocumentRun => "query-document-run",
             Self::ResetPass => "reset-pass",
             Self::Acknowledge => "acknowledge",
             Self::VerifyContract => "verify-contract",
@@ -90,6 +94,7 @@ impl Action {
             Self::Introspect => "matrix.source.introspect",
             Self::Sync => "matrix.source.sync",
             Self::DocumentSync => "matrix.docsource.sync",
+            Self::QueryDocumentRun => "matrix.querydoc.run",
             Self::ResetPass => "matrix.docsource.reset-pass",
             Self::Acknowledge => "matrix.denial.acknowledge",
             Self::VerifyContract | Self::VerifyMetric | Self::VerifyData => "matrix.verify",
@@ -105,6 +110,7 @@ impl Action {
             Self::Probe => "Probe",
             Self::Introspect => "Introspect",
             Self::Sync | Self::DocumentSync => "Sync now",
+            Self::QueryDocumentRun => "Run slice",
             Self::ResetPass => "Reset enumeration pass",
             Self::Acknowledge => "Acknowledge denial",
             Self::VerifyContract | Self::VerifyMetric | Self::VerifyData => "Verify now",
@@ -167,6 +173,7 @@ impl Action {
                 "matrix document sources",
                 "/admin/matrix/document-sources".into(),
             ),
+            Self::QueryDocumentRun => ("matrix document sources", document_slices(target)),
             Self::VerifyContract | Self::VerifyMetric | Self::VerifyData => {
                 ("matrix verification", "/admin/matrix/verification".into())
             }
@@ -189,6 +196,7 @@ impl Action {
                 format!("datasources/{name}/{}", self.slug())
             }
             Self::DocumentSync => format!("document-sources/{name}/sync"),
+            Self::QueryDocumentRun => format!("query-documents/{name}/runs"),
             Self::ResetPass => format!("document-sources/{name}/reset-pass"),
             Self::Acknowledge => format!("document-denials/{name}/acknowledge"),
             Self::VerifyContract => format!("contracts/{name}/verify"),
@@ -205,6 +213,7 @@ impl Action {
         match self {
             Self::Probe | Self::Introspect | Self::Sync => format!("{} {name}", self.slug()),
             Self::DocumentSync => format!("sync-documents {name}"),
+            Self::QueryDocumentRun => format!("query-documents run {name} --slice <YYYY-MM-DD>"),
             Self::ResetPass => format!("reset-document-pass {name}"),
             Self::Acknowledge => format!("document-denials acknowledge {name}"),
             Self::VerifyContract => format!("verify {name}"),
@@ -220,6 +229,7 @@ impl Action {
         match self {
             Self::Probe | Self::Introspect | Self::Sync => Some(AssetKind::DataSource),
             Self::DocumentSync | Self::ResetPass => Some(AssetKind::DocumentSource),
+            Self::QueryDocumentRun => Some(AssetKind::QueryDocument),
             Self::VerifyContract => Some(AssetKind::Contract),
             Self::VerifyMetric => Some(AssetKind::MetricView),
             Self::VerifyData => Some(AssetKind::DataView),
@@ -228,6 +238,20 @@ impl Action {
         }
     }
 }
+
+fn document_slices(target: &str) -> String {
+    super::status::query_url(
+        "/admin/matrix/document-sources",
+        &[("query_document", target)],
+    )
+}
+
+fn parse_slice(raw: &str) -> Option<chrono::NaiveDate> {
+    let date = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
+    (raw.len() == 10 && date.to_string() == raw).then_some(date)
+}
+
+const INVALID_SLICE: &str = "<p>Enter a valid slice date in YYYY-MM-DD format.</p>";
 
 fn proxy(admin: &AdminCtx) -> bool {
     admin
@@ -305,7 +329,12 @@ impl Available<'_> {
             }
             let path = esc(&action.route(target));
             let label = action.label();
-            if action.tier() == Tier::A {
+            if matches!(action, Action::QueryDocumentRun) {
+                let today = chrono::Utc::now().date_naive();
+                html.push_str(&format!(
+                    r#"<form class="action" method="get" action="{path}"><label>Slice date (UTC) <input type="date" name="slice" value="{today}" required></label><button type="submit">Review slice run</button></form>"#,
+                ));
+            } else if action.tier() == Tier::A {
                 html.push_str(&format!(
                     r#"<form class="action" method="post" action="{path}">{}{}<button type="submit">{label}</button></form>"#,
                     crate::dashboard::csrf_field(self.admin),
@@ -317,6 +346,11 @@ impl Available<'_> {
         }
         html
     }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ReviewQuery {
+    slice: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -333,6 +367,8 @@ pub(super) struct Submission {
     decision_id: String,
     #[serde(default)]
     reason: String,
+    #[serde(default)]
+    slice: String,
 }
 
 fn lookup(slug: &str, target: &str) -> Option<Action> {
@@ -348,6 +384,7 @@ struct ReviewState {
     pass: Option<DocumentPassStatus>,
     promotion: Option<ExpectedPromotion>,
     run: Option<ExpectedPromotionRun>,
+    slice: Option<chrono::NaiveDate>,
 }
 
 async fn review_state(
@@ -356,6 +393,7 @@ async fn review_state(
     admin: &AdminCtx,
     id: &str,
     target: &str,
+    slice: Option<chrono::NaiveDate>,
 ) -> ResultOf<ReviewState> {
     let mut review = ReviewState {
         revision: action.slug().into(),
@@ -363,9 +401,13 @@ async fn review_state(
         pass: None,
         promotion: None,
         run: None,
+        slice,
     };
     if action.tier() == Tier::C {
         client.conditional_decisions(id).await?;
+    }
+    if matches!(action, Action::QueryDocumentRun) {
+        client.query_document_run_available(id).await?;
     }
     let Some(kind) = action.versioned_kind() else {
         // A denial identifies a single immutable observation.
@@ -388,6 +430,10 @@ async fn review_state(
     let mut digest = Sha256::new();
     digest.update(action.slug());
     digest.update(yaml.as_bytes());
+    if let Some(slice) = slice {
+        review.subject = format!("{asset_ref}, slice {slice}");
+        digest.update(slice.to_string());
+    }
     if matches!(action, Action::ResetPass) {
         let pass = client.document_pass(admin, id, target, &[]).await?;
         if pass.asset_ref != asset_ref {
@@ -446,6 +492,7 @@ pub(super) async fn review(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path((slug, target)): Path<(String, String)>,
+    Query(query): Query<ReviewQuery>,
 ) -> Response {
     let Some(action) = lookup(&slug, &target) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -458,6 +505,20 @@ pub(super) async fn review(
     if action.tier() == Tier::A {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
+    let slice = if matches!(action, Action::QueryDocumentRun) {
+        let Some(slice) = query
+            .slice
+            .as_deref()
+            .map_or_else(|| Some(chrono::Utc::now().date_naive()), parse_slice)
+        else {
+            return page
+                .render(StatusCode::UNPROCESSABLE_ENTITY, INVALID_SLICE.into())
+                .await;
+        };
+        Some(slice)
+    } else {
+        None
+    };
     let available = async {
         let client = page.client().await?;
         let identity = client
@@ -478,7 +539,15 @@ pub(super) async fn review(
                 request_id: page.request_id.clone(),
             });
         }
-        let snapshot = review_state(action, client, &page.admin, &page.request_id, &target).await?;
+        let snapshot = review_state(
+            action,
+            client,
+            &page.admin,
+            &page.request_id,
+            &target,
+            slice,
+        )
+        .await?;
         Ok((client, snapshot))
     }
     .await;
@@ -487,6 +556,11 @@ pub(super) async fn review(
         Err(error) => return page.render(StatusCode::OK, page.error(&error)).await,
     };
     let mut fields = token_field(action, &page.admin);
+    if let Some(slice) = slice {
+        fields.push_str(&format!(
+            r#"<input type="hidden" name="slice" value="{slice}">"#
+        ));
+    }
     if action.decision() {
         fields.push_str(r#"<label>Decision id <input name="decision_id" required maxlength="256"></label><label>Reason (optional) <textarea name="reason" maxlength="2048"></textarea></label>"#);
     }
@@ -549,13 +623,21 @@ pub(super) async fn submit(
         },
         |operator| operator.sign_in,
     );
+    let slice = if matches!(action, Action::QueryDocumentRun) {
+        parse_slice(&form.slice)
+    } else {
+        None
+    };
+    let audit_target = slice.map_or(Cow::Borrowed(target.as_str()), |slice| {
+        Cow::Owned(format!("{target}/{slice}"))
+    });
     let attempt = match console_audit::begin(
         &state,
         &page.admin.tenant,
         page.admin.session.as_deref(),
         sign_in,
         page.admin.operator.as_ref(),
-        ServerAction::Matrix(action.key(), &target),
+        ServerAction::Matrix(action.key(), &audit_target),
     )
     .await
     {
@@ -569,7 +651,7 @@ pub(super) async fn submit(
         }
     };
     page.request_id = attempt.id().to_string();
-    let (outcome, response) = execute(&page, action, &target, form).await;
+    let (outcome, response) = execute(&page, action, &target, form, slice).await;
     attempt.finish_response(&state, outcome, response).await
 }
 
@@ -603,6 +685,7 @@ async fn execute(
     action: Action,
     target: &str,
     form: Submission,
+    slice: Option<chrono::NaiveDate>,
 ) -> (Completion, Response) {
     let admin = &page.admin;
     let id = &page.request_id;
@@ -614,6 +697,19 @@ async fn execute(
     }
     if action.tier() != Tier::A && form.plan.is_empty() {
         return refusal(page, action, target, FormRefusal::StalePlan).await;
+    }
+    if matches!(action, Action::QueryDocumentRun) && slice.is_none() {
+        return Completion::Refused("invalid-slice-date").respond(
+            result_page(
+                page,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                action,
+                target,
+                INVALID_SLICE,
+                None,
+            )
+            .await,
+        );
     }
     if action.decision()
         && (form.decision_id.trim().is_empty()
@@ -636,7 +732,7 @@ async fn execute(
     let result = async {
         let client = page.client().await?;
         let snapshot = if action.tier() != Tier::A {
-            let snapshot = review_state(action, client, admin, id, target).await?;
+            let snapshot = review_state(action, client, admin, id, target, slice).await?;
             if !crate::dashboard::plan_ok(
                 admin,
                 action.key(),
@@ -668,6 +764,10 @@ async fn execute(
     match result {
         Ok(Some(value)) => {
             let mut summary = success(id, &value);
+            if matches!(action, Action::QueryDocumentRun) {
+                let link = super::status::link(&document_slices(target), "Query document slices");
+                summary.push_str(&format!("<p>{link}</p>"));
+            }
             if let (Action::Introspect, Some(client)) = (action, page.client) {
                 if client.version(id).await.is_ok_and(|version| {
                     version
@@ -844,6 +944,17 @@ async fn call(
         ),
         Action::Sync => json(client.sync(admin, id, target, token).await?, id),
         Action::DocumentSync => json(client.document_sync(admin, id, target, token).await?, id),
+        Action::QueryDocumentRun => {
+            let slice = snapshot
+                .and_then(|review| review.slice)
+                .ok_or_else(missing_review)?;
+            json(
+                client
+                    .run_query_document(admin, id, target, slice, token)
+                    .await?,
+                id,
+            )
+        }
         Action::ResetPass => {
             let pass = snapshot
                 .and_then(|snapshot| snapshot.pass)

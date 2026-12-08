@@ -98,32 +98,59 @@ pub(super) async fn list(
     } else {
         denial_actions
     };
+    let document_catalog = match documents {
+        Ok(report) if !report.assets.is_empty() && !admin.read_only() => {
+            match client.query_document_run_available(id).await {
+                Ok(()) => {
+                    operate::controls(
+                        client,
+                        admin,
+                        id,
+                        &[Action::QueryDocumentRun],
+                        false,
+                        |available| catalog(&report, true, Some(&|name| available.target(name))),
+                        |error| format!("{}{}", page.failure(error), catalog(&report, true, None)),
+                    )
+                    .await
+                }
+                Err(error) => format!("{}{}", page.failure(&error), catalog(&report, true, None)),
+            }
+        }
+        other => page.result(other, |report| catalog(&report, true, None)),
+    };
     let body = [
-        section("Document sources", page.result(assets, |report| catalog(report, false))),
-        section("Query documents", format!("{}<p>Queue a slice with <code>mxctl query-documents run &lt;name&gt; --slice &lt;YYYY-MM-DD&gt;</code>.</p>",
-            page.result(documents, |report| catalog(report, true)))),
+        section("Document sources", page.result(assets, |report| catalog(&report, false, None))),
+        section("Query documents", format!("{document_catalog}<p>Queue a slice with <code>mxctl query-documents run &lt;name&gt; --slice &lt;YYYY-MM-DD&gt;</code>.</p>")),
         slices,
         section("Pending document denials", denial_panel),
     ].concat();
     page.render(&body, None)
 }
 
-fn catalog(report: AssetListResponse, query_document: bool) -> String {
+fn catalog(
+    report: &AssetListResponse,
+    query_document: bool,
+    action: Option<&dyn Fn(&str) -> String>,
+) -> String {
     let rows = report
         .assets
-        .into_iter()
+        .iter()
         .map(|asset| {
             let path = if query_document {
                 query_url(PATH, &[("query_document", &asset.name)])
             } else {
                 source_path(&asset.name)
             };
-            vec![
+            let mut row = vec![
                 link(&path, &asset.name),
                 esc(&asset.kind),
                 asset.version.to_string(),
                 super::super::states::timestamp_text(&asset.created_at),
-            ]
+            ];
+            if let Some(action) = action {
+                row.push(action(&asset.name));
+            }
+            row
         })
         .collect();
     let (appears, creates) = if query_document {
@@ -137,12 +164,11 @@ fn catalog(report: AssetListResponse, query_document: bool) -> String {
             "Applying a DocumentSource registers it in Matrix.",
         )
     };
-    table(
-        &["Name", "Kind", "Version", "Applied"],
-        rows,
-        appears,
-        creates,
-    )
+    let mut columns = vec!["Name", "Kind", "Version", "Applied"];
+    if action.is_some() {
+        columns.push("Action");
+    }
+    table(&columns, rows, appears, creates)
 }
 
 fn denial_table(

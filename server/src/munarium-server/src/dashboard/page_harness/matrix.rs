@@ -65,6 +65,150 @@ async fn action_csrf(state: &AppState) -> String {
 }
 
 #[tokio::test]
+async fn s11_query_document_run_reviews_and_submits_a_slice() {
+    let pki = RunPki::generate();
+    let rendered = run_case(
+        &Case::page("/admin/matrix/document-sources").matrix(Transport::Tls, Condition::Healthy),
+        &pki,
+    )
+    .await
+    .unwrap();
+    let state = &rendered.state;
+    let stub = rendered.matrix.as_ref().unwrap();
+    let day = "2026-12-08";
+    let path = "/admin/matrix/actions/query-document-run/sample";
+    let upstream = "/v1/query-documents/sample/runs";
+    let listing = Reply::Json(
+        200,
+        json!({
+            "assets":[{"name":"sample","asset_ref":"sample@2","kind":"QueryDocument",
+                        "version":2,"created_at":MATRIX_TIME}]
+        }),
+    );
+    stub.set("GET", "/v1/query-documents", listing.clone());
+    stub.set(
+        "GET",
+        "/v1/query-documents/sample",
+        Reply::Yaml("metadata: {name: sample, version: 2}\n".into()),
+    );
+    let (_, catalogue) = fetch(state, "/admin/matrix/document-sources", Role::Mgmt).await;
+    assert!(catalogue.contains(path));
+    assert_eq!(input_value(&catalogue, "slice").len(), 10);
+    let before = chrono::Utc::now().date_naive().to_string();
+    let (_, default_review) = fetch(state, path, Role::Mgmt).await;
+    let default = input_value(&default_review, "slice");
+    assert!(default == before || default == chrono::Utc::now().date_naive().to_string());
+    let (status, review) = fetch(state, &format!("{path}?slice={day}"), Role::Mgmt).await;
+    assert_eq!(status, 200);
+    assert!(review.contains("sample@2, slice 2026-12-08"));
+    let csrf = input_value(&review, "_csrf");
+    let plan = input_value(&review, "plan");
+    let post = |slice| {
+        action_post(
+            path,
+            Role::Mgmt,
+            &[
+                ("_csrf", csrf),
+                ("plan", plan),
+                ("slice", slice),
+                ("matrix_token", ACTION_TOKEN),
+            ],
+        )
+    };
+    for (slice, expected) in [("2026-02-30", 422), ("2026-12-09", 409)] {
+        assert_eq!(render_request(state, post(slice)).await.0, expected);
+    }
+    assert!(stub.seen().iter().all(|request| request.method != "POST"));
+    for (reply, status, marker) in [
+        (
+            Reply::Json(
+                200,
+                json!({"accepted":1,"jobs":["slice-job"],"detail":"queued"}),
+            ),
+            200,
+            "/admin/matrix/jobs/slice-job",
+        ),
+        (
+            Reply::Json(
+                403,
+                json!({"type":"https://munarium.ioka.io/problems/matrix/forbidden",
+            "detail":"Matrix rw is required."}),
+            ),
+            403,
+            "Matrix rw is required.",
+        ),
+        (Reply::Json(503, json!({})), 502, "unreachable"),
+    ] {
+        stub.set("POST", upstream, reply);
+        let (actual, body) = render_request(state, post(day)).await;
+        assert_eq!(actual, status, "{body}");
+        assert!(body.contains(marker), "{body}");
+        if status == 200 {
+            assert!(body.contains("/admin/matrix/document-sources?query_document=sample"));
+        }
+        assert!(!body.contains(ACTION_TOKEN));
+    }
+    let seen = stub.seen();
+    let writes: Vec<_> = seen
+        .iter()
+        .filter(|request| request.method == "POST")
+        .collect();
+    assert_eq!(writes.len(), 3);
+    assert!(writes.iter().all(|request| {
+        request.path == upstream
+            && request.headers.iter().any(|(name, value)| {
+                name == "authorization" && value == &format!("Bearer {ACTION_TOKEN}")
+            })
+    }));
+    assert_eq!(
+        seen.iter()
+            .filter(|request| request
+                .headers
+                .iter()
+                .any(|(_, value)| value.contains(ACTION_TOKEN)))
+            .count(),
+        3
+    );
+    let (_, audit) = render_request(
+        state,
+        request("/v1/reports/console-actions?product=matrix", Role::Mgmt),
+    )
+    .await;
+    assert!(audit.contains("matrix.querydoc.run"));
+    assert!(audit.contains("sample/2026-12-08"));
+    let request_id = &writes[0]
+        .headers
+        .iter()
+        .find(|(name, _)| name == "x-munarium-request-id")
+        .unwrap()
+        .1;
+    assert!(audit.contains(request_id));
+    assert!(audit.contains("invalid-slice-date"));
+    assert!(!audit.contains(ACTION_TOKEN));
+
+    let stub = stubs::matrix(&pki, Transport::Tls, Condition::Healthy).await;
+    let mut config = crate::providers_api::usage_tests::test_config(None, auth(), false);
+    let _token_file = configure(&mut config, &pki, &stub).unwrap();
+    replies(&stub, Condition::Healthy, false, true, None);
+    let version: Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/matrix-management/version.json"
+    ))
+    .unwrap();
+    assert!(!version["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("query-document-run")));
+    stub.set("GET", "/version", Reply::Json(200, version));
+    stub.set("GET", "/v1/query-documents", listing);
+    let unsupported = AppState::new(config).await.unwrap();
+    let (_, catalogue) = fetch(&unsupported, "/admin/matrix/document-sources", Role::Mgmt).await;
+    assert!(catalogue.contains("sample"));
+    assert!(!catalogue.contains(path));
+    assert!(catalogue.contains("query-document-run"));
+    assert!(stub.seen().iter().all(|request| request.method != "POST"));
+}
+
+#[tokio::test]
 async fn s11_matrix_actions_follow_the_catalogue_and_audit_the_submitted_request() {
     let pki = RunPki::generate();
     let rendered = run_case(
@@ -472,6 +616,7 @@ pub(super) fn replies(
         json!("journal-filters"),
         json!("expected-tenant"),
         json!("conditional-decisions"),
+        json!("query-document-run"),
     ]);
     version["server_configured"] = json!(false);
     version["server_compatibility"] = json!("unknown");

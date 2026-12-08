@@ -20,6 +20,7 @@ METHODS = {
     ("post", "/v1/assets/validate"): "ValidateResponse",
     ("post", "/v1/datasources/{name}/introspect"): "IntrospectResponse",
     ("post", "/v1/document-sources/{name}/reset-pass"): "ResetPassResponse",
+    ("post", "/v1/query-documents/{name}/runs"): "JobAccepted",
     ("post", "/v1/mappings/{name}/promote"): "PromotionStatus",
     ("post", "/v1/mappings/{name}/demote"): "PromotionStatus",
     ("post", "/v1/mappings/{name}/rollback"): "RollbackResponse",
@@ -170,6 +171,7 @@ def errors(doc, source, dto_source):
             if missing:
                 yield f"{label}: missing query parameters {', '.join(sorted(missing))}"
         request_dto = {
+            ("post", "/v1/query-documents/{name}/runs"): "RunSliceRequest",
             ("post", "/v1/mappings/{name}/promote"): "PromoteRequest",
             ("post", "/v1/mappings/{name}/demote"): "DecisionRequest",
             ("post", "/v1/mappings/{name}/rollback"): "DecisionRequest",

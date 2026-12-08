@@ -12,9 +12,10 @@ for registry availability, digests and public signing instructions. The detailed
   [operator console guide](docs/guides/console.md) for the unified console.
 
 - The Matrix console can probe and introspect sources, queue sync and reconcile
-  jobs, run verification, reset document passes, acknowledge denials, and make
-  mapping decisions. Results link the Server audit record and Matrix journal
-  by request ID. [Matrix console actions](docs/guides/console.md#run-a-matrix-action)
+  jobs, run verification and query-document slices, reset document passes,
+  acknowledge denials, and make mapping decisions. Results link the Server
+  audit record and Matrix journal by request ID.
+  [Matrix console actions](docs/guides/console.md#run-a-matrix-action)
 
 - The console adds opt-in, one-time bootstrap on PostgreSQL, management-token
   guidance, and operator, role and sign-in kind columns in Console sessions.

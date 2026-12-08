@@ -115,8 +115,10 @@ kind.”
 ### Run a Matrix action
 
 Open the source, document source, verification, or mapping page. Probe and
-introspect run when you submit their form. Sync, verification, and mapping run
-open a review before you confirm. Reset, acknowledge, promote, demote, and
+introspect run when you submit their form. Sync, verification, mapping runs,
+and query-document slices open a review before you confirm. Choose the slice
+date in **Query documents**. The date defaults to today in UTC. Reset,
+acknowledge, promote, demote, and
 rollback also ask you to type the reviewed target. Enter a decision ID and
 optionally a reason for mapping decisions. If Matrix returns **stale review**,
 reopen the review and check the current state before confirming again.
@@ -138,6 +140,7 @@ again.
 | Probe or introspect a source | `rw` | `mxctl probe <source>` or `mxctl introspect <source>` |
 | Sync a source | `rw` | `mxctl sync <source>` |
 | Sync a document source | `rw` | `mxctl sync-documents <source>` |
+| Run a query-document slice | `rw` | `mxctl query-documents run <name> --slice <YYYY-MM-DD>` |
 | Reset document enumeration | `mgmt` | `mxctl reset-document-pass <source>` |
 | Acknowledge a document denial | `mgmt` | `mxctl document-denials acknowledge <id>` |
 | Verify a contract | `rw` | `mxctl verify <contract>` |
