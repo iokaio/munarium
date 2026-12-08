@@ -5,8 +5,7 @@ ALTER TABLE console_sessions
     ADD COLUMN auth_kind TEXT NOT NULL DEFAULT 'token',
     ADD COLUMN issuer TEXT,
     ADD COLUMN subject TEXT,
-    ADD COLUMN display_name TEXT,
-    ADD CONSTRAINT console_sessions_identity_check CHECK (
+    ADD COLUMN display_name TEXT CONSTRAINT console_sessions_identity_check CHECK (
         (auth_kind = 'token' AND issuer IS NULL AND subject IS NULL AND display_name IS NULL)
         OR
         (auth_kind = 'proxy' AND role IN ('mgmt', 'view')
