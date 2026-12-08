@@ -7198,7 +7198,10 @@ operators:
             let body = body_string(resp).await;
             if *href == "/admin/operators" {
                 assert!(body.contains("<h2>Token sign-in</h2>"), "{href}: {body}");
-                assert!(body.contains(r#"data-state="not-configured""#), "{href}: {body}");
+                assert!(
+                    body.contains(r#"data-state="not-configured""#),
+                    "{href}: {body}"
+                );
             } else {
                 assert!(
                     body.contains(r#"data-state="not-yet-available""#),

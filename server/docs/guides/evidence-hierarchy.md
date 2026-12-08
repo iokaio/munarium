@@ -233,12 +233,15 @@ Set `MUNARIUM_MATRIX_CONSOLE_TOKEN_REF` to an environment variable name
 or `file:<path>`. In proxy sign-on, Server sends that bearer alongside
 the current verified ID token. Matrix resolves its own tenant and roles.
 In token sign-in, reads use the configured bearer with Matrix `mgmt`
-authority and a write requires the operator to enter a Matrix `rw`
-token for that action. `MUNARIUM_CONSOLE_MATRIX_SHARED=disabled` makes
+authority. For each write, enter a token with the role shown on the action.
+Resetting a document-source pass and acknowledging a document denial require
+`mgmt`. Other writes require `rw`. `MUNARIUM_CONSOLE_MATRIX_SHARED=disabled` makes
 token sign-in read-only for Matrix. Server verifies that Matrix resolves
 the same tenant before it reads data or submits an action.
 
-The Operators page shows the resolved identity from each service. A
+The Operators page shows the resolved identity from each service. It accepts
+an identity from a Matrix with authentication disabled only when Server also
+runs with authentication disabled. A
 Matrix release without capability discovery can report its version only.
 A timed-out Matrix write may have landed. Use the action's request ID to
 look it up when Matrix advertises `journal-filters`.

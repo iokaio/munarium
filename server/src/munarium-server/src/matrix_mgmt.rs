@@ -81,6 +81,7 @@ pub(crate) enum Error {
     NotConfigured(&'static str),
     StaleSignIn,
     Refused {
+        from_matrix: bool,
         code: String,
         class: Option<String>,
         message: String,
@@ -185,6 +186,21 @@ enum MethodKind {
     Post,
 }
 
+#[derive(Clone, Copy)]
+enum ActionRole {
+    Rw,
+    Mgmt,
+}
+
+impl ActionRole {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rw => "rw",
+            Self::Mgmt => "mgmt",
+        }
+    }
+}
+
 impl Operation {
     const fn get(path: &'static str, feature: Option<&'static str>, plane: Plane) -> Self {
         Self {
@@ -280,6 +296,7 @@ fn failure(id: &str) -> Error {
 
 fn refused(id: &str, code: &str, message: &str) -> Error {
     Error::Refused {
+        from_matrix: false,
         code: code.to_owned(),
         class: None,
         message: message.to_owned(),
@@ -353,7 +370,7 @@ impl Client {
     fn credentials<'a>(
         &self,
         admin: &'a AdminCtx,
-        write: bool,
+        role: Option<ActionRole>,
         typed: Option<&'a Secret>,
         id: &str,
     ) -> ResultOf<Credentials<'a>> {
@@ -379,7 +396,7 @@ impl Client {
                 session_label: None,
             });
         }
-        let bearer = if write {
+        let bearer = if let Some(role) = role {
             if self.settings.shared_disabled {
                 return Err(refused(
                     id,
@@ -394,7 +411,7 @@ impl Client {
                     refused(
                         id,
                         "matrix-write-token-required",
-                        "Enter a Matrix write token for this action.",
+                        &format!("Enter a Matrix {} token for this action.", role.as_str()),
                     )
                 })?
         } else {
@@ -446,7 +463,7 @@ impl Client {
         Self::check_local(admin, false, id)?;
         let endpoint = &self.control;
         WHOAMI.check(&self.discover(endpoint, id).await?)?;
-        let credentials = self.credentials(admin, false, None, id)?;
+        let credentials = self.credentials(admin, None, None, id)?;
         self.identity(endpoint, admin, &credentials, id, true).await
     }
 
@@ -522,7 +539,7 @@ impl Client {
         } else {
             !identity.operator
         };
-        if identity.auth_disabled || !identity_matches {
+        if (identity.auth_disabled && !admin.tenant.disabled_mode) || !identity_matches {
             return Err(refused(
                 id,
                 "matrix_identity_mismatch",
@@ -537,9 +554,10 @@ impl Client {
         call: Call<'_>,
         admin: &AdminCtx,
         id: &str,
-        write: bool,
+        role: Option<ActionRole>,
         typed: Option<&Secret>,
     ) -> ResultOf<(Received, WhoAmIResponse)> {
+        let write = role.is_some();
         Self::check_local(admin, write, id)?;
         let endpoint = self.endpoint(call.operation.plane);
         let version = self.discover(endpoint, id).await?;
@@ -557,7 +575,7 @@ impl Client {
             }
             return Err(error);
         }
-        let creds = self.credentials(admin, write, typed, id)?;
+        let creds = self.credentials(admin, role, typed, id)?;
         let identity = self
             .identity(
                 endpoint,
@@ -567,11 +585,14 @@ impl Client {
                 !(write && creds.operator.is_none()),
             )
             .await?;
-        if write && !identity.roles.iter().any(|r| r == "rw") {
+        if let Some(role) = role
+            .map(ActionRole::as_str)
+            .filter(|role| !identity.roles.iter().any(|granted| granted == role))
+        {
             return Err(refused(
                 id,
                 "forbidden",
-                "This Matrix credential does not grant the rw role.",
+                &format!("This Matrix credential does not grant the {role} role."),
             ));
         }
         let response = self.send(endpoint, call, id, Some(&creds), write).await?;
@@ -707,6 +728,7 @@ impl Client {
                 .filter(|slug| !slug.is_empty());
             if refusal.is_some() || auth_refusal || slug.is_some() {
                 return Err(Error::Refused {
+                    from_matrix: true,
                     code: refusal
                         .map(|r| r.code.as_str())
                         .or(slug)
@@ -737,7 +759,7 @@ impl Client {
         admin: &AdminCtx,
         id: &str,
     ) -> ResultOf<T> {
-        let (response, identity) = self.perform(call, admin, id, false, None).await?;
+        let (response, identity) = self.perform(call, admin, id, None, None).await?;
         self.json(response, id, Some(&identity))
     }
 
@@ -746,9 +768,10 @@ impl Client {
         call: Call<'_>,
         admin: &AdminCtx,
         id: &str,
+        role: ActionRole,
         token: Option<&Secret>,
     ) -> ResultOf<T> {
-        let (response, identity) = self.perform(call, admin, id, true, token).await?;
+        let (response, identity) = self.perform(call, admin, id, Some(role), token).await?;
         self.json(response, id, Some(&identity))
     }
 }
@@ -819,12 +842,12 @@ macro_rules! reads {
 }
 
 macro_rules! actions {
-    ($($action:ident: $path:literal => $ty:ident, $feature:expr, $duration:ident;)*) => {
+    ($($action:ident: $path:literal => $ty:ident, $feature:expr, $duration:ident, $role:ident;)*) => {
         $(
             pub(crate) async fn $action(&self, admin: &AdminCtx, id: &str, name: &str, token: Option<&Secret>) -> ResultOf<$ty> {
                 self.action(
                     Call { name: Some(name), ..Call::new(Operation::post($path, $feature, Plane::Control, $duration)) },
-                    admin, id, token
+                    admin, id, ActionRole::$role, token
                 ).await
             }
         )*
@@ -853,12 +876,12 @@ impl Client {
     }
 
     actions! {
-        probe: "/v1/datasources/{name}/probe" => ProbeResponse, None, LONG_ACTION;
-        sync: "/v1/datasources/{name}/sync" => JobAccepted, None, WRITE;
-        document_sync: "/v1/document-sources/{name}/sync" => JobAccepted, None, WRITE;
-        reset_pass: "/v1/document-sources/{name}/reset-pass" => ResetPassResponse, None, WRITE;
-        acknowledge_denial: "/v1/document-denials/{id}/acknowledge" => AcknowledgeResponse, None, WRITE;
-        mapping_run: "/v1/mappings/{name}/run" => JobAccepted, None, WRITE;
+        probe: "/v1/datasources/{name}/probe" => ProbeResponse, None, LONG_ACTION, Rw;
+        sync: "/v1/datasources/{name}/sync" => JobAccepted, None, WRITE, Rw;
+        document_sync: "/v1/document-sources/{name}/sync" => JobAccepted, None, WRITE, Rw;
+        reset_pass: "/v1/document-sources/{name}/reset-pass" => ResetPassResponse, None, WRITE, Mgmt;
+        acknowledge_denial: "/v1/document-denials/{id}/acknowledge" => AcknowledgeResponse, None, WRITE, Mgmt;
+        mapping_run: "/v1/mappings/{name}/run" => JobAccepted, None, WRITE, Rw;
     }
 
     pub(crate) async fn journal(
@@ -953,7 +976,7 @@ impl Client {
             name: Some(name),
             ..Call::new(Operation::get(detail, None, Plane::Control))
         };
-        let (response, identity) = self.perform(call, admin, id, false, None).await?;
+        let (response, identity) = self.perform(call, admin, id, None, None).await?;
         String::from_utf8(Self::success(response, id, Some(&identity))?).map_err(|_| failure(id))
     }
 
@@ -977,6 +1000,7 @@ impl Client {
             },
             admin,
             id,
+            ActionRole::Rw,
             token,
         )
         .await
@@ -1005,6 +1029,7 @@ impl Client {
             },
             admin,
             id,
+            ActionRole::Rw,
             token,
         )
         .await
@@ -1039,17 +1064,17 @@ impl Client {
             body: draft_body(draft, id)?,
             ..Call::new(Operation::post("/v1/assets", None, Plane::Control, WRITE))
         };
-        self.action(call, admin, id, token).await
+        self.action(call, admin, id, ActionRole::Rw, token).await
     }
 
     pub(crate) async fn promote(
         &self,
         admin: &AdminCtx,
+        id: &str,
         name: &str,
         request: &PromoteRequest,
         token: Option<&Secret>,
     ) -> ResultOf<PromotionStatus> {
-        let id = &request.decision_id;
         let call = Call {
             name: Some(name),
             body: json_body(request, id)?,
@@ -1060,17 +1085,17 @@ impl Client {
                 WRITE,
             ))
         };
-        self.action(call, admin, id, token).await
+        self.action(call, admin, id, ActionRole::Rw, token).await
     }
 
     pub(crate) async fn demote(
         &self,
         admin: &AdminCtx,
+        id: &str,
         name: &str,
         request: &DecisionRequest,
         token: Option<&Secret>,
     ) -> ResultOf<PromotionStatus> {
-        let id = &request.decision_id;
         let call = Call {
             name: Some(name),
             body: json_body(request, id)?,
@@ -1081,17 +1106,17 @@ impl Client {
                 WRITE,
             ))
         };
-        self.action(call, admin, id, token).await
+        self.action(call, admin, id, ActionRole::Rw, token).await
     }
 
     pub(crate) async fn rollback(
         &self,
         admin: &AdminCtx,
+        id: &str,
         name: &str,
         request: &DecisionRequest,
         token: Option<&Secret>,
     ) -> ResultOf<RollbackResponse> {
-        let id = &request.decision_id;
         let call = Call {
             name: Some(name),
             body: json_body(request, id)?,
@@ -1102,7 +1127,7 @@ impl Client {
                 WRITE,
             ))
         };
-        self.action(call, admin, id, token).await
+        self.action(call, admin, id, ActionRole::Rw, token).await
     }
 }
 

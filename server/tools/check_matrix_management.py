@@ -33,10 +33,13 @@ for kind in ("contracts", "metricviews", "dataviews"):
 def operations(source):
     routes = dict(METHODS)
     for line in source.splitlines():
-        row = re.match(r'\s+\w+: "(/[^"]+)" => (\w+), .* (list|named|WRITE|LONG_ACTION);', line)
+        row = re.match(
+            r'\s+\w+: "(/[^"]+)" => (\w+), .* (?:(list|named)|(?:WRITE|LONG_ACTION), (?:Rw|Mgmt));$',
+            line,
+        )
         if row:
-            path, dto, operation = row.groups()
-            routes["get" if operation in ("list", "named") else "post", path] = dto
+            path, dto, read = row.groups()
+            routes["get" if read else "post", path] = dto
     declared = set(re.findall(r'"(/(?:v1/|version|readyz)[^"]*)"', source))
     if declared != {path for _, path in routes}:
         raise ValueError("Matrix management route list differs from the client")

@@ -11,6 +11,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
+use munarium_core::matrix_pin::PUBLISHER_REVISION;
 use munarium_providers::outbound;
 use std::sync::Arc;
 
@@ -28,14 +29,19 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
     };
     let matrix = comparison(&state, &admin).await;
     let body = match &state.console.proxy {
-        None => format!(r#"<section class="card"><h2>Token sign-in</h2><p>Set <code>MUNARIUM_CONSOLE_AUTH=proxy</code> and configure an identity mapping to enable proxy sign-on.</p></section>{matrix}"#),
+        None => format!(
+            r#"<section class="card"><h2>Token sign-in</h2><p>Set <code>MUNARIUM_CONSOLE_AUTH=proxy</code> and configure an identity mapping to enable proxy sign-on.</p></section>{matrix}"#
+        ),
         Some(proxy) => {
             let (modified, failed, rules) = proxy.mapping.summary(&admin.tenant.tenant_id).await;
-            let modified = modified.map(|t| super::states::timestamp(&t.into()))
+            let modified = modified
+                .map(|t| super::states::timestamp(&t.into()))
                 .unwrap_or_else(|| "unavailable".into());
             let warning = if failed {
                 r#"<p class="notice">The identity mapping could not be reloaded. This Server is using the last valid rules.</p>"#
-            } else { "" };
+            } else {
+                ""
+            };
             let identity = admin.operator.as_ref().map_or_else(
                 || "<p>Signed in with a break-glass management token.</p>".to_owned(),
                 |operator| format!(
@@ -44,10 +50,16 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
                     operator.role.as_str(),
                 ),
             );
-            let rows: String = rules.into_iter().map(|rule| {
-                let cells: String = rule.into_iter().map(|cell| format!("<td>{}</td>", esc(&cell))).collect();
-                format!("<tr>{cells}</tr>")
-            }).collect();
+            let rows: String = rules
+                .into_iter()
+                .map(|rule| {
+                    let cells: String = rule
+                        .into_iter()
+                        .map(|cell| format!("<td>{}</td>", esc(&cell)))
+                        .collect();
+                    format!("<tr>{cells}</tr>")
+                })
+                .collect();
             let rules = if rows.is_empty() {
                 "<p>No mapping rules for this tenant.</p>".into()
             } else {
@@ -58,7 +70,8 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
 <section class="card"><h2>Your identity in Server</h2>{identity}</section>
 {matrix}
 <section class="card"><h2>Mapping rules for this tenant</h2><p>File last modified {modified}</p>{warning}{rules}</section>"#,
-                esc(&proxy.verifier.issuer), esc(&proxy.verifier.audience),
+                esc(&proxy.verifier.issuer),
+                esc(&proxy.verifier.audience),
             )
         }
     };
@@ -103,18 +116,15 @@ fn comparison_html(
             admin.tenant.role.as_str(),
         ],
     };
-    let (matrix, panel) = match identity {
-        Ok(matrix) => (
-            [
-                matrix.tenant.as_str(),
-                matrix.issuer.as_deref().unwrap_or("—"),
-                matrix.subject.as_deref().unwrap_or("—"),
-                matrix.display_name.as_deref().unwrap_or(&matrix.actor),
-                "",
-            ],
-            String::new(),
-        ),
-        Err(error) => (["—"; 5], failure_panel(error)),
+    let matrix = match identity {
+        Ok(matrix) => [
+            matrix.tenant.as_str(),
+            matrix.issuer.as_deref().unwrap_or("—"),
+            matrix.subject.as_deref().unwrap_or("—"),
+            matrix.display_name.as_deref().unwrap_or(&matrix.actor),
+            "",
+        ],
+        Err(_) => ["—"; 5],
     };
     let matrix_roles = identity
         .as_ref()
@@ -132,10 +142,20 @@ fn comparison_html(
         })
         .collect();
     let table = stacked_table(&["Identity", "Server", "Matrix"], &rows, "");
-    format!("<h2>Your identity</h2><p>{}</p>{panel}{table}", esc(mode))
+    let content = match identity {
+        Ok(_) => Panel::Ok(table).render(),
+        Err(error) => format!("{}{table}", failure_panel(error)),
+    };
+    format!(
+        "<section class=\"card\"><h2>Your identity in Matrix</h2><p>{}</p>{content}</section>",
+        esc(mode)
+    )
 }
 
 fn failure_panel(error: &Error) -> String {
+    let matrix_registry = format!(
+        "https://github.com/iokaio/munarium-matrix/blob/{PUBLISHER_REVISION}/docs/errors.md"
+    );
     let panel = match error {
         Error::NotConfigured(setting) => Panel::NotConfigured {
             feature: "Matrix identity comparison",
@@ -161,18 +181,19 @@ fn failure_panel(error: &Error) -> String {
             tls: tls.map(panel_tls),
         },
         Error::Refused {
+            from_matrix,
             code,
             message,
             seen_as,
             request_id,
             ..
         } => Panel::Refused {
-            service: "Matrix",
+            service: if *from_matrix { "Matrix" } else { "Server" },
             code,
             message,
             seen_as: seen_as.as_deref(),
             request_id,
-            registry: Some("https://github.com/iokaio/munarium-matrix/blob/main/docs/errors.md"),
+            registry: from_matrix.then_some(matrix_registry.as_str()),
         },
         Error::Failed { request_id } => Panel::Error {
             message: "Matrix reported an error",
@@ -228,12 +249,14 @@ mod tests {
         matrix.display_name = Some("<script>Matrix display</script>".into());
         let html = comparison_html(&admin, &Ok(matrix));
         assert!(html.contains("Server display name"));
+        assert!(html.contains("data-state=\"ok\""));
         assert!(html.contains("&lt;script&gt;Matrix display&lt;/script&gt;"));
         assert!(!html.contains("<script>"));
 
         let html = comparison_html(
             &admin,
             &Err(Error::Refused {
+                from_matrix: false,
                 code: "operator_tenant_mismatch".into(),
                 class: None,
                 message: "Server and Matrix resolved different tenants.".into(),
@@ -244,5 +267,7 @@ mod tests {
         assert!(html.contains("Server display name"));
         assert!(html.contains("operator_tenant_mismatch"));
         assert!(html.contains("comparison-1"));
+        assert!(html.contains("Server refused this"));
+        assert!(!html.contains("/docs/errors.md"));
     }
 }

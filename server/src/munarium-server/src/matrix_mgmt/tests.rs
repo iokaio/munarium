@@ -296,6 +296,240 @@ async fn shared_write_uses_only_the_typed_credential_and_requires_rw() {
 }
 
 #[tokio::test]
+async fn document_administration_requires_mgmt_in_both_sign_in_modes() {
+    for proxy in [false, true] {
+        let f = Fixture::new();
+        let stub = f.matrix().await;
+        let admin = admin(proxy);
+        let typed = Secret::new(TYPED.into());
+        let token = (!proxy).then_some(&typed);
+        let mut identity = who();
+        identity["operator"] = json!(proxy);
+        identity["roles"] = json!(["rw"]);
+        stub.set("GET", "/v1/whoami", Reply::Json(200, identity.clone()));
+        let client = f.client(&stub);
+        for error in [
+            client
+                .reset_pass(&admin, ID, "docs", token)
+                .await
+                .unwrap_err(),
+            client
+                .acknowledge_denial(&admin, ID, "ddn-1", token)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(error, Error::Refused { from_matrix: false, code, message, .. }
+                if code == "forbidden" && message.contains("mgmt role"))
+            );
+        }
+        assert!(stub.seen().iter().all(|call| call.method == "GET"));
+
+        identity["roles"] = json!(["mgmt"]);
+        stub.set("GET", "/v1/whoami", Reply::Json(200, identity));
+        stub.set(
+            "POST",
+            "/v1/document-sources/docs/reset-pass",
+            Reply::Json(200, json!({"assetRef":"docs@1","reset":true})),
+        );
+        stub.set(
+            "POST",
+            "/v1/document-denials/ddn-1/acknowledge",
+            Reply::Json(200, json!({"id":"ddn-1","acknowledged":true})),
+        );
+        // A fresh client represents a new proxy session after changing the role.
+        let client = f.client(&stub);
+        assert!(
+            client
+                .reset_pass(&admin, ID, "docs", token)
+                .await
+                .unwrap()
+                .reset
+        );
+        assert!(
+            client
+                .acknowledge_denial(&admin, ID, "ddn-1", token)
+                .await
+                .unwrap()
+                .acknowledged
+        );
+        let writes: Vec<_> = stub
+            .seen()
+            .into_iter()
+            .filter(|call| call.method == "POST")
+            .collect();
+        assert_eq!(writes.len(), 2);
+        let bearer = format!("Bearer {}", if proxy { SERVICE } else { TYPED });
+        for call in &writes {
+            assert_eq!(header(call, AUTHORIZATION.as_str()), Some(bearer.as_str()));
+            assert_eq!(header(call, OPERATOR_TOKEN), proxy.then_some(OPERATOR));
+        }
+    }
+}
+
+#[tokio::test]
+async fn other_actions_enforce_the_catalogue_and_decisions_use_the_console_request_id() {
+    let f = Fixture::new();
+    let stub = f.matrix().await;
+    let client = f.client(&stub);
+    let mut admin = admin(false);
+    // Exercise the Matrix check on each call even though validation is cacheable.
+    admin.session = None;
+    let typed = Secret::new(TYPED.into());
+    let token = Some(&typed);
+    let decision = DecisionRequest {
+        decision_id: "review-ticket-42".into(),
+    };
+    let promotion = PromoteRequest {
+        decision_id: decision.decision_id.clone(),
+        reason: None,
+    };
+    stub.set_fallback(Reply::Json(
+        403,
+        json!({
+            "type": "https://munarium.ioka.io/problems/matrix/forbidden",
+            "detail": "the request reached Matrix"
+        }),
+    ));
+    stub.set(
+        "POST",
+        "/v1/assets/validate",
+        Reply::Json(200, json!({"valid": true})),
+    );
+    for role in ["mgmt", "ro", "rw"] {
+        let mut identity = who();
+        identity["operator"] = json!(false);
+        identity["roles"] = json!([role]);
+        stub.set("GET", "/v1/whoami", Reply::Json(200, identity));
+        let before = stub.seen().len();
+        let results = [
+            client.probe(&admin, ID, "source", token).await.map(|_| ()),
+            client.sync(&admin, ID, "source", token).await.map(|_| ()),
+            client
+                .document_sync(&admin, ID, "docs", token)
+                .await
+                .map(|_| ()),
+            client
+                .mapping_run(&admin, ID, "mapping", token)
+                .await
+                .map(|_| ()),
+            client
+                .introspect(&admin, ID, "source", false, token)
+                .await
+                .map(|_| ()),
+            client
+                .introspect(&admin, ID, "source", true, token)
+                .await
+                .map(|_| ()),
+            client
+                .verify(&admin, ID, VerificationKind::Contract, "asset", token)
+                .await
+                .map(|_| ()),
+            client
+                .verify(&admin, ID, VerificationKind::MetricView, "asset", token)
+                .await
+                .map(|_| ()),
+            client
+                .verify(&admin, ID, VerificationKind::DataView, "asset", token)
+                .await
+                .map(|_| ()),
+            client
+                .apply(&admin, ID, "{}".into(), token)
+                .await
+                .map(|_| ()),
+            client
+                .promote(&admin, ID, "mapping", &promotion, token)
+                .await
+                .map(|_| ()),
+            client
+                .demote(&admin, ID, "mapping", &decision, token)
+                .await
+                .map(|_| ()),
+            client
+                .rollback(&admin, ID, "mapping", &decision, token)
+                .await
+                .map(|_| ()),
+        ];
+        let seen = stub.seen();
+        let posts: Vec<_> = seen[before..]
+            .iter()
+            .filter(|request| request.method == "POST")
+            .collect();
+        if role == "rw" {
+            assert_eq!(posts.len(), results.len());
+            for action in ["promote", "demote", "rollback"] {
+                let path = format!("/v1/mappings/mapping/{action}");
+                let request = posts.iter().find(|r| r.path == path).unwrap();
+                assert_eq!(header(request, REQUEST_ID), Some(ID), "{action}");
+            }
+        } else {
+            assert!(posts.is_empty(), "unexpected posts for {role}: {posts:?}");
+        }
+        for (index, result) in results.into_iter().enumerate() {
+            assert!(
+                matches!(&result, Err(Error::Refused { from_matrix, code, message, .. })
+                if *from_matrix == (role == "rw")
+                && code == "forbidden"
+                && if role == "rw" { message == "the request reached Matrix" } else { message.contains("rw role") }),
+                "role {role}, action {index}: {result:?}"
+            );
+        }
+        assert!(
+            client
+                .validate(&admin, ID, "{}".into())
+                .await
+                .unwrap()
+                .valid
+        );
+    }
+}
+
+#[tokio::test]
+async fn missing_shared_token_prompt_names_the_action_role() {
+    let f = Fixture::new();
+    let stub = f.matrix().await;
+    let client = f.client(&stub);
+    let admin = admin(false);
+    let mgmt = client
+        .reset_pass(&admin, ID, "docs", None)
+        .await
+        .unwrap_err();
+    let rw = client.sync(&admin, ID, "source", None).await.unwrap_err();
+    for (error, expected) in [(mgmt, "mgmt"), (rw, "rw")] {
+        assert!(matches!(error, Error::Refused { code, message, .. }
+            if code == "matrix-write-token-required" && message.contains(&format!("Matrix {expected} token"))));
+    }
+    assert!(stub.seen().iter().all(|request| request.path == "/version"));
+}
+
+#[tokio::test]
+async fn matrix_auth_disabled_requires_server_auth_disabled() {
+    let f = Fixture::new();
+    let stub = f.matrix().await;
+    let client = f.client(&stub);
+    let mut admin = admin(false);
+    let mut identity = who();
+    identity["operator"] = json!(false);
+    identity["auth_disabled"] = json!(true);
+    stub.set("GET", "/v1/whoami", Reply::Json(200, identity));
+    assert!(matches!(client.whoami(&admin, ID).await,
+        Err(Error::Refused { from_matrix: false, code, .. }) if code == "matrix_identity_mismatch"));
+    admin.tenant.disabled_mode = true;
+    assert!(client.whoami(&admin, ID).await.unwrap().auth_disabled);
+    // The cache must preserve the same check when a Server auth context changes.
+    admin.tenant.disabled_mode = false;
+    assert!(matches!(client.whoami(&admin, ID).await,
+        Err(Error::Refused { from_matrix: false, code, .. }) if code == "matrix_identity_mismatch"));
+    assert_eq!(
+        stub.seen()
+            .iter()
+            .filter(|request| request.path == "/v1/whoami")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn tls_failures_do_not_send_either_credential_or_retry_plaintext() {
     let f = Fixture::new();
     for (transport, expected) in [
@@ -471,7 +705,15 @@ async fn deadlines_leave_write_outcome_unknown_without_resubmitting() {
             method,
             timeout: limit / 100,
         };
-        let result = client.perform(Call::new(op), &admin, ID, write, None).await;
+        let result = client
+            .perform(
+                Call::new(op),
+                &admin,
+                ID,
+                write.then_some(ActionRole::Rw),
+                None,
+            )
+            .await;
         assert!(
             matches!(result, Err(Error::Unreachable { request_id, outcome_unknown, .. }) if request_id == ID && outcome_unknown == write)
         );
