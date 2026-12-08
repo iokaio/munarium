@@ -360,14 +360,21 @@ pub fn health_section(report: &ScaleReport) -> String {
         None => ("n/a".into(), "memory store: no SQL pool".into()),
     };
     let mut note = String::new();
+    // An empty queue has no oldest job: the tile shows a dash at number size
+    // and says so in its caption, never a phrase in the number's place.
+    let mut age_sub = "this tenant";
     let (pending, running, age) =
         match (&report.build_queue.status[..], &report.build_queue.backlog) {
             ("observed", Some(b)) => (
                 b.pending.to_string(),
                 b.running.to_string(),
-                b.oldest_pending_age_seconds
-                    .map(|s| format!("{s:.0} s"))
-                    .unwrap_or_else(|| "none pending".into()),
+                match b.oldest_pending_age_seconds {
+                    Some(s) => format!("{s:.0} s"),
+                    None => {
+                        age_sub = "none pending; this tenant";
+                        "–".into()
+                    }
+                },
             ),
             ("not_applicable", _) => ("n/a".into(), "n/a".into(), "n/a".into()),
             _ => {
@@ -473,7 +480,7 @@ pub fn health_section(report: &ScaleReport) -> String {
         tile("db pool", &pool_value, &pool_sub),
         tile("jobs pending", &pending, "this tenant"),
         tile("jobs running", &running, "this tenant"),
-        tile("oldest pending", &age, "this tenant"),
+        tile("oldest pending", &age, age_sub),
         crate::dashboard::html_table(&["plane", "admission pool", "in use", "capacity"], &rows),
         esc(&m.environment_id),
     )
@@ -635,7 +642,17 @@ mod tests {
             2,
             "{html}"
         );
-        assert!(html.contains("none pending"), "{html}");
+        // F7: the empty queue's "none pending" is caption text, not a value.
+        assert!(
+            html.contains(
+                r#"<div class="label">oldest pending</div><div class="value">–</div><div class="sub">none pending; this tenant</div>"#
+            ),
+            "{html}"
+        );
+        assert!(
+            !html.contains(r#"<div class="value">none pending"#),
+            "{html}"
+        );
         assert!(!html.contains("unavailable"), "{html}");
 
         let r = report(None);
