@@ -66,7 +66,7 @@ try {
     $archive = Join-Path $source 'server.tar'
     $context = Join-Path $source 'server'
     New-Item -ItemType Directory -Path $context | Out-Null
-    git -C $repository archive --format=tar "--output=$archive" "${revision}:server"
+    git -C $repository archive --format=tar "--output=$archive" "${revision}:server" -- . ':!ui-smoke'
     tar -xf $archive -C $context
     docker build --tag "$project-server" --build-arg "SOURCE_REVISION=$revision" $context
     docker compose @compose build matrix lens browser

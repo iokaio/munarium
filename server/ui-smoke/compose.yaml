@@ -95,7 +95,7 @@ services:
   matrix:
     image: ${COMPOSE_PROJECT_NAME}-matrix
     build:
-      context: https://github.com/iokaio/munarium-matrix.git#${SMOKE_MATRIX_REV:-8034d4d8882e298d723802c6f30237a3aa35b0e6}
+      context: https://github.com/iokaio/munarium-matrix.git#${SMOKE_MATRIX_REV:-07b91ec104bb41898b67e504b332142452c57bf1}
     depends_on:
       tls-distribute: *certs-ready
       postgres: {condition: service_healthy}

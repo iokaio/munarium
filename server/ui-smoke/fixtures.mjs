@@ -227,6 +227,24 @@ spec:
 `));
   await matrixRw("POST", "/v1/assets", pierContract);
   if (!interim) {
+    const today = new Date().toISOString().slice(0, 10);
+    const sliceContract = pierContract
+      .replace("name: pier-register", "name: pier-slice")
+      .replace("  statementByDialect:", "  parameters:\n    as_of: {type: date, required: true}\n  statementByDialect:")
+      .replace("FROM piers ORDER", "FROM piers WHERE opened < :as_of ORDER")
+      .replace("columns: [id, name]}", "columns: [id, name, opened]}")
+      .split("  verifiedQuestions:")[0];
+    await matrixRw("POST", "/v1/assets", sliceContract);
+    await matrixRw("POST", "/v1/assets", asset("QueryDocument", "harbour-daily-register", `
+  outputPrefix: reports/harbour-daily-register
+  authorizationClass: {accessLevel: 0, compartments: []}
+  slices: {dates: ["${today}"]}
+  sections:
+    - name: piers
+      contract: pier-slice@1
+      sourceClass: readers
+      parameters: {as_of: {slice: true}}
+`));
     const view = `
   source: harbour-register
   measures:

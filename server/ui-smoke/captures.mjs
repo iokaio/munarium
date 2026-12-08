@@ -68,6 +68,7 @@ export function reviews(ids) {
     ["inference-rollback-review", path(`collections/${ids.rollbackCollection}`), /roll back|rollback/i, "S-15"],
     ["source-sync-review", path("matrix/sources/harbour-register"), /sync/i, "S-11"],
     ["document-sync-review", path("matrix/document-sources/harbour-notices"), /sync/i, "S-11"],
+    ["query-document-run-review", path("matrix/document-sources"), /review slice run/i, "S-11"],
     ["document-reset-pass-review", path("matrix/document-sources/harbour-notices"), /reset/i, "S-11"],
     ["denial-acknowledge-review", path("matrix/document-sources"), /acknowledge/i, "S-11"],
     ["contract-verification-review", path("matrix/verification"), 'a[href*="/actions/verify-contract/"]', "S-11"],

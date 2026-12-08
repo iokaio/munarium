@@ -99,7 +99,9 @@ async function captureForms(page, suffix, errors) {
       await visit(page, `${proxy}/admin/tokens/issue`, errors);
       await page.locator('input[name="uid"]').fill("harbour-reviewer");
       await page.getByRole("checkbox", { name: /query/i }).check();
-      await submitForm(page, page.getByRole("button", { name: /review/i }), errors);
+      const reviewing = page.waitForURL((url) => url.searchParams.get("review") === "1");
+      await page.getByRole("button", { name: /review claims/i }).click();
+      await reviewing;
       if (!(await page.locator("body").innerText()).includes("harbour-reviewer")) {
         throw new Error("review does not show the proposed token subject");
       }
@@ -120,7 +122,7 @@ async function captureForms(page, suffix, errors) {
       await submitForm(page, page.getByRole("button", { name: /export/i }), errors);
       await capture(page, "matrix-author-export", suffix, errors);
       await validate();
-      await submitForm(page, page.getByRole("button", { name: /apply in place|review apply/i }), errors);
+      await page.getByText("Review apply in place", { exact: true }).click();
       if (!(await page.locator("body").innerText()).includes("pier-register@2")) {
         throw new Error("apply review does not identify the draft");
       }
@@ -133,9 +135,13 @@ async function reviewUrl(page, source, label) {
   const links = typeof label === "string" ? page.locator(label)
     : page.getByRole("link", { name: label }).filter({ hasNotText: /documentation|guide/i });
   const buttons = page.locator('form[method="get" i]').getByRole("button", { name: label });
-  const target = await links.count()
+  const target = await links.count() || typeof label === "string"
     ? await links.first().getAttribute("href")
-    : await buttons.first().evaluate((button) => button.form.action);
+    : await buttons.first().evaluate((button) => {
+      const url = new URL(button.form.action);
+      url.search = new URLSearchParams(new FormData(button.form)).toString();
+      return url.href;
+    });
   const review = new URL(target, proxy);
   if (review.origin !== proxy || !review.pathname.startsWith("/admin/") ||
       review.pathname === new URL(source, proxy).pathname) {
