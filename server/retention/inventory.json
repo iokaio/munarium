@@ -779,6 +779,44 @@
         "coverage": "Authority and platform store fixtures cover their stated atomicity, immutability and replay invariants; they do not establish regulatory retention or recovery of every external copy."
       }
     },
+    "console_actions": {
+      "retrieval_exclusion": {
+        "read": "Audit metadata is visible through tenant-scoped console and management reads.",
+        "cleanup": "The audit contains no corpus content subject to retrieval exclusion.",
+        "holds": "Evidence holds are separate from audit records.",
+        "restore": "Restoring audit metadata does not affect source eligibility.",
+        "coverage": "Console and report tests cover read scope."
+      },
+      "access_revocation": {
+        "read": "Current console or management authorization is checked for every report read.",
+        "cleanup": "Revocation keeps existing action history.",
+        "holds": "Retained records grant no console or management access.",
+        "restore": "Read authority comes from the serving deployment.",
+        "coverage": "Report tests check tenant isolation and role refusal."
+      },
+      "logical_removal": {
+        "read": "Rows remain visible after the target is revoked or removed.",
+        "cleanup": "Finishing an attempt sets its outcome and does not remove its row.",
+        "holds": "The audit has no hold operation.",
+        "restore": "An unfinished attempt remains unknown.",
+        "coverage": "Store tests cover unknown and finalized attempts."
+      },
+      "physical_erasure": {
+        "read": "No erasure API applies to the audit.",
+        "cleanup": "PostgreSQL retains records with no scheduled expiry.",
+        "holds": "The audit has no hold operation.",
+        "restore": "Database copies may contain the same audit records.",
+        "coverage": "No all-copy erasure contract."
+      },
+      "protected_retention": {
+        "read": "Console and management report reads are tenant-scoped.",
+        "cleanup": "No automatic expiry for PostgreSQL records. Memory records last until restart.",
+        "copies": "Database backups may retain records.",
+        "holds": "The audit has no hold operation.",
+        "restore": "Restore rows with the rest of the tenant database.",
+        "coverage": "Store and report tests cover isolation, paging and outcome updates."
+      }
+    },
     "console_sessions": {
       "retrieval_exclusion": {
         "read": "Holds no corpus content; collection exclusion does not apply.",
@@ -2664,6 +2702,34 @@
       "policy": "catalog",
       "origins": [
         "src/munarium-store-pg/migrations/0083_artifact_verifier_keys.sql"
+      ]
+    },
+    "console_actions": {
+      "columns": {
+        "tenant_id": "text",
+        "id": "uuid",
+        "at": "timestamptz",
+        "instance_id": "text",
+        "session_id": "text",
+        "auth_kind": "text",
+        "issuer": "text",
+        "subject": "text",
+        "display_name": "text",
+        "product": "text",
+        "action": "text",
+        "target": "text",
+        "outcome": "text",
+        "refusal_code": "text",
+        "detail": "text",
+        "duration_ms": "bigint"
+      },
+      "content": "Tenant-scoped console action attempts with operator attribution, public target identifiers, request IDs, outcomes and duration. Credentials and form secrets are excluded.",
+      "json_content": {},
+      "owner": "Tenant console operators and management callers. The database operator controls retained copies.",
+      "policy": "console_actions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0094_console_actions.sql",
+        "src/munarium-server/src/console_audit.rs"
       ]
     },
     "console_sessions": {

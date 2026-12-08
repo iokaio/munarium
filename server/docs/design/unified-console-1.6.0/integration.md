@@ -1096,7 +1096,11 @@ row per attempted console action:
 - The four existing actions write rows too. Token issue records the
   operator's subject in `access_tokens.issued_by` in place of the literal
   `"admin-console"`.
-- Sign-in, sign-out and refused sign-ins are rows with product `server`.
+- S-06 records sign-in, sign-out and sign-in refusals under the verified
+  tenant, with product `server`. A refusal before tenant verification
+  produces a redacted structured log and increments
+  `munarium_console_signin_refused_total{reason}`. It creates no tenant
+  audit row.
 - Console reads are still not recorded, as today.
 - `GET /v1/reports/console-actions` (mgmt) serves the same rows, with a gRPC
   twin, so the audit is not console-only.

@@ -1355,6 +1355,7 @@ no evidence rows appear here.
 | Audit | ServerApiRequest | ServerApiResponse | GET /v1/reports/audit |
 | BudgetUsageReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/budget-usage |
 | Budgets | ServerApiRequest | ServerApiResponse | GET /v1/reports/budgets |
+| ConsoleActionsReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/console-actions |
 | Cost | ServerApiRequest | ServerApiResponse | GET /v1/reports/cost |
 | Endpoints | ServerApiRequest | ServerApiResponse | GET /v1/reports/endpoints |
 | EvidenceReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/evidence |

@@ -1766,6 +1766,10 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
         )
         .route("/v1/reports/endpoints", get(crate::reports_api::endpoints))
         .route(
+            "/v1/reports/console-actions",
+            get(crate::console_audit::console_actions_report),
+        )
+        .route(
             "/v1/reports/inference",
             get(crate::inference::report::inference_report),
         )

@@ -11,6 +11,11 @@ for registry availability, digests and public signing instructions. The detailed
   compares the current operator with Matrix on the Operators page. Split-role
   deployments can set a separate Matrix control address.
 
+- The console records token issues, token and console session revocations,
+  and run step approvals, including tenant-scoped refusals. View the records
+  in the console or through the management report on REST and gRPC. Token
+  issuance records the operator subject when the console has resolved one.
+
 - Management callers can check live inference readiness and model discovery
   without spending inference budget, and report tenant-scoped attempts,
   fallbacks and measured latency. Migration 0096 adds nullable attempt latency.
