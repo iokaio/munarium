@@ -28,6 +28,7 @@ product, its APIs, its configuration and how to run the Docker image inside anot
 
 | Document | What it is |
 |---|---|
+| [roadmap.md](roadmap.md) | Planned 1.7 changes and workarounds in 1.6 |
 | [HISTORY.md](HISTORY.md) | The current state of the repository and a dated history of its releases and significant efforts |
 | [reorg-map.md](reorg-map.md) | The move map for the reorganization of 6 December 2026: what moved, what stayed and why |
 | [ai/README.md](ai/README.md) | Documentation written for AI agents |
