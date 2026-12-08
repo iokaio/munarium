@@ -20,7 +20,12 @@ async function visit(page, url, browserErrors) {
   browserErrors.length = 0;
   const response = await page.goto(url, { waitUntil: "load", timeout: 30_000 });
   if (!response || response.status() !== 200) throw new Error(`HTTP ${response?.status() ?? "unavailable"}`);
-  if (new URL(page.url()).pathname !== new URL(url).pathname) throw new Error("unexpected redirect");
+  const { pathname } = new URL(url);
+  if (new URL(page.url()).pathname !== pathname) throw new Error("unexpected redirect");
+  if (pathname.startsWith("/admin/matrix") &&
+      await page.getByText("Matrix is not configured:", { exact: false }).count()) {
+    throw new Error("Matrix reads are not configured for the fixture");
+  }
   await requireSafePage(page, browserErrors);
 }
 
@@ -98,8 +103,10 @@ async function captureForms(page, suffix, errors) {
     await check(`token-issue-review-${suffix}`, async () => {
       await visit(page, `${proxy}/admin/tokens/issue`, errors);
       await page.locator('input[name="uid"]').fill("harbour-reviewer");
-      await page.getByRole("checkbox", { name: /query/i }).check();
-      await submitForm(page, page.getByRole("button", { name: /review/i }), errors);
+      await page.getByRole("checkbox", { name: "query", exact: true }).check();
+      const reviewing = page.waitForURL((url) => url.searchParams.get("review") === "1");
+      await page.getByRole("button", { name: /review claims/i }).click();
+      await reviewing;
       if (!(await page.locator("body").innerText()).includes("harbour-reviewer")) {
         throw new Error("review does not show the proposed token subject");
       }
@@ -114,16 +121,21 @@ async function captureForms(page, suffix, errors) {
           pierContract.replace("version: 1", "version: 2"),
         );
         await submitForm(page, page.getByRole("button", { name: /validate/i }), errors);
+        if (!(await page.getByText("Draft is valid.", { exact: true }).isVisible())) {
+          throw new Error("Matrix did not validate the proposed draft");
+        }
       };
       await validate();
       await capture(page, "matrix-author-validation", suffix, errors);
       await submitForm(page, page.getByRole("button", { name: /export/i }), errors);
       await capture(page, "matrix-author-export", suffix, errors);
       await validate();
-      await submitForm(page, page.getByRole("button", { name: /apply in place|review apply/i }), errors);
-      if (!(await page.locator("body").innerText()).includes("pier-register@2")) {
+      await page.getByText("Review apply in place", { exact: true }).click();
+      const apply = page.locator('form[action="/admin/matrix/author/apply"]');
+      if (!(await apply.isVisible()) || !(await apply.innerText()).includes("pier-register@2")) {
         throw new Error("apply review does not identify the draft");
       }
+      await apply.scrollIntoViewIfNeeded();
       await capture(page, "asset-apply-review", suffix, errors);
     });
   }
@@ -133,9 +145,18 @@ async function reviewUrl(page, source, label) {
   const links = typeof label === "string" ? page.locator(label)
     : page.getByRole("link", { name: label }).filter({ hasNotText: /documentation|guide/i });
   const buttons = page.locator('form[method="get" i]').getByRole("button", { name: label });
-  const target = await links.count()
-    ? await links.first().getAttribute("href")
-    : await buttons.first().evaluate((button) => button.form.action);
+  let target;
+  if (await links.count()) {
+    target = await links.first().getAttribute("href");
+  } else if (typeof label !== "string" && await buttons.count()) {
+    target = await buttons.first().evaluate((button) => {
+      const url = new URL(button.form.action);
+      url.search = new URLSearchParams(new FormData(button.form)).toString();
+      return url.href;
+    });
+  } else {
+    throw new Error("review control is missing from the console page");
+  }
   const review = new URL(target, proxy);
   if (review.origin !== proxy || !review.pathname.startsWith("/admin/") ||
       review.pathname === new URL(source, proxy).pathname) {

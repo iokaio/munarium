@@ -260,7 +260,7 @@ Run the [console browser tier](../../ui-smoke/README.md) on Docker Desktop to
 exercise proxy sign-in and capture the rendered pages at desktop and phone
 widths. The tier uses Server, Matrix and the Lens reference backend with a
 generated CA. See the [screenshot index](../design/server-ui-1.6/screenshots/README.md)
-for the capture list and interim coverage.
+for the pages, action reviews and transport notices covered by the full run.
 
 ## Console page harness
 
