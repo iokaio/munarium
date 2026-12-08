@@ -19,10 +19,10 @@ pub const BUNDLE_DIGEST: &str = "2f35a515db4501a0320f51335e3d212796f757f06af6f30
 pub const VERIFIED_SOURCE_COMMIT: &str = "643863fcb4433c8236f3ab22ca812f17c354f34c";
 
 /// The `iokaio/munarium-matrix` publisher revision that produced the export.
-pub const PUBLISHER_REVISION: &str = "41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba";
+pub const PUBLISHER_REVISION: &str = "570f577a48676fbfcdc1784f99933b9846f17ca7";
 
 /// The review status of [`PUBLISHER_REVISION`] when this pin was generated.
-pub const PUBLISHER_REVIEW: &str = "merged: Matrix 1.6.0 (PR #36)";
+pub const PUBLISHER_REVIEW: &str = "unmerged: Matrix Q-01 DNS follow-up (570f577)";
 
 /// SHA-256 of the export file's bytes.
 pub const EXPORT_SHA256: &str = "ca6f0099f802bde20d2e061c6ec400839e99b7067cb9e3a78e21a211802b3eca";

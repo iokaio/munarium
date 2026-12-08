@@ -124,6 +124,12 @@ intact. Q-01 reads the generated pin from the Server commit it builds.
 S-21 moves the publisher pin and CI checkout to the [Matrix 1.6.0 squash merge](https://github.com/iokaio/munarium-matrix/commit/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba).
 Its Git tree is identical to the reviewed Matrix integration publisher.
 
+The [Q-01 DNS qualification candidate](https://github.com/iokaio/munarium-matrix/commit/570f577a48676fbfcdc1784f99933b9846f17ca7)
+tests verified-TLS issuer discovery and keys with both address families.
+The generated Server pin and CI checkout select that revision for
+qualification. Move both to the merged Matrix commit before landing Server
+on main.
+
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public
 mirror fallback for the two Server CI services, client conformance and the
 independent `cargo-deny` action. To opt in, set repository Actions secrets
