@@ -1507,7 +1507,17 @@ pub(crate) async fn op_inference_status(
             })
         }
     };
-    if let Err(reason) = placement_check(tenant, declared_placement(&config), None) {
+    inference_status_for_config(state, tenant, &config).await
+}
+
+/// Checks the same stored revision that a console inventory is displaying.
+pub(crate) async fn inference_status_for_config(
+    state: &AppState,
+    tenant: &str,
+    config: &LoadedConfig,
+) -> Result<InferenceStatusResponse> {
+    let runtime = &state.inference;
+    if let Err(reason) = placement_check(tenant, declared_placement(config), None) {
         return Err(not_qualified(placement_refusal(reason)));
     }
     check_endpoint_status(&runtime.outbound, &config.doc, runtime.enabled()).await

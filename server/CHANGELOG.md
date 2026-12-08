@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- The operator console's read-only Settings page shows effective Server and
+  Matrix configuration, tenant records, and stored and live inference
+  settings. Health links to Settings. The page marks plaintext opt-outs
+  and shows secret presence and certificate file paths.
+
 - The unified console discovers Matrix capabilities over verified HTTPS and
   compares the current operator with Matrix on the Operators page. Split-role
   deployments can set a separate Matrix control address. Document-source pass

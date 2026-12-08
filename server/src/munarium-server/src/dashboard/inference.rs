@@ -538,7 +538,7 @@ fn number<T: ToString>(value: Option<T>) -> String {
     value.map_or_else(|| "—".into(), |value| value.to_string())
 }
 
-fn endpoint_config(config: &LoadedConfig) -> String {
+pub(super) fn endpoint_config(config: &LoadedConfig, settings: bool) -> String {
     let spec = &config.doc.spec;
     let (host, scheme, fingerprint) = transport(spec);
     let profile = spec.inference.as_ref().cloned().unwrap_or_default();
@@ -564,10 +564,14 @@ fn endpoint_config(config: &LoadedConfig) -> String {
             format!("{} {}", p.mode.as_str(), esc(&processing))
         },
     );
-    Panel::Ok(super::kv(&[
+    let transport = if settings && scheme == "plain HTTP" {
+        super::settings::opt_out("plain HTTP, by explicit setting")
+    } else {
+        scheme.into()
+    };
+    let mut rows = vec![
         ("host", display(&host)),
-        ("transport", scheme.into()),
-        ("endpoint fingerprint", optional(&fingerprint)),
+        ("transport", transport),
         ("credential", credential(spec).into()),
         ("embedding models", joined(&spec.models.embed)),
         ("reranking models", joined(&spec.models.rerank)),
@@ -589,8 +593,11 @@ fn endpoint_config(config: &LoadedConfig) -> String {
             "shadow daily token cap",
             number(spec.budgets.shadow_daily_tokens),
         ),
-    ]))
-    .render()
+    ];
+    if !settings {
+        rows.insert(2, ("endpoint fingerprint", optional(&fingerprint)));
+    }
+    Panel::Ok(super::kv(&rows)).render()
 }
 
 async fn find(state: &AppState, tenant: &str, name: &str) -> Result<LoadedConfig> {
@@ -638,7 +645,7 @@ async fn detail_as(state: &AppState, admin: &AdminCtx, name: &str) -> Response {
     let path = endpoint_path(name);
     let mut body = disabled(state);
     body.push_str("<h2>Stored configuration</h2>");
-    body.push_str(&endpoint_config(&config));
+    body.push_str(&endpoint_config(&config, false));
     body.push_str("<h2>Live check</h2>");
     if admin.read_only() {
         body.push_str(r#"<div class="card" data-state="not-yet-available">Live check needs the mgmt role</div>"#);
@@ -913,18 +920,18 @@ fn render_status_check<T>(
     }
 }
 
-fn render_status(status: &InferenceStatusResponse, observed: &Observation, path: &str) -> String {
-    let version = observed.version.as_deref().unwrap_or("unreported");
-    let last = observed
-        .last_answer
-        .as_ref()
-        .map_or_else(|| "never".into(), states::timestamp);
-    let readiness = render_status_check(
+fn render_readiness(
+    status: &InferenceStatusResponse,
+    version: &str,
+    last_answer: Option<DateTime<Utc>>,
+    path: &str,
+) -> String {
+    render_status_check(
         &status.readiness,
         version,
         &status.host,
         path,
-        observed.last_answer,
+        last_answer,
         |ready| {
             let rows = ready
                 .stages
@@ -961,7 +968,67 @@ fn render_status(status: &InferenceStatusResponse, observed: &Observation, path:
                 "Ready. The endpoint did not publish stage details.",
             )
         },
+    )
+}
+
+pub(super) fn settings_readiness(
+    state: &AppState,
+    tenant: &str,
+    config: &LoadedConfig,
+    status: &InferenceStatusResponse,
+    path: &str,
+) -> String {
+    let observed = state
+        .inference
+        .console_status
+        .record(tenant, config, status);
+    let version = observed.version.as_deref().unwrap_or("unreported");
+    let current_version = status
+        .readiness
+        .data
+        .as_ref()
+        .and_then(|ready| ready.version.as_deref())
+        .unwrap_or("unreported");
+    let mut html = format!(
+        "<p>Endpoint version {}. Readiness describes the worker that replied.</p>",
+        esc(current_version)
     );
+    html.push_str(&render_readiness(
+        status,
+        version,
+        observed.last_answer,
+        path,
+    ));
+    if let Some(ready) = &status.readiness.data {
+        let profile = config
+            .doc
+            .spec
+            .inference
+            .as_ref()
+            .cloned()
+            .unwrap_or_default();
+        let max_batch = profile.max_batch.unwrap_or(32) as u64;
+        let max_bytes = profile.max_request_bytes.unwrap_or(65_536) as u64;
+        for stage in &ready.stages {
+            if max_batch > stage.limits.max_items || max_bytes > stage.limits.max_body_bytes {
+                let _ = write!(
+                    html,
+                    r#"<p class="notice">Server batch or request size exceeds the disclosed {} limits.</p>"#,
+                    esc(&stage.stage)
+                );
+            }
+        }
+    }
+    html
+}
+
+fn render_status(status: &InferenceStatusResponse, observed: &Observation, path: &str) -> String {
+    let version = observed.version.as_deref().unwrap_or("unreported");
+    let last = observed
+        .last_answer
+        .as_ref()
+        .map_or_else(|| "never".into(), states::timestamp);
+    let readiness = render_readiness(status, version, observed.last_answer, path);
     let models = render_status_check(
         &status.models,
         version,
@@ -1172,7 +1239,7 @@ async fn review_probe(
     );
     let body = format!(
         "<p>The probe discovers served models, can spend this tenant's endpoint budget, and records the outcome.</p>{}{}{form}",
-        endpoint_config(&config),
+        endpoint_config(&config, false),
         probe_inputs(&config.doc.spec),
     );
     render(&admin, ACTIVE, &format!("Review probe: {name}"), &body)

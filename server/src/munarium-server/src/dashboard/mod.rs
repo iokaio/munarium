@@ -62,6 +62,7 @@ mod operators;
 mod page_harness;
 mod runbooks;
 mod settings;
+pub(crate) use settings::StartupSettings;
 pub(crate) mod states;
 mod storage;
 
@@ -5147,12 +5148,17 @@ spec:
     }
 
     #[tokio::test]
-    async fn health_shows_configuration_without_secrets() {
+    async fn health_links_to_settings_and_settings_hides_secrets() {
         let state = state(static_auth()).await;
-        let body = body_string(get(&state, "/admin/health", Some("m"), false).await).await;
-        assert!(body.contains("static — 3 tokens"), "{body}");
+        let health = body_string(get(&state, "/admin/health", Some("m"), false).await).await;
+        assert!(health.contains(r#"href="/admin/settings">Effective configuration and settings"#));
+        assert!(!health.contains("MUNARIUM_TOKEN_SECRET"));
+        let body = body_string(get(&state, "/admin/settings", Some("m"), false).await).await;
+        assert!(body.contains("Static tokens for this tenant by role"));
         assert!(body.contains("test-instance"), "{body}");
-        assert!(body.contains("token secret"), "{body}");
+        assert!(body.contains(
+            "MUNARIUM_TOKEN_SECRET</code></td><td data-label=\"Effective value\">present"
+        ));
         assert!(!body.contains("test-secret-for-the-admin-tests"), "{body}");
         // Static tokens never render either.
         assert!(!body.contains(">w2<"), "{body}");
@@ -5951,10 +5957,10 @@ operators:
         let resp = get_with_cookie(&state, "/admin", "__munarium_admin=m").await;
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
         // Bearer callers (scripts, the view-only proxy) are unchanged.
-        let resp = get(&state, "/admin/health", Some("m"), false).await;
+        let resp = get(&state, "/admin/settings", Some("m"), false).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let body = body_string(resp).await;
-        assert!(body.contains("console login"), "{body}");
+        assert!(body.contains("Console fleet mode"), "{body}");
         assert!(
             body.contains("sessions (opaque handle; idle 1800 s"),
             "{body}"
@@ -7203,6 +7209,9 @@ operators:
                     body.contains(r#"data-state="not-configured""#),
                     "{href}: {body}"
                 );
+            } else if *href == "/admin/settings" {
+                assert!(body.contains("<h2>Transport</h2>"), "{href}");
+                assert!(body.contains(r#"data-state="not-configured""#), "{href}");
             } else {
                 assert!(
                     body.contains(r#"data-state="not-yet-available""#),

@@ -9,7 +9,6 @@ use super::{
     WindowParam,
 };
 use crate::charts::{self, Series};
-use crate::config::AuthMode;
 use crate::reports_api;
 use crate::state::AppState;
 use axum::extract::{Query, State};
@@ -718,80 +717,6 @@ pub(super) async fn health(State(state): State<Arc<AppState>>, headers: HeaderMa
         Some(_) => "postgres",
         None => "memory",
     };
-    let cfg = &state.config;
-    // Effective, NON-SECRET configuration: the database URL, static token
-    // values, and the token secret never render — only whether they exist.
-    let auth = match &cfg.auth {
-        AuthMode::Disabled => "disabled (dev — every caller is rw + mgmt)".to_string(),
-        AuthMode::Static(tokens) => {
-            let count = |role: &str| tokens.iter().filter(|(_, _, r)| r == role).count();
-            format!(
-                "static — {} tokens ({} mgmt, {} rw, {} ro)",
-                tokens.len(),
-                count("mgmt"),
-                count("rw"),
-                count("ro")
-            )
-        }
-    };
-    let yes_no = |b: bool| if b { "yes" } else { "no" }.to_string();
-    // This replica's setting, the fleet mode and what it serves now (LOGIN1).
-    let console_login = crate::replica_fleet::describe_console_login(&state).await;
-    let config = kv(&[
-        ("instance id", charts::esc(&cfg.instance_id)),
-        (
-            "tenant (this credential)",
-            charts::esc(&admin.tenant.tenant_id),
-        ),
-        ("auth mode", charts::esc(&auth)),
-        (
-            "token secret",
-            if cfg.token_secret.is_some() {
-                "configured (capability JWTs can be issued)".into()
-            } else {
-                "not configured — POST /v1/access-tokens will refuse".into()
-            },
-        ),
-        ("token ttl (default)", format!("{} s", cfg.token_ttl_secs)),
-        ("token revocation check", yes_no(cfg.token_revocation_check)),
-        ("console login", charts::esc(&console_login)),
-        ("require uid", yes_no(cfg.require_uid)),
-        ("store", store.into()),
-        ("source bytes store", state.source_backend_id().into()),
-        (
-            "document intelligence",
-            state
-                .doc_intel_id()
-                .unwrap_or("none (local extraction only)")
-                .into(),
-        ),
-        ("rest listener", charts::esc(&cfg.http_addr)),
-        (
-            "grpc listener",
-            charts::esc(cfg.grpc_addr.as_deref().unwrap_or("disabled")),
-        ),
-        ("ops listener", charts::esc(&cfg.ops_addr)),
-        (
-            "replica count (budget divisor)",
-            cfg.replica_count.to_string(),
-        ),
-        ("registry ttl", format!("{} s", cfg.registry_ttl_secs)),
-        ("db max connections", cfg.db_max_conns.to_string()),
-        ("idempotency ttl", format!("{} s", cfg.idempotency_ttl_secs)),
-        (
-            "session idle ttl",
-            if cfg.session_idle_ttl_secs == 0 {
-                "0 (sweep disabled)".into()
-            } else {
-                format!("{} s", cfg.session_idle_ttl_secs)
-            },
-        ),
-        (
-            "interaction body cap",
-            format!("{} bytes", cfg.interaction_body_max),
-        ),
-        ("shutdown grace", format!("{} s", cfg.shutdown_grace_secs)),
-    ]);
     // Process counters: this replica, every tenant. They belong here and not
     // on the tenant-scoped MCP page, which must not show other tenants'
     // activity volumes.
@@ -819,9 +744,9 @@ pub(super) async fn health(State(state): State<Arc<AppState>>, headers: HeaderMa
         r#"<div class="tiles">{}{}{}{}{}{}</div>
 {scale}
 <h2>MCP and interaction records (this replica, all tenants, since start)</h2><div class="card">{mcp}</div>
-<h2>effective configuration</h2><div class="card">{config}</div>
+<p><a href="/admin/settings">Effective configuration and settings</a></p>
 <div class="notice">Process state only — never calls the paid <a href="/healthai">/healthai</a> probe.
-Scrape target: <code>GET /metrics</code> on the ops plane (:9090). Secrets never render here: the database URL, static token values, and the token secret show only as present or absent.</div>"#,
+Scrape target: <code>GET /metrics</code> on the ops plane (:9090).</div>"#,
         charts::tile("version", env!("CARGO_PKG_VERSION"), "munarium-server"),
         charts::tile("store", store, if ready { "ready" } else { "NOT READY" }),
         charts::tile("pool connections", &pool_size, "sqlx"),
