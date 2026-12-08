@@ -90,9 +90,11 @@ S-08 advances only the consumer publisher checkout and adds
 `tools/check_matrix_management.py` to `contract.matrix` after both
 existing publisher checks. The new check reads the pinned Matrix OpenAPI
 and checks the management client’s methods, journal filter parameters,
-response content and DTO fields. The catalog tests reject removing the
-check and reject a schema with a missing operation or nested field. The
-OpenAPI check establishes the published shape. TLS stubs and live tests
+response content, DTO fields, JSON types and nullability. A schema can
+advertise a non-null value for an optional DTO field. Explicit null fails
+for a non-optional field. The catalog tests reject removing the check and
+reject missing operations or fields, type mismatches and unexpected nulls.
+The OpenAPI check establishes the published shape. TLS stubs and live tests
 supply transport, authorization and behavior evidence.
 
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public

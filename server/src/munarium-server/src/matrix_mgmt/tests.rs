@@ -650,3 +650,17 @@ async fn live_journal_lookup_filters_matrix_refusals_by_console_action_id() {
     assert_eq!(row.outcome, "refused");
     assert_eq!(row.tenant, "tenant-a");
 }
+
+#[test]
+fn reset_pass_decodes_matrix_boolean_response() {
+    // Matrix returns the store's boolean result verbatim, including false
+    // when there is no pass to reset.
+    for (body, expected) in [
+        (r#"{"assetRef":"documents@1","reset":true}"#, true),
+        (r#"{"assetRef":"documents@1","reset":false}"#, false),
+    ] {
+        let response: ResetPassResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(response.asset_ref, "documents@1");
+        assert_eq!(response.reset, expected);
+    }
+}

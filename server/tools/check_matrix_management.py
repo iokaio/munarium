@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check management routes and response fields against the pinned Matrix OpenAPI."""
+"""Check management routes and response shapes against the pinned Matrix OpenAPI."""
 
 import json
 import re
@@ -54,39 +54,98 @@ def fields(source):
             if 'rename_all = "camelCase"' in attrs:
                 first, *tail = field.split("_")
                 wire = first + "".join(word.title() for word in tail)
-            members[wire] = rust_type.removeprefix("Option<").removesuffix(">") if rust_type.startswith("Option<") else rust_type
+            members[wire] = rust_type
         structs[name] = members
     return structs
 
 
-def resolve(schema, doc):
+JSON_SCALARS = {
+    "String": "string",
+    "chrono::DateTime<chrono::Utc>": "string",
+    "bool": "boolean",
+    "f32": "number",
+    "f64": "number",
+    **{f"{prefix}{width}": "integer" for prefix in ("u", "i") for width in (8, 16, 32, 64, 128)},
+    "usize": "integer",
+    "isize": "integer",
+}
+
+
+def schema_variants(doc, schema):
+    """Follow references and expand the unions used for nullable fields."""
+    if schema.get("nullable"):
+        yield {"type": "null"}
     if "$ref" in schema:
+        pointer = schema["$ref"]
+        if not pointer.startswith("#/"):
+            raise ValueError(f"unsupported OpenAPI schema reference: {pointer}")
         node = doc
-        for key in schema["$ref"].removeprefix("#/").split("/"):
-            node = node[key]
-        return resolve(node, doc)
-    for alternatives in ("oneOf", "anyOf", "allOf"):
-        if alternatives in schema:
-            children = [resolve(child, doc) for child in schema[alternatives]]
-            return next((child for child in children if child.get("type") != "null"), {})
-    return schema
+        for key in pointer[2:].split("/"):
+            node = node[key.replace("~1", "/").replace("~0", "~")]
+        yield from schema_variants(doc, node)
+        return
+    for keyword in ("oneOf", "anyOf"):
+        if keyword in schema:
+            for branch in schema[keyword]:
+                yield from schema_variants(doc, branch)
+            return
+    if "allOf" in schema:
+        if len(schema["allOf"]) != 1:
+            raise ValueError("unsupported multi-schema allOf in Matrix response")
+        yield from schema_variants(doc, schema["allOf"][0])
+        return
+    kinds = schema.get("type")
+    if isinstance(kinds, list):
+        for kind in kinds:
+            yield {**schema, "type": kind}
+    else:
+        yield schema
 
 
 def schema_errors(doc, structs, schema, dto, at):
-    schema = resolve(schema, doc)
-    if dto.startswith("Vec<"):
-        if "items" not in schema:
-            yield f"{at}: array items missing"
-        else:
-            yield from schema_errors(doc, structs, schema["items"], dto[4:-1], at + "[]")
-    elif dto in structs:
-        properties = schema.get("properties", {})
-        for field, child in structs[dto].items():
-            field_path = f"{at}.{field}"
-            if field not in properties:
-                yield f"{field_path}: field missing"
+    # Option accepts both null and a value. A producer can omit null from
+    # its schema, as Matrix does for the pre-1.6 capabilities compatibility
+    # field. A non-Option DTO cannot accept a producer's explicit null.
+    nullable = dto.startswith("Option<")
+    if nullable:
+        dto = dto[7:-1]
+    if dto == "serde_json::Value":
+        return
+    if dto in structs:
+        expected = "object"
+    elif dto.startswith("Vec<"):
+        expected = "array"
+    else:
+        expected = JSON_SCALARS.get(dto)
+        if expected is None:
+            raise ValueError(f"unknown Server DTO type {dto} at {at}")
+
+    seen = set()
+    for variant in schema_variants(doc, schema):
+        actual = variant.get("type")
+        if actual == "null":
+            if not nullable:
+                yield f"{at}: null is not accepted by {dto}"
+            continue
+        seen.add(actual)
+        if actual != expected:
+            yield f"{at}: expected {expected}, found {actual or 'unspecified JSON type'}"
+            continue
+        if expected == "array":
+            if "items" not in variant:
+                yield f"{at}: array items missing"
             else:
-                yield from schema_errors(doc, structs, properties[field], child, field_path)
+                yield from schema_errors(doc, structs, variant["items"], dto[4:-1], at + "[]")
+        elif expected == "object":
+            properties = variant.get("properties", {})
+            for field, child in structs[dto].items():
+                field_path = f"{at}.{field}"
+                if field not in properties:
+                    yield f"{field_path}: field missing"
+                else:
+                    yield from schema_errors(doc, structs, properties[field], child, field_path)
+    if not seen:
+        yield f"{at}: missing {expected} variant"
 
 
 def errors(doc, source, dto_source):

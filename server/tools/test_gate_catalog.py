@@ -172,25 +172,76 @@ class CatalogTests(unittest.TestCase):
     def test_matrix_management_checker_rejects_missing_routes_and_response_fields(self):
         source = CLIENT.read_text(encoding="utf-8")
         dto = DTO.read_text(encoding="utf-8")
+        row = {
+            "type": "object",
+            "properties": {
+                "queue": {"type": "string"},
+                "state": {"type": "string"},
+                "count": {"type": "integer"},
+                "oldest_age_seconds": {"type": ["integer", "null"]},
+            },
+        }
+        props = row["properties"]
+        schema = {
+            "type": "object",
+            "properties": {
+                "queues": {"type": "array", "items": {"$ref": "#/components/schemas/QueueDepthRow"}}
+            },
+        }
         doc = {
+            "components": {"schemas": {"QueueDepthRow": row}},
             "paths": {
                 "/v1/reports/queues": {"get": {"responses": {"200": {
-                    "content": {"application/json": {"schema": {"properties": {
-                        "queues": {"type": "array", "items": {"properties": {
-                            "queue": {}, "state": {}, "count": {}, "oldest_age_seconds": {}
-                        }}}
-                    }}}}
+                    "content": {"application/json": {"schema": schema}}
                 }}}}
-            }
+            },
         }
         baseline = list(management_errors(doc, source, dto))
         self.assertIn("GET /v1/whoami: operation missing", baseline)
         self.assertFalse(any(item.startswith("GET /v1/reports/queues") for item in baseline))
-        schema = doc["paths"]["/v1/reports/queues"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
-        del schema["properties"]["queues"]["items"]["properties"]["count"]
+        for field, replacement, expected in (
+            ("count", {"type": "number"}, "count: expected integer, found number"),
+            ("count", {"type": ["integer", "null"]}, "count: null is not accepted by i64"),
+            ("state", {"type": "boolean"}, "state: expected string, found boolean"),
+            ("oldest_age_seconds", {"anyOf": [{"type": "string"}, {"type": "null"}]},
+             "oldest_age_seconds: expected integer, found string"),
+        ):
+            with self.subTest(field=field, replacement=replacement):
+                with patch.dict(props, {field: replacement}):
+                    self.assertIn(
+                        f"GET /v1/reports/queues.queues[].{expected}",
+                        list(management_errors(doc, source, dto)),
+                    )
+        for compatible in ({"type": "integer"}, {"oneOf": [{"type": "integer"}, {"type": "null"}]}):
+            with patch.dict(props, {"oldest_age_seconds": compatible}):
+                self.assertFalse(any(
+                    item.startswith("GET /v1/reports/queues")
+                    for item in management_errors(doc, source, dto)
+                ))
+        del props["count"]
         self.assertIn(
             "GET /v1/reports/queues.queues[].count: field missing",
             list(management_errors(doc, source, dto)),
+        )
+
+    def test_matrix_management_checker_rejects_reset_pass_type_drift(self):
+        route = "/v1/document-sources/{name}/reset-pass"
+        schema = {
+            "type": "object",
+            "properties": {"assetRef": {"type": "string"}, "reset": {"type": "boolean"}},
+        }
+        doc = {"paths": {route: {"post": {"responses": {"200": {
+            "content": {"application/json": {"schema": schema}}
+        }}}}}}
+        source = CLIENT.read_text(encoding="utf-8")
+        dto = DTO.read_text(encoding="utf-8")
+        self.assertFalse(any(
+            item.startswith(f"POST {route}") for item in management_errors(doc, source, dto)
+        ))
+        previous_dto = dto.replace("pub reset: bool,", "pub reset: u64,")
+        self.assertIn(
+            f"POST {route}.reset: expected integer, found boolean",
+            list(management_errors(doc, source, previous_dto)),
         )
 
     def test_configured_pin_root_never_falls_back(self):

@@ -655,7 +655,7 @@ pub struct Finding {
 #[serde(rename_all = "camelCase")]
 pub struct ResetPassResponse {
     pub asset_ref: String,
-    pub reset: u64,
+    pub reset: bool,
 }
 
 #[derive(Debug, Deserialize)]
