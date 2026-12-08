@@ -11,11 +11,13 @@
 //! - `Authorization: Bearer <mgmt token>` (curl, scripts, the demo BFF), or
 //! - a cookie set by POST /admin/login (browsers). Which cookie depends on
 //!   `MUNARIUM_CONSOLE_SESSIONS` (ClearView U10, crate::console_sessions):
-//!   - `legacy` (the v1.4 default): `__munarium_admin` holds the static mgmt
-//!     token itself — acceptable for the demo posture and documented in
-//!     docs/security-posture.md; HttpOnly + SameSite=Strict. No Secure
-//!     attribute because the demo serves plain http on loopback; deployed
-//!     environments front this with TLS at the gateway/ingress.
+//!   - `legacy` (the v1.4 default): the cookie holds the static mgmt token
+//!     itself, documented in docs/security-posture.md; HttpOnly +
+//!     SameSite=Strict. Its name and attributes come from the console
+//!     cookie posture (crate::console_sessions): `__Host-munarium_admin`
+//!     with Secure and Path=/ whenever the console is served over HTTPS (a
+//!     TLS listener or an https:// MUNARIUM_CONSOLE_PUBLIC_URL), and
+//!     `__munarium_admin` with Path=/admin only on a plaintext path.
 //!   - `enabled`: the cookie carries only an opaque, revocable session
 //!     handle; the v1.4 cookie is ignored. POST /admin/logout signs out.
 //!

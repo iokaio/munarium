@@ -28,8 +28,10 @@ non-root"; the pod securityContext now pins `runAsUser/runAsGroup: 65532`).
 exchange (needs a real Azure cluster; the
 [example AKS module](../../terraform/example-aks/README.md) that wires it is
 authored and syntax-checked, not yet applied end to end) and the gateway
-plane (as templated the listener is HTTP :80; the 443/TLS posture is
-provisioned out-of-band). The install / upgrade / verify / rollback
+plane (since 1.6.0 the listener is templated as HTTPS :443 with the
+`gateway.tls.secretName` certificate, provisioned out-of-band; HTTP :80 only
+with the explicit `gateway.tls.enabled: false` opt-out; neither has run
+against a live Envoy Gateway). The install / upgrade / verify / rollback
 procedure is
 [../../../docs/ops/deployment-runbook.md](../../../docs/ops/deployment-runbook.md);
 the server is N-replica-correct
