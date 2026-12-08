@@ -27,9 +27,9 @@ from the API problem slugs in this registry. See the
 [proxy sign-on guide](../guides/console-proxy-sign-on.md).
 
 An expired or retired first-run token returns the console's invalid-token
-page, and a session issued from it must sign in again. If the bootstrap store
-cannot verify a first-run token, the console returns HTTP 503. Bootstrap configuration
-errors are reported at startup. See [first-run token sign-in](../guides/console-proxy-sign-on.md#first-run-token-sign-in).
+page, and a session issued from it must sign in again. If Server cannot read
+the bootstrap store while checking a first-run token, the console returns
+HTTP 503. Bootstrap configuration errors are reported at startup. See [first-run token sign-in](../guides/console-proxy-sign-on.md#first-run-token-sign-in).
 
 The [console actions report](rest.md#console-actions-report) uses
 `invalid-input` for an invalid cursor, limit or time window and

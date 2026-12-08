@@ -232,6 +232,7 @@ mod tests {
             csrf: String::new(),
             binding: String::new(),
             session: None,
+            bootstrap: false,
             instance: "test".into(),
             store: "memory",
             operator: Some(Operator {

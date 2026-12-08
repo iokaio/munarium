@@ -37,6 +37,7 @@ fn admin(proxy: bool) -> AdminCtx {
         csrf: String::new(),
         binding: String::new(),
         session: Some("session-a".into()),
+        bootstrap: false,
         instance: "test".into(),
         store: "memory",
         operator: proxy.then(|| Operator {
