@@ -2161,6 +2161,53 @@ pub async fn rollback_inference(
 mod tests {
     use super::*;
 
+    fn lens_config(endpoint: &str) -> LoadedConfig {
+        let yaml = format!(
+            "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: lens}}\nspec:\n  provider: openai-compatible\n  endpoint: {endpoint}\n  models:\n    embed: [e]\n  inference: {{embedDimensions: 4}}\n  budgets: {{dailyTotalTokens: 1000}}\n"
+        );
+        LoadedConfig {
+            doc: parse_provider_config(&yaml).unwrap(),
+            hash: "fixture".into(),
+            text_changed_at: chrono::Utc::now(),
+        }
+    }
+
+    fn runtime(outbound: munarium_providers::outbound::OutboundPolicy) -> InferenceRuntime {
+        InferenceRuntime::new(
+            InferenceSettings::default(),
+            outbound,
+            None,
+            Arc::new(munarium_store_mem::MemBudgetStore::new()),
+        )
+    }
+
+    /// A plain `http://` endpoint stored before the upgrade is refused by the
+    /// runtime under `required` with the fixed "plaintext refused" reason, and
+    /// no client is built or cached for it. `optional` builds the client.
+    #[test]
+    fn a_stored_plain_http_endpoint_is_refused_with_the_plaintext_reason() {
+        let config = lens_config("http://lens.test:8080/v1");
+        let required = runtime(munarium_providers::outbound::OutboundPolicy::required());
+        let failure = required.client("tenant", &config).err().unwrap();
+        assert_eq!(failure.kind, FailureKind::Unconfigured);
+        assert_eq!(failure.reason, "plaintext_refused");
+        assert_eq!(
+            failure.reason,
+            munarium_providers::outbound::TlsReason::PlaintextRefused.code()
+        );
+        assert!(
+            required.clients.lock().unwrap().is_empty(),
+            "nothing cached"
+        );
+        // An https:// endpoint under the same rule is built.
+        assert!(required
+            .client("tenant", &lens_config("https://lens.test/v1"))
+            .is_ok());
+
+        let optional = runtime(munarium_providers::outbound::OutboundPolicy::plaintext_allowed());
+        assert!(optional.client("tenant", &config).is_ok());
+    }
+
     #[test]
     fn binding_dimensions_have_matching_rest_and_grpc_errors() {
         for dims in [64, 768, 1024, 4096] {

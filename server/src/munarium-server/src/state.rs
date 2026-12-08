@@ -751,16 +751,7 @@ impl AppState {
         // The outbound rule (1.6.0, S-22), installed at composition. The
         // governed clients take it explicitly; the provider kinds outside the
         // rule read only its trust anchors from the installed copy.
-        munarium_providers::outbound::install(config.outbound.clone());
-        if config.outbound.allows_plaintext() {
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                tracing::warn!(
-                    setting = munarium_providers::outbound::OUTBOUND_TLS_ENV,
-                    "outbound TLS is optional by explicit setting: plain http:// Matrix and                      openai-compatible addresses are accepted and their credentials travel                      unencrypted; https:// targets are still verified in full"
-                );
-            });
-        }
+        log_outbound_policy(&config.outbound);
         let matrix_http = crate::evidence_providers::MatrixProvider::client(
             std::time::Duration::from_secs(5),
             &config.outbound,
@@ -1609,6 +1600,28 @@ pub fn request_hash(body: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(body))
 }
 
+/// Install the outbound policy's trust anchors for the provider kinds outside
+/// the rule, and log what an operator must know about it: the explicit
+/// plaintext opt-out, and a second composition whose bundle cannot replace
+/// the installed one.
+pub(crate) fn log_outbound_policy(policy: &munarium_providers::outbound::OutboundPolicy) {
+    use munarium_providers::outbound;
+    if !outbound::install(policy.clone())
+        && outbound::installed().bundle_path() != policy.bundle_path()
+    {
+        tracing::warn!(
+            setting = outbound::CA_BUNDLE_ENV,
+            concat!(
+                "a CA bundle is already installed for the Ollama and cloud provider clients; ",
+                "this composition's bundle applies to Matrix and openai-compatible clients only"
+            )
+        );
+    }
+    if let Some(message) = outbound::optional_tls_warning(policy) {
+        tracing::warn!(setting = outbound::OUTBOUND_TLS_ENV, "{message}");
+    }
+}
+
 /// A bare PostgreSQL retrieval handle for tests that measure the backend
 /// directly. Constructed here because this module is the one place Server may
 /// name `munarium_retrieval_pg` (the retrieval boundary gate).
@@ -1618,4 +1631,56 @@ pub(crate) fn pg_retrieval_for_tests(
     tenant: &str,
 ) -> munarium_retrieval_pg::PgRetrieval {
     munarium_retrieval_pg::PgRetrieval::new(pool, tenant)
+}
+
+#[cfg(test)]
+mod outbound_warning_tests {
+    use munarium_providers::outbound::OutboundPolicy;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn logged(policy: &OutboundPolicy) -> String {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || super::log_outbound_policy(policy));
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        text
+    }
+
+    /// `optional` is announced at startup with one readable sentence; the
+    /// default says nothing.
+    #[test]
+    fn the_optional_setting_logs_one_plain_warning_and_required_logs_none() {
+        let text = logged(&OutboundPolicy::plaintext_allowed());
+        assert!(text.contains("WARN"), "{text}");
+        assert!(text.contains("setting=\"MUNARIUM_OUTBOUND_TLS\""), "{text}");
+        assert!(
+            text.contains(
+                "outbound TLS is optional by explicit setting: plain http:// Matrix and \
+                 openai-compatible addresses are accepted and their credentials travel \
+                 unencrypted; https:// targets are still verified in full"
+            ),
+            "{text}"
+        );
+        // The level column pads with two spaces; the old message carried runs
+        // of twenty from a line continuation.
+        assert!(!text.contains("   "), "no space runs: {text}");
+        assert!(!logged(&OutboundPolicy::required()).contains("outbound TLS"));
+    }
 }

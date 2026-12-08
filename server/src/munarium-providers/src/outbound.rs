@@ -7,9 +7,10 @@
 //! - `MUNARIUM_OUTBOUND_TLS`: `required` (the default) or `optional`. With
 //!   `required`, a Matrix or `openai-compatible` target must be `https://`;
 //!   an `http://` target is refused before any connection is made, and the
-//!   client is HTTPS-only, so a redirect to `http://` is an error rather than
-//!   a downgrade. `optional` accepts an `http://` target as written and
-//!   relaxes nothing else: an `https://` target is verified in full.
+//!   client is HTTPS-only. `optional` accepts an `http://` target as written
+//!   and relaxes nothing else: an `https://` target is verified in full.
+//!   Under either setting a governed client follows no redirect, so an
+//!   `https://` call is never downgraded to `http://`.
 //! - `MUNARIUM_CA_BUNDLE_FILE`: a PEM file of extra trust anchors, added to
 //!   the compiled-in public roots. Set but missing, unreadable or empty is a
 //!   configuration error.
@@ -244,10 +245,18 @@ impl OutboundPolicy {
     /// The client builder for every governed target: Matrix, `openai-compatible`
     /// endpoints and the operator issuer. The bundle's roots are added to the
     /// built-in ones, and with `required` the client is HTTPS-only, so an
-    /// `http://` URL or a redirect to one fails without a request. The caller
-    /// adds its own timeouts and redirect policy.
+    /// `http://` URL fails without a request.
+    ///
+    /// Redirects are never followed, whatever the setting. reqwest keeps the
+    /// `Authorization` header when a redirect changes only the scheme, so
+    /// under `optional` an `https://` call redirected to `http://` on the same
+    /// host and port would send the bearer in clear text. A redirect answer is
+    /// returned to the caller as a response instead. The caller adds its own
+    /// timeouts and must not replace the redirect policy.
     pub fn client_builder(&self) -> reqwest::ClientBuilder {
-        self.trust_builder().https_only(!self.allows_plaintext())
+        self.trust_builder()
+            .https_only(!self.allows_plaintext())
+            .redirect(reqwest::redirect::Policy::none())
     }
 
     /// The trust anchors only, with no scheme rule: for provider kinds the
@@ -267,11 +276,30 @@ static INSTALLED: OnceLock<OutboundPolicy> = OnceLock::new();
 /// Record the process's policy at composition. The first install wins; a
 /// later one is ignored and reported as `false`.
 ///
-/// Only the trust anchors are read from here, by the provider kinds outside
-/// the outbound rule, whose constructors take no policy. Every governed
-/// client takes its policy explicitly.
+/// Why one process-wide copy is safe: it is read only by [`trust_builder`]
+/// for the provider kinds outside the outbound rule (Ollama and the cloud
+/// provider APIs), whose constructors take no policy. It adds trust anchors
+/// and never a scheme rule, so it cannot relax or tighten what a governed
+/// client accepts: every Matrix and `openai-compatible` client takes its
+/// policy explicitly from its own `Config`. Both settings are read once from
+/// the process environment, so a server process composes one `AppState` with
+/// one bundle. A second composition with a different bundle (only tests do
+/// this) keeps the first bundle for those provider kinds; the caller is told
+/// through the `false` return and logs it.
+///
+/// [`trust_builder`]: OutboundPolicy::trust_builder
 pub fn install(policy: OutboundPolicy) -> bool {
     INSTALLED.set(policy).is_ok()
+}
+
+/// The startup warning for `MUNARIUM_OUTBOUND_TLS=optional`, or `None` under
+/// `required`.
+pub fn optional_tls_warning(policy: &OutboundPolicy) -> Option<&'static str> {
+    policy.allows_plaintext().then_some(concat!(
+        "outbound TLS is optional by explicit setting: plain http:// Matrix and ",
+        "openai-compatible addresses are accepted and their credentials travel ",
+        "unencrypted; https:// targets are still verified in full",
+    ))
 }
 
 /// The installed policy, or the default (HTTPS required, built-in roots).
@@ -507,13 +535,76 @@ mod tests {
         assert!(s.contains("extra_roots: 0"), "{s}");
     }
 
-    /// No code in the workspace may turn certificate verification off.
+    /// The spellings that replace or turn off certificate verification:
+    /// reqwest's accept-invalid switches, rustls's dangerous configuration
+    /// or a custom server certificate verifier, and reqwest's preconfigured
+    /// TLS hook, which takes a TLS configuration this module did not build.
+    /// Assembled from parts so this file does not match itself.
+    fn verification_bypasses(text: &str) -> Vec<String> {
+        [
+            ["danger_accept", "_invalid"].concat(),
+            [".dangerous", "()"].concat(),
+            ["ServerCert", "Verifier"].concat(),
+            ["use_preconfigured", "_tls"].concat(),
+        ]
+        .into_iter()
+        .filter(|needle| text.contains(needle.as_str()))
+        .collect()
+    }
+
+    #[test]
+    fn the_verification_bypass_scan_finds_each_spelling() {
+        // Each sample is split by `|`, removed before scanning, so this file
+        // does not match its own samples.
+        for (sample, expected) in [
+            (
+                "builder.danger|_accept_invalid_certs(true)",
+                "danger|_accept_invalid",
+            ),
+            (
+                "builder.danger|_accept_invalid_hostnames(true)",
+                "danger|_accept_invalid",
+            ),
+            (
+                "config.danger|ous().set_certificate_verifier(v)",
+                ".danger|ous()",
+            ),
+            (
+                "impl ServerCert|Verifier for AcceptAll {}",
+                "ServerCert|Verifier",
+            ),
+            (
+                "builder.use_pre|configured_tls(config)",
+                "use_pre|configured_tls",
+            ),
+        ] {
+            assert!(verification_bypasses(sample).is_empty(), "{sample}");
+            let joined = sample.replace('|', "");
+            assert_eq!(
+                verification_bypasses(&joined),
+                [expected.replace('|', "")],
+                "{joined}"
+            );
+        }
+        assert!(verification_bypasses("builder.add_root_certificate(c)").is_empty());
+    }
+
+    /// No code in the Server workspace, its conformance suite or its tests
+    /// may turn certificate verification off or replace the verifier.
     #[test]
     fn no_source_in_the_workspace_disables_certificate_verification() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let needle = ["danger_accept", "_invalid"].concat();
+        let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let roots: Vec<PathBuf> = ["src", "conformance", "tests"]
+            .iter()
+            .map(|d| server.join(d))
+            .filter(|p| p.is_dir())
+            .collect();
+        assert!(
+            roots.iter().any(|r| r.ends_with("conformance")),
+            "{roots:?}"
+        );
         let mut offenders = Vec::new();
-        let mut stack = vec![root];
+        let mut stack = roots;
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
                 let path = entry.path();
@@ -524,8 +615,9 @@ mod tests {
                     stack.push(path);
                 } else if path.extension().is_some_and(|e| e == "rs") {
                     let text = std::fs::read_to_string(&path).unwrap_or_default();
-                    if text.contains(&needle) {
-                        offenders.push(path);
+                    let found = verification_bypasses(&text);
+                    if !found.is_empty() {
+                        offenders.push((path, found));
                     }
                 }
             }

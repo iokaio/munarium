@@ -902,25 +902,167 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         for file in [
             root.join("src/evidence_providers.rs"),
+            root.join("src/evidence_hierarchy.rs"),
             root.join("src/runbooks_api.rs"),
             root.join("src/state.rs"),
             root.join("src/inference.rs"),
             root.join("../munarium-providers/src/openai_compatible.rs"),
         ] {
             let text = std::fs::read_to_string(&file).unwrap();
-            let production = text.split("#[cfg(test)]").next().unwrap_or_default();
-            for forbidden in [
-                ["reqwest::Client", "::builder("].concat(),
-                ["reqwest::Client", "::new("].concat(),
-                ["ClientBuilder", "::new("].concat(),
-            ] {
-                assert!(
-                    !production.contains(&forbidden),
-                    "{} builds a client outside the outbound builder ({forbidden})",
-                    file.display()
-                );
+            let found = direct_client_builds(&text);
+            assert!(
+                found.is_empty(),
+                "{} builds a client outside the outbound builder: {found:?}",
+                file.display()
+            );
+        }
+    }
+
+    /// The guard bites: a direct build anywhere in production code is found,
+    /// however it is spelled, while the same build inside a `#[cfg(test)]`
+    /// module or function is not.
+    #[test]
+    fn the_outbound_builder_guard_finds_direct_builds_in_production_code() {
+        let cases = [
+            "fn a() { let c = reqwest::Client::builder().build(); }",
+            "fn a() { let c = reqwest::Client::new(); }",
+            "fn a() { let c = reqwest::Client::default(); }",
+            "fn a() { let c = reqwest::ClientBuilder::new(); }",
+            "use reqwest::Client;\nfn a() { let c = Client::builder(); }",
+            "use reqwest::{Client as Http};\nfn a() { let c = Http::new(); }",
+            "use reqwest::ClientBuilder as B;\nfn a() { let c = B::new(); }",
+            "use reqwest::Client;\nfn a() -> Client { Default::default() }",
+            "struct S;\nimpl S { fn a() { let c = reqwest::Client::new(); } }",
+            // After a test module, which the old first-#[cfg(test)] split missed.
+            "#[cfg(test)]\nmod tests {}\nfn a() { let c = reqwest::Client::new(); }",
+            "#[cfg(test)]\nfn t() {}\nmod inner { fn a() { reqwest::Client::new(); } }",
+        ];
+        for case in cases {
+            assert!(!direct_client_builds(case).is_empty(), "missed: {case}");
+        }
+        let allowed = [
+            "#[cfg(test)]\nmod tests { fn a() { reqwest::Client::new(); } }",
+            "struct S;\nimpl S {\n#[cfg(test)]\nfn a() { reqwest::Client::new(); } }",
+            "fn a(p: &OutboundPolicy) { p.client_builder().build(); }",
+            "fn a() { HttpClient::new(); OtherClientBuilder::new(); }",
+        ];
+        for case in allowed {
+            assert!(direct_client_builds(case).is_empty(), "false hit: {case}");
+        }
+    }
+
+    /// Every direct reqwest client build in `source` outside `#[cfg(test)]`
+    /// items: `Client::builder()`, `Client::new()`, `Client::default()`,
+    /// `ClientBuilder::new()`/`default()`, through any `use` alias, and a
+    /// bare `Default::default()` in a file that imports the client type.
+    fn direct_client_builds(source: &str) -> Vec<String> {
+        use syn::visit::Visit;
+        fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
+            attrs.iter().any(|a| {
+                a.path().is_ident("cfg")
+                    && a.parse_args::<syn::Meta>()
+                        .is_ok_and(|m| m.path().is_ident("test"))
+            })
+        }
+        fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+            match item {
+                syn::Item::Fn(i) => &i.attrs,
+                syn::Item::Mod(i) => &i.attrs,
+                syn::Item::Impl(i) => &i.attrs,
+                syn::Item::Use(i) => &i.attrs,
+                syn::Item::Static(i) => &i.attrs,
+                syn::Item::Const(i) => &i.attrs,
+                syn::Item::Trait(i) => &i.attrs,
+                _ => &[],
             }
         }
+        /// Local names for reqwest's `Client` and `ClientBuilder`.
+        #[derive(Default)]
+        struct Imports(Vec<String>);
+        impl Imports {
+            fn tree(&mut self, tree: &syn::UseTree, under_reqwest: bool) {
+                match tree {
+                    syn::UseTree::Path(p) => {
+                        self.tree(&p.tree, under_reqwest || p.ident == "reqwest")
+                    }
+                    syn::UseTree::Name(n) if under_reqwest => {
+                        if n.ident == "Client" || n.ident == "ClientBuilder" {
+                            self.0.push(n.ident.to_string());
+                        }
+                    }
+                    syn::UseTree::Rename(r) if under_reqwest => {
+                        if r.ident == "Client" || r.ident == "ClientBuilder" {
+                            self.0.push(r.rename.to_string());
+                        }
+                    }
+                    syn::UseTree::Group(g) => {
+                        for t in &g.items {
+                            self.tree(t, under_reqwest);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        impl<'a> Visit<'a> for Imports {
+            fn visit_item(&mut self, item: &'a syn::Item) {
+                if !is_cfg_test(item_attrs(item)) {
+                    syn::visit::visit_item(self, item);
+                }
+            }
+            fn visit_item_use(&mut self, u: &'a syn::ItemUse) {
+                self.tree(&u.tree, false);
+            }
+        }
+        struct Builds {
+            names: Vec<String>,
+            imports_client: bool,
+            found: Vec<String>,
+        }
+        impl<'a> Visit<'a> for Builds {
+            fn visit_item(&mut self, item: &'a syn::Item) {
+                if !is_cfg_test(item_attrs(item)) {
+                    syn::visit::visit_item(self, item);
+                }
+            }
+            fn visit_impl_item_fn(&mut self, f: &'a syn::ImplItemFn) {
+                if !is_cfg_test(&f.attrs) {
+                    syn::visit::visit_impl_item_fn(self, f);
+                }
+            }
+            fn visit_expr_path(&mut self, e: &'a syn::ExprPath) {
+                let segments: Vec<String> = e
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect();
+                if let [.., ty, call] = segments.as_slice() {
+                    let constructor = matches!(call.as_str(), "builder" | "new" | "default");
+                    if constructor && self.names.contains(ty) {
+                        self.found.push(format!("{ty}::{call}"));
+                    }
+                    if self.imports_client && ty == "Default" && call == "default" {
+                        self.found
+                            .push("Default::default with a reqwest client import".into());
+                    }
+                }
+                syn::visit::visit_expr_path(self, e);
+            }
+        }
+        let file = syn::parse_file(source).expect("the scanned file parses");
+        let mut imports = Imports::default();
+        imports.visit_file(&file);
+        let imports_client = !imports.0.is_empty();
+        let mut names = imports.0;
+        names.extend(["Client".to_string(), "ClientBuilder".to_string()]);
+        let mut builds = Builds {
+            names,
+            imports_client,
+            found: Vec::new(),
+        };
+        builds.visit_file(&file);
+        builds.found
     }
 
     #[test]

@@ -308,26 +308,175 @@ async fn a_plaintext_peer_behind_an_https_url_is_a_handshake_failure() {
     assert_eq!(hits.load(Ordering::SeqCst), 0, "no plaintext request");
 }
 
-/// No downgrade: under `required`, a redirect from `https` to `http` is not
-/// followed, even by a client that follows redirects.
+/// One port, both protocols, as a peer that downgrades on the same host and
+/// port would be: a connection that opens with a TLS ClientHello gets the TLS
+/// side and `tls_reply`; any other connection is read as plain HTTP, counted,
+/// and its `Authorization` header recorded.
+struct DualStub {
+    addr: SocketAddr,
+    tls_hits: Arc<AtomicUsize>,
+    plain_hits: Arc<AtomicUsize>,
+    plain_auth: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+async fn dual_stub(
+    cert: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+    tls_reply: impl FnOnce(SocketAddr) -> String,
+) -> DualStub {
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stub = DualStub {
+        addr: listener.local_addr().unwrap(),
+        tls_hits: Arc::new(AtomicUsize::new(0)),
+        plain_hits: Arc::new(AtomicUsize::new(0)),
+        plain_auth: Arc::new(std::sync::Mutex::new(Vec::new())),
+    };
+    let tls_reply = tls_reply(stub.addr);
+    let (tls_hits, plain_hits, plain_auth) = (
+        stub.tls_hits.clone(),
+        stub.plain_hits.clone(),
+        stub.plain_auth.clone(),
+    );
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let (acceptor, tls_reply) = (acceptor.clone(), tls_reply.clone());
+            let (tls_hits, plain_hits, plain_auth) =
+                (tls_hits.clone(), plain_hits.clone(), plain_auth.clone());
+            tokio::spawn(async move {
+                let mut first = [0u8; 1];
+                if tcp.peek(&mut first).await.unwrap_or(0) != 1 {
+                    return;
+                }
+                if first[0] == 0x16 {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    if read_request(&mut tls).await {
+                        tls_hits.fetch_add(1, Ordering::SeqCst);
+                        let _ = tls.write_all(tls_reply.as_bytes()).await;
+                        let _ = tls.shutdown().await;
+                    }
+                    return;
+                }
+                if let Some(head) = read_head(&mut tcp).await {
+                    plain_hits.fetch_add(1, Ordering::SeqCst);
+                    for line in head.lines() {
+                        if line.to_ascii_lowercase().starts_with("authorization:") {
+                            plain_auth.lock().unwrap().push(line.to_string());
+                        }
+                    }
+                }
+                let _ = tcp.write_all(ok_reply("{}").as_bytes()).await;
+                let _ = tcp.shutdown().await;
+            });
+        }
+    });
+    stub
+}
+
+/// The request head as text, or `None` if the connection ends first.
+async fn read_head(io: &mut (impl AsyncReadExt + Unpin)) -> Option<String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        match io.read(&mut chunk).await {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+        if buf.len() > 64 * 1024 {
+            return None;
+        }
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn redirect_to(location: &str) -> String {
+    format!(
+        "HTTP/1.1 302 Found\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    )
+}
+
+/// No downgrade: a governed client follows no redirect under either setting.
+/// The peer answers an `https://` call with a redirect to `http://` on the
+/// same host and port, the case where reqwest would keep the
+/// `Authorization` header. The redirect comes back as the response, and the
+/// plain side never sees a request or the bearer.
 #[tokio::test]
-async fn a_redirect_to_plain_http_is_not_followed() {
-    let (plain_addr, plain_hits) = plain_stub(ok_reply("{}")).await;
+async fn a_redirect_to_plain_http_on_the_same_host_and_port_is_not_followed() {
     let ca = ca("trusted");
     let (cert, key) = leaf(&ca, &[HOST], None);
-    let redirect = format!(
-        "HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:{}/v1/x\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-        plain_addr.port()
-    );
-    let (addr, hits) = tls_stub(cert, key, redirect).await;
-    let policy = policy_with_bundle(&ca.pem, false);
-    let result = client(&policy, addr).get(url(addr)).send().await;
-    assert!(result.is_err(), "the downgrade is an error: {result:?}");
-    assert_eq!(hits.load(Ordering::SeqCst), 1, "the https request was made");
+    let stub = dual_stub(cert, key, |addr| {
+        redirect_to(&format!("http://{HOST}:{}/v1/x", addr.port()))
+    })
+    .await;
+    for optional in [false, true] {
+        let policy = policy_with_bundle(&ca.pem, optional);
+        let response = client(&policy, stub.addr)
+            .get(url(stub.addr))
+            .bearer_auth("service-token")
+            .send()
+            .await
+            .expect("the redirect answer itself is the response");
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::FOUND,
+            "optional={optional}"
+        );
+    }
     assert_eq!(
-        plain_hits.load(Ordering::SeqCst),
+        stub.tls_hits.load(Ordering::SeqCst),
+        2,
+        "both https calls were made"
+    );
+    assert_eq!(
+        stub.plain_hits.load(Ordering::SeqCst),
         0,
-        "the http target was not"
+        "no http request followed"
+    );
+    assert!(
+        stub.plain_auth.lock().unwrap().is_empty(),
+        "no bearer in clear text"
+    );
+
+    // Control: the stub does detect the leak. A client on the same trust
+    // anchors with reqwest's default redirect policy and no HTTPS-only rule
+    // (what `client_builder` must never hand out) follows the downgrade and
+    // sends the bearer in clear text.
+    let leaky = policy_with_bundle(&ca.pem, true)
+        .trust_builder()
+        .resolve(HOST, stub.addr)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let followed = leaky
+        .get(url(stub.addr))
+        .bearer_auth("service-token")
+        .send()
+        .await
+        .unwrap_or_else(|e| {
+            panic!(
+                "{e:?} tls={} plain={}",
+                stub.tls_hits.load(Ordering::SeqCst),
+                stub.plain_hits.load(Ordering::SeqCst)
+            )
+        });
+    assert!(followed.status().is_success());
+    assert_eq!(stub.plain_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        stub.plain_auth.lock().unwrap().as_slice(),
+        ["authorization: Bearer service-token"]
     );
 }
 
