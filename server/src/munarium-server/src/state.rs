@@ -408,7 +408,30 @@ impl AppState {
         let mcp = crate::mcp::McpSettings::from_env().map_err(KernelError::InvalidInput)?;
         let extraction_reuse =
             crate::config::extraction_reuse_from_env().map_err(KernelError::InvalidInput)?;
-        Self::build(config, admission, console, mcp, extraction_reuse, None).await
+        let proxy = crate::config::console_proxy_from_lookup(
+            |key| std::env::var(key).ok(),
+            &console,
+            &config.outbound,
+        )
+        .map_err(KernelError::InvalidInput)?;
+        let state = Self::build(
+            config,
+            admission,
+            console,
+            mcp,
+            extraction_reuse,
+            None,
+            proxy,
+        )
+        .await?;
+        if state.console.proxy.is_some()
+            && crate::replica_fleet::session_epoch(&state).await?.is_none()
+        {
+            return Err(KernelError::InvalidInput(
+                "proxy sign-on requires the enabled console fleet mode".into(),
+            ));
+        }
+        Ok(state)
     }
 
     #[cfg(test)]
@@ -423,6 +446,7 @@ impl AppState {
             crate::console_sessions::ConsoleSessionSettings::default(),
             crate::mcp::McpSettings::default(),
             extraction_reuse,
+            None,
             None,
         )
         .await
@@ -439,6 +463,7 @@ impl AppState {
             crate::console_sessions::ConsoleSessionSettings::default(),
             mcp,
             false,
+            None,
             None,
         )
         .await
@@ -457,6 +482,7 @@ impl AppState {
             crate::console_sessions::ConsoleSessionSettings::default(),
             mcp,
             false,
+            None,
             None,
         )
         .await
@@ -477,6 +503,26 @@ impl AppState {
             crate::mcp::McpSettings::default(),
             false,
             None,
+            None,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn new_with_console_proxy(
+        config: Config,
+        console: crate::console_sessions::ConsoleSessionSettings,
+        proxy: crate::console_sessions::ProxySignIn,
+    ) -> Result<Arc<Self>> {
+        let admission = crate::admission::AdmissionConfig::legacy(config.max_concurrency);
+        Self::build(
+            config,
+            admission,
+            console,
+            crate::mcp::McpSettings::default(),
+            false,
+            None,
+            Some(proxy),
         )
         .await
     }
@@ -495,6 +541,7 @@ impl AppState {
             crate::mcp::McpSettings::default(),
             extraction_reuse,
             Some(metrics),
+            None,
         )
         .await
     }
@@ -506,6 +553,7 @@ impl AppState {
         mcp: crate::mcp::McpSettings,
         extraction_reuse: bool,
         metrics: Option<Arc<crate::metrics::Metrics>>,
+        proxy: Option<crate::console_sessions::ProxySignIn>,
     ) -> Result<Arc<Self>> {
         if admission.ceiling != config.max_concurrency {
             return Err(KernelError::InvalidInput(
@@ -812,7 +860,11 @@ impl AppState {
             inference,
             draining: std::sync::atomic::AtomicBool::new(false),
             builder_task: std::sync::Mutex::new(None),
-            console: crate::console_sessions::ConsoleSessions::new(console),
+            console: {
+                let mut sessions = crate::console_sessions::ConsoleSessions::new(console);
+                sessions.proxy = proxy;
+                sessions
+            },
             console_audit: crate::console_audit::MemoryStore::default(),
             fleet: crate::replica_fleet::FleetIdentity::from_env(),
             mcp,

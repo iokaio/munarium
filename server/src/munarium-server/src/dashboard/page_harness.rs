@@ -255,8 +255,9 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/health").waive(HEALTH_TABLES),
         Case::page("/admin/settings").expect(NOT_YET),
         // inference
-        Case::page("/admin/inference").expect(NOT_YET),
-        Case::page("/admin/inference/bindings").expect(NOT_YET),
+        Case::page("/admin/inference").expect(&["not-configured"]),
+        Case::page("/admin/inference/bindings").expect(&["not-configured"]),
+        Case::page("/admin/inference/fixture").expect(&["not-configured"]),
         // matrix
         Case::page("/admin/matrix"),
         Case::page("/admin/matrix/sources").expect(NOT_YET),

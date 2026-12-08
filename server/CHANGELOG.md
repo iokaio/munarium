@@ -11,6 +11,17 @@ for registry availability, digests and public signing instructions. The detailed
   compares the current operator with Matrix on the Operators page. Split-role
   deployments can set a separate Matrix control address.
 
+- The operator console supports opt-in [proxy sign-on](docs/guides/console-proxy-sign-on.md).
+  Server verifies the proxy's ID token on each console request and binds a
+  revocable session to the mapped operator, tenant and role. Migration 0093
+  adds the session identity fields. The console action report includes
+  sign-ins, sign-outs and sign-in refusals with a verified tenant.
+
+- The inference console shows tenant endpoints, collection bindings, the
+  latest probe, and attempt and latency reports. Management operators can run a
+  free live check or review and launch a budgeted conformance probe. The
+  console flags endpoints configured for plain HTTP and explains TLS failures.
+
 - The console records token issues, token and console session revocations,
   and run step approvals, including tenant-scoped refusals. View the records
   in the console or through the management report on REST and gRPC. Token
@@ -106,7 +117,7 @@ for registry availability, digests and public signing instructions. The detailed
 - The operator console's navigation has the eight 1.6.0 groups: `matrix` and
   `inference` are new, providers move to `inference`, and `platform` gains
   settings. Pages that later 1.6.0 changes implement (needs attention, the
-  Matrix pages after status, inference endpoints and bindings, console
+  Matrix pages after status, console
   actions, operators and settings) are already routed and show "not yet
   available". Every existing console URL still serves.
 

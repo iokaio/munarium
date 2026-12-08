@@ -19,6 +19,13 @@ English message text.
 
 ## Retry guidance
 
+The operator console can return an HTML sign-in page with HTTP 401 for a
+missing or invalid proxy ID token, or HTTP 403 when a verified identity has
+no applicable grant or attempts a write as `view`. Console sign-in
+diagnostics record a redacted reason such as `groups_overage`, separately
+from the API problem slugs in this registry. See the
+[proxy sign-on guide](../guides/console-proxy-sign-on.md).
+
 The [console actions report](rest.md#console-actions-report) uses
 `invalid-input` for an invalid cursor, limit or time window and
 `storage-error` when the audit store cannot be read. A row's
@@ -31,6 +38,11 @@ inference probes and attempts are `tls_not_trusted`, `tls_name_mismatch`,
 `plaintext_refused`. A 401 from the endpoint produces
 `service_auth_required`, and a 404 from its readiness route produces
 `readyz_not_offered`.
+
+The inference console uses these TLS codes to explain an unreachable endpoint.
+The console records a probe confirmation against a changed configuration as
+`stale-plan` and returns HTTP 409. Open a fresh review to confirm the current
+configuration.
 
 **ClearView R11.** Some problems carry two optional members,
 identical in REST problem+json and as gRPC `ErrorInfo.metadata` keys of the
