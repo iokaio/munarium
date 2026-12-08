@@ -25,11 +25,28 @@ operator. [Proxy sign-on and recovery](console-proxy-sign-on.md)
 
 ## Overview and needs attention
 
-Start at **Overview** to check the deployment. Follow a finding to the
-page where you can inspect its context.
+Open **Overview** to see Server store readiness and live replicas, Matrix
+version compatibility and job counts, and inference readiness and attempts.
+The Matrix and inference tiles each have a two-second read budget.
+Choose **All attention items** to see the full list. A check marked
+**unavailable** could not finish or return usable data.
 
-<!-- TODO(S-17): Verify the cross-product summary, complete finding list,
-     finding links, and how partial failures appear from the wave-4 head. -->
+Each alert links to the relevant page. **Settings** identifies plaintext
+listeners, optional outbound TLS, and TLS handshake failures. When Server's
+public URL uses HTTPS and its own listener serves HTTP, the alert says
+**TLS terminated upstream**. A stored HTTP inference endpoint under required
+outbound TLS has its own alert linking to the endpoint.
+
+Use **Matrix jobs** for recent failures, refusals, and long queues.
+Open a drifted asset's registry entry to compare versions. If Matrix omits
+the asset kind, the alert links to the registry. **Operators** shows
+the Matrix identity and mapping context for the current sign-in.
+On **Inference endpoints**, check endpoint readiness and configured
+models and dimensions. An enrollment with an invalid probe links to
+the endpoint so you can run a current conformance probe.
+
+Choose the overview's **Error rate** tile to open the audit trail filtered
+to requests with status 400 or higher.
 
 ## Traffic
 

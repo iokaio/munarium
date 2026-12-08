@@ -11,6 +11,11 @@ for registry availability, digests and public signing instructions. The detailed
   defaults, settings and database migrations, and the
   [operator console guide](docs/guides/console.md) for the unified console.
 
+- Overview shows Server, Matrix, and inference status and previews the
+  console's Needs attention page. The full list links to checks for TLS,
+  identity, jobs, drift, denials, collection indexes, and inference.
+  [Console overview](docs/guides/console.md#overview-and-needs-attention)
+
 - The console adds opt-in, one-time bootstrap on PostgreSQL, management-token
   guidance, and operator, role and sign-in kind columns in Console sessions.
   Console HSTS, plaintext banners and public-origin sign-in links follow
