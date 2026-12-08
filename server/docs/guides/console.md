@@ -168,8 +168,6 @@ connection and trust settings, see [Transport security](transport-security.md).
 | Validate YAML | `mxctl validate -f <file.yaml> --remote` |
 | Apply a version through the API | `mxctl apply -f <file.yaml>` |
 
-<!-- TODO(S-12): Verify reviewed apply and both audit IDs against the pinned Matrix build. -->
-
 ### Limits
 
 In 1.6, Server and its console manage one Matrix deployment through
