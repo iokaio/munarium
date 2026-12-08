@@ -73,6 +73,7 @@ use axum::Router;
 use munarium_core::KernelError;
 use std::sync::Arc;
 
+use crate::console_audit::{self, Completion, ServerAction, SignInRefusal};
 use crate::console_sessions::Use as SessionUse;
 
 /// Sent by a trusted view-only proxy (the demo BFF's GET-only passthrough):
@@ -396,6 +397,44 @@ fn proxy_refusal(
     proxy_login_page(status, message, page, break_glass)
 }
 
+async fn finish_signin(state: &AppState, attempt: console_audit::Attempt, outcome: Completion) {
+    if attempt.finish(state, outcome).await.is_err() {
+        tracing::error!("could not finish console sign-in audit");
+    }
+}
+
+fn signin_audit_unavailable() -> Response {
+    tracing::error!("could not begin console sign-in audit");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Console sign-in audit is unavailable. No change was attempted.",
+    )
+        .into_response()
+}
+
+async fn scoped_signin_refusal(
+    state: &AppState,
+    tenant: &TenantCtx,
+    operator: Option<&Operator>,
+    reason: &'static str,
+    response: Response,
+) -> Response {
+    match console_audit::begin(
+        state,
+        tenant,
+        None,
+        operator.map_or(SignInKind::Token, |op| op.sign_in),
+        operator,
+        ServerAction::SignInRefused,
+    )
+    .await
+    {
+        Ok(attempt) => finish_signin(state, attempt, Completion::Refused(reason)).await,
+        Err(_) => return signin_audit_unavailable(),
+    }
+    response
+}
+
 async fn proxy_console(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     request: axum::extract::Request,
@@ -418,7 +457,7 @@ async fn authenticate_console_request(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    use crate::console_oidc::Refusal;
+    use crate::{console_identity::MappingRefusal, console_oidc::Refusal};
     let headers = request.headers();
     let path = request.uri().path();
     let is_login = path == "/admin/login";
@@ -439,6 +478,10 @@ async fn authenticate_console_request(
     };
     let refuse =
         |reason, status, message| proxy_refusal(reason, status, message, page, proxy.token_sign_in);
+    let refuse_unscoped = |category, reason, status, message| {
+        console_audit::record_unscoped_signin_refusal(state, category, reason);
+        proxy_login_page(status, message, page, proxy.token_sign_in)
+    };
     let using = if reading && request.uri().query() == Some(REFRESH_QUERY) {
         SessionUse::Passive
     } else {
@@ -462,7 +505,8 @@ async fn authenticate_console_request(
         _ => None,
     };
     if value.is_some() && token.is_none() {
-        return refuse(
+        return refuse_unscoped(
+            SignInRefusal::InvalidToken,
             "token_invalid",
             StatusCode::UNAUTHORIZED,
             "The proxy sign-in token is invalid.",
@@ -489,14 +533,16 @@ async fn authenticate_console_request(
         let claims = match proxy.verifier.verify(token).await {
             Ok(claims) => claims,
             Err(Refusal::Expired) => {
-                return refuse(
+                return refuse_unscoped(
+                    SignInRefusal::InvalidToken,
                     "token_expired",
                     StatusCode::UNAUTHORIZED,
                     "Your sign-in needs refreshing.",
                 )
             }
             Err(reason) => {
-                return refuse(
+                return refuse_unscoped(
+                    SignInRefusal::UnverifiableIdentity,
                     reason.code(),
                     StatusCode::UNAUTHORIZED,
                     "The proxy sign-in token could not be verified.",
@@ -506,19 +552,28 @@ async fn authenticate_console_request(
         let (tenant, operator) = match proxy.mapping.resolve(&claims).await {
             Ok(grant) => grant,
             Err(reason) => {
-                return refuse(
+                let category = match reason {
+                    MappingRefusal::GroupsOverage => SignInRefusal::GroupOverage,
+                    MappingRefusal::NotMapped | MappingRefusal::Ambiguous => {
+                        SignInRefusal::UnmappedIdentity
+                    }
+                };
+                return refuse_unscoped(
+                    category,
                     reason.code(),
                     StatusCode::FORBIDDEN,
                     "This console has no applicable access rule for your sign-in.",
-                )
+                );
             }
         };
         if !reading && operator.role == ConsoleRole::View {
-            return refuse(
+            let response = refuse(
                 "view_only",
                 StatusCode::FORBIDDEN,
                 "This console sign-in is read-only.",
             );
+            return scoped_signin_refusal(state, &tenant, Some(&operator), "view_only", response)
+                .await;
         }
         let live = match handle.as_deref() {
             Some(handle) => {
@@ -534,13 +589,37 @@ async fn authenticate_console_request(
                     && (handle.is_none() || is_login) =>
             {
                 if using == SessionUse::Passive {
-                    return refuse(
+                    let response = refuse(
                         "session_required",
                         StatusCode::UNAUTHORIZED,
                         "Open the console to start a session.",
                     );
+                    return scoped_signin_refusal(
+                        state,
+                        &tenant,
+                        Some(&operator),
+                        "session_required",
+                        response,
+                    )
+                    .await;
                 }
-                match crate::console_sessions::create_proxy(state, &tenant, &operator).await {
+                let session_id = crate::console_sessions::new_session_id();
+                let attempt = match console_audit::begin(
+                    state,
+                    &tenant,
+                    Some(&session_id),
+                    SignInKind::Proxy,
+                    Some(&operator),
+                    ServerAction::SignIn,
+                )
+                .await
+                {
+                    Ok(attempt) => attempt,
+                    Err(_) => return signin_audit_unavailable(),
+                };
+                match crate::console_sessions::create_proxy(state, &tenant, &operator, session_id)
+                    .await
+                {
                     Ok(Some(handle)) => {
                         let live = crate::console_sessions::resolve_proxy(
                             state,
@@ -552,24 +631,27 @@ async fn authenticate_console_request(
                         .await;
                         match live {
                             Ok(Some(live)) => {
+                                finish_signin(state, attempt, Completion::Ok).await;
                                 new_handle = Some(handle);
                                 live
                             }
                             _ => {
+                                finish_signin(state, attempt, Completion::Failed).await;
                                 return refuse(
                                     "session_unavailable",
                                     StatusCode::SERVICE_UNAVAILABLE,
                                     "The console session could not be started.",
-                                )
+                                );
                             }
                         }
                     }
                     _ => {
+                        finish_signin(state, attempt, Completion::Failed).await;
                         return refuse(
                             "session_unavailable",
                             StatusCode::SERVICE_UNAVAILABLE,
                             "The console session could not be started.",
-                        )
+                        );
                     }
                 }
             }
@@ -582,14 +664,29 @@ async fn authenticate_console_request(
                 if reading && handle.is_some() {
                     append_cookie(&mut response, &settings.clear_cookie());
                 }
-                return response;
+                return scoped_signin_refusal(
+                    state,
+                    &tenant,
+                    Some(&operator),
+                    "session_required",
+                    response,
+                )
+                .await;
             }
             Err(_) => {
-                return refuse(
+                let response = refuse(
                     "session_unavailable",
                     StatusCode::SERVICE_UNAVAILABLE,
                     "The console session could not be checked.",
+                );
+                return scoped_signin_refusal(
+                    state,
+                    &tenant,
+                    Some(&operator),
+                    "session_unavailable",
+                    response,
                 )
+                .await;
             }
         };
         (live, Some(operator), Some(Secret::new(token.to_owned())))
@@ -611,8 +708,24 @@ async fn authenticate_console_request(
                         };
                         return PROXY_ADMIN.scope(admin, next.run(request)).await;
                     }
+                    if !tenant.disabled_mode {
+                        let response = refuse(
+                            "management_role_required",
+                            StatusCode::FORBIDDEN,
+                            "A management token is required.",
+                        );
+                        return scoped_signin_refusal(
+                            state,
+                            &tenant,
+                            None,
+                            "management_role_required",
+                            response,
+                        )
+                        .await;
+                    }
                 }
-                return refuse(
+                return refuse_unscoped(
+                    SignInRefusal::InvalidToken,
                     "token_invalid",
                     StatusCode::UNAUTHORIZED,
                     "The management token could not be verified.",
@@ -642,7 +755,12 @@ async fn authenticate_console_request(
         } else {
             "Sign in through your organization to open the console."
         };
-        return refuse("id_token_required", StatusCode::UNAUTHORIZED, message);
+        return refuse_unscoped(
+            SignInRefusal::UnverifiableIdentity,
+            "id_token_required",
+            StatusCode::UNAUTHORIZED,
+            message,
+        );
     };
     proxy_session_response(
         state,
@@ -1640,104 +1758,148 @@ async fn login_submit(
     let token = form.token.trim();
     let authenticated = state.authenticate(Some(token));
     let proxy_mode = state.console.proxy.is_some();
-    if proxy_mode && !matches!(&authenticated, Ok(ctx) if ctx.role == "mgmt" && !ctx.disabled_mode)
-    {
-        tracing::warn!(
-            reason = "break_glass_token_invalid",
-            "console proxy sign-in refused"
-        );
-        return (
+    let invalid_proxy_token = || {
+        (
             StatusCode::UNAUTHORIZED,
             token_login_page(&state, Some("invalid management token")),
         )
-            .into_response();
-    }
+            .into_response()
+    };
+    let tenant = match authenticated {
+        Ok(ctx) if ctx.disabled_mode && !proxy_mode => {
+            return token_signin(&state, &headers, ctx, token).await;
+        }
+        Ok(ctx) if !ctx.disabled_mode && ctx.role == "mgmt" => ctx,
+        Ok(ctx) if !ctx.disabled_mode => {
+            let response = if proxy_mode {
+                invalid_proxy_token()
+            } else {
+                login_page(Some("that token is not a management (mgmt) token")).into_response()
+            };
+            return scoped_signin_refusal(&state, &ctx, None, "management_role_required", response)
+                .await;
+        }
+        _ => {
+            console_audit::record_unscoped_signin_refusal(
+                &state,
+                SignInRefusal::InvalidToken,
+                "token_invalid",
+            );
+            return if proxy_mode {
+                invalid_proxy_token()
+            } else {
+                login_page(Some("invalid token")).into_response()
+            };
+        }
+    };
+    let attempt = match console_audit::begin(
+        &state,
+        &tenant,
+        None,
+        SignInKind::Token,
+        None,
+        ServerAction::SignIn,
+    )
+    .await
+    {
+        Ok(attempt) => attempt,
+        Err(_) => return signin_audit_unavailable(),
+    };
+    let response = token_signin(&state, &headers, tenant, token).await;
+    let outcome = match response.status() {
+        StatusCode::SEE_OTHER => Completion::Ok,
+        StatusCode::CONFLICT => Completion::Refused("session_mode_changed"),
+        _ => Completion::Failed,
+    };
+    finish_signin(&state, attempt, outcome).await;
+    response
+}
+
+async fn token_signin(
+    state: &AppState,
+    headers: &HeaderMap,
+    ctx: TenantCtx,
+    token: &str,
+) -> Response {
     // The login this replica serves now (LOGIN1): sessions only when its
     // setting allows them and the fleet mode is enabled. Read only for a
     // credential that may sign in, and never under the default setting.
-    let sessions = match &authenticated {
-        Ok(ctx)
-            if (ctx.role == "mgmt" || ctx.disabled_mode) && state.console.settings.sessions() =>
-        {
-            match crate::replica_fleet::session_epoch(&state).await {
-                Ok(epoch) => epoch.is_some(),
-                Err(e) => {
-                    tracing::warn!(error = %e, "console fleet mode unreadable; no sign-in");
-                    return (
+    let sessions = if state.console.settings.sessions() {
+        match crate::replica_fleet::session_epoch(state).await {
+            Ok(epoch) => epoch.is_some(),
+            Err(e) => {
+                tracing::warn!(error = %e, "console fleet mode unreadable; no sign-in");
+                return (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        token_login_page(&state, Some(
+                        token_login_page(state, Some(
                             "the console login mode could not be read (database unavailable); try again",
                         )),
                     )
                         .into_response();
-                }
             }
         }
-        _ => false,
+    } else {
+        false
     };
-    match authenticated {
-        Ok(ctx) if (ctx.role == "mgmt" || ctx.disabled_mode) && sessions => {
-            if let Some(old) = cookie_value(&headers, state.console.settings.cookie_name()) {
-                // Only a handle this browser holds can be named here, and
-                // signing it out only ends a session: it grants nothing.
-                if let Err(e) = crate::console_sessions::sign_out(&state, &old).await {
-                    tracing::warn!(error = %e, "the replaced console session could not be signed out");
-                    return (
+    if sessions {
+        if let Some(old) = cookie_value(headers, state.console.settings.cookie_name()) {
+            // Only a handle this browser holds can be named here, and
+            // signing it out only ends a session: it grants nothing.
+            if let Err(e) = crate::console_sessions::sign_out(state, &old).await {
+                tracing::warn!(error = %e, "the replaced console session could not be signed out");
+                return (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        token_login_page(&state, Some(
+                        token_login_page(state, Some(
                             "the previous console session could not be signed out (session store unavailable), so no new one was started; try again",
                         )),
                     )
                         .into_response();
-                }
             }
-            match crate::console_sessions::create(&state, &ctx, token).await {
-                Ok(None) => (
-                    StatusCode::CONFLICT,
-                    token_login_page(
-                        &state,
-                        Some("the console login mode changed while signing in; sign in again"),
-                    ),
-                )
-                    .into_response(),
-                Ok(Some(handle)) => {
-                    let mut resp = Redirect::to("/admin").into_response();
-                    append_cookie(&mut resp, &state.console.settings.set_cookie(&handle));
-                    append_cookie(&mut resp, &state.console.settings.clear_legacy_cookie());
-                    resp
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "console session could not be created");
-                    (
+        }
+        match crate::console_sessions::create(state, &ctx, token).await {
+            Ok(None) => (
+                StatusCode::CONFLICT,
+                token_login_page(
+                    state,
+                    Some("the console login mode changed while signing in; sign in again"),
+                ),
+            )
+                .into_response(),
+            Ok(Some(handle)) => {
+                let mut resp = Redirect::to("/admin").into_response();
+                append_cookie(&mut resp, &state.console.settings.set_cookie(&handle));
+                append_cookie(&mut resp, &state.console.settings.clear_legacy_cookie());
+                resp
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "console session could not be created");
+                (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        token_login_page(&state, Some(
+                        token_login_page(state, Some(
                             "the console session could not be started (session store unavailable); try again",
                         )),
                     )
                         .into_response()
-                }
             }
         }
-        Ok(_) if proxy_mode => (
+    } else if state.console.proxy.is_some() {
+        (
             StatusCode::SERVICE_UNAVAILABLE,
             token_login_page(
-                &state,
+                state,
                 Some("break-glass sign-in requires the enabled console fleet mode"),
             ),
         )
-            .into_response(),
-        Ok(ctx) if ctx.role == "mgmt" || ctx.disabled_mode => {
-            let cookie = state.console.settings.set_legacy_cookie(form.token.trim());
-            let mut resp = Redirect::to("/admin").into_response();
-            resp.headers_mut().insert(
-                axum::http::header::SET_COOKIE,
-                axum::http::HeaderValue::from_str(&cookie)
-                    .unwrap_or(axum::http::HeaderValue::from_static("")),
-            );
-            resp
-        }
-        Ok(_) => login_page(Some("that token is not a management (mgmt) token")).into_response(),
-        Err(_) => login_page(Some("invalid token")).into_response(),
+            .into_response()
+    } else {
+        let cookie = state.console.settings.set_legacy_cookie(token);
+        let mut resp = Redirect::to("/admin").into_response();
+        resp.headers_mut().insert(
+            axum::http::header::SET_COOKIE,
+            axum::http::HeaderValue::from_str(&cookie)
+                .unwrap_or(axum::http::HeaderValue::from_static("")),
+        );
+        resp
     }
 }
 
@@ -1755,8 +1917,22 @@ async fn logout(
         Ok(c) => c,
         Err(r) => return r,
     };
-    if !csrf_ok(&admin, &form._csrf) {
-        return stale_form(&admin, "overview", "Sign out");
+    let run = logout_attempt(&state, &headers, &admin, &form._csrf);
+    if admin.tenant.disabled_mode {
+        run.await.1
+    } else {
+        console_audit::record_action(&state, &admin, ServerAction::SignOut, run).await
+    }
+}
+
+async fn logout_attempt(
+    state: &AppState,
+    headers: &HeaderMap,
+    admin: &AdminCtx,
+    csrf: &str,
+) -> (Completion, Response) {
+    if !csrf_ok(admin, csrf) {
+        return Completion::Refused("csrf").respond(stale_form(admin, "overview", "Sign out"));
     }
     let mut resp = Redirect::to(if admin.operator.is_some() {
         "/oauth2/sign_out"
@@ -1768,23 +1944,23 @@ async fn logout(
     .into_response();
     if admin.session.is_some() {
         let settings = &state.console.settings;
-        if let Some(handle) = cookie_value(&headers, settings.cookie_name()) {
-            if let Err(e) = crate::console_sessions::sign_out(&state, &handle).await {
+        if let Some(handle) = cookie_value(headers, settings.cookie_name()) {
+            if let Err(e) = crate::console_sessions::sign_out(state, &handle).await {
                 let mut failed = notice(
-                    &admin,
+                    admin,
                     "overview",
                     "Sign out",
                     &format!("sign-out was not recorded, so the session is still active: {e}"),
                 );
                 *failed.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
-                return failed;
+                return Completion::Failed.respond(failed);
             }
         }
         append_cookie(&mut resp, &settings.clear_cookie());
-    } else if crate::rest::bearer(&headers).is_none() {
+    } else if crate::rest::bearer(headers).is_none() {
         append_cookie(&mut resp, &state.console.settings.clear_legacy_cookie());
     }
-    resp
+    Completion::Ok.respond(resp)
 }
 
 /// Merged into the REST router BEFORE with_state — the shared capture
@@ -2200,7 +2376,11 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].outcome, "failed");
 
-        audit::record_unscoped_signin_refusal(state, audit::SignInRefusal::InvalidToken);
+        audit::record_unscoped_signin_refusal(
+            state,
+            audit::SignInRefusal::InvalidToken,
+            "token_invalid",
+        );
         assert_eq!(
             state
                 .metrics
@@ -5335,19 +5515,75 @@ operators:
             .with_ansi(false)
             .with_writer(move || writer.clone())
             .finish();
+        let subscriber = tracing::Dispatch::new(subscriber);
         let mut claims = issuer.claims("private-unmapped-subject");
         claims["hasgroups"] = serde_json::json!(true);
         let token = issuer.sign(&claims, "issuer-key");
         let response = proxy_request(&state, "/admin/operators", Some(&token), None, None)
-            .with_subscriber(subscriber)
+            .with_subscriber(subscriber.clone())
             .await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let body = body_string(response).await;
         assert!(!body.contains("private-unmapped-subject"));
+        let bad_token = "s06-unverified-form-credential";
+        let bad_csrf = "s06-invalid-csrf";
+        let refused = proxy_request(
+            &state,
+            "/admin/login?token=1",
+            None,
+            None,
+            Some(&format!("token={bad_token}")),
+        )
+        .with_subscriber(subscriber.clone())
+        .await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        let refused = proxy_request(
+            &state,
+            "/admin/logout",
+            None,
+            Some(&handle),
+            Some(&format!("_csrf={bad_csrf}")),
+        )
+        .with_subscriber(subscriber)
+        .await;
+        assert!(body_string(refused).await.contains("stale form"));
         let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
         assert!(logs.contains("groups_overage"));
-        for secret in [&token, &handle, "private-unmapped-subject"] {
+        assert!(logs.contains("group-overage"));
+        assert_eq!(
+            state
+                .metrics
+                .counter_sum("munarium_console_signin_refused_total", "group-overage"),
+            1
+        );
+        assert_eq!(
+            state
+                .metrics
+                .counter_sum("munarium_console_signin_refused_total", "invalid-token"),
+            1
+        );
+        for tenant in ["t", "s06-a", "s06-b"] {
+            assert!(audit_rows(&state, tenant, "sign-in.refused")
+                .await
+                .is_empty());
+        }
+        let rows = audit_rows(&state, "t", "sign-in").await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].auth_kind, "token");
+        assert_eq!(rows[0].outcome, "ok");
+        let logout = audit_rows(&state, "t", "sign-out").await;
+        assert_eq!(logout.len(), 1);
+        assert_eq!(logout[0].refusal_code.as_deref(), Some("csrf"));
+        let audit_json = serde_json::to_string(&(rows, logout)).unwrap();
+        for secret in [
+            &token,
+            &handle,
+            "private-unmapped-subject",
+            bad_token,
+            bad_csrf,
+        ] {
             assert!(!logs.contains(secret));
+            assert!(!audit_json.contains(secret));
         }
     }
 
@@ -5360,7 +5596,15 @@ operators:
         let issuer = Issuer::start().await;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("operators.yaml");
-        std::fs::write(&path, PROXY_TEST_MAPPING).unwrap();
+        let tenant = format!("s06-a-{}", uuid::Uuid::new_v4().simple());
+        let other = format!("{tenant}-other");
+        std::fs::write(
+            &path,
+            PROXY_TEST_MAPPING
+                .replace("s06-a", &tenant)
+                .replace("s06-b", &other),
+        )
+        .unwrap();
         let mut config = test_config(static_auth());
         config.store = StoreKind::Postgres;
         config.database_url = Some(url);
@@ -5391,32 +5635,41 @@ operators:
         .await
         .unwrap();
         assert_eq!((&*record.1, &*record.2, &*record.3), ("proxy", "alice", ""));
-        assert_eq!(
-            proxy_request(
-                &second,
-                "/admin/operators",
-                Some(&token),
-                Some(&handle),
-                None
-            )
-            .await
-            .status(),
-            StatusCode::OK
-        );
-        assert!(crate::console_sessions::list(&second, "s06-b")
+        let page = proxy_request(
+            &second,
+            "/admin/operators",
+            Some(&token),
+            Some(&handle),
+            None,
+        )
+        .await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let body = body_string(page).await;
+        let csrf = body
+            .split_once("name=\"_csrf\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(crate::console_sessions::list(&second, &other)
             .await
             .unwrap()
             .is_empty());
         assert!(
-            !crate::console_sessions::revoke_if_unrevoked(&second, "s06-b", &record.0)
+            !crate::console_sessions::revoke_if_unrevoked(&second, &other, &record.0)
                 .await
                 .unwrap()
         );
-        assert!(
-            crate::console_sessions::revoke_if_unrevoked(&second, "s06-a", &record.0)
-                .await
-                .unwrap()
-        );
+        let logout = proxy_request(
+            &second,
+            "/admin/logout",
+            Some(&token),
+            Some(&handle),
+            Some(&format!("_csrf={csrf}")),
+        )
+        .await;
+        assert_eq!(logout.status(), StatusCode::SEE_OTHER);
         assert_eq!(
             proxy_request(
                 &first,
@@ -5429,6 +5682,34 @@ operators:
             .status(),
             StatusCode::UNAUTHORIZED
         );
+        let report = console_audit::list(&second, &tenant, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(report.rows.len(), 3);
+        let json = serde_json::to_value(&report.rows).unwrap();
+        assert_eq!(json[0]["action"], "sign-in.refused");
+        assert_eq!(json[0]["outcome"], "refused");
+        assert_eq!(json[0]["refusal_code"], "session_required");
+        for (index, action) in [(1, "sign-out"), (2, "sign-in")] {
+            assert_eq!(json[index]["action"], action);
+            assert_eq!(json[index]["outcome"], "ok");
+            assert_eq!(json[index]["session_id"], record.0);
+        }
+        for row in &report.rows {
+            assert_eq!(row.auth_kind, "proxy");
+            assert_eq!(row.subject.as_deref(), Some("alice"));
+            assert_eq!(row.display_name.as_deref(), Some("Test operator"));
+        }
+        assert_eq!(json[0]["issuer"], issuer.url);
+        let encoded = json.to_string();
+        for secret in [&token, &handle, csrf] {
+            assert!(!encoded.contains(secret));
+        }
+        assert!(console_audit::list(&second, &other, &Default::default())
+            .await
+            .unwrap()
+            .rows
+            .is_empty());
     }
 
     async fn sessions_state(auth: AuthMode, settings: ConsoleSessionSettings) -> Arc<AppState> {

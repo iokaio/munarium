@@ -550,15 +550,20 @@ impl ConsoleSessions {
 /// environment and fleet epoch it is issued under. Also prunes rows a week
 /// past their absolute expiry.
 pub async fn create(state: &AppState, ctx: &TenantCtx, credential: &str) -> Result<Option<String>> {
-    create_bound(state, ctx, credential, None).await
+    create_bound(state, ctx, credential, None, new_session_id()).await
+}
+
+pub(crate) fn new_session_id() -> String {
+    format!("cs-{}", uuid::Uuid::new_v4().simple())
 }
 
 pub(crate) async fn create_proxy(
     state: &AppState,
     ctx: &TenantCtx,
     operator: &Operator,
+    session_id: String,
 ) -> Result<Option<String>> {
-    create_bound(state, ctx, "", Some(operator)).await
+    create_bound(state, ctx, "", Some(operator), session_id).await
 }
 
 async fn create_bound(
@@ -566,10 +571,10 @@ async fn create_bound(
     ctx: &TenantCtx,
     credential: &str,
     operator: Option<&Operator>,
+    session_id: String,
 ) -> Result<Option<String>> {
     let sessions = &state.console;
     let handle = new_handle();
-    let session_id = format!("cs-{}", uuid::Uuid::new_v4().simple());
     let bound = if ctx.disabled_mode {
         DISABLED_CREDENTIAL
     } else {

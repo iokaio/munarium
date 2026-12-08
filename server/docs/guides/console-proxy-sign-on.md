@@ -141,6 +141,9 @@ proxy's sign-in and sign-out through `/oauth2/start` and
 access-token headers grant no access.
 
 Open `/admin/operators` to confirm the Server tenant, role and identity.
+Use the console action report to review sign-ins, sign-outs and refusals
+once Server has verified a tenant. For refusals before tenant verification,
+use the redacted log and `munarium_console_signin_refused_total` counter.
 If a token expires before the proxy refreshes it, follow the sign-in
 link through `/oauth2/start` and review the page before submitting an
 action again.

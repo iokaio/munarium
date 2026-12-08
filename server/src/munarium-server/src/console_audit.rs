@@ -30,12 +30,8 @@ pub(crate) enum ServerAction<'a> {
     TokenRevoke(&'a str),
     SessionRevoke(&'a str),
     StepApprove(&'a str, usize),
-    // Sign-in handlers are wired by S-06.
-    #[allow(dead_code)]
     SignIn,
-    #[allow(dead_code)]
     SignOut,
-    #[allow(dead_code)]
     SignInRefused,
 }
 
@@ -64,7 +60,6 @@ fn public_id(value: &str, prefix: &str) -> Option<String> {
 }
 
 #[derive(Clone, Copy)]
-#[allow(dead_code)] // Consumed by the sign-in handlers in S-06.
 pub(crate) enum SignInRefusal {
     InvalidToken,
     UnverifiableIdentity,
@@ -72,15 +67,22 @@ pub(crate) enum SignInRefusal {
     GroupOverage,
 }
 
-#[allow(dead_code)] // Called by the sign-in handlers in S-06.
-pub(crate) fn record_unscoped_signin_refusal(state: &AppState, reason: SignInRefusal) {
+pub(crate) fn record_unscoped_signin_refusal(
+    state: &AppState,
+    reason: SignInRefusal,
+    diagnostic: &'static str,
+) {
     let reason = match reason {
         SignInRefusal::InvalidToken => "invalid-token",
         SignInRefusal::UnverifiableIdentity => "unverifiable-identity",
         SignInRefusal::UnmappedIdentity => "unmapped-identity",
         SignInRefusal::GroupOverage => "group-overage",
     };
-    tracing::warn!(reason, "console sign-in refused before tenant verification");
+    tracing::warn!(
+        reason,
+        diagnostic,
+        "console sign-in refused before tenant verification"
+    );
     state.metrics.inc(
         "munarium_console_signin_refused_total",
         crate::metrics::labels(&[("reason", reason)]),
