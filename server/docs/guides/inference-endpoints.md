@@ -22,6 +22,7 @@ below.
 2. [Turn the capability on](#turn-the-capability-on)
 3. [Apply and probe the endpoint configuration](#apply-and-probe-the-endpoint-configuration)
    - [Live status and reporting](#live-status-and-reporting)
+   - [Inference in the operator console](#inference-in-the-operator-console)
 4. [Bind a collection](#bind-a-collection)
 5. [Build the semantic index](#build-the-semantic-index)
 6. [Compare in shadow](#compare-in-shadow)
@@ -52,7 +53,7 @@ below.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `MUNARIUM_INFERENCE` | `disabled` | `enabled` lets this process call inference endpoints. `disabled` sends nothing: probes are refused, and an enrolled collection's stages report `disabled` (a refusal under `require`). Rollback works in either setting. Any other value stops startup. |
+| `MUNARIUM_INFERENCE` | `disabled` | `enabled` allows embedding, reranking, and conformance probes. With `disabled`, probes are refused and enrolled stages report `disabled` (a refusal under `require`). Management status checks and rollback work in either setting. Any other value stops startup. |
 | `MUNARIUM_INFERENCE_CONCURRENCY` | `8` | Outbound inference calls in flight per process (1 to 1,024). A call waits for a slot no longer than its own request deadline, then fails as `unavailable` with reason `queue_deadline`. |
 
 Set the same values on every replica that serves enrolled collections and on
@@ -612,3 +613,33 @@ to its CA bundle and, if the listener requires a bearer,
 `MUNARIUM_TEST_LENS_BEARER_FILE` to a file containing the test credential.
 From `server/`, run
 `cargo test -p munarium-server black_box_lens_reference_status -- --ignored`.
+
+### Inference in the operator console
+
+Open **Inference → Endpoints** to see the tenant's OpenAI-compatible
+configurations, credential state, most recent conformance probe, enrolled
+collection counts, and attempts and failures over 24 hours. The list shows
+readiness when this replica has checked that configuration in the past 30
+seconds. The list and endpoint detail flag plain HTTP configurations.
+
+Open an endpoint to inspect its stored settings, probe, latency report,
+recent attempts, and bindings. Credential references and values are omitted.
+A `mgmt` operator runs a fresh live check on page load, even when this
+replica's inference is disabled. The check calls `/readyz` and `/v1/models`
+with the endpoint credential. A `view` operator sees the stored data and
+the message “Live check needs the mgmt role.” The page makes no outbound
+request for that operator.
+
+An endpoint may omit `/readyz` and still list its served models. When TLS
+verification fails, the detail page shows the endpoint as unreachable and
+names the certificate problem. Readiness describes the worker that answered.
+
+Use **Check now** to repeat the free live check and record the action in
+the console log. **Review conformance probe** shows the target configuration
+before you confirm a probe that can spend tenant budget. The equivalent
+commands are `mmctl inference status <endpoint>` and
+`mmctl inference probe <endpoint>`.
+
+**Inference → Bindings** lists collections, their endpoint and models,
+the declared embedding dimension, state, revision, and latest history
+entry. Follow the collection link for its collection-specific details.

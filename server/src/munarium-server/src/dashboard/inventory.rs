@@ -93,7 +93,11 @@ pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: Heade
                 .iter()
                 .map(|p| {
                     vec![
-                        format!("<code>{}</code>", esc(&p.name)),
+                        if p.provider == munarium_providers::openai_compatible::KIND {
+                            super::inference::endpoint_link(&p.name)
+                        } else {
+                            format!("<code>{}</code>", esc(&p.name))
+                        },
                         esc(&p.provider),
                         esc(&p.source),
                         if p.credential_ok {
