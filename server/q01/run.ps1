@@ -185,17 +185,17 @@ function Check-Sync {
     $status = ''
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
         $status = Read-Database matrix @'
-SELECT j.state || '|' || COALESCE(r.refusal_json->>'code', '')
+SELECT concat_ws('|', j.state, COALESCE(r.state, ''), COALESCE(r.entity, ''), COALESCE(r.refusal_json->>'code', ''))
 FROM matrix.sync_jobs j LEFT JOIN matrix.sync_runs r ON r.id = j.run_id
-WHERE j.tenant_id = 'harbour' AND j.source_name = 'harbour-register' AND j.entity = 'piers'
+WHERE j.tenant_id = 'harbour' AND j.source_name = 'harbour-register'
 ORDER BY j.created_at DESC, j.id DESC LIMIT 1
 '@
         if ($status -match '^(done|refused|failed)\|') { break }
         Start-Sleep -Seconds 2
     }
-    Result 'Harbour register CDC sync completed' ($status -eq 'done|')
-    if ($status -match '^(refused|failed)\|([a-z0-9_]+)$') {
-        Write-Host "CDC sync ended with $($Matches[2])"
+    Result 'Harbour register CDC sync completed' ($status -eq 'done|ok|piers|')
+    if ($status -match '^(?:refused|failed)\|[^|]*\|[^|]*\|([a-z0-9_]+)$') {
+        Write-Host "CDC sync ended with $($Matches[1])"
     }
 }
 
