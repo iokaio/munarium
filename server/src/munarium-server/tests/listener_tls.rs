@@ -570,8 +570,10 @@ async fn round_trip(
         .unwrap()
         .to_string();
     let cookie = format!("{cookie_name}={value}");
-    // A console page with a form, for the CSRF token sign-out needs.
+    // Submit the issue form's GET fields to open the confirmation form.
+    // Its CSRF token also authorizes sign-out for this cookie.
     let page = with(client.get(format!("{base}/admin/tokens/issue")))
+        .query(&[("review", "1"), ("uid", "tls-fixture"), ("scope_query", "1")])
         .header(reqwest::header::COOKIE, &cookie)
         .send()
         .await
@@ -582,6 +584,7 @@ async fn round_trip(
         "the cookie opens the console"
     );
     let body = page.text().await.unwrap();
+    assert!(body.contains("Review capability token"));
     let marker = r#"name="_csrf" value=""#;
     let start = body.find(marker).expect("a CSRF token") + marker.len();
     let csrf = &body[start..start + body[start..].find('"').unwrap()];
