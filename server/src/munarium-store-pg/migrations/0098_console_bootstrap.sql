@@ -7,15 +7,14 @@ CREATE TABLE console_bootstrap (
     expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at >= issued_at)
 );
 
-ALTER TABLE console_sessions DROP CONSTRAINT console_sessions_identity_check;
-ALTER TABLE console_sessions ADD CONSTRAINT console_sessions_identity_check CHECK (
-    (auth_kind IN ('token', 'bootstrap') AND issuer IS NULL AND subject IS NULL AND display_name IS NULL)
-    OR
-    (auth_kind = 'proxy' AND role IN ('mgmt', 'view')
-     AND issuer IS NOT NULL AND subject IS NOT NULL AND display_name IS NOT NULL
-     AND credential_digest = '')
+-- Preserve both published auth_kind constraints. Bootstrap uses the token
+-- identity shape, and the extra fields distinguish its lifecycle and audit.
+ALTER TABLE console_sessions ADD COLUMN bootstrap BOOLEAN CHECK (
+    bootstrap IS NULL OR
+    (bootstrap AND auth_kind = 'token' AND tenant_id = 'tenant-default' AND role = 'mgmt')
 );
 
-ALTER TABLE console_actions DROP CONSTRAINT console_actions_auth_kind_check;
-ALTER TABLE console_actions ADD CONSTRAINT console_actions_auth_kind_check
-    CHECK (auth_kind IN ('token', 'bootstrap', 'break-glass', 'proxy'));
+ALTER TABLE console_actions ADD COLUMN token_sign_in_kind TEXT CHECK (
+    token_sign_in_kind IS NULL OR
+    (auth_kind = 'token' AND token_sign_in_kind IN ('bootstrap', 'break-glass'))
+);

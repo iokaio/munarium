@@ -466,7 +466,7 @@ fn live_at(
 
 const PG_RECORD_COLUMNS: &str = "session_id, tenant_id, role, created_by, created_at, \
      last_seen_at, idle_secs, expires_at, revoked_at, revoked_reason, \
-     auth_kind, issuer, subject, display_name";
+     CASE WHEN bootstrap THEN 'bootstrap' ELSE auth_kind END AS auth_kind, issuer, subject, display_name";
 
 /// The PostgreSQL liveness predicate (`$2` idle seconds, `$3` absolute
 /// seconds of this replica). Kept identical to [`live_at`]; the fleet epoch
@@ -658,10 +658,10 @@ async fn create_bound(
                 "INSERT INTO console_sessions
                    (handle_digest, session_id, tenant_id, role, credential_digest,
                     binding_secret, created_by, idle_secs, expires_at,
-                    fleet_environment, fleet_epoch, auth_kind, issuer, subject, display_name)
+                    fleet_environment, fleet_epoch, auth_kind, issuer, subject, display_name, bootstrap)
                  SELECT $1, $2, $3, $4, $5, $6, $7, $8::bigint,
                         now() + make_interval(secs => $9::double precision),
-                        f.environment_id, f.epoch, $11, $12, $13, $14
+                        f.environment_id, f.epoch, $11, $12, $13, $14, $15
                    FROM console_fleet_mode f
                   WHERE f.environment_id = $10 AND f.mode = 'enabled'",
             )
@@ -675,10 +675,11 @@ async fn create_bound(
             .bind(sessions.idle())
             .bind(sessions.max())
             .bind(state.fleet.environment())
-            .bind(auth_kind)
+            .bind(if kind == SignInKind::Bootstrap { "token" } else { auth_kind })
             .bind(issuer)
             .bind(subject)
             .bind(display_name)
+            .bind((kind == SignInKind::Bootstrap).then_some(true))
             .execute(pool)
             .await
             .map_err(storage)?;
@@ -792,11 +793,8 @@ async fn resolve_bound(
         )
     });
     let predicate = format!(
-        "handle_digest = $1 AND {PG_LIVE} AND {} AND (
-              ($5 = 'token' AND auth_kind IN ('token', 'bootstrap'))
-              OR ($5 = 'proxy' AND auth_kind = 'proxy'
-                  AND tenant_id = $6 AND role = $7 AND issuer = $8 AND subject = $9)
-         )",
+        "handle_digest = $1 AND {PG_LIVE} AND {} AND auth_kind = $5
+         AND ($5 = 'token' OR (tenant_id = $6 AND role = $7 AND issuer = $8 AND subject = $9))",
         pg_current_epoch(4, true)
     );
     let found: Option<(String, String, String, String, String, bool)> = match state.pg_pool() {
@@ -804,11 +802,11 @@ async fn resolve_bound(
             format!(
                 "UPDATE console_sessions SET last_seen_at = now()
                   WHERE {predicate}
-              RETURNING session_id, tenant_id, role, credential_digest, binding_secret, auth_kind = 'bootstrap'"
+              RETURNING session_id, tenant_id, role, credential_digest, binding_secret, COALESCE(bootstrap, false)"
             )
         } else {
             format!(
-                "SELECT session_id, tenant_id, role, credential_digest, binding_secret, auth_kind = 'bootstrap'
+                "SELECT session_id, tenant_id, role, credential_digest, binding_secret, COALESCE(bootstrap, false)
                    FROM console_sessions WHERE {predicate}"
             )
         })

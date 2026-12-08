@@ -6346,8 +6346,90 @@ operators:
         result.unwrap();
     }
 
+    async fn check_bootstrap_upgrade(url: &str) {
+        use sqlx::migrate::Migrator;
+
+        let pool = sqlx::PgPool::connect(url).await.unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../munarium-store-pg/migrations");
+        let all = Migrator::new(path.as_path()).await.unwrap();
+        let mut before = Migrator::new(path.as_path()).await.unwrap();
+        before
+            .migrations
+            .to_mut()
+            .retain(|migration| migration.version < 98);
+        before.run(&pool).await.unwrap();
+
+        sqlx::raw_sql(
+            "INSERT INTO console_sessions
+                (handle_digest, session_id, tenant_id, role, credential_digest, binding_secret,
+                 created_by, idle_secs, expires_at, auth_kind, issuer, subject, display_name)
+             VALUES
+                ('test-token-digest', 'cs-upgrade-token', 's07-upgrade', 'mgmt', 'digest', 'binding',
+                 'test', 60, now() + interval '1 day', 'token', NULL, NULL, NULL),
+                ('test-proxy-digest', 'cs-upgrade-proxy', 's07-upgrade', 'view', '', 'binding',
+                 'test', 60, now() + interval '1 day', 'proxy', 'issuer', 'subject', 'Operator');
+             INSERT INTO console_actions
+                (tenant_id, id, at, instance_id, auth_kind, issuer, subject, display_name,
+                 product, action, outcome)
+             SELECT tenant_id, gen_random_uuid(), now(), 'test', auth_kind, issuer, subject,
+                    display_name, 'server', 'sign-in', 'ok'
+             FROM console_sessions WHERE tenant_id = 's07-upgrade';",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let snapshot = |upgraded: bool| {
+            let pool = &pool;
+            async move {
+                let suffix = if upgraded { " - 'bootstrap'" } else { "" };
+                let sessions: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
+                    "SELECT to_jsonb(s){suffix} FROM console_sessions s ORDER BY session_id"
+                ))
+                .fetch_all(pool)
+                .await
+                .unwrap();
+                let suffix = if upgraded {
+                    " - 'token_sign_in_kind'"
+                } else {
+                    ""
+                };
+                let actions: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
+                    "SELECT to_jsonb(a){suffix} FROM console_actions a ORDER BY id"
+                ))
+                .fetch_all(pool)
+                .await
+                .unwrap();
+                let constraints: Vec<(i64, String)> = sqlx::query_as(
+                    "SELECT oid::bigint, pg_get_constraintdef(oid) FROM pg_constraint
+                     WHERE conname IN ('console_sessions_identity_check', 'console_actions_auth_kind_check')
+                     ORDER BY conname",
+                ).fetch_all(pool).await.unwrap();
+                (sessions, actions, constraints)
+            }
+        };
+        let original = snapshot(false).await;
+        assert_eq!(original.2.len(), 2);
+        all.run(&pool).await.unwrap();
+        assert_eq!(snapshot(true).await, original);
+        for (table, column) in [
+            ("console_sessions", "bootstrap"),
+            ("console_actions", "token_sign_in_kind"),
+        ] {
+            let count: i64 = sqlx::query_scalar(&format!(
+                "SELECT count(*) FROM {table} WHERE {column} IS NOT NULL"
+            ))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 0, "legacy rows have no {column} marker");
+        }
+    }
+
     async fn check_bootstrap_lifecycle(url: String) {
         use crate::{console_bootstrap, listener_tls::Transport};
+        check_bootstrap_upgrade(&url).await;
         let config = |auth| {
             let mut config =
                 crate::providers_api::usage_tests::test_config(Some(url.clone()), auth, false);
@@ -6442,6 +6524,36 @@ operators:
             "bootstrap"
         );
         assert!(audit_rows(&a, "other-tenant", "sign-in").await.is_empty());
+        let stored_session: (String, Option<bool>) = sqlx::query_as(
+            "SELECT auth_kind, bootstrap FROM console_sessions WHERE tenant_id = $1",
+        )
+        .bind(&tenant)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_session, ("token".into(), Some(true)));
+        let stored_action: (String, Option<String>) = sqlx::query_as(
+            "SELECT auth_kind, token_sign_in_kind FROM console_actions
+             WHERE tenant_id = $1 AND action = 'sign-in'",
+        )
+        .bind(&tenant)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_action, ("token".into(), Some("bootstrap".into())));
+        let legacy = crate::console_sessions::list(&a, "s07-upgrade")
+            .await
+            .unwrap();
+        let mut kinds: Vec<_> = legacy.iter().map(|row| row.auth_kind.as_str()).collect();
+        kinds.sort_unstable();
+        assert_eq!(kinds, ["proxy", "token"]);
+        let legacy_audit = audit_rows(&a, "s07-upgrade", "sign-in").await;
+        let mut kinds: Vec<_> = legacy_audit
+            .iter()
+            .map(|row| row.auth_kind.as_str())
+            .collect();
+        kinds.sort_unstable();
+        assert_eq!(kinds, ["proxy", "token"]);
 
         assert!(console_bootstrap::initialize(&other)
             .await

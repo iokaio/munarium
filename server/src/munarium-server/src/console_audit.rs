@@ -206,23 +206,28 @@ pub(crate) async fn begin(
     let key = row.key();
     let tenant_id = row.tenant_id.clone();
     if let Some(pool) = state.pg_pool() {
+        let (auth_kind, token_sign_in_kind) = match row.auth_kind.as_str() {
+            kind @ ("bootstrap" | "break-glass") => ("token", Some(kind)),
+            kind => (kind, None),
+        };
         sqlx::query(
             "INSERT INTO console_actions (tenant_id, id, at, instance_id, session_id,
-                 auth_kind, issuer, subject, display_name, product, action, target, outcome)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'unknown')",
+                 auth_kind, issuer, subject, display_name, product, action, target, outcome, token_sign_in_kind)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'unknown', $13)",
         )
         .bind(&row.tenant_id)
         .bind(row.id)
         .bind(row.at)
         .bind(&row.instance_id)
         .bind(&row.session_id)
-        .bind(&row.auth_kind)
+        .bind(auth_kind)
         .bind(&row.issuer)
         .bind(&row.subject)
         .bind(&row.display_name)
         .bind(&row.product)
         .bind(&row.action)
         .bind(&row.target)
+        .bind(token_sign_in_kind)
         .execute(pool)
         .await
         .map_err(|_| audit_unavailable())?;
@@ -415,7 +420,8 @@ pub(crate) async fn list(state: &AppState, tenant: &str, q: &ReportQuery) -> Res
     let outcome = nonempty(&q.outcome);
     let mut rows = if let Some(pool) = state.pg_pool() {
         sqlx::query_as::<_, ConsoleAction>(
-            "SELECT tenant_id, id, at, instance_id, session_id, auth_kind, issuer, subject,
+            "SELECT tenant_id, id, at, instance_id, session_id,
+                    COALESCE(token_sign_in_kind, auth_kind) AS auth_kind, issuer, subject,
                     display_name, product, action, target, outcome, refusal_code, detail, duration_ms
                FROM console_actions WHERE tenant_id = $1
                 AND ($2::text IS NULL OR subject = $2)
