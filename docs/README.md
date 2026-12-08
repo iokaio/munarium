@@ -74,6 +74,7 @@ How to carry out a task. Server guides are in `server/docs/guides/`, client guid
 
 | Document | What it is |
 |---|---|
+| [Operator console](../server/docs/guides/console.md#matrix) | Inspect Matrix status, sources, and jobs from Server |
 | [Platform features](../server/docs/guides/platform-features.md) | The walkthrough: uid, capability tokens, collections, runbook v2, sessions, reports |
 | [Managing keys and secrets](../server/docs/guides/managing-key-and-secrets.md) | Provider keys, Docker secrets, PostgreSQL passwords, rotation and revocation |
 | [Monetary accounting](../server/docs/guides/monetary-accounting.md) | Optional monetary reports: tariffs, attempts, coverage and reconciliation |

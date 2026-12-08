@@ -185,6 +185,7 @@ pub(crate) struct Seen {
 
 struct Inner {
     routes: Mutex<HashMap<(String, String), Reply>>,
+    operator_routes: Mutex<HashMap<(String, String, String), Reply>>,
     fallback: Mutex<Reply>,
     seen: Mutex<Vec<Seen>>,
     connections: AtomicUsize,
@@ -210,6 +211,7 @@ impl Stub {
     pub(crate) async fn start(pki: &RunPki, transport: Transport) -> Stub {
         let inner = Arc::new(Inner {
             routes: Mutex::new(HashMap::new()),
+            operator_routes: Mutex::new(HashMap::new()),
             fallback: Mutex::new(Reply::problem(404, "not_found", "no such route")),
             seen: Mutex::new(Vec::new()),
             connections: AtomicUsize::new(0),
@@ -279,6 +281,24 @@ impl Stub {
         self.set(method, &format!("{path}?{query}"), reply);
     }
 
+    /// Override a Matrix route for a specific forwarded test ID token.
+    pub(crate) fn set_for_operator(
+        &self,
+        operator_token: &str,
+        method: &str,
+        path: &str,
+        reply: Reply,
+    ) {
+        self.inner.operator_routes.lock().unwrap().insert(
+            (
+                operator_token.to_string(),
+                method.to_ascii_uppercase(),
+                path.to_string(),
+            ),
+            reply,
+        );
+    }
+
     /// Answer every route not [`set`](Stub::set) with `reply`.
     pub(crate) fn set_fallback(&self, reply: Reply) {
         *self.inner.fallback.lock().unwrap() = reply;
@@ -317,15 +337,27 @@ async fn handle(State(inner): State<Arc<Inner>>, req: Request) -> Response {
         query: req.uri().query().map(str::to_owned),
         headers,
     });
-    let reply = {
-        let routes = inner.routes.lock().unwrap();
-        req.uri()
-            .query()
-            .and_then(|query| routes.get(&(method.clone(), format!("{path}?{query}"))))
-            .or_else(|| routes.get(&(method, path)))
-            .cloned()
-    }
-    .unwrap_or_else(|| inner.fallback.lock().unwrap().clone());
+    let reply = req
+        .headers()
+        .get("x-munarium-operator-token")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|token| {
+            inner
+                .operator_routes
+                .lock()
+                .unwrap()
+                .get(&(token.to_string(), method.clone(), path.clone()))
+                .cloned()
+        })
+        .or_else(|| {
+            let routes = inner.routes.lock().unwrap();
+            req.uri()
+                .query()
+                .and_then(|query| routes.get(&(method.clone(), format!("{path}?{query}"))))
+                .or_else(|| routes.get(&(method, path)))
+                .cloned()
+        })
+        .unwrap_or_else(|| inner.fallback.lock().unwrap().clone());
     reply.respond().await
 }
 
