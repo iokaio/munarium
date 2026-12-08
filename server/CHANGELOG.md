@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- The Server console's Matrix group shows readiness, version compatibility,
+  queues and budget totals. Operators can inspect source syncs, document
+  skips and denials, and filtered jobs with their refusal reasons.
+  [Matrix console guide](docs/guides/console.md#matrix)
+
 - The unified console discovers Matrix capabilities over verified HTTPS and
   compares the current operator with Matrix on the Operators page. Split-role
   deployments can set a separate Matrix control address. Document-source pass

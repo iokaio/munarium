@@ -74,7 +74,7 @@ pub(crate) fn timestamp_text(raw: &str) -> String {
     }
 }
 
-fn parse_stored(raw: &str) -> Option<DateTime<Utc>> {
+pub(super) fn parse_stored(raw: &str) -> Option<DateTime<Utc>> {
     let s = raw.trim();
     if let Ok(t) = DateTime::parse_from_rfc3339(s) {
         return Some(t.with_timezone(&Utc));

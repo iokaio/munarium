@@ -806,6 +806,11 @@ impl AppState {
             std::time::Duration::from_secs(5),
             &config.outbound,
         )?;
+        if config.matrix_admin_url.is_some() {
+            tracing::warn!(
+                "MUNARIUM_MATRIX_ADMIN_URL is ignored. Use the Matrix pages in the Server console."
+            );
+        }
         let matrix_management =
             crate::matrix_mgmt::Client::from_config(&config).map_err(KernelError::InvalidInput)?;
         let matrix_breaker = Arc::new(crate::evidence_providers::CircuitBreaker::default());
