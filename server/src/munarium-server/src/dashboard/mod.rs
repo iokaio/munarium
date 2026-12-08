@@ -508,6 +508,21 @@ fn proxy_sign_in_document(status: StatusCode, body: &str) -> Response {
     ).into_response()
 }
 
+fn ended_proxy_sign_in(end: crate::console_sessions::ProxySessionEnd, page: &str) -> Response {
+    use crate::console_sessions::ProxySessionEnd;
+    let title = match end {
+        ProxySessionEnd::SignedOut => "Signed out",
+        ProxySessionEnd::Revoked => "Session revoked",
+    };
+    let link = charts::esc(&states::fresh_proxy_sign_in_href(page));
+    proxy_sign_in_document(
+        StatusCode::UNAUTHORIZED,
+        &format!(
+            r#"<h2>{title}</h2><p><a href="{link}">Sign in again</a> to reload this page.</p>"#
+        ),
+    )
+}
+
 fn proxy_login_page(status: StatusCode, message: &str, page: &str, break_glass: bool) -> Response {
     let recovery = if break_glass {
         format!(
@@ -598,7 +613,11 @@ async fn authenticate_console_request(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    use crate::{console_identity::MappingRefusal, console_oidc::Refusal};
+    use crate::{
+        console_identity::MappingRefusal,
+        console_oidc::Refusal,
+        console_sessions::{proxy_token_blocked, SessionCreation},
+    };
     let headers = request.headers();
     let path = request.uri().path();
     let is_login = path == "/admin/login";
@@ -730,6 +749,32 @@ async fn authenticate_console_request(
             }
             None => Ok(None),
         };
+        if matches!(live, Ok(None)) {
+            match proxy_token_blocked(state, &tenant, &operator, claims.iat).await {
+                Ok(Some(end)) => {
+                    let mut response = ended_proxy_sign_in(end, page);
+                    if handle.is_some() {
+                        append_cookie(&mut response, &settings.clear_cookie());
+                    }
+                    return scoped_signin_refusal(
+                        state,
+                        &tenant,
+                        Some(&operator),
+                        end.refusal_code(),
+                        response,
+                    )
+                    .await;
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    return refuse(
+                        "session_unavailable",
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "The console session could not be checked.",
+                    );
+                }
+            }
+        }
         let live = match live {
             Ok(Some(live)) => live,
             Ok(None)
@@ -765,10 +810,12 @@ async fn authenticate_console_request(
                     Ok(attempt) => attempt,
                     Err(_) => return signin_audit_unavailable(),
                 };
-                match crate::console_sessions::create_proxy(state, &tenant, &operator, session_id)
-                    .await
+                match crate::console_sessions::create_proxy(
+                    state, &tenant, &operator, claims.iat, session_id,
+                )
+                .await
                 {
-                    Ok(Some(handle)) => {
+                    Ok(SessionCreation::Created(handle)) => {
                         let live = crate::console_sessions::resolve_proxy(
                             state,
                             &handle,
@@ -792,6 +839,11 @@ async fn authenticate_console_request(
                                 );
                             }
                         }
+                    }
+                    Ok(SessionCreation::Blocked(end)) => {
+                        finish_signin(state, attempt, Completion::Refused(end.refusal_code()))
+                            .await;
+                        return ended_proxy_sign_in(end, page);
                     }
                     _ => {
                         finish_signin(state, attempt, Completion::Failed).await;
@@ -2152,14 +2204,21 @@ async fn logout_attempt(
     if !csrf_ok(admin, csrf) {
         return Completion::Refused("csrf").respond(stale_form(admin, "overview", "Sign out"));
     }
-    let mut resp = Redirect::to(if admin.operator.is_some() {
-        "/oauth2/sign_out"
+    let location = if admin.operator.is_some() {
+        states::proxy_sign_out_path(
+            state
+                .console
+                .proxy
+                .as_ref()
+                .and_then(|proxy| proxy.sign_out_url.as_ref())
+                .map(reqwest::Url::as_str),
+        )
     } else if state.console.proxy.is_some() {
-        "/admin/login?token=1"
+        "/admin/login?token=1".to_owned()
     } else {
-        "/admin/login"
-    })
-    .into_response();
+        "/admin/login".to_owned()
+    };
+    let mut resp = Redirect::to(&location).into_response();
     if admin.session.is_some() {
         let settings = &state.console.settings;
         if let Some(handle) = cookie_value(headers, settings.cookie_name()) {
@@ -6017,7 +6076,9 @@ operators:
         .execute(first.pg_pool().unwrap())
         .await
         .unwrap();
-        let token = issuer.sign(&issuer.claims("alice"), "issuer-key");
+        let mut original_claims = issuer.claims("alice");
+        original_claims["iat"] = serde_json::json!(chrono::Utc::now().timestamp() - 60);
+        let token = issuer.sign(&original_claims, "issuer-key");
         let response = proxy_request(&first, "/admin/operators", Some(&token), None, None).await;
         assert_eq!(response.status(), StatusCode::OK);
         let handle = cookie_set(&response, SESSION_COOKIE).unwrap();
@@ -6084,7 +6145,7 @@ operators:
         let json = serde_json::to_value(&report.rows).unwrap();
         assert_eq!(json[0]["action"], "sign-in.refused");
         assert_eq!(json[0]["outcome"], "refused");
-        assert_eq!(json[0]["refusal_code"], "session_required");
+        assert_eq!(json[0]["refusal_code"], "signed_out");
         for (index, action) in [(1, "sign-out"), (2, "sign-in")] {
             assert_eq!(json[index]["action"], action);
             assert_eq!(json[index]["outcome"], "ok");
@@ -6105,6 +6166,67 @@ operators:
             .unwrap()
             .rows
             .is_empty());
+
+        let pool = first.pg_pool().unwrap();
+        let (ended_second, signed_out): (i64, bool) = sqlx::query_as(
+            "SELECT floor(extract(epoch FROM ended_at))::bigint, signed_out
+               FROM console_proxy_session_watermarks
+              WHERE tenant_id = $1 AND issuer = $2 AND subject = 'alice'",
+        )
+        .bind(&tenant)
+        .bind(&issuer.url)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(signed_out);
+        for handle in [None, Some(handle.as_str())] {
+            let page = proxy_request(&first, "/admin", Some(&token), handle, None).await;
+            assert_eq!(page.status(), StatusCode::UNAUTHORIZED);
+            assert!(body_string(page).await.contains("<h2>Signed out</h2>"));
+        }
+
+        let mut claims = issuer.claims("alice");
+        claims["iat"] = serde_json::json!(ended_second + 1);
+        let newer = issuer.sign(&claims, "issuer-key");
+        let page = proxy_request(&second, "/admin", Some(&newer), None, None).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let replacement = cookie_set(&page, SESSION_COOKIE).unwrap();
+        let session = crate::console_sessions::list(&second, &tenant)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|session| session.live)
+            .unwrap();
+        // The new token's issue second must have arrived before revocation.
+        sqlx::query("SELECT pg_sleep(GREATEST(0, $1::bigint - extract(epoch FROM clock_timestamp()))::double precision)")
+            .bind(ended_second + 1)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(
+            crate::console_sessions::revoke_if_unrevoked(&first, &tenant, &session.session_id)
+                .await
+                .unwrap()
+        );
+        for handle in [Some(replacement.as_str()), None] {
+            let page = proxy_request(&second, "/admin", Some(&newer), handle, None).await;
+            assert_eq!(page.status(), StatusCode::UNAUTHORIZED);
+            assert!(body_string(page).await.contains("<h2>Session revoked</h2>"));
+        }
+        let (revoked_second, signed_out): (i64, bool) = sqlx::query_as(
+            "SELECT floor(extract(epoch FROM ended_at))::bigint, signed_out
+               FROM console_proxy_session_watermarks WHERE tenant_id = $1",
+        )
+        .bind(&tenant)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(!signed_out);
+        claims["iat"] = serde_json::json!(revoked_second + 1);
+        let fresh = issuer.sign(&claims, "issuer-key");
+        let page = proxy_request(&first, "/admin", Some(&fresh), None, None).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert!(cookie_set(&page, SESSION_COOKIE).is_some());
     }
 
     async fn sessions_state(auth: AuthMode, settings: ConsoleSessionSettings) -> Arc<AppState> {
@@ -6578,6 +6700,85 @@ operators:
             &munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
         );
         assert!(outcome.unwrap_err().contains("requires proxy mode"));
+    }
+
+    #[test]
+    fn proxy_sign_out_url_fails_startup_unless_it_is_a_safe_https_url() {
+        let setting = "MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL";
+        for url in [
+            "not a URL",
+            "/logout",
+            "http://idp.example/logout",
+            "https:///logout",
+            "https://user@idp.example/logout",
+            "https://idp.example/logout#fragment",
+        ] {
+            let result = crate::config::console_proxy_from_lookup(
+                |key| (key == setting).then(|| url.to_owned()),
+                &ConsoleSessionSettings::enabled(),
+                &munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
+            );
+            assert!(result.unwrap_err().starts_with(setting), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_sign_out_carries_the_configured_provider_logout_url() {
+        let issuer = Issuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.yaml");
+        std::fs::write(&path, PROXY_TEST_MAPPING).unwrap();
+        let url =
+            "https://idp.example/logout?post_logout_redirect_uri=https%3A%2F%2Fconsole.example%2F";
+        let settings = ConsoleSessionSettings::enabled();
+        let proxy = crate::config::console_proxy_from_lookup(
+            |key| match key {
+                "MUNARIUM_CONSOLE_AUTH" => Some("proxy".into()),
+                "MUNARIUM_CONSOLE_OIDC_ISSUER" => Some(issuer.url.clone()),
+                "MUNARIUM_CONSOLE_OIDC_AUDIENCE" => Some("console-test".into()),
+                "MUNARIUM_CONSOLE_IDENTITY_MAP_FILE" => Some(path.to_str().unwrap().into()),
+                "MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL" => Some(url.into()),
+                _ => None,
+            },
+            &settings,
+            &munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
+        )
+        .unwrap()
+        .unwrap();
+        let state = AppState::new_with_console_proxy(test_config(static_auth()), settings, proxy)
+            .await
+            .unwrap();
+        let token = issuer.sign(&issuer.claims("alice"), "issuer-key");
+        let response = proxy_request(&state, "/admin/operators", Some(&token), None, None).await;
+        let handle = cookie_set(&response, SESSION_COOKIE).unwrap();
+        let body = body_string(response).await;
+        let csrf = body
+            .split_once("name=\"_csrf\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        let response = proxy_request(
+            &state,
+            "/admin/logout",
+            Some(&token),
+            Some(&handle),
+            Some(&format!("_csrf={csrf}")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let redirect = reqwest::Url::parse(&format!(
+            "https://console.example{}",
+            response.headers()["location"].to_str().unwrap()
+        ))
+        .unwrap();
+        assert_eq!(redirect.path(), "/oauth2/sign_out");
+        let mut query = redirect.query_pairs();
+        let (key, value) = query.next().unwrap();
+        assert_eq!(key, "rd");
+        assert_eq!(value, url);
+        assert!(query.next().is_none());
     }
 
     #[tokio::test]

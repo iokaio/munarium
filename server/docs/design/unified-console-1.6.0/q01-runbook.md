@@ -14,7 +14,8 @@ TLS. Only the two private hops into the plaintext Server listener change.
 ## Maintainer steps
 
 1. **Register the application.** Create or reuse a single-tenant Entra Web
-   application and register `https://q01-console.localhost:4180/oauth2/callback`.
+   application. Register `https://q01-console.localhost:4180/oauth2/callback`
+   and the post-logout return URI `https://q01-console.localhost:4180/`.
    Create a client secret. Use authorization code with PKCE and the
    `openid email profile offline_access` scopes. The code exchange returns
    an ID token. Under **Token configuration → Add groups claim**, use group
@@ -24,7 +25,8 @@ TLS. Only the two private hops into the plaintext Server listener change.
    qualification uses groups. A group overage
    reference grants no group access and has a separate refusal reason.
    [Entra redirect URIs](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url),
-   [Entra group claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims?tabs=appui)
+   [Entra group claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims?tabs=appui),
+   [Entra sign-out](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc#send-a-sign-out-request)
 2. **Assign the test people.** For `ApplicationGroup`, assign two security
    groups to the enterprise application. Put one test person directly in the
    management group, one in the viewer group and the third in neither.
@@ -34,10 +36,11 @@ TLS. Only the two private hops into the plaintext Server listener change.
    `git check-ignore server/scratch/q01/.env`, create its parent directory
    and copy `server/q01/.env.example` there as `.env`. Fill in
    `Q01_TENANT_ID`, `Q01_CLIENT_ID`, `Q01_CLIENT_SECRET`,
-   `Q01_MGMT_GROUP`, `Q01_VIEW_GROUP` and `Q01_COOKIE_SECRET`.
-   The last value is 32 random bytes encoded as base64url. Generate it
-   directly into the file or paste it from a password manager. Use unquoted
-   values and keep the file local.
+   `Q01_MGMT_GROUP`, `Q01_VIEW_GROUP`, `Q01_COOKIE_SECRET` and
+   `Q01_SIGN_OUT_URL`. Use 32 random bytes encoded as base64url for the
+   cookie secret. In the example URL replace `<directory-tenant-id>`
+   with the same tenant ID as `Q01_TENANT_ID`. Keep the encoded
+   post-logout return URI. Use unquoted values and keep the file local.
 4. **Start the main pass.** Run
    `pwsh -NoProfile -File server/q01/run.ps1 Start`. Import
    `server/scratch/q01/q01-live/ca.crt` into the current user's Trusted Root
@@ -60,10 +63,12 @@ TLS. Only the two private hops into the plaintext Server listener change.
    HTTP 403 with **This console has no applicable access rule for your sign-in.**
 7. **Revoke and sign out.** In the management profile open **Console
    sessions**, review revocation of the viewer session, type the displayed
-   session ID and submit. Reload once in the viewer profile and confirm
-   the old session is refused. In the management profile click **Sign out**,
-   then reopen `/admin` and confirm it goes through sign-in again.
-   Entra itself may still have a single sign-on session.
+   session ID and submit. Reload the viewer's `/admin` twice. Confirm it
+   shows **Session revoked** on both reloads. Choose **Sign in again** in the
+   viewer profile and confirm a deliberate new sign-in restores viewer access.
+   In the management profile click **Sign out** and complete any Entra
+   logout prompt. Reopen `/admin` and confirm Entra shows its sign-in
+   screen or account picker. A silent return to the console fails the check.
 8. **Run the main checks.** Run
    `pwsh -NoProfile -File server/q01/run.ps1 Check` and answer the
    observation prompts from steps 5–7. The checker also compares the two
@@ -90,7 +95,10 @@ TLS. Only the two private hops into the plaintext Server listener change.
 
 Run `pwsh -NoProfile -File server/q01/run.ps1 Dry`. The script uses the
 disposable S-19 HTTPS issuer with separate management, viewer and unmapped
-identities and an extra group-overage case. It runs both passes, writes
+identities and an extra group-overage case. The issuer keeps an SSO cookie
+and clears it at its end-session endpoint. The browser checks repeated
+viewer reloads after revocation and reopens the console after sign-out.
+The script runs both passes, writes
 `server/scratch/q01/dry-receipt.md` and removes the Docker project and its
 local source image tags. The issuer never starts in an Entra run. Heavy
 build commands use the machine's PowerShell build gate.

@@ -285,6 +285,7 @@ operators:
         let mut fields = fields.as_object().unwrap().clone();
         fields.insert("iss".into(), json!("https://issuer.invalid"));
         fields.entry("sub").or_insert(json!("unmapped"));
+        fields.entry("iat").or_insert(json!(1));
         serde_json::from_value(json!(fields)).unwrap()
     }
 

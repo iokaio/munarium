@@ -557,6 +557,16 @@ has no static credential to put in the legacy cookie.
   the two apart by shape: a JWT is verified as an operator token, anything
   else is looked up as a static token.
 
+**Q-01 amendment.** Proxy sign-out and explicit revocation record the latest
+end time for the tenant, issuer and subject in migration 0101. A new
+session requires an ID token with an `iat` later than this time. Refusals
+are audited, and the recovery link clears the proxy session before
+starting sign-in on the console origin. When configured,
+`MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL` sends the browser to the provider
+logout endpoint after clearing the proxy cookie. The provider SSO
+session survives console sign-out without this setting. See
+[proxy console sign-out](../../guides/console-proxy-sign-on.md#sign-out-and-revocation).
+
 ### Roles
 
 | Role | Pages | Actions |

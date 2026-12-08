@@ -15,6 +15,8 @@ const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const kid = randomUUID();
 const jwk = { ...publicKey.export({ format: "jwk" }), kid, use: "sig", alg: "RS256" };
 const codes = new Map();
+const sso = new Map();
+const ssoCookie = "__Host-q01_sso";
 const user = {
   sub: "smoke-operator",
   name: "Harbour Operator",
@@ -54,6 +56,18 @@ const server = createServer({
   cert: readFileSync("/tls/issuer.crt"),
 }, async (request, response) => {
   const { pathname, searchParams: query } = new URL(request.url, issuer);
+  const session = (request.headers.cookie ?? "").split(/;\s*/)
+    .find((cookie) => cookie.startsWith(ssoCookie + "="))?.slice(ssoCookie.length + 1);
+
+  if (choices && request.method === "GET" && pathname === "/end-session") {
+    sso.delete(session);
+    response.writeHead(302, {
+      location: new URL("/", callback).href,
+      "set-cookie": `${ssoCookie}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`,
+      "cache-control": "no-store",
+    });
+    return response.end();
+  }
 
   if (request.method === "GET" && pathname === "/.well-known/openid-configuration") {
     return json(response, {
@@ -77,7 +91,7 @@ const server = createServer({
         !query.get("code_challenge") || !query.get("state")) {
       return json(response, { error: "invalid_request" }, 400);
     }
-    const choice = query.get("fixture_user");
+    const choice = sso.get(session) ?? query.get("fixture_user");
     if (choices && !Object.hasOwn(choices, choice)) {
       const links = Object.keys(choices).map((name) => {
         const next = new URL(pathname, issuer);
@@ -94,7 +108,14 @@ const server = createServer({
     const redirect = new URL(callback);
     redirect.searchParams.set("code", code);
     redirect.searchParams.set("state", query.get("state"));
-    response.writeHead(302, { location: redirect.href, "cache-control": "no-store" });
+    const headers = { location: redirect.href, "cache-control": "no-store" };
+    if (choices && !sso.has(session)) {
+      const id = randomUUID();
+      sso.set(id, choice);
+      setTimeout(() => sso.delete(id), 3600_000).unref();
+      headers["set-cookie"] = `${ssoCookie}=${id}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600`;
+    }
+    response.writeHead(302, headers);
     return response.end();
   }
   if (request.method === "POST" && pathname === "/token") {

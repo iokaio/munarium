@@ -283,6 +283,25 @@ pub(crate) fn console_proxy_from_lookup(
         Some("proxy") => true,
         _ => return Err("MUNARIUM_CONSOLE_AUTH must be token or proxy".into()),
     };
+    let sign_out_url = get("MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL")
+        .map(|value| {
+            reqwest::Url::parse(&value)
+                .ok()
+                .filter(|url| {
+                    value.split_once("://").is_some_and(|(scheme, rest)| {
+                        scheme.eq_ignore_ascii_case("https") && !rest.starts_with('/')
+                    })
+                        && url.scheme() == "https"
+                        && url.host().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.fragment().is_none()
+                        && !value.contains('\\')
+                        && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+                })
+                .ok_or("MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL must be an HTTPS URL without credentials or a fragment")
+        })
+        .transpose()?;
     let token_sign_in = match (proxy, get("MUNARIUM_CONSOLE_TOKEN_SIGN_IN").as_deref()) {
         (_, None) | (true, Some("enabled")) => true,
         (true, Some("disabled")) => false,
@@ -329,6 +348,7 @@ pub(crate) fn console_proxy_from_lookup(
         mapping,
         header,
         token_sign_in,
+        sign_out_url,
     }))
 }
 

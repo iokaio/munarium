@@ -215,7 +215,7 @@ async function exercise(browser) {
     assert.match(await page.locator("body").innerText(), /Matrix answered successfully/);
     assert.equal(await page.getByRole("link", { name: "Matrix journal", exact: true }).count(), 1);
   });
-  await check("Session revocation refuses the old session", async () => {
+  await check("Session revocation refuses repeated reloads with the same proxy cookie", async () => {
     const { page } = mgmt;
     await page.goto(proxy + "/admin/console-sessions");
     const row = page.getByRole("row").filter({ hasText: /viewer/ });
@@ -225,17 +225,31 @@ async function exercise(browser) {
     await action.locator("button").click();
     await page.locator('input[name="confirm"]').fill(id);
     await page.getByRole("button", { name: "revoke this session" }).click();
-    assert.equal((await viewer.page.goto(proxy + "/admin")).status(), 401);
+    // Remove just the Server cookie to exercise session creation too.
+    const first = (await viewer.page.goto(proxy + "/admin")).status();
+    await viewer.page.context().clearCookies({ name: cookie });
+    const second = (await viewer.page.reload()).status();
+    assert.equal(second, 401);
+    assert.equal(first, 401);
+    assert.equal(await viewer.page.getByRole("heading", { name: "Session revoked" }).count(), 1);
+    // The replacement ID token needs an iat strictly after the revocation second.
+    await delay(1100);
+    await Promise.all([
+      viewer.page.waitForResponse((response) => response.url() === proxy + "/admin" && response.status() === 200),
+      viewer.page.getByRole("link", { name: "Sign in again" }).click(),
+    ]);
+    assert.ok((await viewer.page.context().cookies(proxy)).some((item) => item.name === cookie));
   });
-  await check("Sign-out clears console and proxy sessions", async () => {
+  await check("Sign-out clears IdP SSO and reopening the console requires sign-in", async () => {
     const { page } = mgmt;
     await page.goto(proxy + "/admin");
     await page.locator('form[action="/admin/logout"] button').click();
     await page.waitForLoadState();
+    await page.goto(proxy + "/admin");
+    assert.equal(new URL(page.url()).pathname, "/authorize");
+    assert.equal(await page.getByRole("link", { name: "management", exact: true }).count(), 1);
     const cookies = await page.context().cookies(proxy);
     assert.equal(cookies.filter((item) => item.name === cookie || proxyCookie.test(item.name)).length, 0);
-    const response = await page.request.get(proxy + "/admin", { maxRedirects: 0 });
-    assert.ok([302, 303, 401, 403].includes(response.status()));
   });
 }
 

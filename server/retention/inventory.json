@@ -817,6 +817,43 @@
         "coverage": "Store and report tests cover isolation, paging and outcome updates."
       }
     },
+    "console_proxy_session_watermarks": {
+      "retrieval_exclusion": {
+        "read": "Holds proxy identity and session end metadata only.",
+        "cleanup": "Collection exclusion does not change the watermark.",
+        "holds": "No hold API.",
+        "restore": "Restore with the console session state.",
+        "coverage": "Migration inventory and PostgreSQL console session tests."
+      },
+      "access_revocation": {
+        "read": "Session creation rejects an ID token whose issue time is at or before the latest proxy session end for the tenant, issuer and subject.",
+        "cleanup": "The watermark remains after the associated session is pruned.",
+        "holds": "Evidence holds grant no authority.",
+        "restore": "An older backup can predate the watermark. Force fresh proxy sign-ins before serving restored state.",
+        "coverage": "PostgreSQL tests cover cross-replica refusal and acceptance of a newer token."
+      },
+      "logical_removal": {
+        "read": "A later explicit end supersedes the previous watermark for the same identity.",
+        "cleanup": "No cleanup on session expiry or later sign-in.",
+        "holds": "No hold API.",
+        "restore": "Preserve the latest known end when restoring access state.",
+        "coverage": "PostgreSQL tests cover sign-out followed by revocation."
+      },
+      "physical_erasure": {
+        "read": "No per-identity erasure API.",
+        "cleanup": "Retained for the life of the database. The token verifier enforces expiry but sets no maximum token lifetime.",
+        "holds": "No row-level hold.",
+        "restore": "Database operators control retained copies.",
+        "coverage": "No erasure or backup-restore conformance suite."
+      },
+      "protected_retention": {
+        "read": "Server uses the row internally. The tenant's console action report records refusals.",
+        "cleanup": "No scheduled pruning.",
+        "holds": "No legal-hold API.",
+        "restore": "Preserve the watermark alongside restored console session rows.",
+        "coverage": "Console sign-in refusal tests cover tenant-scoped audit."
+      }
+    },
     "console_sessions": {
       "retrieval_exclusion": {
         "read": "Holds no corpus content; collection exclusion does not apply.",
@@ -2808,6 +2845,23 @@
         "src/munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql",
         "src/munarium-store-pg/migrations/0093_console_proxy_identity.sql",
         "src/munarium-store-pg/migrations/0098_console_bootstrap.sql",
+        "src/munarium-server/src/console_sessions.rs"
+      ]
+    },
+    "console_proxy_session_watermarks": {
+      "columns": {
+        "tenant_id": "text",
+        "issuer": "text",
+        "subject": "text",
+        "ended_at": "timestamptz",
+        "signed_out": "boolean"
+      },
+      "content": "Latest proxy-session sign-out or revocation time for each tenant, issuer and subject, plus the reason. Stores no token or session handle.",
+      "json_content": {},
+      "owner": "Server console session store and the database operator responsible for backups.",
+      "policy": "console_proxy_session_watermarks",
+      "origins": [
+        "src/munarium-store-pg/migrations/0101_console_proxy_session_watermarks.sql",
         "src/munarium-server/src/console_sessions.rs"
       ]
     },

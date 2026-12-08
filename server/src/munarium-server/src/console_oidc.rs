@@ -20,6 +20,7 @@ const RETRY: Duration = Duration::from_secs(60);
 pub(crate) struct Claims {
     pub(crate) iss: String,
     pub(crate) sub: String,
+    pub(crate) iat: i64,
     azp: Option<String>,
     #[serde(rename = "nbf")]
     _not_before: Option<u64>,
@@ -413,7 +414,7 @@ pub(crate) mod tests {
             let now = chrono::Utc::now().timestamp();
             json!({
                 "iss":self.url, "aud":"console-test", "sub":subject, "name":"Test operator",
-                "exp":now + 600, "nbf":now - 1
+                "exp":now + 600, "nbf":now - 1, "iat":now
             })
         }
 
@@ -454,6 +455,7 @@ pub(crate) mod tests {
             ),
             ("nbf", json!("invalid"), Refusal::Invalid),
             ("sub", json!(""), Refusal::Invalid),
+            ("iat", json!(null), Refusal::Invalid),
         ] {
             let mut invalid = valid.clone();
             invalid[key] = value;
