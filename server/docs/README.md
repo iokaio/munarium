@@ -64,7 +64,7 @@ and API references when applying them to a new deployment.
 | [guides/collection-vocabularies.md](guides/collection-vocabularies.md) | Versioned vocabulary generation, scoped search, collection queries, publication governance, checked answers, original-file authorization and upgrade/rollback |
 | [guides/getting-started.md](guides/getting-started.md) | From the published Docker image to a persistent corpus application: authenticated writes, shapes, runbooks, ingestion, index approval and evidence retrieval, with optional model completion |
 | [guides/console-proxy-sign-on.md](guides/console-proxy-sign-on.md) | Deploy browser proxy sign-on, map operators and configure upstream TLS and break-glass access |
-| [guides/matrix-console.md](guides/matrix-console.md) | Inspect Matrix journal entries, verification results, mappings and registry history in the Server console |
+| [guides/console.md](guides/console.md) | Inspect Matrix journal entries, verification results, mappings and registry history in the Server console |
 | [guides/managing-key-and-secrets.md](guides/managing-key-and-secrets.md) | Supported AI providers, environment and Docker file secrets, provider verification, rotation and revocation, PostgreSQL passwords, API tokens and capability signing keys |
 | [guides/datastore.md](guides/datastore.md) | Complete Datastore configuration, Docker storage setup, artifact builds and verification, promotion, serving rollout, fleet gates, testing, rollback and links to the existing references |
 | [guides/measuring-performance.md](guides/measuring-performance.md) | Metrics and persisted performance records, repeatable benchmarks, large ingest/index workloads, retrieval and AI query scaling, bottleneck diagnosis and engineering opportunities |

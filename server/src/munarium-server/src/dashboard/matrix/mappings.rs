@@ -8,8 +8,8 @@ use crate::dashboard::{
     states::{stacked_table, timestamp_text},
 };
 use crate::matrix_mgmt::{
-    dto::{EffectiveConfigResponse, GateHistory, JobListResponse, PromotionStatus},
-    AssetKind, Error,
+    dto::{EffectiveConfigResponse, GateHistory, JobRow, PromotionStatus},
+    AssetKind, Client, Error, ResultOf,
 };
 use crate::state::AppState;
 use axum::{
@@ -21,6 +21,9 @@ use std::sync::Arc;
 
 const PATH: &str = "/admin/matrix/mappings";
 const ACTIVE: &str = "matrix mappings";
+const JOB_PAGE_LIMIT: usize = 3;
+const JOB_PAGE_SIZE: usize = 50;
+const MAPPING_JOB_LIMIT: usize = 20;
 
 pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let page = match MatrixPage::open(&state, &headers, PATH, ACTIVE, "Matrix mappings").await {
@@ -78,17 +81,12 @@ pub(super) async fn detail(
         Err(error) => return page.render(StatusCode::OK, page.error(&error)).await,
     };
     let (admin, id) = (&page.admin, &page.request_id);
-    let job_query = [
-        ("kind", "mapping"),
-        ("source", name.as_str()),
-        ("limit", "20"),
-    ];
     let (yaml, promotion, history, config, jobs) = tokio::join!(
         client.asset_yaml(admin, id, AssetKind::Mapping, &name),
         client.promotion(admin, id, &name, &[]),
         client.gate_history(admin, id, &name, &[]),
         client.effective_config(admin, id, &[]),
-        client.jobs(admin, id, &job_query),
+        mapping_jobs(client, &page, &name),
     );
     if let Err(
         error @ Error::Refused {
@@ -114,7 +112,7 @@ pub(super) async fn detail(
     body.push_str(&section("Gate history", &page.panel(history, gate_history)));
     body.push_str(&section(
         "Recent mapping jobs",
-        &page.panel(jobs, |jobs| recent_jobs(jobs, &name)),
+        &page.panel(jobs, |(jobs, scan_limited)| recent_jobs(jobs, scan_limited)),
     ));
     body.push_str(&section(
         &name,
@@ -249,11 +247,43 @@ fn gate_history(history: GateHistory) -> String {
     .render()
 }
 
-fn recent_jobs(jobs: JobListResponse, name: &str) -> String {
+async fn mapping_jobs(
+    client: &Client,
+    page: &MatrixPage<'_>,
+    name: &str,
+) -> ResultOf<(Vec<JobRow>, bool)> {
+    // Matrix has no dedicated target parameter. Scan newest-first reconcile
+    // jobs and match the mapping target exactly.
+    let limit = JOB_PAGE_SIZE.to_string();
+    let mut matching = Vec::new();
+    let mut cursor = None;
+    for _ in 0..JOB_PAGE_LIMIT {
+        let mut query = vec![
+            ("queue", "reconcile"),
+            ("kind", "mapping"),
+            ("limit", limit.as_str()),
+        ];
+        if let Some(cursor) = cursor.as_deref() {
+            query.push(("cursor", cursor));
+        }
+        let jobs = client.jobs(&page.admin, &page.request_id, &query).await?;
+        matching.extend(
+            jobs.jobs
+                .into_iter()
+                .filter(|job| job.kind == "mapping" && job.target == name)
+                .take(MAPPING_JOB_LIMIT - matching.len()),
+        );
+        cursor = jobs.next_cursor;
+        if matching.len() == MAPPING_JOB_LIMIT || cursor.is_none() {
+            return Ok((matching, false));
+        }
+    }
+    Ok((matching, true))
+}
+
+fn recent_jobs(jobs: Vec<JobRow>, scan_limited: bool) -> String {
     let rows = jobs
-        .jobs
         .into_iter()
-        .filter(|job| job.kind == "mapping" && job.target == name)
         .map(|job| {
             vec![
                 esc(&job.id),
@@ -264,17 +294,27 @@ fn recent_jobs(jobs: JobListResponse, name: &str) -> String {
             ]
         })
         .collect::<Vec<_>>();
-    if rows.is_empty() {
-        return Panel::Empty {
-            appears: "No recent mapping jobs.",
+    let panel = if rows.is_empty() {
+        Panel::Empty {
+            appears: if scan_limited {
+                "No jobs for this mapping in the queue pages checked."
+            } else {
+                "No recent mapping jobs."
+            },
             creates: "Reconcile jobs appear here after Matrix queues them.",
         }
-        .render();
+    } else {
+        Panel::Ok(stacked_table(
+            &["Job", "State", "Attempts", "Created", "Refusal code"],
+            &rows,
+            "",
+        ))
+    };
+    let mut body = panel.render();
+    if scan_limited {
+        body.push_str(&format!(
+            "<p>Search stopped after {JOB_PAGE_LIMIT} pages of up to {JOB_PAGE_SIZE} reconcile jobs. Older jobs may exist.</p>",
+        ));
     }
-    Panel::Ok(stacked_table(
-        &["Job", "State", "Attempts", "Created", "Refusal code"],
-        &rows,
-        "",
-    ))
-    .render()
+    body
 }

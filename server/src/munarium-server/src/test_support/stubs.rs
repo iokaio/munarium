@@ -271,6 +271,11 @@ impl Stub {
             .insert((method.to_ascii_uppercase(), path.to_string()), reply);
     }
 
+    /// Answer a request with this exact path and query.
+    pub(crate) fn set_query(&self, method: &str, path: &str, query: &str, reply: Reply) {
+        self.set(method, &format!("{path}?{query}"), reply);
+    }
+
     /// Answer every route not [`set`](Stub::set) with `reply`.
     pub(crate) fn set_fallback(&self, reply: Reply) {
         *self.inner.fallback.lock().unwrap() = reply;
@@ -309,13 +314,15 @@ async fn handle(State(inner): State<Arc<Inner>>, req: Request) -> Response {
         query: req.uri().query().map(str::to_owned),
         headers,
     });
-    let reply = inner
-        .routes
-        .lock()
-        .unwrap()
-        .get(&(method, path))
-        .cloned()
-        .unwrap_or_else(|| inner.fallback.lock().unwrap().clone());
+    let reply = {
+        let routes = inner.routes.lock().unwrap();
+        req.uri()
+            .query()
+            .and_then(|query| routes.get(&(method.clone(), format!("{path}?{query}"))))
+            .or_else(|| routes.get(&(method, path)))
+            .cloned()
+    }
+    .unwrap_or_else(|| inner.fallback.lock().unwrap().clone());
     reply.respond().await
 }
 
