@@ -540,6 +540,9 @@ pub struct DriftReport {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DriftedAssetRow {
+    /// Absent on older Matrix versions and on legacy journal records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub asset_ref: String,
     /// The request id of the in-place apply: the decision id the console
     /// recorded.
