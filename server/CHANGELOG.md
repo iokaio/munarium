@@ -11,6 +11,11 @@ for registry availability, digests and public signing instructions. The detailed
 - Repository: `AGENTS.md` is now the only agent instruction file and points to
   the AI documentation in `docs/ai/`. `CLAUDE.md` is removed, and the hygiene
   and gate-equivalence checks reject it if it returns.
+- Add the console page-test harness: every console page is rendered in
+  each listed state against loopback Matrix and inference stubs, and
+  checked for scripts, labels, CSRF fields, styles, state markers, secret
+  markers, stacked-table labels, served links, `view` forms and the
+  plaintext banner. A navigation page without cases fails. Test-only.
 - Console page fixes (1.6.0 unit S-04). The collections list has six
   columns: collection, status, active index, documents, last source bound
   and inference; the other facts are on each collection's page. Recent bulk
