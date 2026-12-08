@@ -162,21 +162,16 @@ pub(super) async fn detail(
         client.jobs(admin, id, &sync_jobs),
         client.drift(admin, id, &[]),
     );
-    let actions = if yaml.is_ok() {
-        let controls = operate::controls(
-            client,
-            admin,
-            id,
-            &[Action::Probe, Action::Introspect, Action::Sync],
-            false,
-            |available| available.target(&name),
-            |error| page.failure(error),
-        )
-        .await;
-        section("Source actions", controls)
-    } else {
-        String::new()
-    };
+    let controls = operate::controls(
+        client,
+        admin,
+        id,
+        &[Action::Probe, Action::Introspect, Action::Sync],
+        false,
+        |available| available.target(&name),
+        |error| page.failure(error),
+    )
+    .await;
     let body = [
         format!(
             "<p>{}</p><p>Source <code>{}</code></p>",
@@ -186,7 +181,7 @@ pub(super) async fn detail(
         section("Checkpoints", page.result(checkpoints, checkpoint_table)),
         section("Recent sync runs", page.result(runs, sync_runs)),
         section("Recent jobs", page.result(jobs, job_table)),
-        actions,
+        section("Source actions", controls),
         section(
             "Registry drift",
             page.result(drift, |r| {

@@ -301,21 +301,16 @@ pub(super) async fn detail(
             .render()
         })
     });
-    let actions = if asset.is_ok() {
-        let controls = operate::controls(
-            client,
-            admin,
-            id,
-            &[Action::DocumentSync, Action::ResetPass],
-            false,
-            |available| available.target(&name),
-            |error| page.failure(error),
-        )
-        .await;
-        section("Document source actions", controls)
-    } else {
-        String::new()
-    };
+    let controls = operate::controls(
+        client,
+        admin,
+        id,
+        &[Action::DocumentSync, Action::ResetPass],
+        false,
+        |available| available.target(&name),
+        |error| page.failure(error),
+    )
+    .await;
     let body = [
         format!(
             "<p>{}</p><p>Document source <code>{}</code></p>",
@@ -323,7 +318,7 @@ pub(super) async fn detail(
             esc(&name)
         ),
         section("Committed item status", format!("{lookup}{status}")),
-        actions,
+        section("Document source actions", controls),
         section(
             "Document skips",
             page.result(skips, |report| skip_table(report, &path, item)),
