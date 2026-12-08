@@ -208,9 +208,9 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_TLS_CERT_FILE` | — | **required** while TLS is enabled (outside the platform profile): PEM, the leaf certificate first and then any intermediates. Its names must include the host name each caller uses. Unset, missing, unreadable or not PEM stops startup (exit 2) before anything binds; so does setting it with `MUNARIUM_TLS=disabled`. Read once at startup: rotate by replacing the file and restarting |
 | `MUNARIUM_TLS_KEY_FILE` | — | **required** with the certificate file: PEM, one private key that matches the certificate (a mismatch stops startup). On Unix it must not be readable by other users: a key owned by any user but root allows its owner only (`0600` or stricter), and a root-owned key may also be group-readable (`0640`, as a Kubernetes Secret volume with `fsGroup` mounts it); anything wider stops startup. Windows has no mode bits to check, so protect the key with the folder's access control list. Its contents are never logged or displayed |
 | `MUNARIUM_CONSOLE_PUBLIC_URL` | unset | the origin browsers use for the console, such as `https://console.example`: a scheme, a host and an optional port, nothing else. Set it when a load balancer, ingress or proxy terminates TLS in front of a plaintext Server (`MUNARIUM_TLS=disabled`): an `https://` origin keeps the session cookie `Secure`. An `http://` origin with a TLS listener stops startup. Server reads no `X-Forwarded-Proto` or similar header for this |
-| `MUNARIUM_MATRIX_BASE_URL` | unset | Matrix query-plane address for runbooks and the unified console. Required to enable Matrix management. Use HTTPS unless `MUNARIUM_OUTBOUND_TLS=optional` |
+| `MUNARIUM_MATRIX_BASE_URL` | unset | Query-plane address of the single Matrix deployment used by Server and the console. Required to enable Matrix management. Use HTTPS unless `MUNARIUM_OUTBOUND_TLS=optional` |
 | `MUNARIUM_MATRIX_TOKEN` | unset | bearer used by the Matrix evidence provider for runbook data views. Supply the console's separate credential through `MUNARIUM_MATRIX_CONSOLE_TOKEN_REF` |
-| `MUNARIUM_MATRIX_CONTROL_URL` | unset, uses `MUNARIUM_MATRIX_BASE_URL` | Matrix control-plane address for console management. With split Matrix roles, verification actions use the base URL. Both addresses must use HTTPS unless `MUNARIUM_OUTBOUND_TLS=optional` |
+| `MUNARIUM_MATRIX_CONTROL_URL` | unset, uses `MUNARIUM_MATRIX_BASE_URL` | Control-plane address of the same Matrix deployment when its roles are split. Verification actions use the base URL. Both addresses must use HTTPS unless `MUNARIUM_OUTBOUND_TLS=optional` |
 | `MUNARIUM_MATRIX_ADMIN_URL` | removed | Remove this old console link setting. Server warns at startup if it is set. |
 | `MUNARIUM_MATRIX_CONSOLE_TOKEN_REF` | unset | environment variable name or `file:<path>` for the Matrix console service bearer. Proxy sign-on also forwards the current verified ID token. Shared-credential reads need a Matrix `mgmt` bearer, and writes use a Matrix `rw` token entered for the action |
 | `MUNARIUM_CONSOLE_MATRIX_SHARED` | `enabled` | set to `disabled` to make Matrix read-only under token sign-in |
@@ -322,6 +322,15 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_INSTANCE_ID` | `HOSTNAME`→`COMPUTERNAME`→random | this instance's identity in logs and interaction rows |
 | `MUNARIUM_SHUTDOWN_GRACE_SECS` | `20` | drain window on SIGTERM/SIGINT (/readyz flips to 503 "draining" the moment the signal fires) |
 | `MUNARIUM_SECRET_ANTHROPIC` / `MUNARIUM_SECRET_OPENAI` / `MUNARIUM_SECRET_OPENROUTER` | unset | default BYOK provider keys (inject them from your secret store in a deployed environment) — power the default-provider rule (config name `default`: anthropic → openai → openrouter) and `GET /healthai` (live probe of the nine built-in tier models: haiku/sonnet/fable-5-1, gpt-5.4-mini/gpt-5.4/gpt-5.6-sol, deepseek-v4-flash/glm-5.2/glm-5.3) |
+
+### Matrix deployment limits
+
+Server 1.6 and its console manage one Matrix deployment. Set
+`MUNARIUM_MATRIX_BASE_URL` to its query address and, if that deployment
+splits roles, `MUNARIUM_MATRIX_CONTROL_URL` to its control address.
+The same Matrix can hold both database data sources and document sources
+such as Confluence. Support for separate Matrix deployments, such as
+one for databases and another for Confluence, is planned for 1.7.
 
 ## Workspace layout
 

@@ -45,6 +45,8 @@ inference probes and attempts are `tls_not_trusted`, `tls_name_mismatch`,
 `readyz_not_offered`.
 
 The inference console uses these TLS codes to explain an unreachable endpoint.
+The Needs attention page links TLS handshake failures to the affected
+product and marks a timed-out or unreadable check **unavailable**.
 The console records a probe confirmation against a changed configuration as
 `stale-plan` and returns HTTP 409. Open a fresh review to confirm the current
 configuration.

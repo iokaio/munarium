@@ -4145,20 +4145,16 @@ mod tests {
             strip_at < body.find("<h2>control plane</h2>").unwrap(),
             "the strip leads the page"
         );
-        assert!(
-            body.contains("could not be read, so this is not an all-clear"),
-            "{body}"
-        );
+        assert!(body.contains("/admin/attention"));
+        let body = body_string(get(&state, "/admin/attention", Some("m"), false).await).await;
+        assert!(body.contains("unavailable</span>"), "{body}");
         for what in [
             "runs awaiting gate approval",
             "blocking gate findings in the last 24 hours",
             "index build jobs failed in the last 24 hours",
             "guarded commands with an unresolved outcome",
         ] {
-            assert!(
-                body.contains(&format!("unavailable</span> {what}")),
-                "{what}: {body}"
-            );
+            assert!(body.contains(&format!(">{what}")), "{what}: {body}");
         }
         // Observed (process state) and zero on this replica: not listed.
         assert!(!body.contains("cannot serve yet"), "{body}");
@@ -4186,6 +4182,7 @@ mod tests {
         ]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
+        cfg.token_revocation_check = true;
         let state = AppState::new(cfg).await.expect("state");
         let pool = state.pg_pool().expect("pool").clone();
         for sql in [
@@ -4265,7 +4262,7 @@ mod tests {
             body.contains(r#"<span class="badge good">clear</span>"#),
             "{body}"
         );
-        assert!(body.contains("7 of 7 checks read"), "{body}");
+        assert!(body.contains("checks read, each zero"), "{body}");
     }
 
     // -----------------------------------------------------------------------
@@ -8129,11 +8126,15 @@ operators:
                 | "/admin/matrix/jobs" => "not-configured",
                 _ => "not-yet-available",
             };
-            assert!(
-                body.contains(&format!(r#"data-state="{marker}""#)),
-                "{href}: {body}"
-            );
-            assert_eq!(body.matches("data-state=").count(), 1, "{href}");
+            if *href == "/admin/attention" {
+                assert!(body.contains(r#"id="attention-h""#), "{href}: {body}");
+            } else {
+                assert!(
+                    body.contains(&format!(r#"data-state="{marker}""#)),
+                    "{href}: {body}"
+                );
+                assert_eq!(body.matches("data-state=").count(), 1, "{href}");
+            }
             assert!(!body.contains("<script"), "{href}");
             html_checks::assert_operable(href, &body);
             assert_classes_styled(href, &body);
