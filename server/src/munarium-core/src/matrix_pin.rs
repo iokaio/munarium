@@ -22,7 +22,7 @@ pub const VERIFIED_SOURCE_COMMIT: &str = "643863fcb4433c8236f3ab22ca812f17c354f3
 pub const PUBLISHER_REVISION: &str = "ae562bb09235ed5a8bbb0cfc1ef43ebcfc0ed6dc";
 
 /// The review status of [`PUBLISHER_REVISION`] when this pin was generated.
-pub const PUBLISHER_REVIEW: &str = "merged: iokaio/munarium-matrix main (ae562bb, #32; includes #33)";
+pub const PUBLISHER_REVIEW: &str = "merged: iokaio/munarium-matrix main (ae562bb, #32/#33)";
 
 /// SHA-256 of the export file's bytes.
 pub const EXPORT_SHA256: &str = "ca6f0099f802bde20d2e061c6ec400839e99b7067cb9e3a78e21a211802b3eca";
