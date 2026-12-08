@@ -270,6 +270,15 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
             403,
             "Matrix rw is required.",
         ),
+        (
+            Reply::Json(
+                403,
+                json!({"type":"https://munarium.ioka.io/problems/matrix/tenant_unverified",
+                       "detail":"Matrix authentication is disabled."}),
+            ),
+            403,
+            "tenant_unverified",
+        ),
         (Reply::Json(503, json!({})), 502, "unreachable"),
     ] {
         stub.set("POST", upstream, reply);
@@ -286,7 +295,7 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
         .iter()
         .filter(|request| request.method == "POST")
         .collect();
-    assert_eq!(writes.len(), 3);
+    assert_eq!(writes.len(), 4);
     assert!(writes.iter().all(|request| {
         request.path == upstream
             && request.headers.iter().any(|(name, value)| {
@@ -300,7 +309,7 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
                 .iter()
                 .any(|(_, value)| value.contains(ACTION_TOKEN)))
             .count(),
-        3
+        writes.len()
     );
     let (_, audit) = render_request(
         state,
@@ -317,6 +326,7 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
         .1;
     assert!(audit.contains(request_id));
     assert!(audit.contains("invalid-slice-date"));
+    assert!(audit.contains("tenant_unverified"));
     assert!(!audit.contains(ACTION_TOKEN));
 
     let stub = stubs::matrix(&pki, Transport::Tls, Condition::Healthy).await;
@@ -339,6 +349,66 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
     assert!(!catalogue.contains(path));
     assert!(catalogue.contains(crate::matrix_mgmt::QUERY_DOCUMENT_RUNS));
     assert!(stub.seen().iter().all(|request| request.method != "POST"));
+}
+
+#[tokio::test]
+async fn s11_mapping_decisions_require_both_advertised_capabilities() {
+    let pki = RunPki::generate();
+    for (present, missing) in [
+        ("conditional-decisions", "decision-id-correlation"),
+        ("decision-id-correlation", "conditional-decisions"),
+    ] {
+        let stub = stubs::matrix(&pki, Transport::Tls, Condition::Healthy).await;
+        let mut config = crate::providers_api::usage_tests::test_config(None, auth(), false);
+        let _token_file = configure(&mut config, &pki, &stub).unwrap();
+        replies(&stub, Condition::Healthy, false, true, None);
+        let mut version: Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/matrix-management/version.json"
+        ))
+        .unwrap();
+        version["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("expected-tenant"), json!(present)]);
+        stub.set("GET", "/version", Reply::Json(200, version));
+        stub.set(
+            "GET",
+            "/v1/mappings/sample",
+            Reply::Yaml("metadata: {name: sample, version: 2}\n".into()),
+        );
+        let state = AppState::new(config).await.unwrap();
+        let (status, page) = fetch(&state, "/admin/matrix/mappings/sample", Role::Mgmt).await;
+        assert_eq!(status, 200);
+        assert!(page.contains("/admin/matrix/actions/mapping-run/sample"));
+        assert!(page.contains(missing));
+        let csrf = action_csrf(&state).await;
+        for action in ["promote", "demote", "rollback"] {
+            let path = format!("/admin/matrix/actions/{action}/sample");
+            assert!(!page.contains(&path));
+            let (status, review) = fetch(&state, &path, Role::Mgmt).await;
+            assert_eq!(status, 200);
+            assert!(review.contains(missing));
+            assert!(!review.contains(r#"name="plan""#));
+            let (status, result) = render_request(
+                &state,
+                action_post(
+                    &path,
+                    Role::Mgmt,
+                    &[
+                        ("_csrf", &csrf),
+                        ("plan", "previous-review"),
+                        ("confirm", "sample"),
+                        ("decision_id", "ticket"),
+                        ("matrix_token", ACTION_TOKEN),
+                    ],
+                ),
+            )
+            .await;
+            assert_eq!(status, 409, "{action} without {missing}");
+            assert!(result.contains(missing));
+        }
+        assert!(stub.seen().iter().all(|request| request.method != "POST"));
+    }
 }
 
 #[tokio::test]
