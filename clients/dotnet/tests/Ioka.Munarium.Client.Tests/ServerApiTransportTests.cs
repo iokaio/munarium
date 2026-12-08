@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+using Grpc.Core;
 using Grpc.Net.Client;
 using Xunit;
 
@@ -6,6 +7,17 @@ namespace Ioka.Munarium.Client.Tests;
 
 public class ServerApiTransportTests
 {
+    [Fact]
+    public void GrpcTlsHandshakeFailureIsATransportError()
+    {
+        var handshake = new HttpRequestException(HttpRequestError.SecureConnectionError, "TLS handshake failed");
+        var clientFailure = new RpcException(new Status(StatusCode.Internal, "connection failed", handshake));
+        Assert.IsType<MunariumTransportException>(Errors.FromRpc(clientFailure));
+
+        var serverFailure = new RpcException(new Status(StatusCode.Internal, "storage failed"));
+        Assert.IsType<MunariumStorageException>(Errors.FromRpc(serverFailure));
+    }
+
     private sealed class Handler : HttpMessageHandler
     {
         public bool Disposed { get; private set; }
