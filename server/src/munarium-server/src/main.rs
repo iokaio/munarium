@@ -152,6 +152,10 @@ fn main() {
     runtime.block_on(serve());
 }
 
+/// Subcommands that run once against the configuration and bind no
+/// listener: they read no certificate and need no plaintext opt-out.
+const ONE_SHOT_SUBCOMMANDS: [&str; 3] = ["artifact-damage", "console-fleet", "platform-enroll"];
+
 async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("openapi") {
         match serde_json::to_string_pretty(&openapi::doc()) {
@@ -180,21 +184,32 @@ async fn serve() {
 
     // Listener TLS (1.6.0): validated first, and the certificate and key
     // opened and checked, before anything binds. TLS is the default; a missing file is a
-    // configuration error, never a plaintext listener in its place.
-    let transport = match listener_tls::Transport::from_env() {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("config error: {e}");
-            std::process::exit(2);
-        }
+    // configuration error, never a plaintext listener in its place. The
+    // one-shot subcommands below bind no listener, so they need neither a
+    // certificate nor the plaintext opt-out.
+    let one_shot = std::env::args()
+        .nth(1)
+        .is_some_and(|a| ONE_SHOT_SUBCOMMANDS.contains(&a.as_str()));
+    let (transport, listener_tls) = if one_shot {
+        (None, None)
+    } else {
+        let transport = match listener_tls::Transport::from_env() {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("config error: {e}");
+                std::process::exit(2);
+            }
+        };
+        let loaded = match transport.load() {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("config error: {e}");
+                std::process::exit(2);
+            }
+        };
+        (Some(transport), loaded)
     };
-    let listener_tls = match transport.load() {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("config error: {e}");
-            std::process::exit(2);
-        }
-    };
+    let serves_tls = transport.as_ref().is_some_and(|t| t.listener.serves_tls());
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -202,13 +217,13 @@ async fn serve() {
             std::process::exit(2);
         }
     };
-    match (&transport.listener, &transport.public_url) {
-        (listener_tls::ListenerTls::Disabled, Some(url)) if url.https => tracing::warn!(
+    match transport.as_ref().map(|t| (&t.listener, &t.public_url)) {
+        Some((listener_tls::ListenerTls::Disabled, Some(url))) if url.https => tracing::warn!(
             public_url = %url.origin,
             "MUNARIUM_TLS=disabled: the REST and gRPC listeners serve plain HTTP; \
              TLS is terminated upstream at MUNARIUM_CONSOLE_PUBLIC_URL"
         ),
-        (listener_tls::ListenerTls::Disabled, _) => tracing::warn!(
+        Some((listener_tls::ListenerTls::Disabled, _)) => tracing::warn!(
             "MUNARIUM_TLS=disabled: the REST listener (API, MCP, console) and the direct \
              gRPC listener serve plain HTTP, readable by anything on the network path"
         ),
@@ -223,24 +238,26 @@ async fn serve() {
     // The console login (ClearView U10). `legacy` is the v1.4 default; the
     // switch is an explicit operator decision (docs/design/console-sessions.md).
     match console_sessions::ConsoleSessionSettings::from_env() {
-        Ok(s) if s.sessions() => {
-            tracing::info!(
-                idle_secs = s.idle_secs,
-                max_secs = s.max_secs,
-                secure_cookie = s.secure_cookie,
-                "console sessions enabled (MUNARIUM_CONSOLE_SESSIONS=enabled)"
-            );
+        Ok(s) => {
+            if s.sessions() {
+                tracing::info!(
+                    idle_secs = s.idle_secs,
+                    max_secs = s.max_secs,
+                    secure_cookie = s.secure_cookie,
+                    "console sessions enabled (MUNARIUM_CONSOLE_SESSIONS=enabled)"
+                );
+            }
+            // The posture covers every login, the v1.4 cookie included.
             if s.secure_cookie
                 && console_sessions::cookie_secure_setting_is_false(|k| std::env::var(k).ok())
             {
                 tracing::warn!(
                     "MUNARIUM_CONSOLE_COOKIE_SECURE=false is overridden: the console is served \
                      over HTTPS (a TLS listener or an https:// MUNARIUM_CONSOLE_PUBLIC_URL), so \
-                     its session cookie is always Secure"
+                     its cookie is always Secure"
                 );
             }
         }
-        Ok(_) => {}
         Err(e) => {
             eprintln!("config error: {e}");
             std::process::exit(2);
@@ -490,7 +507,7 @@ async fn serve() {
         };
         tracing::info!(
             addr = %socket,
-            tls = transport.listener.serves_tls(),
+            tls = serves_tls,
             "direct gRPC plane listening"
         );
         let capture_layer = middleware::GrpcCaptureLayer {

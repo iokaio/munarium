@@ -37,6 +37,18 @@ static_resources:
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+          # 1.6.0: TLS to the client as well. Envoy serves its own certificate
+          # from the generated set (envoy.crt, envoy.key); it never holds
+          # Server's key. ALPN offers h2 for gRPC and http/1.1 for REST.
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                alpn_protocols: [h2, http/1.1]
+                tls_certificates:
+                  - certificate_chain: { filename: /tls/envoy.crt }
+                    private_key: { filename: /tls/envoy.key }
   clusters:
     - name: munarium_grpc
       type: STRICT_DNS
@@ -50,7 +62,7 @@ static_resources:
           common_tls_context:
             alpn_protocols: [h2]
             validation_context:
-              trusted_ca: { filename: /tls/set/ca.crt }
+              trusted_ca: { filename: /tls/ca.crt }
               match_typed_subject_alt_names:
                 - san_type: DNS
                   matcher: { exact: munarium-server }
@@ -82,7 +94,7 @@ static_resources:
           common_tls_context:
             alpn_protocols: [http/1.1]
             validation_context:
-              trusted_ca: { filename: /tls/set/ca.crt }
+              trusted_ca: { filename: /tls/ca.crt }
               match_typed_subject_alt_names:
                 - san_type: DNS
                   matcher: { exact: munarium-server }

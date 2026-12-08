@@ -2,8 +2,10 @@
 #   application/grpc  -> munarium-server:50051 (h2)
 #   everything else   -> munarium-server:8080  (REST)
 # Production uses Envoy Gateway (Gateway API) on AKS with TLS; this compose profile
-# demonstrates the same routing locally on :8443 (h2c to the client). Since 1.6.0
-# the hop to Server is HTTPS, verified against the generated CA in the tls volume.
+# demonstrates the same routing locally on :8443. Since 1.6.0 both hops are
+# HTTPS: Envoy serves its own certificate to the client, and re-encrypts to
+# Server, verifying it against the generated CA. Compose mounts only ca.crt,
+# envoy.crt and envoy.key here, never Server's key.
 static_resources:
   listeners:
     - name: gateway
@@ -37,6 +39,18 @@ static_resources:
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+          # 1.6.0: TLS to the client as well. Envoy serves its own certificate
+          # from the generated set (envoy.crt, envoy.key); it never holds
+          # Server's key. ALPN offers h2 for gRPC and http/1.1 for REST.
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                alpn_protocols: [h2, http/1.1]
+                tls_certificates:
+                  - certificate_chain: { filename: /tls/envoy.crt }
+                    private_key: { filename: /tls/envoy.key }
   clusters:
     - name: munarium_grpc
       type: STRICT_DNS
@@ -50,7 +64,7 @@ static_resources:
           common_tls_context:
             alpn_protocols: [h2]
             validation_context:
-              trusted_ca: { filename: /tls/set/ca.crt }
+              trusted_ca: { filename: /tls/ca.crt }
               match_typed_subject_alt_names:
                 - san_type: DNS
                   matcher: { exact: munarium-server }
@@ -78,7 +92,7 @@ static_resources:
           common_tls_context:
             alpn_protocols: [http/1.1]
             validation_context:
-              trusted_ca: { filename: /tls/set/ca.crt }
+              trusted_ca: { filename: /tls/ca.crt }
               match_typed_subject_alt_names:
                 - san_type: DNS
                   matcher: { exact: munarium-server }

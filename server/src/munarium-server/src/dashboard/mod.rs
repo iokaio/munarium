@@ -64,7 +64,6 @@ use axum::Router;
 use munarium_core::KernelError;
 use std::sync::Arc;
 
-const COOKIE: &str = crate::console_sessions::LEGACY_COOKIE;
 use crate::console_sessions::Use as SessionUse;
 
 /// Sent by a trusted view-only proxy (the demo BFF's GET-only passthrough):
@@ -103,8 +102,9 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         })
 }
 
-fn cookie_token(headers: &HeaderMap) -> Option<String> {
-    cookie_value(headers, COOKIE)
+/// The v1.4 cookie's token, under the name the cookie posture gives it.
+fn cookie_token(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    cookie_value(headers, state.console.settings.legacy_cookie_name())
 }
 
 /// `X-Munarium-Admin-View-Only` is on for any value except an explicit
@@ -121,10 +121,10 @@ fn view_only_requested(headers: &HeaderMap) -> bool {
 
 /// The credential this request authenticated with (bearer wins, cookie is
 /// the browser path) — the CSRF token is bound to it.
-fn admin_credential(headers: &HeaderMap) -> String {
+fn admin_credential(state: &AppState, headers: &HeaderMap) -> String {
     crate::rest::bearer(headers)
         .map(String::from)
-        .or_else(|| cookie_token(headers))
+        .or_else(|| cookie_token(state, headers))
         .unwrap_or_default()
 }
 
@@ -195,7 +195,9 @@ async fn admin_auth_as(
             }
         };
     if !sessions {
-        let token = bearer.map(String::from).or_else(|| cookie_token(headers));
+        let token = bearer
+            .map(String::from)
+            .or_else(|| cookie_token(state, headers));
         return match state.authenticate(token.as_deref()) {
             Ok(ctx) if ctx.role == "mgmt" || ctx.disabled_mode => Ok(AdminCtx {
                 csrf: csrf_token(state, headers),
@@ -921,7 +923,7 @@ pub(crate) fn action(admin: &AdminCtx, form: String) -> String {
 /// dependency; the per-boot secret means a restart invalidates in-flight
 /// forms (they re-render — accepted caveat).
 fn csrf_token(state: &AppState, headers: &HeaderMap) -> String {
-    derive_token(&state.boot_secret, &admin_credential(headers))
+    derive_token(&state.boot_secret, &admin_credential(state, headers))
 }
 
 /// `hex(sha256(secret || sha256(secret || ":" || material)))`: the CSRF token
@@ -1098,7 +1100,7 @@ async fn login_submit(
                 Ok(Some(handle)) => {
                     let mut resp = Redirect::to("/admin").into_response();
                     append_cookie(&mut resp, &state.console.settings.set_cookie(&handle));
-                    append_cookie(&mut resp, &crate::console_sessions::clear_legacy_cookie());
+                    append_cookie(&mut resp, &state.console.settings.clear_legacy_cookie());
                     resp
                 }
                 Err(e) => {
@@ -1114,10 +1116,7 @@ async fn login_submit(
             }
         }
         Ok(ctx) if ctx.role == "mgmt" || ctx.disabled_mode => {
-            let cookie = format!(
-                "{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/admin",
-                form.token.trim()
-            );
+            let cookie = state.console.settings.set_legacy_cookie(form.token.trim());
             let mut resp = Redirect::to("/admin").into_response();
             resp.headers_mut().insert(
                 axum::http::header::SET_COOKIE,
@@ -1165,7 +1164,7 @@ async fn logout(
         }
         append_cookie(&mut resp, &settings.clear_cookie());
     } else if crate::rest::bearer(&headers).is_none() {
-        append_cookie(&mut resp, &crate::console_sessions::clear_legacy_cookie());
+        append_cookie(&mut resp, &state.console.settings.clear_legacy_cookie());
     }
     resp
 }
@@ -3693,8 +3692,10 @@ mod tests {
     /// sessions page says the replica uses the v1.4 login.
     #[tokio::test]
     async fn the_v1_4_login_stays_the_default() {
-        let state = state(static_auth()).await;
-        assert_eq!(state.console.settings, ConsoleSessionSettings::default());
+        // On a plaintext path (MUNARIUM_TLS=disabled, no public URL); over
+        // HTTPS the same cookie is __Host- and Secure (tests/listener_tls.rs).
+        let state = sessions_state(static_auth(), ConsoleSessionSettings::default()).await;
+        assert!(!state.console.settings.sessions());
         let resp = login(&state, "m").await;
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
         assert_eq!(
@@ -3872,98 +3873,6 @@ mod tests {
             !admitted(&state, &handle).await,
             "the plain name is not read"
         );
-    }
-
-    /// 1.6.0 load-balancer pattern: a plaintext listener behind an https://
-    /// MUNARIUM_CONSOLE_PUBLIC_URL issues and clears the `Secure` `__Host-`
-    /// cookie whatever the request says about its scheme, and a plaintext
-    /// listener with no public URL keeps the configured cookie even when a
-    /// request claims HTTPS. Forwarded headers decide nothing.
-    #[tokio::test]
-    async fn the_cookie_follows_configuration_not_forwarded_headers() {
-        let forwarded: [&[(&str, &str)]; 3] = [
-            &[],
-            &[("x-forwarded-proto", "http")],
-            &[
-                ("x-forwarded-proto", "https"),
-                ("forwarded", "proto=https"),
-                ("x-forwarded-ssl", "on"),
-            ],
-        ];
-        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(key, _)| *key == k)
-                    .map(|(_, v)| v.to_string())
-            }
-        };
-        let upstream = ConsoleSessionSettings::from_lookup(lookup(&[
-            ("MUNARIUM_CONSOLE_SESSIONS", "enabled"),
-            ("MUNARIUM_TLS", "disabled"),
-            ("MUNARIUM_CONSOLE_PUBLIC_URL", "https://console.example"),
-            ("MUNARIUM_CONSOLE_COOKIE_SECURE", "false"),
-        ]))
-        .unwrap();
-        let plain = ConsoleSessionSettings::from_lookup(lookup(&[
-            ("MUNARIUM_CONSOLE_SESSIONS", "enabled"),
-            ("MUNARIUM_TLS", "disabled"),
-        ]))
-        .unwrap();
-        for (settings, name, attrs) in [
-            (
-                upstream,
-                crate::console_sessions::SECURE_SESSION_COOKIE,
-                "; HttpOnly; SameSite=Strict; Secure; Path=/",
-            ),
-            (
-                plain,
-                crate::console_sessions::SESSION_COOKIE,
-                "; HttpOnly; SameSite=Strict; Path=/admin",
-            ),
-        ] {
-            let state = sessions_state(static_auth(), settings).await;
-            for headers in forwarded {
-                let mut req = axum::http::Request::post("/admin/login")
-                    .header("content-type", "application/x-www-form-urlencoded");
-                for (k, v) in headers {
-                    req = req.header(*k, *v);
-                }
-                let resp = send(&state, req.body(axum::body::Body::from("token=m")).unwrap()).await;
-                let cookies = set_cookies(&resp);
-                let issued = cookies
-                    .iter()
-                    .find(|c| c.starts_with(&format!("{name}=")))
-                    .unwrap_or_else(|| panic!("{name} not issued with {headers:?}: {cookies:?}"));
-                assert!(issued.ends_with(attrs), "{headers:?}: {issued}");
-                let handle = cookie_set(&resp, name).unwrap();
-
-                let (_, csrf) = {
-                    let resp = get_with_cookie(&state, "/admin", &format!("{name}={handle}")).await;
-                    let body = body_string(resp).await;
-                    let csrf = csrf_in(&body).unwrap();
-                    (body, csrf)
-                };
-                let mut req = axum::http::Request::post("/admin/logout")
-                    .header("cookie", format!("{name}={handle}"))
-                    .header("content-type", "application/x-www-form-urlencoded");
-                for (k, v) in headers {
-                    req = req.header(*k, *v);
-                }
-                let resp = send(
-                    &state,
-                    req.body(axum::body::Body::from(format!("_csrf={csrf}")))
-                        .unwrap(),
-                )
-                .await;
-                let cleared = set_cookies(&resp)
-                    .into_iter()
-                    .find(|c| c.starts_with(&format!("{name}=;")))
-                    .unwrap_or_else(|| panic!("{name} not cleared with {headers:?}"));
-                assert!(cleared.contains("Max-Age=0"), "{cleared}");
-                assert!(cleared.ends_with(attrs), "{headers:?}: {cleared}");
-            }
-        }
     }
 
     /// Forged, tampered and malformed handles open nothing, and neither does

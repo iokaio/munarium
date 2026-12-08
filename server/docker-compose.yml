@@ -8,13 +8,18 @@
 #                                             (gated test: MUNARIUM_TEST_S3_ENDPOINT)
 #
 # HTTPS end to end (1.6.0): the one-shot tls-init service generates a
-# certificate set into the `tls` volume on first `up` and leaves it alone
-# afterwards (--keep-existing). Both Server instances serve TLS from it and
-# Envoy re-encrypts to them, verifying against its ca.crt. To trust it from
-# the host, copy the CA out once (munarium-tls/ is git-ignored):
+# certificate set into the `tls` volume on first `up`; afterwards it checks
+# the set and writes nothing (--keep-existing refuses an incomplete, foreign
+# or expired set: `docker compose down -v` and `up` again for a new one).
+# Each container mounts only the files it needs, one file at a time
+# (volume subpaths): both Server instances their certificate and key, Envoy
+# ca.crt plus its own certificate and key. Envoy serves TLS on :8443 and
+# re-encrypts to Server, verifying it against ca.crt; it never holds
+# Server's key. To trust the set from the host, copy the CA out once
+# (munarium-tls/ is git-ignored):
 #   docker compose cp tls-init:/home/nonroot/set/ca.crt munarium-tls/ca.crt
 #   curl --cacert munarium-tls/ca.crt https://localhost:8080/healthz
-# `docker compose down -v` removes the set with the other volumes.
+#   curl --cacert munarium-tls/ca.crt https://localhost:8443/healthz   (gateway)
 services:
   tls-init:
     # The Server image's `tls-init` subcommand. It runs as the image's
@@ -27,8 +32,12 @@ services:
       - /home/nonroot/set
       - --name
       - munarium-server
+      - --name
+      - envoy
       - --san
       - munarium-server-b
+      - --san
+      - envoy-cluster
       - --keep-existing
     volumes: [tls:/home/nonroot]
 
@@ -53,7 +62,10 @@ services:
         condition: service_healthy
       tls-init:
         condition: service_completed_successfully
-    volumes: [tls:/tls:ro]
+    # Its own certificate and key only (read-only, one file each).
+    volumes:
+      - { type: volume, source: tls, target: /tls/munarium-server.crt, read_only: true, volume: { subpath: set/munarium-server.crt } }
+      - { type: volume, source: tls, target: /tls/munarium-server.key, read_only: true, volume: { subpath: set/munarium-server.key } }
     environment:
       MUNARIUM_STORE: postgres
       MUNARIUM_DATABASE_URL: postgres://munarium:munarium-dev@postgres:5432/munarium
@@ -61,8 +73,8 @@ services:
       MUNARIUM_STATIC_TOKENS: devtoken:dev-tenant:rw
       MUNARIUM_LOG: info
       # HTTPS on REST and direct gRPC (1.6.0): the set tls-init generated.
-      MUNARIUM_TLS_CERT_FILE: /tls/set/munarium-server.crt
-      MUNARIUM_TLS_KEY_FILE: /tls/set/munarium-server.key
+      MUNARIUM_TLS_CERT_FILE: /tls/munarium-server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/munarium-server.key
       # Document bytes in Postgres — the offline fallback, so the dev
       # profile needs no cloud account. Production is 'az' via
       # MUNARIUM_AZURE_STORAGE_ACCOUNT; s3|gcs|file also exist
@@ -96,7 +108,10 @@ services:
         condition: service_healthy
       tls-init:
         condition: service_completed_successfully
-    volumes: [tls:/tls:ro]
+    # Its own certificate and key only (read-only, one file each).
+    volumes:
+      - { type: volume, source: tls, target: /tls/munarium-server.crt, read_only: true, volume: { subpath: set/munarium-server.crt } }
+      - { type: volume, source: tls, target: /tls/munarium-server.key, read_only: true, volume: { subpath: set/munarium-server.key } }
     environment:
       MUNARIUM_STORE: postgres
       MUNARIUM_DATABASE_URL: postgres://munarium:munarium-dev@postgres:5432/munarium
@@ -104,8 +119,8 @@ services:
       MUNARIUM_STATIC_TOKENS: devtoken:dev-tenant:rw
       MUNARIUM_LOG: info
       # HTTPS on REST and direct gRPC (1.6.0): the set tls-init generated.
-      MUNARIUM_TLS_CERT_FILE: /tls/set/munarium-server.crt
-      MUNARIUM_TLS_KEY_FILE: /tls/set/munarium-server.key
+      MUNARIUM_TLS_CERT_FILE: /tls/munarium-server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/munarium-server.key
       MUNARIUM_SOURCE_STORE: pg
       MUNARIUM_REPLICA_COUNT: "2"
       MUNARIUM_INSTANCE_ID: compose-b
@@ -121,10 +136,13 @@ services:
       - "${MUNARIUM_HOST_GATEWAY:-8443}:8443"
     volumes:
       - ./deploy/envoy/envoy-cluster.yaml:/etc/envoy/envoy.yaml:ro
-      - tls:/tls:ro
-    # Envoy drops to its own unprivileged user; run it as the set's owner
-    # (65532, the uid tls-init writes as) so it can read /tls/set/ca.crt
-    # through the volume's 0700 root. It still runs as a non-root user.
+      - { type: volume, source: tls, target: /tls/ca.crt, read_only: true, volume: { subpath: set/ca.crt } }
+      - { type: volume, source: tls, target: /tls/envoy.crt, read_only: true, volume: { subpath: set/envoy.crt } }
+      - { type: volume, source: tls, target: /tls/envoy.key, read_only: true, volume: { subpath: set/envoy.key } }
+    # Envoy runs unprivileged as the set's owner (65532, the uid tls-init
+    # writes as) so it can read envoy.key, which is 0600. Only ca.crt and its
+    # own certificate and key are mounted: Server's key is not in its
+    # filesystem.
     environment:
       ENVOY_UID: "65532"
       ENVOY_GID: "65532"
@@ -152,10 +170,13 @@ services:
       - "${MUNARIUM_HOST_GATEWAY:-8443}:8443" # gateway plane: REST + gRPC-over-HTTP/2 content-type routed
     volumes:
       - ./deploy/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
-      - tls:/tls:ro
-    # Envoy drops to its own unprivileged user; run it as the set's owner
-    # (65532, the uid tls-init writes as) so it can read /tls/set/ca.crt
-    # through the volume's 0700 root. It still runs as a non-root user.
+      - { type: volume, source: tls, target: /tls/ca.crt, read_only: true, volume: { subpath: set/ca.crt } }
+      - { type: volume, source: tls, target: /tls/envoy.crt, read_only: true, volume: { subpath: set/envoy.crt } }
+      - { type: volume, source: tls, target: /tls/envoy.key, read_only: true, volume: { subpath: set/envoy.key } }
+    # Envoy runs unprivileged as the set's owner (65532, the uid tls-init
+    # writes as) so it can read envoy.key, which is 0600. Only ca.crt and its
+    # own certificate and key are mounted: Server's key is not in its
+    # filesystem.
     environment:
       ENVOY_UID: "65532"
       ENVOY_GID: "65532"

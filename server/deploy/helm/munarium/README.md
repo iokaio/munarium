@@ -80,7 +80,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `builder.staging.sizeLimit` | `""` | a size such as `64Gi` mounts disk-backed `emptyDir` volumes for the build workspace (`MUNARIUM_DATASTORE_STAGING_ROOT=/var/munarium/staging`) and `/tmp` scratch. Empty mounts none |
 | `tls.enabled` | `true` | 1.6.0: HTTPS on Server's REST and direct gRPC listeners. Mounts the Secret below read-only at `/etc/munarium/tls` (mode `0440`, the pod's `fsGroup` 65532), sets `MUNARIUM_TLS_CERT_FILE` and `MUNARIUM_TLS_KEY_FILE`, and switches the probes to `scheme: HTTPS`, on both pod groups. Values without a `tls` key (as reused from a 1.5 release) render TLS too. `false` renders the explicit plaintext opt-out `MUNARIUM_TLS=disabled` and nothing else |
 | `tls.secretName` | `munarium-server-tls` | a `kubernetes.io/tls` Secret: `tls.crt` holds the leaf and then any intermediates, `tls.key` its key. The certificate must list the names callers use, such as `munarium-server`. `munarium-server tls-init --out <dir> --name munarium-server` generates a set; `kubectl create secret tls munarium-server-tls --cert <dir>/munarium-server.crt --key <dir>/munarium-server.key` installs it. Rotate by replacing the Secret and restarting |
-| `tls.publicUrl` | `""` | `MUNARIUM_CONSOLE_PUBLIC_URL`. With `tls.enabled=false` behind a load balancer that serves HTTPS, set its `https://` origin so the console keeps `Secure` cookies |
+| `tls.publicUrl` | `""` | `MUNARIUM_CONSOLE_PUBLIC_URL`. With `tls.enabled=false` behind a load balancer that serves HTTPS, set its `https://` origin so the console keeps `Secure` cookies. An `http://` origin with `tls.enabled` fails the render |
 | `tls.backend.caConfigMap` / `tls.backend.hostname` | `munarium-server-ca` / `munarium-server` | with the gateway and TLS enabled, a Gateway API `BackendTLSPolicy` makes the gateway re-encrypt to Server and verify its certificate: the ConfigMap's `ca.crt` is the CA that signed it, and the host name is one the certificate lists. Empty fails the render; there is no skip-verification value |
 | `staticTokens` | `demo-rw-token:demo:rw,demo-ro-token:demo:ro` | `MUNARIUM_STATIC_TOKENS` — demo literals; replace them |
 | `workloadIdentity.clientId` | `""` | Azure workload-identity UAMI client id. Set: pods get the `azure.workload.identity/use` label + a `munarium` ServiceAccount annotated for federation. Empty: no annotation, so the chart still installs on a non-Azure cluster |
@@ -91,7 +91,9 @@ digest value; use a Helm post-renderer to replace the image with
 | `cell.instances` | `2` | CNPG cluster size (1 primary + 1 replica) |
 | `cell.storage` | `10Gi` | per-instance volume |
 | `cell.imageName` | `ghcr.io/cloudnative-pg/postgresql:16` | CNPG operand image; the official image ships pgvector (the old tensorchord pin was webhook-rejected — see Status) |
-| `gateway.enabled` | `true` | Envoy Gateway resources; the shipped listener is HTTP on port 80. Add an HTTPS listener and certificate for TLS |
+| `gateway.enabled` | `true` | Envoy Gateway resources |
+| `gateway.tls.enabled` | `true` | 1.6.0: the Gateway's listener serves HTTPS on 443, terminating TLS with the Secret below. Values without `gateway.tls` (as reused from a 1.5 release) render HTTPS too. `false` is the explicit plaintext opt-out, the same rule as `tls.enabled`: an HTTP listener on 80, only for TLS that ends at a load balancer in front of the gateway |
+| `gateway.tls.secretName` | `munarium-gateway-tls` | a `kubernetes.io/tls` Secret in the release namespace holding the Gateway's certificate and key, for the names clients use. **Create it before installing** (`kubectl create secret tls munarium-gateway-tls --cert <cert> --key <key>`); the install notes repeat this. Empty fails the render |
 | `directGrpc.enabled` / `directGrpc.port` | `true` / `50051` | plane 3: LoadBalancer straight to the gRPC port |
 
 The database URL is not a value: it comes from the CNPG-generated app secret

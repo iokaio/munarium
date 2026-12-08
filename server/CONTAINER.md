@@ -140,8 +140,13 @@ docker run --rm -v munarium-tls:/home/nonroot munarium-server:<tag> `
 ```
 
 The volume is mounted on the image user's home so that the new volume belongs
-to that user (65532); each key is written readable by that user only. Then
-mount it read-only and point Server at its files:
+to that user (65532); each key is written readable by that user only
+(`0600`). Each file is written to a temporary name and then linked into place,
+so a failed run leaves no partial set. Server refuses a key that other users
+can read: on Unix a key owned by any user but root must be `0600` or
+stricter, and a root-owned key may also be group-readable (`0640`), as a
+Kubernetes Secret volume with `fsGroup` mounts it. Then mount it read-only and
+point Server at its files:
 
 ```yaml
     volumes:
@@ -150,6 +155,14 @@ mount it read-only and point Server at its files:
       MUNARIUM_TLS_CERT_FILE: /tls/set/server.crt
       MUNARIUM_TLS_KEY_FILE: /tls/set/server.key
 ```
+
+To give another container part of the set, mount single files with a volume
+`subpath` (Compose `volume: { subpath: set/ca.crt }`) rather than the whole
+volume, so that a proxy which only verifies Server never holds Server's key;
+the repository's dev `docker-compose.yml` does this for Envoy. A one-shot
+`tls-init ... --keep-existing` service can run on every `up`: it writes
+nothing when the set is complete, matches, chains to `ca.crt` and is within
+its validity period, and refuses any other existing set.
 
 Clients trust `ca.crt` (`curl --cacert`, `MUNARIUMCTL_CA_BUNDLE_FILE` for the
 bundled `/mmctl`, whose default URL is now `https://localhost:8080`). A

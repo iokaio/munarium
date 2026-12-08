@@ -69,11 +69,12 @@ grpcurl -plaintext \
 
 ### 2. Gateway plane (443, gRPC over HTTP/2)
 
-A production gateway can terminate TLS on 443 and route gRPC to port 50051 and
-REST to port 8080. Configure the HTTPS listener and certificate in your own
-ingress configuration: the shipped Helm Gateway declares **HTTP on port 80**,
-with no TLS certificate. Locally, `docker compose --profile gateway up`
-demonstrates routing on port 8443 using **h2c**, despite that port's name.
+A production gateway terminates TLS on 443 and routes gRPC to port 50051 and
+REST to port 8080. Since 1.6.0 the shipped Helm Gateway declares **HTTPS on
+port 443** with the certificate in `gateway.tls.secretName`, and re-encrypts to
+Server; `gateway.tls.enabled: false` is the explicit plaintext opt-out (HTTP
+on port 80). Locally, `docker compose --profile gateway up` demonstrates the
+routing on port 8443 over TLS, with Envoy's certificate from the generated set.
 
 ```bash
 # a configured TLS-terminating ingress routing gRPC to port 50051
@@ -84,8 +85,8 @@ grpcurl -H "authorization: Bearer <token>" \
 grpcurl -H "authorization: Bearer <token>" -H "munarium-uid: user-1" \
   -d '{"version_id":"<existing-version-id>"}' <your-gRPC-host>:443 mmp.v1.QueryService/GetHead
 
-# local compose gateway (h2c)
-grpcurl -plaintext localhost:8443 grpc.health.v1.Health/Check
+# local compose gateway (TLS; trust the generated CA copied out of the tls-init service)
+grpcurl -cacert munarium-tls/ca.crt localhost:8443 grpc.health.v1.Health/Check
 ```
 
 Deployment note: unless disabled, the direct:50051 listener runs in-container, but whether it is

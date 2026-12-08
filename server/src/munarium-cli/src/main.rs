@@ -43,9 +43,19 @@ mod matrix;
 
 use std::time::Duration;
 
+/// Server's default address. 1.6.0: Server serves HTTPS by default.
+const DEFAULT_URL: &str = "https://localhost:8080";
+
+/// The environment line of the usage text.
+fn env_help() -> String {
+    format!(
+        "env: MUNARIUMCTL_URL (default {DEFAULT_URL}), MUNARIUMCTL_TOKEN, MUNARIUMCTL_UID, \
+         {CA_BUNDLE} (extra trust anchors, PEM)"
+    )
+}
+
 fn base() -> String {
-    // 1.6.0: Server serves HTTPS by default.
-    std::env::var("MUNARIUMCTL_URL").unwrap_or_else(|_| "https://localhost:8080".into())
+    std::env::var("MUNARIUMCTL_URL").unwrap_or_else(|_| DEFAULT_URL.into())
 }
 
 /// The setting that names extra trust anchors, for Server and for Matrix.
@@ -1191,9 +1201,7 @@ fn main() {
             eprintln!("  token issue <uid> <level> <scopes,csv> [compartments,csv]   (mgmt token)");
             eprintln!("  datastore status <index-version-id> | verify <v> | rebuild <v> | backfill <collection-id> | bind <v> <staged|shadow> <artifact-id>");
             eprintln!("        (derived-index artifacts; verify/backfill exit 3 on a failure or an incomplete scope)");
-            eprintln!(
-                "env: MUNARIUMCTL_URL (default http://localhost:8080), MUNARIUMCTL_TOKEN, MUNARIUMCTL_UID"
-            );
+            eprintln!("{}", env_help());
             std::process::exit(2);
         }
     }
@@ -1204,6 +1212,17 @@ mod tls_tests {
     //! `mmctl` against a TLS stub with a certificate generated for the run:
     //! an untrusted certificate is refused before any request is sent, and
     //! the same certificate is accepted once its CA is in the bundle.
+
+    #[test]
+    fn the_usage_text_names_the_https_default_and_the_bundle() {
+        let help = super::env_help();
+        assert!(
+            help.contains("MUNARIUMCTL_URL (default https://localhost:8080)"),
+            "{help}"
+        );
+        assert!(!help.contains("http://"), "{help}");
+        assert!(help.contains("MUNARIUMCTL_CA_BUNDLE_FILE"), "{help}");
+    }
     use super::http_client;
     use std::io::{Read as _, Write as _};
     use std::sync::atomic::{AtomicUsize, Ordering};

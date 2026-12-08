@@ -46,8 +46,12 @@ use std::sync::Mutex;
 
 type Result<T> = std::result::Result<T, KernelError>;
 
-/// The v1.4 console cookie: the static mgmt token itself.
+/// The v1.4 console cookie on plain HTTP (`Path=/admin`): the static mgmt
+/// token itself.
 pub const LEGACY_COOKIE: &str = "__munarium_admin";
+/// The v1.4 console cookie whenever the console is served over HTTPS (or
+/// `MUNARIUM_CONSOLE_COOKIE_SECURE=true`): `Secure`, `Path=/`, `__Host-`.
+pub const SECURE_LEGACY_COOKIE: &str = "__Host-munarium_admin";
 /// The session cookie on plain HTTP (`Path=/admin`).
 pub const SESSION_COOKIE: &str = "__munarium_console";
 /// The `Secure` session cookie: the `__Host-` prefix requires `Secure`,
@@ -85,8 +89,10 @@ pub struct ConsoleSessionSettings {
     pub idle_secs: u64,
     /// `MUNARIUM_CONSOLE_SESSION_MAX_SECS`: absolute lifetime from sign-in.
     pub max_secs: u64,
-    /// `Secure` plus the `__Host-` name. Always true when the console is
-    /// served over HTTPS; otherwise `MUNARIUM_CONSOLE_COOKIE_SECURE`.
+    /// `Secure` plus the `__Host-` name, for every console cookie (the
+    /// session handle and the v1.4 cookie alike). Always true when the
+    /// console is served over HTTPS; otherwise
+    /// `MUNARIUM_CONSOLE_COOKIE_SECURE`.
     pub secure_cookie: bool,
 }
 
@@ -112,8 +118,10 @@ impl ConsoleSessionSettings {
     }
 
     /// Reads the settings through `var` (the process environment in
-    /// production). Under `legacy` (the default) the other settings are not
-    /// read at all, so a v1.4 deployment's environment means what it meant.
+    /// production). The cookie posture is read for every login, `legacy`
+    /// (the default) included: the v1.4 cookie carries the mgmt token, so it
+    /// is `Secure` whenever the console is served over HTTPS. Under `legacy`
+    /// the session timing settings are not read.
     pub fn from_lookup(var: impl Fn(&str) -> Option<String>) -> std::result::Result<Self, String> {
         let get = |k: &str| {
             var(k)
@@ -129,8 +137,12 @@ impl ConsoleSessionSettings {
                 ))
             }
         };
+        let secure_cookie = cookie_posture(&var)?;
         if login == ConsoleLogin::Legacy {
-            return Ok(Self::default());
+            return Ok(Self {
+                secure_cookie,
+                ..Self::default()
+            });
         }
         let secs = |key: &str, default: u64, (lo, hi): (u64, u64)| match get(key) {
             None => Ok(default),
@@ -161,23 +173,6 @@ impl ConsoleSessionSettings {
                  MUNARIUM_CONSOLE_SESSION_MAX_SECS ({max_secs})"
             ));
         }
-        let configured = match get("MUNARIUM_CONSOLE_COOKIE_SECURE")
-            .map(|v| v.to_ascii_lowercase())
-            .as_deref()
-        {
-            None | Some("false") | Some("0") | Some("no") => false,
-            Some("true") | Some("1") | Some("yes") => true,
-            Some(other) => {
-                return Err(format!(
-                    "MUNARIUM_CONSOLE_COOKIE_SECURE must be true or false, not {other:?}"
-                ))
-            }
-        };
-        // 1.6.0: the transport decides first. A TLS listener, or a plaintext
-        // one behind an https:// public URL, always issues the Secure cookie;
-        // the setting decides only for a plaintext browser path. This reads
-        // configuration only, never a forwarded-scheme request header.
-        let secure_cookie = configured || crate::listener_tls::browser_path_secure(&var)?;
         Ok(Self {
             login,
             idle_secs,
@@ -202,7 +197,11 @@ impl ConsoleSessionSettings {
         }
     }
 
-    fn cookie_attrs(&self) -> &'static str {
+    /// The attributes of every console cookie, the session handle and the
+    /// v1.4 cookie alike: `HttpOnly; SameSite=Strict`, plus `Secure; Path=/`
+    /// (which the `__Host-` name requires) when the console is served over
+    /// HTTPS, or `Path=/admin` on a plaintext path.
+    pub fn cookie_attributes(&self) -> &'static str {
         if self.secure_cookie {
             "HttpOnly; SameSite=Strict; Secure; Path=/"
         } else {
@@ -213,7 +212,11 @@ impl ConsoleSessionSettings {
     /// `Set-Cookie` for a new handle: a browser-session cookie (no
     /// `Max-Age`); the server enforces expiry.
     pub fn set_cookie(&self, handle: &str) -> String {
-        format!("{}={handle}; {}", self.cookie_name(), self.cookie_attrs())
+        format!(
+            "{}={handle}; {}",
+            self.cookie_name(),
+            self.cookie_attributes()
+        )
     }
 
     /// `Set-Cookie` that removes the session cookie.
@@ -221,7 +224,37 @@ impl ConsoleSessionSettings {
         format!(
             "{}=; Max-Age=0; {}",
             self.cookie_name(),
-            self.cookie_attrs()
+            self.cookie_attributes()
+        )
+    }
+
+    /// The v1.4 cookie's name under this posture.
+    pub fn legacy_cookie_name(&self) -> &'static str {
+        if self.secure_cookie {
+            SECURE_LEGACY_COOKIE
+        } else {
+            LEGACY_COOKIE
+        }
+    }
+
+    /// `Set-Cookie` for the v1.4 login: the mgmt token, with the same
+    /// attributes as a session cookie.
+    pub fn set_legacy_cookie(&self, token: &str) -> String {
+        format!(
+            "{}={token}; {}",
+            self.legacy_cookie_name(),
+            self.cookie_attributes()
+        )
+    }
+
+    /// `Set-Cookie` that removes the v1.4 cookie: at sign-out, and when a
+    /// session login replaces it so the static token no longer sits in the
+    /// browser.
+    pub fn clear_legacy_cookie(&self) -> String {
+        format!(
+            "{}=; Max-Age=0; {}",
+            self.legacy_cookie_name(),
+            self.cookie_attributes()
         )
     }
 
@@ -250,10 +283,27 @@ pub fn cookie_secure_setting_is_false(var: impl Fn(&str) -> Option<String>) -> b
         .is_some_and(|v| matches!(v.as_str(), "false" | "0" | "no"))
 }
 
-/// `Set-Cookie` that removes the v1.4 cookie, sent when a session login
-/// replaces it so the static token no longer sits in the browser.
-pub fn clear_legacy_cookie() -> String {
-    format!("{LEGACY_COOKIE}=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/admin")
+/// The cookie posture for every console login: `Secure` with the `__Host-`
+/// name when the console is served over HTTPS (1.6.0: a TLS listener,
+/// including the platform profile, or an `https://`
+/// `MUNARIUM_CONSOLE_PUBLIC_URL`), and otherwise
+/// `MUNARIUM_CONSOLE_COOKIE_SECURE`. It reads configuration only, never a
+/// forwarded-scheme request header.
+fn cookie_posture(var: &impl Fn(&str) -> Option<String>) -> std::result::Result<bool, String> {
+    let configured = match var("MUNARIUM_CONSOLE_COOKIE_SECURE")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+        .as_deref()
+    {
+        None | Some("false") | Some("0") | Some("no") => false,
+        Some("true") | Some("1") | Some("yes") => true,
+        Some(other) => {
+            return Err(format!(
+                "MUNARIUM_CONSOLE_COOKIE_SECURE must be true or false, not {other:?}"
+            ))
+        }
+    };
+    Ok(configured || crate::listener_tls::browser_path_secure(var)?)
 }
 
 /// One stored session, as the sessions page shows it. Never the handle.
@@ -844,22 +894,28 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_the_v1_4_login_and_ignores_the_other_settings() {
+    fn the_default_is_the_v1_4_login_and_ignores_the_session_timing() {
         assert_eq!(
-            ConsoleSessionSettings::from_lookup(lookup(&[])).unwrap(),
+            ConsoleSessionSettings::from_lookup(lookup(&[("MUNARIUM_TLS", "disabled")])).unwrap(),
             ConsoleSessionSettings::default()
         );
         assert_eq!(
             ConsoleSessionSettings::default().login,
             ConsoleLogin::Legacy
         );
-        // Under legacy nothing else is read, so nothing else can fail.
+        // Under legacy the session timing is not read, so it cannot fail.
         let s = ConsoleSessionSettings::from_lookup(lookup(&[
             ("MUNARIUM_CONSOLE_SESSIONS", "legacy"),
             ("MUNARIUM_CONSOLE_SESSION_IDLE_SECS", "nonsense"),
         ]))
         .unwrap();
         assert!(!s.sessions());
+        // The cookie posture is read for every login.
+        assert!(ConsoleSessionSettings::from_lookup(lookup(&[(
+            "MUNARIUM_CONSOLE_COOKIE_SECURE",
+            "maybe"
+        )]))
+        .is_err());
     }
 
     #[test]
@@ -932,8 +988,15 @@ mod tests {
     /// plaintext listener with no public URL the setting decides.
     #[test]
     fn the_transport_forces_the_secure_cookie() {
+        for login in ["enabled", "legacy", ""] {
+            transport_forces_the_secure_cookie(login);
+        }
+    }
+
+    /// Under one login (`""` is the unset default, the v1.4 login).
+    fn transport_forces_the_secure_cookie(login: &'static str) {
         let settings = |pairs: &[(&str, &str)]| {
-            let mut all = vec![("MUNARIUM_CONSOLE_SESSIONS", "enabled")];
+            let mut all = vec![("MUNARIUM_CONSOLE_SESSIONS", login)];
             all.extend_from_slice(pairs);
             ConsoleSessionSettings::from_lookup(lookup(&all)).unwrap()
         };
@@ -956,10 +1019,21 @@ mod tests {
             vec![("MUNARIUM_AUTHORITY_PROFILE", "platform-v1")],
         ] {
             let s = settings(&pairs);
-            assert!(s.secure_cookie, "{pairs:?}");
+            assert!(s.secure_cookie, "{login}: {pairs:?}");
             assert_eq!(s.cookie_name(), SECURE_SESSION_COOKIE, "{pairs:?}");
-            assert!(s.set_cookie("h").ends_with("; Secure; Path=/"), "{pairs:?}");
-            assert!(s.clear_cookie().contains("; Secure; Path=/"), "{pairs:?}");
+            assert_eq!(s.legacy_cookie_name(), SECURE_LEGACY_COOKIE, "{pairs:?}");
+            for cookie in [
+                s.set_cookie("h"),
+                s.clear_cookie(),
+                s.set_legacy_cookie("m"),
+                s.clear_legacy_cookie(),
+            ] {
+                assert!(cookie.starts_with("__Host-"), "{login}: {cookie}");
+                assert!(
+                    cookie.ends_with("; HttpOnly; SameSite=Strict; Secure; Path=/"),
+                    "{login}: {cookie}"
+                );
+            }
         }
         for (pairs, secure) in [
             (vec![("MUNARIUM_TLS", "disabled")], false),
@@ -978,7 +1052,14 @@ mod tests {
                 true,
             ),
         ] {
-            assert_eq!(settings(&pairs).secure_cookie, secure, "{pairs:?}");
+            let s = settings(&pairs);
+            assert_eq!(s.secure_cookie, secure, "{login}: {pairs:?}");
+            if !secure {
+                assert_eq!(
+                    s.set_legacy_cookie("m"),
+                    "__munarium_admin=m; HttpOnly; SameSite=Strict; Path=/admin"
+                );
+            }
         }
         assert!(cookie_secure_setting_is_false(lookup(&[(
             "MUNARIUM_CONSOLE_COOKIE_SECURE",
@@ -1003,7 +1084,15 @@ mod tests {
         assert!(c.starts_with("__Host-munarium_console=h;"), "{c}");
         assert!(c.contains("; Secure;") && c.ends_with("Path=/") && !c.contains("Domain"));
         assert!(secure.clear_cookie().contains("Max-Age=0"));
-        assert!(clear_legacy_cookie().starts_with("__munarium_admin=; Max-Age=0;"));
+        assert!(plain
+            .clear_legacy_cookie()
+            .starts_with("__munarium_admin=; Max-Age=0;"));
+        let c = secure.clear_legacy_cookie();
+        assert!(c.starts_with("__Host-munarium_admin=; Max-Age=0;"), "{c}");
+        assert!(
+            c.ends_with("; Secure; Path=/") && !c.contains("Domain"),
+            "{c}"
+        );
     }
 
     #[test]

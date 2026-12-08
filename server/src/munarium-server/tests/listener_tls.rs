@@ -12,7 +12,11 @@
 //!   gets no HTTP response, and the ops listener stays plain HTTP;
 //! - every invalid listener configuration exits with status 2, names the
 //!   setting and binds nothing;
-//! - `MUNARIUM_TLS=disabled` serves plain HTTP and logs one warning.
+//! - `MUNARIUM_TLS=disabled` serves plain HTTP and logs one warning;
+//! - every console cookie, the default v1.4 login's included, is `Secure`
+//!   with the `__Host-` name over TLS or behind an https:// public URL, and
+//!   no forwarded header changes that; `/mcp` answers over TLS;
+//! - one-shot subcommands need no certificate.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -440,6 +444,17 @@ fn every_invalid_listener_configuration_stops_startup_before_binding() {
     let mut cmd = with_set(&set);
     cmd.env("MUNARIUM_TLS_KEY_FILE", set.join("matrix.key"));
     assert_refused(cmd, "does not match the certificate");
+    // A key other users can read (Unix; Windows has no mode bits).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let open = dir.path().join("open.key");
+        std::fs::copy(set.join("server.key"), &open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut cmd = with_set(&set);
+        cmd.env("MUNARIUM_TLS_KEY_FILE", &open);
+        assert_refused(cmd, "lets other users read the private key");
+    }
     // An unknown value.
     let mut cmd = with_set(&set);
     cmd.env("MUNARIUM_TLS", "off");
@@ -466,4 +481,240 @@ fn every_invalid_listener_configuration_stops_startup_before_binding() {
     let mut cmd = with_set(&set);
     cmd.env("MUNARIUM_CONSOLE_PUBLIC_URL", "http://console.example");
     assert_refused(cmd, "MUNARIUM_CONSOLE_PUBLIC_URL");
+}
+
+/// The token the console tests sign in with: a static mgmt token.
+const MGMT: &str = "console-mgmt-token";
+
+/// `cmd` with static authentication, the mgmt token, and `login` (`None`
+/// leaves `MUNARIUM_CONSOLE_SESSIONS` unset: the default v1.4 login).
+fn console(mut cmd: Command, login: Option<&str>) -> Command {
+    cmd.env("MUNARIUM_AUTH_MODE", "static")
+        .env("MUNARIUM_STATIC_TOKENS", format!("{MGMT}:t:mgmt"));
+    if let Some(login) = login {
+        cmd.env("MUNARIUM_CONSOLE_SESSIONS", login);
+    }
+    cmd
+}
+
+fn set_cookies(resp: &reqwest::Response) -> Vec<String> {
+    resp.headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect()
+}
+
+/// What one console sign-in and sign-out set, each request carrying
+/// `headers`.
+struct RoundTrip {
+    /// The `Set-Cookie` headers of the sign-in.
+    issued: Vec<String>,
+    /// The `Set-Cookie` headers of the sign-out.
+    cleared: Vec<String>,
+}
+
+/// Signs in through the console form, opens a console page with the cookie
+/// it got, and signs out with that page's CSRF token, over `client`.
+async fn round_trip(
+    client: &reqwest::Client,
+    base: &str,
+    cookie_name: &str,
+    headers: &[(&str, &str)],
+) -> RoundTrip {
+    let with = |mut req: reqwest::RequestBuilder| {
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        req
+    };
+    let resp = with(client.post(format!("{base}/admin/login")))
+        .form(&[("token", MGMT)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER, "sign-in");
+    let issued = set_cookies(&resp);
+    let value = issued
+        .iter()
+        .find_map(|c| c.strip_prefix(&format!("{cookie_name}=")))
+        .unwrap_or_else(|| panic!("{cookie_name} not issued with {headers:?}: {issued:?}"))
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let cookie = format!("{cookie_name}={value}");
+    // A console page with a form, for the CSRF token sign-out needs.
+    let page = with(client.get(format!("{base}/admin/tokens/issue")))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        page.status(),
+        reqwest::StatusCode::OK,
+        "the cookie opens the console"
+    );
+    let body = page.text().await.unwrap();
+    let marker = r#"name="_csrf" value=""#;
+    let start = body.find(marker).expect("a CSRF token") + marker.len();
+    let csrf = &body[start..start + body[start..].find('"').unwrap()];
+    let resp = with(client.post(format!("{base}/admin/logout")))
+        .header(reqwest::header::COOKIE, &cookie)
+        .form(&[("_csrf", csrf)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER, "sign-out");
+    RoundTrip {
+        issued,
+        cleared: set_cookies(&resp),
+    }
+}
+
+const SECURE_ATTRS: &str = "; HttpOnly; SameSite=Strict; Secure; Path=/";
+const PLAIN_ATTRS: &str = "; HttpOnly; SameSite=Strict; Path=/admin";
+
+/// Every cookie in `trip` has the `__Host-` name and `Secure; Path=/`, the
+/// expected cookie is issued and cleared, and nothing is plain.
+fn assert_secure(trip: &RoundTrip, cookie_name: &str, context: &str) {
+    for c in trip.issued.iter().chain(&trip.cleared) {
+        assert!(c.starts_with("__Host-"), "{context}: {c}");
+        assert!(c.ends_with(SECURE_ATTRS), "{context}: {c}");
+    }
+    assert!(
+        trip.cleared
+            .iter()
+            .any(|c| c.starts_with(&format!("{cookie_name}=; Max-Age=0;"))),
+        "{context}: {cookie_name} not cleared: {:?}",
+        trip.cleared
+    );
+}
+
+/// The default console login (MUNARIUM_CONSOLE_SESSIONS unset, the v1.4
+/// cookie that carries the mgmt token) and the session login, on a real TLS
+/// listener: every console cookie is `Secure` with the `__Host-` name and
+/// `Path=/`, even with MUNARIUM_CONSOLE_COOKIE_SECURE=false, which logs that
+/// it is overridden. MCP answers on the same TLS listener.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_console_cookie_is_secure_on_a_tls_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = tls_init(dir.path());
+    let client = https_client(&set.join("ca.crt"))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    for (login, cookie_name) in [
+        (None, "__Host-munarium_admin"),
+        (Some("legacy"), "__Host-munarium_admin"),
+        (Some("enabled"), "__Host-munarium_console"),
+    ] {
+        let mut cmd = console(with_set(&set), login);
+        cmd.env("MUNARIUM_CONSOLE_COOKIE_SECURE", "false")
+            .env("MUNARIUM_MCP", "enabled")
+            .env(
+                "MUNARIUM_TOKEN_SECRET",
+                "s23-test-secret-0123456789abcdef0123456789",
+            );
+        let running = start(cmd);
+        assert!(
+            running
+                .log
+                .iter()
+                .any(|l| l.contains("MUNARIUM_CONSOLE_COOKIE_SECURE=false is overridden")),
+            "{login:?}: {:#?}",
+            running.log
+        );
+        let base = format!("https://localhost:{}", running.http);
+        let trip = round_trip(&client, &base, cookie_name, &[]).await;
+        assert_secure(&trip, cookie_name, &format!("{login:?}"));
+        assert!(
+            !trip.issued.iter().any(|c| c.starts_with("__munarium_")),
+            "{login:?}: a plain cookie was issued: {:?}",
+            trip.issued
+        );
+
+        // /mcp on the TLS listener: the MCP handler answers (an unauthenticated
+        // call is refused with its own challenge).
+        let resp = client
+            .post(format!("{base}/mcp"))
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED, "/mcp");
+        assert_eq!(
+            resp.headers()[reqwest::header::WWW_AUTHENTICATE],
+            "Bearer realm=\"munarium-mcp\""
+        );
+    }
+}
+
+/// The load-balancer pattern (moved from the dashboard unit tests): a
+/// plaintext listener behind an https:// MUNARIUM_CONSOLE_PUBLIC_URL issues
+/// and clears the `Secure` `__Host-` cookie whatever the request says about
+/// its scheme, and a plaintext listener with no public URL keeps the plain
+/// cookie even when a request claims HTTPS. Forwarded headers decide nothing,
+/// under the default login and the session login alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cookie_follows_configuration_not_forwarded_headers() {
+    let forwarded: [&[(&str, &str)]; 3] = [
+        &[],
+        &[("x-forwarded-proto", "http")],
+        &[
+            ("x-forwarded-proto", "https"),
+            ("forwarded", "proto=https"),
+            ("x-forwarded-ssl", "on"),
+        ],
+    ];
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    for (login, plain_name) in [
+        (None, "__munarium_admin"),
+        (Some("enabled"), "__munarium_console"),
+    ] {
+        for upstream in [true, false] {
+            let mut cmd = console(server(), login);
+            cmd.env("MUNARIUM_TLS", "disabled")
+                .env("MUNARIUM_CONSOLE_COOKIE_SECURE", "false");
+            if upstream {
+                cmd.env("MUNARIUM_CONSOLE_PUBLIC_URL", "https://console.example");
+            }
+            let running = start(cmd);
+            let base = format!("http://127.0.0.1:{}", running.http);
+            for headers in forwarded {
+                let context = format!("{login:?} upstream={upstream} {headers:?}");
+                if upstream {
+                    let name = format!("__Host-{}", &plain_name[2..]);
+                    let trip = round_trip(&client, &base, &name, headers).await;
+                    assert_secure(&trip, &name, &context);
+                } else {
+                    let trip = round_trip(&client, &base, plain_name, headers).await;
+                    for c in trip.issued.iter().chain(&trip.cleared) {
+                        assert!(!c.starts_with("__Host-"), "{context}: {c}");
+                        assert!(c.ends_with(PLAIN_ATTRS), "{context}: {c}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One-shot subcommands bind no listener, so they read no certificate and
+/// need no plaintext opt-out: `console-fleet` with neither reaches its own
+/// checks instead of a TLS configuration error.
+#[test]
+fn one_shot_subcommands_need_no_certificate() {
+    let out = server().args(["console-fleet", "status"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("MUNARIUM_TLS"), "{stderr}");
+    assert!(
+        stderr.contains("console-fleet requires MUNARIUM_STORE=postgres"),
+        "{stderr}"
+    );
 }

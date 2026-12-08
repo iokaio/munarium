@@ -141,7 +141,18 @@ cell:
 
 gateway:
   enabled: true
-  # Envoy Gateway (Gateway API) terminates 443; direct gRPC is a LB on 50051
+  # Envoy Gateway (Gateway API) terminates 443; direct gRPC is a LB on 50051.
+  #
+  # 1.6.0: the Gateway's listener serves HTTPS on 443 by default, with the
+  # certificate in `tls.secretName`: a kubernetes.io/tls Secret in the
+  # release namespace that you create BEFORE installing, for example
+  #   kubectl create secret tls munarium-gateway-tls --cert=gw.crt --key=gw.key
+  # `tls.enabled: false` is the explicit plaintext opt-out, the same rule as
+  # Server's own listener: an HTTP listener on 80, only for TLS that ends at
+  # a load balancer in front of the gateway.
+  tls:
+    enabled: true
+    secretName: munarium-gateway-tls
 
 directGrpc:
   enabled: true

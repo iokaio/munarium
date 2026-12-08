@@ -64,6 +64,24 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/*
+"true" when the gateway's listener serves HTTPS (1.6.0), else "". The same
+rule as Server's listener: absent values (a 1.5 release's `--reuse-values`)
+and `gateway.tls.enabled` unset render HTTPS; only an explicit
+`gateway.tls.enabled: false` renders the HTTP listener on 80.
+*/}}
+{{- define "munarium.gatewayTlsEnabled" -}}
+{{- $t := (.Values.gateway | default dict).tls -}}
+{{- if not (and (kindIs "map" $t) (eq (toString (index $t "enabled")) "false")) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* The Secret holding the gateway listener's certificate and key. */}}
+{{- define "munarium.gatewayTlsSecretName" -}}
+{{- dig "tls" "secretName" "munarium-gateway-tls" ((.Values.gateway | default dict)) -}}
+{{- end -}}
+
 {{/* The Secret holding Server's certificate and key. */}}
 {{- define "munarium.tlsSecretName" -}}
 {{- dig "secretName" "munarium-server-tls" (.Values.tls | default dict) -}}
@@ -91,6 +109,9 @@ the builder group appends its role settings.
 - { name: MUNARIUM_TLS, value: disabled }
 {{- end }}
 {{- with (.Values.tls | default dict).publicUrl }}
+{{- if and (include "munarium.tlsEnabled" $) (hasPrefix "http://" (lower .)) }}
+{{- fail (printf "tls.publicUrl %q is an http:// origin but Server serves TLS (tls.enabled): browsers would be sent to plain HTTP. Use the https:// origin, or set tls.enabled: false (the explicit plaintext opt-out)" .) }}
+{{- end }}
 - { name: MUNARIUM_CONSOLE_PUBLIC_URL, value: {{ . | quote }} }
 {{- end }}
 {{- if (.Values.mcp | default dict).generationPolicy }}

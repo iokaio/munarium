@@ -85,7 +85,7 @@ try {
     Write-Host "  direct gRPC   localhost:$GrpcPort               (TLS; grpcurl -cacert munarium-tls/ca.crt ... list)"
     Write-Host "  trust         server/munarium-tls/ca.crt        (the generated CA; MUNARIUMCTL_CA_BUNDLE_FILE)"
     if ($Gateway) {
-        Write-Host "  gateway       http://localhost:$GatewayPort  (REST + gRPC on one port, content-type routed)"
+        Write-Host "  gateway       https://localhost:$GatewayPort  (REST + gRPC on one port, content-type routed)"
     }
     Write-Host "  postgres      localhost:5433 (postgres://munarium:munarium-dev@localhost:5433/munarium)"
     Write-Host "  auth          Authorization: Bearer devtoken    (tenant dev-tenant, rw)"

@@ -251,10 +251,54 @@ fn read(name: &str, path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("{name} {}: cannot read the file: {e}", path.display()))
 }
 
+/// Refuses a private key that other users can read (Unix). The rule is
+/// PostgreSQL's for its server key: a key owned by any user other than root
+/// must allow nothing beyond its owner (`0600` or stricter); a key owned by
+/// root may also be readable by its group (`0640` or stricter), which is how
+/// a Kubernetes Secret volume shares a root-owned key with the pod's
+/// `fsGroup`. Nothing may grant access to other users, or write or execute
+/// access to the group. Windows has no mode bits to check: protect the key
+/// with the directory's access control list instead.
+#[cfg(unix)]
+pub fn key_permissions_ok(key_file: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::metadata(key_file)
+        .map_err(|e| format!("{KEY_FILE} {}: {e}", key_file.display()))?;
+    key_mode_ok(meta.uid(), meta.mode()).map_err(|allowed| {
+        format!(
+            "{KEY_FILE} {} has mode {:04o}, which lets other users read the private key;              allow at most {allowed:04o} (chmod {allowed:o})",
+            key_file.display(),
+            meta.mode() & 0o7777
+        )
+    })
+}
+
+#[cfg(not(unix))]
+pub fn key_permissions_ok(_key_file: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// `Ok` when `mode` is acceptable for a key owned by `uid`; otherwise the
+/// most permissive mode that would be.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn key_mode_ok(uid: u32, mode: u32) -> Result<(), u32> {
+    let (forbidden, allowed) = if uid == 0 {
+        (0o037, 0o640)
+    } else {
+        (0o077, 0o600)
+    };
+    if mode & forbidden == 0 {
+        Ok(())
+    } else {
+        Err(allowed)
+    }
+}
+
 impl LoadedTls {
     pub fn load(cert_file: &Path, key_file: &Path) -> Result<Self, String> {
         let cert_pem = read(CERT_FILE, cert_file)?;
         let key_pem = read(KEY_FILE, key_file)?;
+        key_permissions_ok(key_file)?;
         let not_pem = |name: &str, path: &Path, what: &str| {
             format!("{name} {}: not a PEM file holding {what}", path.display())
         };
@@ -355,6 +399,22 @@ impl axum::serve::Listener for TlsListener {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_key_others_can_read_is_refused() {
+        // Owned by the service user: owner only.
+        assert!(super::key_mode_ok(65532, 0o100600).is_ok());
+        assert!(super::key_mode_ok(65532, 0o100400).is_ok());
+        for mode in [0o640, 0o440, 0o604, 0o644, 0o660, 0o666] {
+            assert_eq!(super::key_mode_ok(65532, mode), Err(0o600), "{mode:o}");
+        }
+        // Owned by root (a Kubernetes Secret with fsGroup): group read too.
+        assert!(super::key_mode_ok(0, 0o440).is_ok());
+        assert!(super::key_mode_ok(0, 0o640).is_ok());
+        for mode in [0o644, 0o660, 0o604, 0o650] {
+            assert_eq!(super::key_mode_ok(0, mode), Err(0o640), "{mode:o}");
+        }
+    }
+
     use super::*;
 
     impl Transport {

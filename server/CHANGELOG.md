@@ -15,18 +15,33 @@ for registry availability, digests and public signing instructions. The detailed
   `MUNARIUM_TLS=disabled` is the explicit plaintext opt-out and logs a
   warning. A TLS port never answers or redirects plain HTTP. The ops listener
   (9090) and the platform profile's mutual TLS are unchanged.
+- Server refuses a TLS key that other users can read (Unix): a key owned by
+  any user but root must be `0600` or stricter, a root-owned key `0640`.
+- One-shot subcommands (`console-fleet`, `artifact-damage`,
+  `platform-enroll`) bind no listener and need no certificate or opt-out.
 - `munarium-server tls-init` generates a CA certificate and an ECDSA P-256
   certificate and key for each of Server, Matrix and Lens. It never writes the
-  CA key and never overwrites a file.
+  CA key, never overwrites a file, and writes the set atomically: a failed
+  run leaves nothing behind. `--keep-existing` succeeds without writing only
+  when the existing set is complete, matches, chains to `ca.crt` and is
+  within its validity period.
 - `MUNARIUM_CONSOLE_PUBLIC_URL` states the console's browser origin. With a
-  TLS listener or an `https://` public URL the console session cookie is
-  always `Secure` with the `__Host-` name; `MUNARIUM_CONSOLE_COOKIE_SECURE`
-  now decides only on a plaintext path. Operators sign in again once.
+  TLS listener or an `https://` public URL every console cookie, the default
+  v1.4 login's `__munarium_admin` included, is always `Secure` with the
+  `__Host-` name and `Path=/`; `MUNARIUM_CONSOLE_COOKIE_SECURE` now applies to
+  every login and decides only on a plaintext path. Operators sign in again
+  once.
 - `mmctl` defaults to `https://localhost:8080` and trusts extra roots from
   `MUNARIUMCTL_CA_BUNDLE_FILE`, for Server and for `mmctl matrix`.
 - The Helm chart mounts a certificate Secret, probes over HTTPS, and has the
-  gateway verify Server's certificate; `tls.enabled: false` is the opt-out.
-  The dev Compose stack generates a set with a one-shot `tls-init` service.
+  gateway verify Server's certificate; `tls.enabled: false` is the opt-out,
+  and an `http://` `tls.publicUrl` with TLS fails the render. The Gateway's
+  listener serves HTTPS on 443 with the `gateway.tls.secretName` Secret;
+  `gateway.tls.enabled: false` is its explicit opt-out (HTTP on 80).
+- The dev Compose stack generates a set with a one-shot `tls-init` service.
+  Each container mounts only its own files; Envoy serves TLS on :8443 and
+  never holds Server's key. Remove an older dev set with `docker compose
+  down -v`, because the set now includes Envoy's certificate.
 - Repository: `AGENTS.md` is now the only agent instruction file and points to
   the AI documentation in `docs/ai/`. `CLAUDE.md` is removed, and the hygiene
   and gate-equivalence checks reject it if it returns.

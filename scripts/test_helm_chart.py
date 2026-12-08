@@ -379,8 +379,9 @@ class LegacyUpgradeTests(unittest.TestCase):
             if old is None:
                 self.skipTest("tag v1.4.0 is not reachable in this checkout")
             # The v1.4.0 tag predates the published-image default, so pin the tag.
-            # 1.6.0 serves TLS by default; the v1.4 render is reproduced only
-            # with the explicit opt-out, whose two lines are the difference.
+            # 1.6.0 serves TLS by default, on Server and on the gateway; the
+            # v1.4 render is reproduced only with both explicit opt-outs, and
+            # Server's opt-out entry and its comment are the only difference.
             pinned = ["--set", "image.tag=1.4.0"]
             for extra in (
                 pinned,
@@ -392,7 +393,7 @@ class LegacyUpgradeTests(unittest.TestCase):
                  "--set", "directGrpc.enabled=false"],
             ):
                 before = render(*extra, chart=old)
-                after = render(*extra, "--set", "tls.enabled=false")
+                after = render(*extra, "--set", "tls.enabled=false", "--set", "gateway.tls.enabled=false")
                 self.assertEqual(before.returncode, 0, before.stderr)
                 self.assertEqual(after.returncode, 0, after.stderr)
                 self.assertEqual(without_tls_opt_out(after.stdout), before.stdout, extra)
@@ -463,6 +464,57 @@ class ListenerTlsTests(unittest.TestCase):
             self.assertNotIn("mountPath: /etc/munarium/tls", doc)
             self.assertNotIn("fsGroup", doc)
         self.assertIsNone(named(docs, "BackendTLSPolicy", "munarium-server-backend-tls"))
+
+    def test_an_http_public_url_is_refused_with_tls(self):
+        for url in ("http://console.example", "HTTP://console.example"):
+            out = render("--set", f"tls.publicUrl={url}")
+            self.assertNotEqual(out.returncode, 0, url)
+            self.assertIn("is an http:// origin but Server serves TLS", out.stderr)
+        # The explicit opt-out may name a plaintext origin; TLS with https is fine.
+        self.assertEqual(render("--set", "tls.enabled=false", "--set", "tls.publicUrl=http://console.example").returncode, 0)
+        ok = deployment("--set", "tls.publicUrl=https://console.example")
+        self.assertIn('- { name: MUNARIUM_CONSOLE_PUBLIC_URL, value: "https://console.example" }', env_lines(ok))
+
+
+@unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
+class GatewayListenerTests(unittest.TestCase):
+    HTTPS = (
+        "    - name: https\n"
+        "      protocol: HTTPS\n"
+        "      port: 443\n"
+        "      tls:\n"
+        "        mode: Terminate\n"
+        "        certificateRefs:\n"
+    )
+
+    def gateway(self, *args: str) -> str:
+        doc = named(documents(*args), "Gateway", "munarium-gateway")
+        self.assertIsNotNone(doc)
+        return doc
+
+    def test_https_is_the_default_listener(self):
+        for args in ((), ("--set", "gateway.tls=null"), ("--set", "gateway.tls.enabled=true")):
+            doc = self.gateway(*args)
+            self.assertIn(self.HTTPS, doc, args)
+            self.assertIn('- { kind: Secret, name: "munarium-gateway-tls" }', doc, args)
+            self.assertNotIn("protocol: HTTP\n", doc, args)
+            self.assertNotIn("port: 80", doc, args)
+        doc = self.gateway("--set", "gateway.tls.secretName=gw-cert")
+        self.assertIn('- { kind: Secret, name: "gw-cert" }', doc)
+
+    def test_the_https_listener_requires_a_certificate_secret(self):
+        out = render("--set-string", "gateway.tls.secretName=")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("gateway.tls.secretName is required", out.stderr)
+
+    def test_plain_http_only_by_the_explicit_opt_out(self):
+        doc = self.gateway("--set", "gateway.tls.enabled=false")
+        self.assertIn("    - name: http\n      protocol: HTTP\n      port: 80\n", doc)
+        self.assertNotIn("HTTPS", doc)
+        self.assertNotIn("certificateRefs", doc)
+        # The gateway's opt-out leaves Server's TLS, and its verification, alone.
+        docs = documents("--set", "gateway.tls.enabled=false")
+        self.assertIsNotNone(named(docs, "BackendTLSPolicy", "munarium-server-backend-tls"))
 
 
 if __name__ == "__main__":
