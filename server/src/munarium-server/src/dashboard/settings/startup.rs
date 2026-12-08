@@ -38,6 +38,7 @@ const INVENTORY: Inventory = &[
             ("STORE", "memory", Value),
             ("DATABASE_URL", NOT_SET, Secret),
             ("DB_MAX_CONNS", "10", Value),
+            ("PG_INDEX_BUILD_METRICS", "false", Value),
         ],
     ),
     (
@@ -83,7 +84,7 @@ const INVENTORY: Inventory = &[
             ("CONSOLE_AUTH", "token", Value),
             ("CONSOLE_OIDC_ISSUER", NOT_SET, Url),
             ("CONSOLE_OIDC_AUDIENCE", NOT_SET, Value),
-            ("CONSOLE_OIDC_JWKS_URL", NOT_SET, Url),
+            ("CONSOLE_OIDC_JWKS_URL", "OIDC discovery in proxy mode", Url),
             ("CONSOLE_PROXY_TOKEN_HEADER", "authorization", Value),
             ("CONSOLE_IDENTITY_MAP_FILE", NOT_SET, File),
             (
@@ -289,6 +290,7 @@ impl StartupSettings {
         console: &ConsoleSessionSettings,
         proxy: Option<&ProxySignIn>,
         inference: &InferenceSettings,
+        index_build_metrics: bool,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Self {
         let get = |key: &str| lookup(&format!("MUNARIUM_{key}"));
@@ -301,6 +303,7 @@ impl StartupSettings {
         config_values! {
             "STORE" => match cfg.store { StoreKind::Memory => "memory", StoreKind::Postgres => "postgres" },
             "DB_MAX_CONNS" => cfg.db_max_conns,
+            "PG_INDEX_BUILD_METRICS" => index_build_metrics,
             "HTTP_ADDR" => &cfg.http_addr,
             "GRPC_ADDR" => cfg.grpc_addr.as_deref().unwrap_or("disabled"),
             "OPS_ADDR" => format!("{} (HTTP only)", cfg.ops_addr),
@@ -474,14 +477,29 @@ impl StartupSettings {
         Self { groups }
     }
 
-    pub(super) fn html(&self, cfg: &Config, tenant: &str) -> String {
+    pub(super) fn html(&self, cfg: &Config, tenant: &str, proxy: Option<&ProxySignIn>) -> String {
         let mut html = String::new();
-        for (group, _) in INVENTORY {
-            let rows = &self.groups[group];
+        let jwks = proxy.and_then(|proxy| proxy.verifier.jwks_url());
+        for (group, entries) in INVENTORY {
+            let mut rows = std::borrow::Cow::Borrowed(self.groups[group].as_slice());
+            if let Some((url, source)) = &jwks {
+                if let Some(index) = entries
+                    .iter()
+                    .position(|(name, _, _)| *name == "CONSOLE_OIDC_JWKS_URL")
+                {
+                    let (name, default, _) = entries[index];
+                    rows.to_mut()[index] = row(
+                        &format!("MUNARIUM_{name}"),
+                        super::esc(&public_address(url.as_str(), true)),
+                        default,
+                        source,
+                    );
+                }
+            }
             html.push_str(&format!(
                 "<h2>{}</h2>{}",
                 super::esc(group),
-                super::table(rows)
+                super::table(&rows)
             ));
             if *group == "Authentication" {
                 if let AuthMode::Static(tokens) = &cfg.auth {
@@ -503,7 +521,9 @@ impl StartupSettings {
         html.push_str("<h2>Settings outside this page</h2><dl>");
         for (name, why) in EXCLUDED {
             html.push_str(&format!(
-                "<dt><code>MUNARIUM_{name}</code></dt><dd>{why}</dd>"
+                "<dt><code>MUNARIUM_{}</code></dt><dd>{}</dd>",
+                super::esc(name),
+                super::esc(why),
             ));
         }
         html.push_str("</dl>");
@@ -574,9 +594,12 @@ fn reference(raw: Option<&str>, lookup: &impl Fn(&str) -> Option<String>) -> Str
 }
 
 #[cfg(test)]
+mod inventory_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::{collections::BTreeSet, fs};
+    use std::fs;
 
     fn config() -> Config {
         crate::providers_api::usage_tests::test_config(None, AuthMode::Disabled, false)
@@ -588,61 +611,25 @@ mod tests {
             &ConsoleSessionSettings::default(),
             None,
             &InferenceSettings::default(),
+            false,
             lookup,
         )
     }
 
     #[test]
-    fn startup_inventory_covers_config_reader_names() {
-        let mut listed = BTreeSet::new();
-        for (_, entries) in INVENTORY {
-            for (name, _, _) in *entries {
-                assert!(listed.insert(*name), "duplicate setting {name}");
-            }
-        }
-        for (name, reason) in EXCLUDED {
-            assert!(!reason.is_empty());
-            assert!(
-                listed.insert(*name),
-                "displayed setting {name} also excluded"
-            );
-        }
-        let readers = [
-            include_str!("../../config.rs"),
-            include_str!("../../console_sessions.rs"),
-            include_str!("../../listener_tls.rs"),
-            include_str!("../../matrix_mgmt.rs"),
-            include_str!("../../max_tokens_api.rs"),
-            include_str!("../../mcp.rs"),
-            include_str!("../../platform_api.rs"),
-            include_str!("../../admission.rs"),
-            include_str!("../../datastore_jobs.rs"),
-            include_str!("../../datastore_builds.rs"),
-            include_str!("../../datastore_serving.rs"),
-            include_str!("../../shadow_plane.rs"),
-            include_str!("../../evidence_hierarchy.rs"),
-            include_str!("../../inference.rs"),
-            include_str!("../../replica_fleet.rs"),
-            include_str!("../../../../munarium-providers/src/outbound.rs"),
-        ];
-        let missing: BTreeSet<_> = readers
-            .iter()
-            .flat_map(|reader| reader.split("\n#[cfg(test)]").next().unwrap().lines())
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .flat_map(|line| line.split('"').skip(1).step_by(2))
-            .filter_map(|literal| literal.strip_prefix("MUNARIUM_"))
-            .filter(|name| {
-                !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
-            })
-            .filter(|name| !listed.contains(name))
-            .collect();
-        assert!(
-            missing.is_empty(),
-            "unaccounted configuration names: {missing:?}"
+    fn reports_the_active_index_build_metrics_switch() {
+        let cfg = config();
+        let snapshot = StartupSettings::capture(
+            &cfg,
+            &ConsoleSessionSettings::default(),
+            None,
+            &InferenceSettings::default(),
+            true,
+            |name| (name == "MUNARIUM_PG_INDEX_BUILD_METRICS").then(|| "true".to_owned()),
         );
+        assert!(snapshot.html(&cfg, "tenant-a", None).contains(
+            r#"MUNARIUM_PG_INDEX_BUILD_METRICS</code></td><td data-label="Effective value">true</td>"#
+        ));
     }
 
     #[test]
@@ -677,7 +664,7 @@ mod tests {
         ]);
         let snapshot = capture(&config, |name| input.get(name).cloned());
         drop(directory);
-        let html = snapshot.html(&config, "tenant-a");
+        let html = snapshot.html(&config, "tenant-a", None);
         for &name in &[
             "TLS_CERT_FILE",
             "TLS_KEY_FILE",
@@ -704,7 +691,7 @@ mod tests {
             "MUNARIUM_CA_BUNDLE_FILE" => Some(path.to_string_lossy().into_owned()),
             _ => None,
         })
-        .html(&config, "tenant-a");
+        .html(&config, "tenant-a", None);
         assert!(html.contains("plain HTTP, TLS terminated upstream"));
         assert!(html.contains("https://operator.invalid"));
         assert!(html.contains("plain HTTP, by explicit setting"));
@@ -729,7 +716,7 @@ mod tests {
                 )
                 .then(|| secret.to_owned())
             })
-            .html(&config, "tenant-a")
+            .html(&config, "tenant-a", None)
         };
         assert_eq!(
             render("short-test-secret"),

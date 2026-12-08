@@ -1299,7 +1299,7 @@ pub(crate) const NAV: &[NavGroup] = &[
             nav_page(
                 "/admin/health",
                 "health",
-                "This instance's process state and effective non-secret configuration.", &["ops/troubleshooting.md", "observability.md"]),
+                "This instance's readiness, resource use, and live replicas.", &["ops/troubleshooting.md", "observability.md"]),
             nav_page(
                 "/admin/settings",
                 "settings",
@@ -5465,6 +5465,15 @@ operators:
         assert!(body.contains("Test operator"));
         assert!(!body.contains("Other tenant private rule"));
         assert!(!body.contains(&alice));
+        let response =
+            proxy_request(&state, "/admin/settings", Some(&alice), Some(&handle), None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let settings = body_string(response).await;
+        assert!(settings.contains(&format!(
+            r#"MUNARIUM_CONSOLE_OIDC_JWKS_URL</code></td><td data-label="Effective value">{}/keys</td>"#,
+            issuer.url,
+        )));
+        assert!(!settings.contains(&alice));
         let row = crate::console_sessions::list(&state, "s06-a")
             .await
             .unwrap()

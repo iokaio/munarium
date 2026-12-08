@@ -565,7 +565,10 @@ pub(super) fn endpoint_config(config: &LoadedConfig, settings: bool) -> String {
         },
     );
     let transport = if settings && scheme == "plain HTTP" {
-        super::settings::opt_out("plain HTTP, by explicit setting")
+        format!(
+            "{scheme}{}",
+            super::settings::opt_out("plain HTTP, by explicit setting")
+        )
     } else {
         scheme.into()
     };

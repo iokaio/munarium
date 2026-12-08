@@ -1186,7 +1186,13 @@ mod tests {
         );
         let state = AppState::new(config).await.unwrap();
         state.inference.set_enabled(true);
-        assert!(state.pg_pool().is_some());
+        let pool = state.pg_pool().unwrap();
+        let activate = "INSERT INTO command_recovery_policies (tenant_id) VALUES ($1)";
+        sqlx::query(activate)
+            .bind(&other_tenant)
+            .execute(pool)
+            .await
+            .unwrap();
         let path = "/admin/settings?product=inference";
         let (status, body) = fetch(&state, path, Role::Mgmt).await;
         assert!(page_failures(&Case::page(path).expect(&["empty"]), status, &body).is_empty());
@@ -1228,6 +1234,14 @@ mod tests {
         assert!(!body.contains("Could not read this set of stored records"));
         assert!(body.contains("your-endpoint"));
         assert!(!body.contains("other-endpoint"));
+        assert!(body.contains("{&quot;enabled&quot;:false}"));
+        sqlx::query(activate)
+            .bind(&tenant)
+            .execute(pool)
+            .await
+            .unwrap();
+        let (_, body) = fetch(&state, "/admin/settings", Role::Mgmt).await;
+        assert!(body.contains("{&quot;enabled&quot;:true}"));
 
         let (status, body) = fetch(&state, path, Role::Mgmt).await;
         let healthy = Case::page(path).expect(&["ok"]);
@@ -1244,6 +1258,7 @@ mod tests {
             assert!(body.contains(visible), "missing {visible}");
         }
         assert!(!body.contains("other-endpoint"));
+        assert!(body.contains(r#"<td>transport</td><td>plain HTTP <strong class="notice">plain HTTP, by explicit setting"#));
         assert_eq!(
             endpoint
                 .seen()
