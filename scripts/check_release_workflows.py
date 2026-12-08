@@ -29,6 +29,7 @@ SEMANTIC_UPGRADE_CHECKS = frozenset({
 REQUIRED_UPGRADE_CHECKS = SEMANTIC_UPGRADE_CHECKS | {
     'migration-0092-applied',
     'migration-0100-applied',
+    'migration-0101-applied',
     'tls-default-refuses-plaintext',
     'tls-opt-out-starts',
 }

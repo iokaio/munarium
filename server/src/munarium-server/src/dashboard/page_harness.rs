@@ -146,6 +146,8 @@ enum LoginCase {
     ProxyInvalid,
     ProxyExpired,
     ProxyUnmapped,
+    ProxySessionRevoked,
+    ProxySessionEnded,
     BreakGlass,
 }
 
@@ -159,6 +161,8 @@ impl LoginCase {
             Self::ProxyInvalid => "could not be verified",
             Self::ProxyExpired => "Your sign-in has expired",
             Self::ProxyUnmapped => "has no applicable access rule",
+            Self::ProxySessionRevoked => "<h2>Session revoked</h2>",
+            Self::ProxySessionEnded => "<h2>Signed out</h2>",
             Self::BreakGlass => "break-glass token sign-in",
         }
     }
@@ -406,6 +410,13 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/login")
             .login(LoginCase::ProxyUnmapped)
             .status(403),
+        Case::page("/admin/operators")
+            .login(LoginCase::ProxySessionRevoked)
+            .status(401)
+            .listener(Listener::PlaintextBehindHttps),
+        Case::page("/admin")
+            .login(LoginCase::ProxySessionEnded)
+            .status(401),
         Case::page("/admin/login?token=1").login(LoginCase::BreakGlass),
         Case::page("/admin")
             .listener(Listener::Plaintext)
@@ -734,6 +745,8 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
                 | LoginCase::ProxyInvalid
                 | LoginCase::ProxyExpired
                 | LoginCase::ProxyUnmapped
+                | LoginCase::ProxySessionRevoked
+                | LoginCase::ProxySessionEnded
                 | LoginCase::BreakGlass
         )
     );
@@ -757,6 +770,36 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
         .configure_deployment(listener_transport(case.listener), false)
         .unwrap();
     let request = match case.login {
+        Some(kind @ (LoginCase::ProxySessionRevoked | LoginCase::ProxySessionEnded)) => {
+            use crate::console_sessions::{self, SessionCreation};
+            let issuer = issuer.as_ref().unwrap();
+            let claims = issuer.claims("alice");
+            let token = issuer.sign(&claims, "issuer-key");
+            let proxy = state.console.proxy.as_ref().unwrap();
+            let claims = proxy.verifier.verify(&token).await.unwrap();
+            let (tenant, operator) = proxy.mapping.resolve(&claims).await.unwrap();
+            let id = console_sessions::new_session_id();
+            let SessionCreation::Created(handle) =
+                console_sessions::create_proxy(&state, &tenant, &operator, claims.iat, id.clone())
+                    .await
+                    .unwrap()
+            else {
+                panic!("could not seed proxy session");
+            };
+            if matches!(kind, LoginCase::ProxySessionEnded) {
+                assert!(console_sessions::sign_out(&state, &handle).await.unwrap());
+            } else {
+                assert!(
+                    console_sessions::revoke_if_unrevoked(&state, &tenant.tenant_id, &id)
+                        .await
+                        .unwrap()
+                );
+            }
+            Request::get(case.path)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap()
+        }
         Some(kind @ (LoginCase::WrongToken | LoginCase::NonManagement)) => {
             let token = match kind {
                 LoginCase::NonManagement => RW_TOKEN,
@@ -1114,6 +1157,24 @@ pub(super) fn page_failures(case: &Case, status: u16, body: &str) -> Vec<String>
     if let Some(login) = case.login {
         if !body.contains(login.message()) {
             out.push(format!("{label}: missing login copy {:?}", login.message()));
+        }
+        if matches!(
+            login,
+            LoginCase::ProxySessionRevoked | LoginCase::ProxySessionEnded
+        ) {
+            let transport = listener_transport(case.listener);
+            let origin = transport
+                .public_url
+                .as_ref()
+                .map_or("", |url| url.origin.as_str());
+            let start = format!("/oauth2/start?rd={}", super::path_segment(case.path));
+            let href = format!(
+                "{origin}/oauth2/sign_out?rd={}",
+                super::path_segment(&start)
+            );
+            if !body.contains(&format!(r#"href="{href}">Sign in again</a>"#)) {
+                out.push(format!("{label}: missing same-origin recovery link {href}"));
+            }
         }
     }
     let banner_copy = match case.listener {

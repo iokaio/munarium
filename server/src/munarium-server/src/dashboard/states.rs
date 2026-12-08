@@ -403,6 +403,18 @@ pub(crate) fn stale_sign_in_href(page: &str) -> String {
     super::console_url_at_public_origin(&proxy_sign_in_path(page))
 }
 
+pub(super) fn proxy_sign_out_path(target: Option<&str>) -> String {
+    match target {
+        Some(target) => format!("{PROXY_PREFIX}sign_out?rd={}", super::path_segment(target)),
+        None => format!("{PROXY_PREFIX}sign_out"),
+    }
+}
+
+pub(super) fn fresh_proxy_sign_in_href(page: &str) -> String {
+    let start = proxy_sign_in_path(page);
+    super::console_url_at_public_origin(&proxy_sign_out_path(Some(&start)))
+}
+
 /// The panel a planned page shows until the unit that owns it lands.
 pub(crate) fn not_yet_available(page: &str, interim: Option<(&str, &str)>) -> String {
     let meanwhile = interim

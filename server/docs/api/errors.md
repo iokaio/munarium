@@ -26,6 +26,11 @@ diagnostics record a redacted reason such as `groups_overage`, separately
 from the API problem slugs in this registry. See the
 [proxy sign-on guide](../guides/console-proxy-sign-on.md).
 
+When a proxy token predates or matches the recorded session end time, the
+console returns an HTML page with HTTP 401 and audits `signed_out` or
+`session_revoked` in `refusal_code`. The **Sign in again** link clears the
+proxy cookie before starting a fresh sign-in.
+
 An expired or retired first-run token returns the console's invalid-token
 page, and a session issued from it must sign in again. If Server cannot read
 the bootstrap store while checking a first-run token, the console returns

@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $dry = $Command -eq 'Dry'
-$project = if ($dry) { 'q01-dry' } else { 'q01-live' }
+$project = if ($dry) { 'q01fix-dry' } else { 'q01-live' }
 $serverRoot = Split-Path $PSScriptRoot
 $repo = Split-Path $serverRoot
 $scratch = Join-Path $serverRoot 'scratch/q01'
@@ -18,7 +18,7 @@ $stateFile = Join-Path $state 'fixtures.json'
 $gate = Join-Path $env:USERPROFILE '.cargo/gate/gated.ps1'
 $base = @('--project-name', $project, '-f', "$serverRoot/ui-smoke/compose.yaml", '-f', "$PSScriptRoot/compose.yaml")
 if ($dry) { $base += @('--profile', 'dry') }
-$keys = 'Q01_TENANT_ID', 'Q01_CLIENT_ID', 'Q01_CLIENT_SECRET', 'Q01_MGMT_GROUP', 'Q01_VIEW_GROUP', 'Q01_COOKIE_SECRET'
+$keys = 'Q01_TENANT_ID', 'Q01_CLIENT_ID', 'Q01_CLIENT_SECRET', 'Q01_MGMT_GROUP', 'Q01_VIEW_GROUP', 'Q01_COOKIE_SECRET', 'Q01_SIGN_OUT_URL'
 $results = [Collections.Generic.List[string]]::new()
 
 function Assert-Ignored([string]$Path) {
@@ -60,6 +60,7 @@ function Use-Settings {
     $env:SMOKE_OIDC_SECRET = if ($dry) { $identity.Q01_CLIENT_SECRET } else { 'unused' }
     $env:SMOKE_COOKIE = $identity.Q01_COOKIE_SECRET
     $env:Q01_MODE = if ($dry) { 'dry' } else { 'live' }
+    $env:Q01_SIGN_OUT_DOMAIN = if ($dry) { 'issuer:8443' } else { 'login.microsoftonline.com' }
     $env:Q01_HOST_PORT = if ($dry) { '0' } else { '4180' }
     $env:Q01_ORIGIN = if ($dry) { 'https://proxy:4180' } else { 'https://q01-console.localhost:4180' }
     $env:Q01_ISSUER = if ($dry) { 'https://issuer:8443' } else {
@@ -194,8 +195,8 @@ function Check-Pass {
             $proxySessions[$row] = $true
         }
         Result 'Mapped management sign-in' ($null -ne ($proxySessions.Keys | Where-Object { $_ -like 'mgmt|*' }))
-        Result 'Session revocation recorded and old session refused' ($proxySessions.ContainsKey('view|revoked') -and (Read-Host 'Observed old viewer session refused [y/N]') -eq 'y')
-        Result 'Sign-out recorded and proxy session ended' ($proxySessions.ContainsKey('mgmt|sign-out') -and (Read-Host 'Observed proxy session ended [y/N]') -eq 'y')
+        Result 'Revocation recorded, both viewer reloads refused and deliberate sign-in restored access' ($proxySessions.ContainsKey('view|revoked') -and (Read-Host 'Observed Session revoked on both viewer reloads and successful deliberate sign-in [y/N]') -eq 'y')
+        Result 'Sign-out recorded and Entra sign-in or account picker shown' ($proxySessions.ContainsKey('mgmt|sign-out') -and (Read-Host 'Observed Entra sign-in or account picker when reopening /admin after sign-out [y/N]') -eq 'y')
         Confirm-Observed 'mapped viewer can read and sees no actions'
         Confirm-Observed 'unmapped sign-in refused by Server'
         Confirm-Observed 'main plaintext banner absent'
@@ -250,7 +251,7 @@ function Stop-Stack {
     # Teardown does not need the live identity file or actual credentials.
     $env:SMOKE_DB_PASSWORD = 'unused'
     if (!$env:Q01_HOST_PORT) { $env:Q01_HOST_PORT = '4180' }
-    foreach ($key in $keys + @('Q01_ISSUER', 'Q01_ORIGIN', 'Q01_MODE', 'SMOKE_RW', 'SMOKE_MGMT',
+    foreach ($key in $keys + @('Q01_ISSUER', 'Q01_ORIGIN', 'Q01_MODE', 'Q01_SIGN_OUT_DOMAIN', 'SMOKE_RW', 'SMOKE_MGMT',
         'SMOKE_SIGNING', 'SMOKE_MATRIX_RO', 'SMOKE_MATRIX_RW', 'SMOKE_OIDC_SECRET', 'SMOKE_COOKIE')) {
         if (![Environment]::GetEnvironmentVariable($key, 'Process')) {
             [Environment]::SetEnvironmentVariable($key, 'unused', 'Process')
@@ -290,7 +291,8 @@ try {
         if ($dry) {
             $cookie = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).Replace('+', '-').Replace('/', '_')
             @('Q01_TENANT_ID=fixture', 'Q01_CLIENT_ID=q01-fixture', "Q01_CLIENT_SECRET=$(New-Secret)",
-                'Q01_MGMT_GROUP=management', 'Q01_VIEW_GROUP=viewer', "Q01_COOKIE_SECRET=$cookie") |
+                'Q01_MGMT_GROUP=management', 'Q01_VIEW_GROUP=viewer', "Q01_COOKIE_SECRET=$cookie",
+                'Q01_SIGN_OUT_URL=https://issuer:8443/end-session') |
                 Set-Content -LiteralPath $settings
         }
         $fixtures | ConvertTo-Json | Set-Content -LiteralPath $stateFile

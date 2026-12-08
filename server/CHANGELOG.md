@@ -5,6 +5,13 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
+## Unreleased
+
+- Proxy console sign-out can end identity-provider SSO with
+  `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL`. Sign-out and revocation require a
+  newer ID token before Server creates a replacement console session.
+  [Proxy console sign-out](docs/guides/console-proxy-sign-on.md#sign-out-and-revocation)
+
 ## 1.6.0
 
 - The release rehearsal uses the published 1.5.3 image as its upgrade baseline

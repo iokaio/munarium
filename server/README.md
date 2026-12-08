@@ -258,6 +258,7 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_CONSOLE_OIDC_ISSUER` / `MUNARIUM_CONSOLE_OIDC_AUDIENCE` | — | Exact ID-token issuer and the proxy's client ID. Required in proxy mode. |
 | `MUNARIUM_CONSOLE_OIDC_JWKS_URL` | discovery | Optional override for the issuer's key endpoint. Uses the outbound TLS policy and CA bundle. |
 | `MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER` | `Authorization` | Header that carries the signed ID token. `Authorization` uses `Bearer`; a dedicated header carries the raw ID token. |
+| `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL` | unset | HTTPS identity-provider logout URL. Set it to end provider SSO after the proxy clears its cookie. The provider session survives console sign-out when this is unset. |
 | `MUNARIUM_CONSOLE_IDENTITY_MAP_FILE` | — | Path to the YAML operator mapping. Required in proxy mode. |
 | `MUNARIUM_CONSOLE_BOOTSTRAP` | `disabled` | Opt in to a one-time, 24-hour token for console management of the default tenant. Requires PostgreSQL and static authentication. See [first-run token sign-in](docs/guides/console-proxy-sign-on.md#first-run-token-sign-in). |
 | `MUNARIUM_CONSOLE_TOKEN_SIGN_IN` | `enabled` | In proxy mode, set to `disabled` to turn off break-glass token sign-in and the console's static-bearer path. |

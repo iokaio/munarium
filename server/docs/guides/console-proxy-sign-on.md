@@ -62,6 +62,7 @@ settings for your deployment.
 | `MUNARIUM_CONSOLE_IDENTITY_MAP_FILE` | Path to the mounted YAML |
 | `MUNARIUM_CONSOLE_OIDC_JWKS_URL` | Optional key-set URL for issuers without discovery |
 | `MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER` | `Authorization` by default |
+| `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL` | Optional HTTPS identity-provider logout URL |
 | `MUNARIUM_CONSOLE_TOKEN_SIGN_IN` | `enabled` by default. Set to `disabled` for proxy-only access |
 
 Server must reach the issuer's discovery and key endpoints. To trust a
@@ -184,6 +185,31 @@ If a token expires before the proxy refreshes it, the console shows an
 amber **stale sign-in** notice. Follow **Sign in again** through
 `/oauth2/start` to reopen the console page. Review any action before
 submitting it again.
+
+### Sign-out and revocation
+
+Set `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL` to the provider's end-session URL
+and allowlist its host in oauth2-proxy with `--whitelist-domain`. Server
+validates the URL at startup. **Sign out** ends the Server session and
+sends the browser through `/oauth2/sign_out` to clear the proxy cookie
+before visiting the configured URL. Without this setting, the identity
+provider's SSO session survives sign-out and can silently issue a new ID
+token when you reopen the console.
+
+For Microsoft Entra, use
+`https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/logout` and add
+a `post_logout_redirect_uri` query parameter with the URL-encoded public
+console origin. Register that return URI on the Entra app and allowlist
+`login.microsoftonline.com` in oauth2-proxy. Reopening the console should
+show Entra's sign-in or account picker. [Microsoft Entra sign-out](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc#send-a-sign-out-request)
+
+After sign-out or revocation, Server refuses to create another session
+for the same tenant, issuer and subject from an ID token whose `iat` is
+at or before the recorded end time. A rejected request shows **Signed
+out** or **Session revoked**. Choose **Sign in again** to clear the proxy
+session and start a new sign-in. Server requires a token issued after
+the recorded end time. If you retry in the same second and still see
+the refusal, wait a second and choose **Sign in again**.
 
 For break-glass access, open `/admin/login?token=1` on a protected
 direct route to Server, or configure the proxy to let that specific login

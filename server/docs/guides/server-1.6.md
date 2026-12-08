@@ -117,6 +117,7 @@ TLS cutover separately if you need to keep those calls available.
 | Matrix addresses and credentials on Server | Remove `MUNARIUM_MATRIX_ADMIN_URL`. Server warns if it is set. Keep `MUNARIUM_MATRIX_BASE_URL` for queries. Use the new `MUNARIUM_MATRIX_CONTROL_URL` when the same Matrix deployment has a separate control listener, and `MUNARIUM_MATRIX_CONSOLE_TOKEN_REF` for the management bearer. Keep the evidence bearer in `MUNARIUM_MATRIX_TOKEN`. These settings replace the old console link with a management connection. Set `MUNARIUM_CONSOLE_MATRIX_SHARED=disabled` for read-only Matrix access in Server token mode. |
 | Server proxy sign-on | New `MUNARIUM_CONSOLE_AUTH` defaults to `token`. Proxy mode uses `MUNARIUM_CONSOLE_OIDC_ISSUER`, `MUNARIUM_CONSOLE_OIDC_AUDIENCE`, and `MUNARIUM_CONSOLE_IDENTITY_MAP_FILE`. The key URL and ID-token header can be configured through `MUNARIUM_CONSOLE_OIDC_JWKS_URL` and `MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER`. `MUNARIUM_CONSOLE_TOKEN_SIGN_IN` controls proxy-mode break-glass access. |
 | Server bootstrap | New `MUNARIUM_CONSOLE_BOOTSTRAP` defaults to disabled. |
+| Server proxy sign-out | Set `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL` to the identity provider's HTTPS logout URL to end SSO on console sign-out. |
 | Matrix | Remove `MUNARIUM_MATRIX_ADMIN`. New listener settings are `MUNARIUM_MATRIX_TLS`, `MUNARIUM_MATRIX_TLS_CERT_FILE`, and `MUNARIUM_MATRIX_TLS_KEY_FILE`. New outbound settings are `MUNARIUM_MATRIX_OUTBOUND_TLS` and `MUNARIUM_MATRIX_CA_BUNDLE_FILE`. Operator auth uses the new `MUNARIUM_MATRIX_OPERATOR_AUTH`, `MUNARIUM_MATRIX_OPERATOR_ISSUER`, `MUNARIUM_MATRIX_OPERATOR_AUDIENCE`, `MUNARIUM_MATRIX_OPERATOR_JWKS_URL`, and `MUNARIUM_MATRIX_OPERATOR_MAP_FILE`. |
 | Lens and callers | Lens adds `LENS_TLS`, `LENS_TLS_CERT_FILE`, and `LENS_TLS_KEY_FILE`. For private CA trust, `mmctl` adds `MUNARIUMCTL_CA_BUNDLE_FILE`, `mxctl` uses `MUNARIUM_MATRIX_CA_BUNDLE_FILE`, and the SDKs have a CA bundle option. |
 
@@ -159,6 +160,7 @@ resuming work.
 | Server | 0098 | Adds bootstrap issuance state and bootstrap and break-glass session or audit metadata. |
 | Server | 0099 | Adds a nullable Matrix decision ID separate from the console action request UUID. Existing actions have no decision ID. |
 | Server | 0100 | Records an optional decision reason for console applies and mapping decisions. Accepts mapping decision IDs up to 256 characters. Existing rows have no reason. |
+| Server | 0101 | Records the latest proxy session sign-out or revocation per tenant, issuer and subject. Seeds the watermark from retained proxy session rows. |
 | Matrix | 0017 | Adds operator display to the journal. |
 | Matrix | 0018 | Adds job error fields and moves legacy failure text out of run IDs. Legacy error codes remain unknown. |
 | Matrix | 0019 | Adds an index for journal lookup by asset. |

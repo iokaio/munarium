@@ -72,14 +72,16 @@ class UpgradeTest(unittest.TestCase):
                 verify_semantic_search('http://fixture', 'fixture', 768)
 
     def test_missing_or_unexpected_migration_fails_rehearsal(self):
-        for expected in (92, 100):
-            with patch.object(upgrade, 'docker', return_value=str(expected)) as docker:
-                upgrade.verify_migrations('fixture-db', expected)
-                self.assertIn('HAVING bool_and(success)', docker.call_args.args[-1])
-        for observed in ('', '92', '99', '101'):
+        with patch.object(upgrade, 'docker', return_value='92') as docker:
+            upgrade.verify_migrations('fixture-db', 92)
+            self.assertIn('HAVING bool_and(success)', docker.call_args.args[-1])
+        with patch.object(upgrade, 'docker', return_value='101') as docker:
+            upgrade.verify_migrations('fixture-db', 101, also_required=100)
+            self.assertIn('HAVING bool_and(success) AND bool_or(version = 100)', docker.call_args.args[-1])
+        for observed in ('', '92', '100', '102'):
             with self.subTest(observed=observed), patch.object(upgrade, 'docker', return_value=observed):
-                with self.assertRaisesRegex(ValueError, 'expected successful migrations through 0100'):
-                    upgrade.verify_migrations('fixture-db', 100)
+                with self.assertRaisesRegex(ValueError, 'expected successful migrations through 0101, including 0100'):
+                    upgrade.verify_migrations('fixture-db', 101, also_required=100)
 
     def test_tls_refusal_requires_a_failed_exit_and_the_documented_message(self):
         message = ('MUNARIUM_TLS_CERT_FILE is not set. '

@@ -22,7 +22,8 @@ PYTHON = 'python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e7
 PG = 'pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b'
 BASELINE_VERSION = '1.5.3'
 BASELINE_MIGRATION = 92
-CANDIDATE_MIGRATION = 100
+DECISION_REASON_MIGRATION = 100
+CANDIDATE_MIGRATION = 101
 PLAINTEXT_OPT_OUT = ('-e', 'MUNARIUM_TLS=disabled', '-e', 'MUNARIUM_OUTBOUND_TLS=optional')
 TLS_REQUIRED_MESSAGE = 'MUNARIUM_TLS_CERT_FILE is not set. TLS is the default for the REST and gRPC listeners'
 
@@ -105,10 +106,14 @@ def verify_semantic_search(base, collection, dims):
                 for hit in result.get('hits', [])), 'semantic search fixture hit missing')
 
 
-def verify_migrations(pg, expected_latest):
+def verify_migrations(pg, expected_latest, *, also_required=None):
     sql = "SELECT max(version) FROM _sqlx_migrations HAVING bool_and(success)"
+    expectation = f'expected successful migrations through {expected_latest:04d}'
+    if also_required is not None:
+        sql += f" AND bool_or(version = {also_required:d})"
+        expectation += f', including {also_required:04d}'
     latest = docker('exec', pg, 'psql', '-U', 'fixture', '-d', 'fixture', '-v', 'ON_ERROR_STOP=1', '-tAc', sql)
-    require(latest == str(expected_latest), f'expected successful migrations through {expected_latest:04d}')
+    require(latest == str(expected_latest), expectation)
 
 
 def verify_tls_refusal(name):
@@ -277,8 +282,9 @@ def rehearse(archive, version, revision, output):
         current = prefix + '-new'
         base = launch(current, candidate, version, transport=PLAINTEXT_OPT_OUT)
         checks['tls-opt-out-starts'] = True
-        verify_migrations(pg, CANDIDATE_MIGRATION)
+        verify_migrations(pg, CANDIDATE_MIGRATION, also_required=DECISION_REASON_MIGRATION)
         checks['migration-0100-applied'] = True
+        checks['migration-0101-applied'] = True
         marker(base, version_id)
         semantic_fixture(1024, base)
         checks['legacy-1024-fixture-searchable-after-upgrade'] = True
@@ -335,7 +341,7 @@ def rehearse(archive, version, revision, output):
         restore('active.dump')
         restored = prefix + '-restored-new'
         base = launch(restored, candidate, version, transport=PLAINTEXT_OPT_OUT)
-        verify_migrations(pg, CANDIDATE_MIGRATION)
+        verify_migrations(pg, CANDIDATE_MIGRATION, also_required=DECISION_REASON_MIGRATION)
         verify_active(lambda path, body=None, **kw: request(base, path, body, **kw), profile, replay, source_id)
         marker(base, version_id)
         semantic_fixture(1024, base)

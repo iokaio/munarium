@@ -22,6 +22,7 @@ services:
     environment:
       MUNARIUM_CONSOLE_OIDC_ISSUER: ${Q01_ISSUER}
       MUNARIUM_CONSOLE_OIDC_AUDIENCE: ${Q01_CLIENT_ID}
+      MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL: ${Q01_SIGN_OUT_URL}
     volumes:
       - ../scratch/q01/${COMPOSE_PROJECT_NAME}/identity.yaml:/fixtures/identity.yaml:ro
   matrix:
@@ -57,6 +58,7 @@ services:
       OAUTH2_PROXY_COOKIE_REFRESH: 30m
       OAUTH2_PROXY_PASS_ACCESS_TOKEN: "false"
       OAUTH2_PROXY_PASS_HOST_HEADER: "true"
+      OAUTH2_PROXY_WHITELIST_DOMAINS: ${Q01_SIGN_OUT_DOMAIN}
     ports: !override ["127.0.0.1:${Q01_HOST_PORT}:4180"]
   browser:
     profiles: [checks]
