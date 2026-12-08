@@ -1881,7 +1881,7 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
         // /admin operator console — dashboards + control-plane viewers and
         // actions (mgmt-auth HTML; outside /v1 and outside the OpenAPI
         // contract, like /docs).
-        .merge(crate::dashboard::routes());
+        .merge(crate::dashboard::routes(state.clone()));
     // ClearView MCP: registered only when the operator enabled it.
     let routes = if with_mcp && state.mcp.settings.enabled {
         crate::mcp::mount(routes, state.clone())

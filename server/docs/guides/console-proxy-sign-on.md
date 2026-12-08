@@ -1,0 +1,152 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Deploy console proxy sign-on
+
+Use an OpenID Connect (OIDC) proxy in front of `/admin` to give operators
+individual console identities. The proxy handles the browser sign-in and
+passes the signed ID token on each request. Server verifies that token,
+looks up the operator's tenant and role, and issues its own revocable
+console session. Applications continue to use their existing REST, gRPC
+and MCP credentials.
+
+## Enable sessions and map operators
+
+1. Complete the [console fleet cutover](../design/console-sessions.md#cutover)
+   with `MUNARIUM_CONSOLE_SESSIONS=enabled` before switching to proxy sign-on.
+   On the single-process memory store the setting is the fleet mode.
+2. Register a web client with your identity provider. Use
+   `https://<console-host>/oauth2/callback` as its redirect URI with
+   oauth2-proxy. Put the client secret and the proxy cookie secret in the
+   proxy's secret store.
+3. Mount a version 1 YAML identity map. Each rule selects one signed claim
+   and grants access to one tenant.
+
+```yaml
+version: 1
+operators:
+  - match: {role: "Console.Maintainer"}
+    tenant: example
+    server: mgmt
+    matrix: [mgmt, rw]
+  - match: {group: "console-observers"}
+    tenant: example
+    server: view
+    matrix: [mgmt]
+```
+
+The selector can be `role` (an entry of `roles`), `group` (an entry of
+`groups`), `subject` (the `sub` claim), or `oid` (the directory object
+ID). An optional `issuer` restricts the rule to an exact issuer.
+`mgmt` allows console operations subject to existing action checks.
+`view` allows reads. A matching management grant takes precedence over a
+view grant for the same tenant. Grants to multiple Server tenants are
+refused. A rule with only `matrix` grants no Server role.
+
+Server re-reads the map on use. Replace the file atomically, or update a
+whole projected ConfigMap volume in Kubernetes. A failed update leaves the
+last valid map active and raises a warning. Remove a rule with a valid map
+update to withdraw its grant. For Entra, prefer groups assigned to the
+application (`ApplicationGroup`) or app roles. A group-overage reference
+does not grant group access. Server records the `groups_overage` reason if
+the operator otherwise has no grant. Use `oid` for individual Entra rules
+that must survive a new app registration.
+
+Set the following on Server and restart it. Keep the API authentication
+settings for your deployment.
+
+| Variable | Value |
+|---|---|
+| `MUNARIUM_CONSOLE_AUTH` | `proxy` |
+| `MUNARIUM_CONSOLE_SESSIONS` | `enabled` |
+| `MUNARIUM_CONSOLE_OIDC_ISSUER` | Exact issuer URL in the ID token's `iss` |
+| `MUNARIUM_CONSOLE_OIDC_AUDIENCE` | The proxy's OIDC client ID |
+| `MUNARIUM_CONSOLE_IDENTITY_MAP_FILE` | Path to the mounted YAML |
+| `MUNARIUM_CONSOLE_OIDC_JWKS_URL` | Optional key-set URL for issuers without discovery |
+| `MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER` | `Authorization` by default |
+| `MUNARIUM_CONSOLE_TOKEN_SIGN_IN` | `enabled` by default. Set to `disabled` for proxy-only access |
+
+Server must reach the issuer's discovery and key endpoints. To trust a
+private issuer CA, supply its PEM bundle through
+`MUNARIUM_CA_BUNDLE_FILE`. Use HTTPS for the issuer and key endpoint.
+
+## Proxy and Server both serve HTTPS
+
+Send the console's public traffic through oauth2-proxy. Set
+`OAUTH2_PROXY_CLIENT_ID`, `OAUTH2_PROXY_CLIENT_SECRET`,
+`OAUTH2_PROXY_OIDC_ISSUER_URL` and `OAUTH2_PROXY_COOKIE_SECRET` from the
+client registration and proxy secrets. Use the following oauth2-proxy
+options, substituting the public and backend names.
+
+```text
+--provider=oidc
+--redirect-url=https://<console-host>/oauth2/callback
+--upstream=https://<server-host>:8080/
+--email-domain=<operator-email-domain>
+--scope=openid email profile offline_access
+--pass-authorization-header=true
+--cookie-secure=true
+--cookie-refresh=30m
+--code-challenge-method=S256
+--skip-provider-button=true
+--auth-logging=false
+--request-logging=false
+```
+
+Choose the proxy's email admission policy for your organization. Set
+`OAUTH2_PROXY_COOKIE_REFRESH` (equivalent to `--cookie-refresh`) to at
+most half the ID-token lifetime. For a one-hour token, use `30m` and allow
+the `offline_access` scope so the proxy can refresh. Send the ID token as
+`Authorization: Bearer <ID token>`. Leave access-token forwarding off
+and use the Redis session store (`--session-store-type=redis`) when large
+group claims would exceed the ingress cookie/header limits.
+
+Use the hostname on Server's certificate as the upstream hostname. Use
+a certificate from an authority the proxy already trusts, or add your CA
+to its system trust store. With oauth2-proxy 7.12, you can mount a PEM
+bundle containing the normal trusted roots and your Server CA and point
+`SSL_CERT_FILE` to it. Test that the proxy rejects an untrusted upstream.
+The proxy's provider CA option applies to the identity
+provider only. Keep upstream verification enabled.
+
+When ingress-nginx sits on a hop to Server, use `backend-protocol: HTTPS`
+(`GRPCS` for direct gRPC, on its separate route). Configure
+`proxy-ssl-secret` with the upstream CA in `ca.crt`, set
+`proxy-ssl-verify: "on"`, and set `proxy-ssl-name` to the name on
+Server's certificate. These annotations take the
+`nginx.ingress.kubernetes.io/` prefix. The controller also uses
+`tls.crt` and `tls.key` in that Secret when you configure backend
+client-certificate authentication. Check the configuration supported by
+your controller version.
+[oauth2-proxy options](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/),
+[ingress-nginx upstream TLS](https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/#backend-certificate-authentication)
+
+## HTTPS ends at the proxy
+
+Use this deployment on a network where you trust the proxy-to-Server hop
+to carry the ID token and session cookie in cleartext. Set
+`MUNARIUM_TLS=disabled` and
+`MUNARIUM_CONSOLE_PUBLIC_URL=https://<console-host>` on Server and point
+the proxy upstream to `http://<server-host>:8080/`. Keep HTTPS and
+secure cookies on the public side. The public URL keeps Server's console
+cookies secure. This listener choice is independent of outbound issuer
+TLS.
+
+## Managed proxies and recovery
+
+Configure managed proxies to overwrite the forwarded identity header after
+authentication and to suppress token, cookie and identity-header logging.
+For a proxy that sends the raw signed ID token in a dedicated header, name
+that header with `MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER`, and expose the
+proxy's sign-in and sign-out through `/oauth2/start` and
+`/oauth2/sign_out` on the public host. Plain identity, group and
+access-token headers grant no access.
+
+Open `/admin/operators` to confirm the Server tenant, role and identity.
+If a token expires before the proxy refreshes it, follow the sign-in
+link through `/oauth2/start` and review the page before submitting an
+action again.
+
+For break-glass access, open `/admin/login?token=1` on a protected
+direct route to Server, or configure the proxy to let that specific login
+through without requiring an identity-provider session. Use a Server
+management token for the affected tenant. After disabling token sign-in,
+recover by re-enabling it in Server's deployment settings and restarting.

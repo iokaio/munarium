@@ -45,6 +45,7 @@ munarium-providers = { path = "../munarium-providers" }
 munarium-runbooks = { path = "../munarium-runbooks" }
 munarium-authoring = { path = "../munarium-authoring" }
 munarium-access = { path = "../munarium-access" }
+jsonwebtoken = { workspace = true }
 # S-3.1: the Matrix evidence provider speaks REST across ground rule 1.
 # http2 is not in the workspace default feature set; the provider pools h2
 # connections, so it is requested here rather than widened for everyone.

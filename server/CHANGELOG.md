@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- The operator console supports opt-in [proxy sign-on](docs/guides/console-proxy-sign-on.md).
+  Server verifies the proxy's ID token on each console request and binds a
+  revocable session to the mapped operator, tenant and role. Migration 0093
+  adds the session identity fields.
+
 - Management callers can check live inference readiness and model discovery
   without spending inference budget, and report tenant-scoped attempts,
   fallbacks and measured latency. Migration 0096 adds nullable attempt latency.

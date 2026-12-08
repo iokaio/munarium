@@ -81,6 +81,7 @@ use crate::console_sessions::Use as SessionUse;
 pub const VIEW_ONLY_HEADER: &str = "x-munarium-admin-view-only";
 
 /// The authenticated admin request.
+#[derive(Clone)]
 pub(crate) struct AdminCtx {
     pub tenant: TenantCtx,
     pub view_only: bool,
@@ -124,8 +125,8 @@ impl AdminCtx {
 /// exists only for proxy sign-on.
 // 1.6.0 foundations (unit S-01): constructed by proxy sign-on (S-06)
 // and read by the Matrix client (S-08); remove once they are.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum ConsoleRole {
     Mgmt,
     View,
@@ -143,7 +144,6 @@ impl ConsoleRole {
 /// How a console session was signed in (`console_sessions.auth_kind`).
 // 1.6.0 foundations (unit S-01): constructed by proxy sign-on (S-06)
 // and read by the Matrix client (S-08); remove once they are.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SignInKind {
     /// A pasted management token; break-glass when the console is in proxy
@@ -288,6 +288,11 @@ async fn admin_auth_as(
     headers: &HeaderMap,
     using: SessionUse,
 ) -> Result<AdminCtx, Response> {
+    if state.console.proxy.is_some() {
+        return PROXY_ADMIN
+            .try_with(Clone::clone)
+            .map_err(|_| to_login(state, false));
+    }
     let store = if state.pg_pool().is_some() {
         "postgres"
     } else {
@@ -351,6 +356,347 @@ async fn admin_auth_as(
             Err(to_login(state, false))
         }
     }
+}
+
+tokio::task_local! {
+    // The console route layer authenticates proxy-mode requests once, before
+    // any action can run. Existing page handlers use that request's result.
+    static PROXY_ADMIN: AdminCtx;
+}
+
+fn proxy_login_page(status: StatusCode, message: &str, page: &str, break_glass: bool) -> Response {
+    let rd = reqwest::Url::parse("https://console.invalid")
+        .map(|mut url| {
+            url.query_pairs_mut().append_pair("rd", page);
+            url.query().unwrap_or_default().to_owned()
+        })
+        .unwrap_or_else(|_| "rd=%2Fadmin".into());
+    let recovery = if break_glass {
+        r#"<p><a href="/admin/login?token=1">break-glass token sign-in</a></p>"#
+    } else {
+        ""
+    };
+    (
+        status,
+        Html(format!(
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>munarium admin login</title>{}</head><body><main class="login"><h1>munarium admin</h1><p>{}</p><p><a href="/oauth2/start?{}">sign in through your organization</a></p>{recovery}</main></body></html>"#,
+            charts::STYLE, charts::esc(message), charts::esc(&rd),
+        )),
+    ).into_response()
+}
+
+fn proxy_refusal(
+    reason: &'static str,
+    status: StatusCode,
+    message: &str,
+    page: &str,
+    break_glass: bool,
+) -> Response {
+    tracing::warn!(reason, "console proxy sign-in refused");
+    proxy_login_page(status, message, page, break_glass)
+}
+
+async fn proxy_console(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(proxy) = &state.console.proxy else {
+        return next.run(request).await;
+    };
+    let mut response = authenticate_console_request(&state, proxy, request, next).await;
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+async fn authenticate_console_request(
+    state: &AppState,
+    proxy: &crate::console_sessions::ProxySignIn,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use crate::console_oidc::Refusal;
+    let headers = request.headers();
+    let path = request.uri().path();
+    let is_login = path == "/admin/login";
+    let posting = request.method() == axum::http::Method::POST;
+    let reading = matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    );
+    let page = if is_login || path == "/admin/logout" {
+        "/admin"
+    } else if posting {
+        path.strip_suffix("/confirm").unwrap_or(path)
+    } else {
+        request
+            .uri()
+            .path_and_query()
+            .map_or("/admin", |p| p.as_str())
+    };
+    let refuse =
+        |reason, status, message| proxy_refusal(reason, status, message, page, proxy.token_sign_in);
+    let using = if reading && request.uri().query() == Some(REFRESH_QUERY) {
+        SessionUse::Passive
+    } else {
+        SessionUse::Active
+    };
+    let mut values = headers.get_all(&proxy.header).iter();
+    let value = values.next();
+    let authorization = proxy.header == axum::http::header::AUTHORIZATION;
+    let token = match value {
+        Some(value) if values.next().is_none() => value
+            .to_str()
+            .ok()
+            .and_then(|raw| {
+                if authorization {
+                    raw.strip_prefix("Bearer ")
+                } else {
+                    Some(raw)
+                }
+            })
+            .filter(|token| !token.is_empty()),
+        _ => None,
+    };
+    if value.is_some() && token.is_none() {
+        return refuse(
+            "token_invalid",
+            StatusCode::UNAUTHORIZED,
+            "The proxy sign-in token is invalid.",
+        );
+    }
+    let bearer = crate::rest::bearer(headers);
+    let id_token = token.filter(|token| !authorization || token.split('.').count() == 3);
+    let settings = &state.console.settings;
+    let handle = cookie_value(headers, settings.cookie_name());
+    if proxy.token_sign_in
+        && is_login
+        && request.uri().query() == Some("token=1")
+        && (reading || (posting && id_token.is_none()))
+    {
+        return next.run(request).await;
+    }
+    let store = if state.pg_pool().is_some() {
+        "postgres"
+    } else {
+        "memory"
+    };
+    let mut new_handle = None;
+    let (live, operator, operator_token) = if let Some(token) = id_token {
+        let claims = match proxy.verifier.verify(token).await {
+            Ok(claims) => claims,
+            Err(Refusal::Expired) => {
+                return refuse(
+                    "token_expired",
+                    StatusCode::UNAUTHORIZED,
+                    "Your sign-in needs refreshing.",
+                )
+            }
+            Err(reason) => {
+                return refuse(
+                    reason.code(),
+                    StatusCode::UNAUTHORIZED,
+                    "The proxy sign-in token could not be verified.",
+                )
+            }
+        };
+        let (tenant, operator) = match proxy.mapping.resolve(&claims).await {
+            Ok(grant) => grant,
+            Err(reason) => {
+                return refuse(
+                    reason.code(),
+                    StatusCode::FORBIDDEN,
+                    "This console has no applicable access rule for your sign-in.",
+                )
+            }
+        };
+        if !reading && operator.role == ConsoleRole::View {
+            return refuse(
+                "view_only",
+                StatusCode::FORBIDDEN,
+                "This console sign-in is read-only.",
+            );
+        }
+        let live = match handle.as_deref() {
+            Some(handle) => {
+                crate::console_sessions::resolve_proxy(state, handle, using, &tenant, &operator)
+                    .await
+            }
+            None => Ok(None),
+        };
+        let live = match live {
+            Ok(Some(live)) => live,
+            Ok(None)
+                if request.method() == axum::http::Method::GET
+                    && (handle.is_none() || is_login) =>
+            {
+                if using == SessionUse::Passive {
+                    return refuse(
+                        "session_required",
+                        StatusCode::UNAUTHORIZED,
+                        "Open the console to start a session.",
+                    );
+                }
+                match crate::console_sessions::create_proxy(state, &tenant, &operator).await {
+                    Ok(Some(handle)) => {
+                        let live = crate::console_sessions::resolve_proxy(
+                            state,
+                            &handle,
+                            SessionUse::Passive,
+                            &tenant,
+                            &operator,
+                        )
+                        .await;
+                        match live {
+                            Ok(Some(live)) => {
+                                new_handle = Some(handle);
+                                live
+                            }
+                            _ => {
+                                return refuse(
+                                    "session_unavailable",
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    "The console session could not be started.",
+                                )
+                            }
+                        }
+                    }
+                    _ => {
+                        return refuse(
+                            "session_unavailable",
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "The console session could not be started.",
+                        )
+                    }
+                }
+            }
+            Ok(None) => {
+                let mut response = refuse(
+                    "session_required",
+                    StatusCode::UNAUTHORIZED,
+                    "Your sign-in needs refreshing.",
+                );
+                if reading && handle.is_some() {
+                    append_cookie(&mut response, &settings.clear_cookie());
+                }
+                return response;
+            }
+            Err(_) => {
+                return refuse(
+                    "session_unavailable",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The console session could not be checked.",
+                )
+            }
+        };
+        (live, Some(operator), Some(Secret::new(token.to_owned())))
+    } else {
+        if proxy.token_sign_in {
+            if let Some(bearer) = bearer {
+                if let Ok(tenant) = state.authenticate(Some(bearer)) {
+                    if tenant.role == "mgmt" && !tenant.disabled_mode {
+                        let admin = AdminCtx {
+                            csrf: csrf_token(state, headers),
+                            binding: state.boot_secret.clone(),
+                            session: None,
+                            view_only: view_only_requested(headers),
+                            tenant,
+                            instance: state.config.instance_id.clone(),
+                            store,
+                            operator: None,
+                            operator_token: None,
+                        };
+                        return PROXY_ADMIN.scope(admin, next.run(request)).await;
+                    }
+                }
+                return refuse(
+                    "token_invalid",
+                    StatusCode::UNAUTHORIZED,
+                    "The management token could not be verified.",
+                );
+            }
+            if let Some(handle) = handle.as_deref() {
+                match crate::console_sessions::resolve(state, handle, using).await {
+                    Ok(Some(live)) if !live.tenant.disabled_mode => {
+                        return proxy_session_response(
+                            state, request, next, live, None, None, None,
+                        )
+                        .await;
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        return refuse(
+                            "session_unavailable",
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "The console session could not be checked.",
+                        )
+                    }
+                }
+            }
+        }
+        let message = if handle.is_some() {
+            "Your sign-in needs refreshing."
+        } else {
+            "Sign in through your organization to open the console."
+        };
+        return refuse("id_token_required", StatusCode::UNAUTHORIZED, message);
+    };
+    proxy_session_response(
+        state,
+        request,
+        next,
+        live,
+        operator,
+        operator_token,
+        new_handle,
+    )
+    .await
+}
+
+async fn proxy_session_response(
+    state: &AppState,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+    live: crate::console_sessions::LiveSession,
+    operator: Option<Operator>,
+    operator_token: Option<Secret>,
+    new_handle: Option<String>,
+) -> Response {
+    let admin = AdminCtx {
+        csrf: derive_token(
+            &live.binding_secret,
+            &format!("session:{}", live.session_id),
+        ),
+        binding: live.binding_secret,
+        session: Some(live.session_id),
+        view_only: view_only_requested(request.headers())
+            || operator
+                .as_ref()
+                .is_some_and(|op| op.role == ConsoleRole::View),
+        tenant: live.tenant,
+        instance: state.config.instance_id.clone(),
+        store: if state.pg_pool().is_some() {
+            "postgres"
+        } else {
+            "memory"
+        },
+        operator,
+        operator_token,
+    };
+    let settings = &state.console.settings;
+    let mut response = if request.uri().path() == "/admin/login" {
+        Redirect::to("/admin").into_response()
+    } else {
+        PROXY_ADMIN.scope(admin, next.run(request)).await
+    };
+    if let Some(handle) = new_handle {
+        append_cookie(&mut response, &settings.set_cookie(&handle));
+        append_cookie(&mut response, &settings.clear_legacy_cookie());
+    }
+    response
 }
 
 /// The redirect to the login form; `clear` also removes a session cookie
@@ -721,9 +1067,7 @@ fn nav(active: &str, admin: &AdminCtx) -> String {
             format!(r#"<a href="{}"{attrs}>{}</a>"#, first.href, g.label)
         })
         .collect();
-    // The badge marks any read-only request; sign-out is still offered to a
-    // `view` session (it ends the session, it acts on nothing else), but not
-    // behind a view-only proxy, which cannot POST.
+    // The badge marks any read-only request.
     let badge = if admin.read_only() {
         r#"<span class="badge">view-only</span>"#
     } else {
@@ -1128,11 +1472,15 @@ pub(crate) fn csrf_field(admin: &AdminCtx) -> String {
 /// Either the action form, or — behind a view-only proxy — the note that
 /// replaces it.
 pub(crate) fn action(admin: &AdminCtx, form: String) -> String {
-    if admin.view_only {
-        r#"<span class="viewonly">view-only passthrough — actions are available on the server's own /admin (mgmt login)</span>"#.into()
-    } else if admin.read_only() {
+    if admin
+        .operator
+        .as_ref()
+        .is_some_and(|o| o.role == ConsoleRole::View)
+    {
         r#"<span class="viewonly">your console role is view — actions need the mgmt role</span>"#
             .into()
+    } else if admin.view_only {
+        r#"<span class="viewonly">view-only passthrough — actions are available on the server's own /admin (mgmt login)</span>"#.into()
     } else {
         form
     }
@@ -1249,11 +1597,28 @@ fn login_page(error: Option<&str>) -> Html<String> {
     ))
 }
 
-async fn login_form() -> Html<String> {
-    login_page(None)
+async fn login_form(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+) -> Html<String> {
+    token_login_page(&state, None)
 }
 
-#[derive(Debug, serde::Deserialize)]
+fn token_login_page(state: &AppState, error: Option<&str>) -> Html<String> {
+    let Html(body) = login_page(error);
+    if state.console.proxy.is_some() {
+        Html(
+            body.replace(
+                r#"action="/admin/login""#,
+                r#"action="/admin/login?token=1""#,
+            )
+            .replace(">munarium admin</h1>", ">break-glass token sign-in</h1>"),
+        )
+    } else {
+        Html(body)
+    }
+}
+
+#[derive(serde::Deserialize)]
 pub struct LoginForm {
     #[serde(default)]
     token: String,
@@ -1274,6 +1639,19 @@ async fn login_submit(
 ) -> Response {
     let token = form.token.trim();
     let authenticated = state.authenticate(Some(token));
+    let proxy_mode = state.console.proxy.is_some();
+    if proxy_mode && !matches!(&authenticated, Ok(ctx) if ctx.role == "mgmt" && !ctx.disabled_mode)
+    {
+        tracing::warn!(
+            reason = "break_glass_token_invalid",
+            "console proxy sign-in refused"
+        );
+        return (
+            StatusCode::UNAUTHORIZED,
+            token_login_page(&state, Some("invalid management token")),
+        )
+            .into_response();
+    }
     // The login this replica serves now (LOGIN1): sessions only when its
     // setting allows them and the fleet mode is enabled. Read only for a
     // credential that may sign in, and never under the default setting.
@@ -1287,7 +1665,7 @@ async fn login_submit(
                     tracing::warn!(error = %e, "console fleet mode unreadable; no sign-in");
                     return (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        login_page(Some(
+                        token_login_page(&state, Some(
                             "the console login mode could not be read (database unavailable); try again",
                         )),
                     )
@@ -1306,7 +1684,7 @@ async fn login_submit(
                     tracing::warn!(error = %e, "the replaced console session could not be signed out");
                     return (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        login_page(Some(
+                        token_login_page(&state, Some(
                             "the previous console session could not be signed out (session store unavailable), so no new one was started; try again",
                         )),
                     )
@@ -1316,9 +1694,10 @@ async fn login_submit(
             match crate::console_sessions::create(&state, &ctx, token).await {
                 Ok(None) => (
                     StatusCode::CONFLICT,
-                    login_page(Some(
-                        "the console login mode changed while signing in; sign in again",
-                    )),
+                    token_login_page(
+                        &state,
+                        Some("the console login mode changed while signing in; sign in again"),
+                    ),
                 )
                     .into_response(),
                 Ok(Some(handle)) => {
@@ -1331,7 +1710,7 @@ async fn login_submit(
                     tracing::warn!(error = %e, "console session could not be created");
                     (
                         StatusCode::SERVICE_UNAVAILABLE,
-                        login_page(Some(
+                        token_login_page(&state, Some(
                             "the console session could not be started (session store unavailable); try again",
                         )),
                     )
@@ -1339,6 +1718,14 @@ async fn login_submit(
                 }
             }
         }
+        Ok(_) if proxy_mode => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            token_login_page(
+                &state,
+                Some("break-glass sign-in requires the enabled console fleet mode"),
+            ),
+        )
+            .into_response(),
         Ok(ctx) if ctx.role == "mgmt" || ctx.disabled_mode => {
             let cookie = state.console.settings.set_legacy_cookie(form.token.trim());
             let mut resp = Redirect::to("/admin").into_response();
@@ -1371,7 +1758,14 @@ async fn logout(
     if !csrf_ok(&admin, &form._csrf) {
         return stale_form(&admin, "overview", "Sign out");
     }
-    let mut resp = Redirect::to("/admin/login").into_response();
+    let mut resp = Redirect::to(if admin.operator.is_some() {
+        "/oauth2/sign_out"
+    } else if state.console.proxy.is_some() {
+        "/admin/login?token=1"
+    } else {
+        "/admin/login"
+    })
+    .into_response();
     if admin.session.is_some() {
         let settings = &state.console.settings;
         if let Some(handle) = cookie_value(&headers, settings.cookie_name()) {
@@ -1396,7 +1790,7 @@ async fn logout(
 /// Merged into the REST router BEFORE with_state — the shared capture
 /// middleware then wraps these routes too (metrics only; /admin is not /v1,
 /// so interactions are never recorded for dashboard polling).
-pub fn routes() -> Router<Arc<AppState>> {
+pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
     Router::new()
         // monitoring
         .route("/admin", get(monitoring::overview))
@@ -1473,6 +1867,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .merge(console_actions::routes())
         .merge(operators::routes())
         .merge(settings::routes())
+        .route_layer(axum::middleware::from_fn_with_state(state, proxy_console))
 }
 
 #[cfg(test)]
@@ -4250,6 +4645,455 @@ spec:
 
     use crate::console_sessions::{ConsoleSessionSettings, SESSION_COOKIE};
 
+    use crate::console_oidc::tests::Issuer;
+
+    const PROXY_TEST_MAPPING: &str = r#"
+version: 1
+operators:
+  - match: {subject: alice}
+    tenant: s06-a
+    server: mgmt
+  - match: {subject: second}
+    tenant: s06-a
+    server: mgmt
+  - match: {subject: observer}
+    tenant: s06-a
+    server: view
+  - match: {oid: other-oid}
+    tenant: s06-b
+    server: mgmt
+    note: Other tenant private rule
+"#;
+
+    async fn proxy_test_state(
+        issuer: &Issuer,
+        config: Config,
+        mapping: &std::path::Path,
+        break_glass: bool,
+    ) -> Arc<AppState> {
+        let settings = ConsoleSessionSettings::enabled();
+        let vars = [
+            ("MUNARIUM_CONSOLE_AUTH", "proxy"),
+            ("MUNARIUM_CONSOLE_OIDC_ISSUER", issuer.url.as_str()),
+            ("MUNARIUM_CONSOLE_OIDC_AUDIENCE", "console-test"),
+            (
+                "MUNARIUM_CONSOLE_IDENTITY_MAP_FILE",
+                mapping.to_str().unwrap(),
+            ),
+            (
+                "MUNARIUM_CONSOLE_TOKEN_SIGN_IN",
+                if break_glass { "enabled" } else { "disabled" },
+            ),
+        ];
+        let proxy = crate::config::console_proxy_from_lookup(
+            |name| {
+                vars.iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            },
+            &settings,
+            &munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
+        )
+        .unwrap()
+        .unwrap();
+        AppState::new_with_console_proxy(config, settings, proxy)
+            .await
+            .unwrap()
+    }
+
+    async fn proxy_request(
+        state: &Arc<AppState>,
+        path: &str,
+        token: Option<&str>,
+        handle: Option<&str>,
+        form: Option<&str>,
+    ) -> Response {
+        use axum::{body::Body, http::Request};
+        let mut request = Request::builder().uri(path);
+        if let Some(handle) = handle {
+            request = request.header("cookie", format!("{SESSION_COOKIE}={handle}"));
+        }
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        if form.is_some() {
+            request = request
+                .method("POST")
+                .header("content-type", "application/x-www-form-urlencoded");
+        }
+        send(
+            state,
+            request
+                .body(Body::from(form.unwrap_or_default().to_owned()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn proxy_console_reverifies_sessions_and_refuses_cross_tenant_access() {
+        let issuer = Issuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.yaml");
+        std::fs::write(&path, PROXY_TEST_MAPPING).unwrap();
+        let state = proxy_test_state(&issuer, test_config(static_auth()), &path, true).await;
+        let alice_claims = issuer.claims("alice");
+        let alice = issuer.sign(&alice_claims, "issuer-key");
+        let response = proxy_request(&state, "/admin/operators", Some(&alice), None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let handle = cookie_set(&response, SESSION_COOKIE).unwrap();
+        let body = body_string(response).await;
+        assert!(body.contains("Your identity in Server"));
+        assert!(body.contains("Matrix identity comparison is pending"));
+        assert!(body.contains("Test operator"));
+        assert!(!body.contains("Other tenant private rule"));
+        assert!(!body.contains(&alice));
+        let row = crate::console_sessions::list(&state, "s06-a")
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(row.auth_kind, "proxy");
+        assert_eq!(row.subject.as_deref(), Some("alice"));
+        assert_eq!(row.issuer.as_deref(), Some(issuer.url.as_str()));
+        assert_eq!(row.display_name.as_deref(), Some("Test operator"));
+        assert!(
+            crate::console_sessions::get(&state, "s06-b", &row.session_id)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            proxy_request(&state, "/admin/operators", None, Some(&handle), None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let second = issuer.sign(&issuer.claims("second"), "issuer-key");
+        let mut other_claims = issuer.claims("external");
+        other_claims["oid"] = serde_json::json!("other-oid");
+        let other = issuer.sign(&other_claims, "issuer-key");
+        for token in [&second, &other] {
+            let rejected =
+                proxy_request(&state, "/admin/operators", Some(token), Some(&handle), None).await;
+            assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(cookie_set(&rejected, SESSION_COOKIE).as_deref(), Some(""));
+        }
+        let mut refreshed_claims = alice_claims.clone();
+        refreshed_claims["name"] = serde_json::json!("Refreshed operator");
+        let fresh = issuer.sign(&refreshed_claims, "issuer-key");
+        let response = proxy_request(
+            &state,
+            "/admin/operators",
+            Some(&fresh),
+            Some(&handle),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(cookie_set(&response, SESSION_COOKIE).is_none());
+        assert!(body_string(response).await.contains("Refreshed operator"));
+
+        let response = proxy_request(
+            &state,
+            "/admin/logout",
+            Some(&fresh),
+            Some(&handle),
+            Some("_csrf=bad"),
+        )
+        .await;
+        assert!(body_string(response).await.contains("stale form"));
+        let mut expired_claims = alice_claims;
+        expired_claims["exp"] = serde_json::json!(1);
+        let expired = issuer.sign(&expired_claims, "issuer-key");
+        let response = proxy_request(
+            &state,
+            "/admin/tokens/issue",
+            Some(&expired),
+            Some(&handle),
+            Some("_csrf=bad"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = body_string(response).await;
+        assert!(body.contains("Your sign-in needs refreshing"));
+        assert!(body.contains("/oauth2/start?rd=%2Fadmin%2Ftokens%2Fissue"));
+        assert!(!body.contains(&expired));
+
+        std::fs::write(&path, "version: 1").unwrap();
+        let response = proxy_request(
+            &state,
+            "/admin/operators",
+            Some(&fresh),
+            Some(&handle),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!body_string(response).await.contains("Refreshed operator"));
+
+        std::fs::write(&path, PROXY_TEST_MAPPING).unwrap();
+        let body = body_string(
+            proxy_request(
+                &state,
+                "/admin/operators",
+                Some(&fresh),
+                Some(&handle),
+                None,
+            )
+            .await,
+        )
+        .await;
+        let csrf = body
+            .split_once("name=\"_csrf\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        let logout = proxy_request(
+            &state,
+            "/admin/logout",
+            Some(&fresh),
+            Some(&handle),
+            Some(&format!("_csrf={csrf}")),
+        )
+        .await;
+        assert_eq!(logout.status(), StatusCode::SEE_OTHER);
+        assert_eq!(logout.headers()["location"], "/oauth2/sign_out");
+        let response = proxy_request(
+            &state,
+            "/admin/operators",
+            Some(&fresh),
+            Some(&handle),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn proxy_console_plain_headers_and_view_posts_grant_nothing() {
+        let issuer = Issuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.yaml");
+        std::fs::write(&path, PROXY_TEST_MAPPING).unwrap();
+        let state = proxy_test_state(&issuer, test_config(static_auth()), &path, false).await;
+        let view = issuer.sign(&issuer.claims("observer"), "issuer-key");
+        for header in [
+            "x-forwarded-user",
+            "x-forwarded-email",
+            "x-forwarded-preferred-username",
+            "x-auth-request-user",
+            "x-remote-user",
+            "remote-user",
+            "x-forwarded-groups",
+            "x-forwarded-access-token",
+        ] {
+            let request = axum::http::Request::get("/admin")
+                .header(header, &view)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = send(&state, request).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{header}");
+            assert!(set_cookies(&response).is_empty(), "{header}");
+        }
+        assert!(crate::console_sessions::list(&state, "s06-a")
+            .await
+            .unwrap()
+            .is_empty());
+        let response = proxy_request(&state, "/admin/operators", Some(&view), None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let handle = cookie_set(&response, SESSION_COOKIE).unwrap();
+        assert!(!body_string(response).await.contains(r#"method="post""#));
+        for path in [
+            "/admin/login",
+            "/admin/login?token=1",
+            "/admin/logout",
+            "/admin/tokens/issue",
+            "/admin/tokens/id/revoke",
+            "/admin/tokens/id/revoke/confirm",
+            "/admin/console-sessions/id/revoke/confirm",
+            "/admin/runs/id/steps/1/approve",
+            "/admin/runs/id/steps/1/approve/confirm",
+        ] {
+            assert_eq!(
+                proxy_request(&state, path, Some(&view), Some(&handle), Some("token=m"))
+                    .await
+                    .status(),
+                StatusCode::FORBIDDEN,
+                "{path}",
+            );
+        }
+        assert_eq!(
+            proxy_request(&state, "/admin/login?token=1", None, None, Some("token=m"))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED,
+        );
+        let api = proxy_request(&state, "/v1/reports/endpoints", Some(&view), None, None).await;
+        assert_eq!(api.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn proxy_console_break_glass_and_redacted_refusals() {
+        use tracing::instrument::WithSubscriber;
+
+        // Other tests install their own dispatchers. Check call-site interest
+        // and the captured output in an isolated test process.
+        const CAPTURE_CHILD: &str = "MUNARIUM_S06_CAPTURE_CHILD";
+        if std::env::var_os(CAPTURE_CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(CAPTURE_CHILD, "1")
+                .args([
+                    "--exact",
+                    "dashboard::tests::proxy_console_break_glass_and_redacted_refusals",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "isolated console log capture failed"
+            );
+            return;
+        }
+        let issuer = Issuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.yaml");
+        std::fs::write(&path, PROXY_TEST_MAPPING).unwrap();
+        let state = proxy_test_state(&issuer, test_config(static_auth()), &path, true).await;
+        let response = proxy_request(&state, "/admin/login?token=1", None, None, None).await;
+        assert!(body_string(response)
+            .await
+            .contains("break-glass token sign-in"));
+        let response =
+            proxy_request(&state, "/admin/login?token=1", None, None, Some("token=m")).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let handle = cookie_set(&response, SESSION_COOKIE).unwrap();
+        let response = proxy_request(&state, "/admin/operators", None, Some(&handle), None).await;
+        assert!(body_string(response)
+            .await
+            .contains("break-glass management token"));
+        assert_eq!(
+            proxy_request(&state, "/admin/operators", Some("m"), None, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+
+        #[derive(Clone, Default)]
+        struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let output = Capture::default();
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let mut claims = issuer.claims("private-unmapped-subject");
+        claims["hasgroups"] = serde_json::json!(true);
+        let token = issuer.sign(&claims, "issuer-key");
+        let response = proxy_request(&state, "/admin/operators", Some(&token), None, None)
+            .with_subscriber(subscriber)
+            .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = body_string(response).await;
+        assert!(!body.contains("private-unmapped-subject"));
+        let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("groups_overage"));
+        for secret in [&token, &handle, "private-unmapped-subject"] {
+            assert!(!logs.contains(secret));
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_console_postgres_replicas_and_revocation() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("S-06 PostgreSQL test NOT RUN: MUNARIUM_TEST_DATABASE_URL unset");
+            return;
+        };
+        let issuer = Issuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.yaml");
+        std::fs::write(&path, PROXY_TEST_MAPPING).unwrap();
+        let mut config = test_config(static_auth());
+        config.store = StoreKind::Postgres;
+        config.database_url = Some(url);
+        let first = proxy_test_state(&issuer, config.clone(), &path, true).await;
+        let second = proxy_test_state(&issuer, config, &path, true).await;
+        let fleet = test_fleet();
+        for state in [&first, &second] {
+            state.fleet.set_environment(&fleet);
+        }
+        sqlx::query(
+            "INSERT INTO console_fleet_mode (environment_id, mode, epoch, changed_by)
+             VALUES ($1, 'enabled', 0, 'test')",
+        )
+        .bind(&fleet)
+        .execute(first.pg_pool().unwrap())
+        .await
+        .unwrap();
+        let token = issuer.sign(&issuer.claims("alice"), "issuer-key");
+        let response = proxy_request(&first, "/admin/operators", Some(&token), None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let handle = cookie_set(&response, SESSION_COOKIE).unwrap();
+        let record: (String, String, String, String) = sqlx::query_as(
+            "SELECT session_id, auth_kind, subject, credential_digest FROM console_sessions
+             WHERE handle_digest = $1",
+        )
+        .bind(crate::console_sessions::handle_digest(&handle))
+        .fetch_one(second.pg_pool().unwrap())
+        .await
+        .unwrap();
+        assert_eq!((&*record.1, &*record.2, &*record.3), ("proxy", "alice", ""));
+        assert_eq!(
+            proxy_request(
+                &second,
+                "/admin/operators",
+                Some(&token),
+                Some(&handle),
+                None
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert!(crate::console_sessions::list(&second, "s06-b")
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(
+            !crate::console_sessions::revoke_if_unrevoked(&second, "s06-b", &record.0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            crate::console_sessions::revoke_if_unrevoked(&second, "s06-a", &record.0)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            proxy_request(
+                &first,
+                "/admin/operators",
+                Some(&token),
+                Some(&handle),
+                None
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
     async fn sessions_state(auth: AuthMode, settings: ConsoleSessionSettings) -> Arc<AppState> {
         AppState::new_with_console(test_config(auth), settings)
             .await
@@ -5705,11 +6549,16 @@ spec:
             let resp = get(&state, href, Some("m"), false).await;
             assert_eq!(resp.status(), StatusCode::OK, "{href}");
             let body = body_string(resp).await;
-            assert!(
-                body.contains(r#"data-state="not-yet-available""#),
-                "{href}: {body}"
-            );
-            assert_eq!(body.matches("data-state=").count(), 1, "{href}");
+            if *href == "/admin/operators" {
+                assert!(body.contains("<h2>Token sign-in</h2>"), "{href}: {body}");
+                assert!(!body.contains("not-yet-available"), "{href}");
+            } else {
+                assert!(
+                    body.contains(r#"data-state="not-yet-available""#),
+                    "{href}: {body}"
+                );
+                assert_eq!(body.matches("data-state=").count(), 1, "{href}");
+            }
             assert!(!body.contains("<script"), "{href}");
             html_checks::assert_operable(href, &body);
             assert_classes_styled(href, &body);

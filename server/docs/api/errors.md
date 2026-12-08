@@ -19,6 +19,13 @@ English message text.
 
 ## Retry guidance
 
+The operator console can return an HTML sign-in page with HTTP 401 for a
+missing or invalid proxy ID token, or HTTP 403 when a verified identity has
+no applicable grant or attempts a write as `view`. Console sign-in
+diagnostics record a redacted reason such as `groups_overage`, separately
+from the API problem slugs in this registry. See the
+[proxy sign-on guide](../guides/console-proxy-sign-on.md).
+
 The [live inference status](rest.md#inference-status-and-report) represents
 upstream failures in its response body. The TLS reason codes shared with
 inference probes and attempts are `tls_not_trusted`, `tls_name_mismatch`,

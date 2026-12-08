@@ -2437,6 +2437,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "http-body",
+ "jsonwebtoken",
  "munarium-access",
  "munarium-api-conv",
  "munarium-api-types",
