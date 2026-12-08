@@ -1020,20 +1020,28 @@ pub async fn activate_collection_index(
     crate::rest::ProblemJson(req): crate::rest::ProblemJson<dto::CollectionIndexActivateRequest>,
 ) -> ApiResult<axum::Json<dto::CollectionIndexActivateResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
+    Ok(axum::Json(
+        op_activate_collection_index(&state, &ctx, &collection_id, &req).await?,
+    ))
+}
+
+pub(crate) async fn op_activate_collection_index(
+    state: &AppState,
+    ctx: &crate::state::TenantCtx,
+    collection_id: &str,
+    req: &dto::CollectionIndexActivateRequest,
+) -> munarium_core::Result<dto::CollectionIndexActivateResponse> {
     ctx.require_rw()?;
     let retrieval = state.retrieval_for(&ctx.tenant_id)?;
     let activated = retrieval
         .activate_collection_index_cas(
-            &collection_id,
+            collection_id,
             &req.index_version_id,
             req.expected_active.as_deref(),
         )
         .await?;
-    let active = retrieval.active_collection_index(&collection_id).await?;
-    Ok(axum::Json(dto::CollectionIndexActivateResponse {
-        activated,
-        active,
-    }))
+    let active = retrieval.active_collection_index(collection_id).await?;
+    Ok(dto::CollectionIndexActivateResponse { activated, active })
 }
 
 /// POST /v1/index-artifacts/{index_version_id}/bind

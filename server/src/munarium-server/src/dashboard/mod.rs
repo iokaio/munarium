@@ -2208,10 +2208,14 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/admin/build-jobs", get(jobs::list))
         .route("/admin/build-jobs/{job_id}", get(jobs::detail))
         .route("/admin/collections/{id}", get(inventory::collection))
+        .route(
+            "/admin/collections/{id}/actions/{operation}",
+            get(inventory::collection_action_review).post(inventory::collection_action_confirm),
+        )
         .route("/admin/sessions", get(inventory::sessions))
         .route("/admin/sessions/{id}", get(inventory::session))
         .route("/admin/tokens", get(inventory::tokens))
-        // GET is the issue form on its own page (U8); POST mints, as in v1.4.
+        // GET shows the issue form or a review; only a reviewed POST mints.
         .route(
             "/admin/tokens/issue",
             get(inventory::token_issue_page).post(inventory::token_issue),
@@ -2324,14 +2328,14 @@ mod tests {
         assert!(!body.contains("matrix.example.com"), "{body}");
     }
 
-    async fn body_string(resp: Response) -> String {
+    pub(super) async fn body_string(resp: Response) -> String {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    async fn get(
+    pub(super) async fn get(
         state: &Arc<AppState>,
         path: &str,
         bearer: Option<&str>,
@@ -2607,9 +2611,8 @@ mod tests {
         s05_writer_contract(&state).await;
 
         let path = "/admin/tokens/issue";
-        let form = |csrf: &str| {
-            format!("_csrf={csrf}&uid=fixture-uid&access_level=1&scope_query=on&compartments=&runbook_refs=&ttl_secs=60")
-        };
+        let review = body_string(get(&state, TOKEN_REVIEW, Some("m"), false).await).await;
+        let form = |csrf: &str| token_confirmation(&review, csrf);
         post_form(&state, path, "m", &form("invalid-csrf-marker")).await;
         let response = post_form(&state, path, "m", &form(&csrf_for(&state, "m"))).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -2634,17 +2637,14 @@ mod tests {
         let Some((state, tenant)) = s05_postgres_state().await else {
             return;
         };
-        let request = axum::http::Request::post("/admin/tokens/issue")
-            .header("authorization", "Bearer m")
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(axum::body::Body::from(format!(
-                "_csrf={}&uid=fixture-recipient&access_level=1&scope_query=on&ttl_secs=60",
-                csrf_for(&state, "m")
-            )))
-            .unwrap();
         // S-06 resolves the operator during authentication. Supply that
         // context directly and call the same issuance path as the handler.
-        let mut admin = admin_auth(&state, request.headers()).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_static("Bearer m"),
+        );
+        let mut admin = admin_auth(&state, &headers).await.unwrap();
         admin.operator = Some(Operator {
             issuer: "fixture-issuer".into(),
             subject: "fixture-operator-subject".into(),
@@ -2652,6 +2652,26 @@ mod tests {
             role: ConsoleRole::Mgmt,
             sign_in: SignInKind::Proxy,
         });
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let claims = URL_SAFE_NO_PAD.encode(
+            serde_json::json!({
+                "uid": "fixture-recipient", "access_level": 1, "scopes": ["query"], "ttl_secs": 60
+            })
+            .to_string(),
+        );
+        let plan = action_plan(
+            &admin,
+            "token.issue",
+            &tenant,
+            &crate::state::request_hash(claims.as_bytes()),
+        );
+        let request = axum::http::Request::post("/admin/tokens/issue")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(axum::body::Body::from(format!(
+                "_csrf={}&plan={plan}&claims={claims}",
+                admin.csrf
+            )))
+            .unwrap();
         let form = axum::Form::<inventory::IssueForm>::from_request(request, &state).await;
         let response = inventory::token_issue_as(&state, &admin, form).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -2666,7 +2686,7 @@ mod tests {
         assert_eq!(token.issued_by, "fixture-operator-subject");
     }
 
-    fn csrf_for(state: &AppState, bearer: &str) -> String {
+    pub(super) fn csrf_for(state: &AppState, bearer: &str) -> String {
         let mut headers = HeaderMap::new();
         headers.insert(
             "authorization",
@@ -2869,9 +2889,13 @@ mod tests {
         assert!(body.contains(r#"href="/admin/tokens/issue""#), "{body}");
         let body = body_string(get(&state, "/admin/tokens/issue", Some("m"), false).await).await;
         assert!(body.contains(r#"action="/admin/tokens/issue""#), "{body}");
-        assert!(body.contains(r#"name="_csrf""#));
-        // With it: the note, the badge, and no form or button on either.
-        for path in ["/admin/tokens", "/admin/tokens/issue"] {
+        assert!(body.contains(r#"method="get""#));
+        assert!(!body.contains(r#"name="_csrf""#));
+        let review = body_string(get(&state, TOKEN_REVIEW, Some("m"), false).await).await;
+        assert!(review.contains(r#"name="_csrf""#));
+        assert!(plan_in(&review).is_some());
+        // View-only readers see the notice and the badge.
+        for path in ["/admin/tokens", "/admin/tokens/issue", TOKEN_REVIEW] {
             let body = body_string(get(&state, path, Some("m"), true).await).await;
             assert!(body.contains("view-only passthrough"), "{body}");
             assert!(body.contains(r#"<span class="badge">view-only</span>"#));
@@ -2882,6 +2906,17 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    const TOKEN_REVIEW: &str = "/admin/tokens/issue?review=1&uid=alice&access_level=1&scope_query=1&compartments=finance%2Clegal&runbook_refs=handbook,ops&ttl_secs=60";
+
+    fn token_confirmation(review: &str, csrf: &str) -> String {
+        let plan = plan_in(review).expect("token review plan");
+        let (_, rest) = review
+            .split_once(r#"name="claims" value=""#)
+            .expect("review claims");
+        let (claims, _) = rest.split_once('"').unwrap();
+        format!("_csrf={csrf}&plan={plan}&claims={claims}")
     }
 
     #[tokio::test]
@@ -2899,16 +2934,23 @@ mod tests {
         assert!(body.contains("stale form"), "{body}");
         // Right token: the JWT renders exactly once, with its jti.
         let csrf = csrf_for(&state, "m");
-        let resp = post_form(
+        let direct = post_form(
             &state,
             "/admin/tokens/issue",
             "m",
-            &format!(
-                "_csrf={csrf}&uid=alice&access_level=1&scope_query=1&compartments=finance%2Clegal"
-            ),
+            &format!("_csrf={csrf}&scope_query=1"),
         )
         .await;
+        assert_eq!(direct.status(), StatusCode::CONFLICT);
+        let review = body_string(get(&state, TOKEN_REVIEW, Some("m"), false).await).await;
+        assert!(review.contains("Review capability token"));
+        assert!(!review.contains(r#"class="secret""#));
+        let form = token_confirmation(&review, &csrf);
+        let tampered = post_form(&state, "/admin/tokens/issue", "m", &format!("{form}x")).await;
+        assert_eq!(tampered.status(), StatusCode::CONFLICT);
+        let resp = post_form(&state, "/admin/tokens/issue", "m", &form).await;
         assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["cache-control"], "no-store");
         let body = body_string(resp).await;
         assert!(body.contains("token minted"), "{body}");
         assert!(body.contains("tok-"), "{body}");
@@ -2916,6 +2958,59 @@ mod tests {
     }
 
     const APPROVE_CONFIRM: &str = "/admin/runs/run-x/steps/0/approve/confirm";
+
+    #[tokio::test]
+    async fn s15_token_scope_matrix_matches_the_api() {
+        let state = state(static_auth()).await;
+        let secret = state.config.token_secret.as_ref().unwrap();
+        let csrf = csrf_for(&state, "m");
+        for scope in munarium_access::KNOWN_SCOPES {
+            let review_url = format!(
+                "/admin/tokens/issue?review=1&uid=alice&access_level=2&scope_{scope}=1&compartments=finance%2Clegal&runbook_refs=handbook&ttl_secs=60"
+            );
+            let review = body_string(get(&state, &review_url, Some("m"), false).await).await;
+            let form = token_confirmation(&review, &csrf);
+            let minted = post_form(&state, "/admin/tokens/issue", "m", &form).await;
+            assert_eq!(minted.status(), StatusCode::OK);
+            let body = body_string(minted).await;
+            let (_, secret_element) = body.split_once(r#"<div class="secret">"#).unwrap();
+            let (token, _) = secret_element.split_once("</div>").unwrap();
+            let console_claims = munarium_access::verify(secret, token).unwrap();
+
+            let api = crate::rest::router(state.clone()).oneshot(
+                axum::http::Request::post("/v1/access-tokens")
+                    .header("authorization", "Bearer m")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(serde_json::json!({
+                        "uid": "alice", "access_level": 2, "scopes": [scope],
+                        "compartments": ["finance", "legal"], "runbook_refs": ["handbook"], "ttl_secs": 60,
+                    }).to_string())).unwrap()
+            ).await.unwrap();
+            assert_eq!(api.status(), StatusCode::OK);
+            let issued: munarium_api_types::IssueTokenResponse =
+                serde_json::from_str(&body_string(api).await).unwrap();
+            let api_claims = munarium_access::verify(secret, &issued.token).unwrap();
+            assert_eq!(console_claims.sub, api_claims.sub);
+            assert_eq!(console_claims.ten, api_claims.ten);
+            assert_eq!(console_claims.lvl, api_claims.lvl);
+            assert_eq!(console_claims.cmp, api_claims.cmp);
+            assert_eq!(console_claims.rb, api_claims.rb);
+            assert_eq!(console_claims.scopes, api_claims.scopes);
+            assert_eq!(console_claims.exp - console_claims.iat, 60);
+            assert_eq!(console_claims.scopes, [*scope]);
+            assert_eq!(body.matches(token).count(), 1);
+        }
+        for invalid in [
+            "scope_mgmt=1&access_level=2",
+            "scope_query=1&access_level=2147483648",
+            "scope_query=1&access_level=not-an-integer",
+        ] {
+            let review_url = format!("/admin/tokens/issue?review=1&uid=alice&{invalid}");
+            let response = get(&state, &review_url, Some("m"), false).await;
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(plan_in(&body_string(response).await).is_none());
+        }
+    }
 
     /// The confirmation is where the rw credential is checked, per
     /// submission, before any store access (the mgmt/rw split).
@@ -3190,7 +3285,7 @@ mod tests {
             .unwrap()
     }
 
-    fn plan_in(body: &str) -> Option<String> {
+    pub(super) fn plan_in(body: &str) -> Option<String> {
         let start = body.find(r#"name="plan" value=""#)? + r#"name="plan" value=""#.len();
         let len = body[start..].find('"')?;
         Some(body[start..start + len].to_string())
@@ -6785,7 +6880,7 @@ operators:
         assert!(!body.contains("/admin/logout"), "bearer: {body}");
 
         // The session's pages offer sign-out and pass the U14 checks.
-        let (body, csrf) = page_csrf(&state, "/admin/tokens/issue", &handle).await;
+        let (body, csrf) = page_csrf(&state, TOKEN_REVIEW, &handle).await;
         assert!(body.contains(r#"action="/admin/logout""#), "{body}");
         for path in ["/admin", "/admin/tokens/issue", "/admin/console-sessions"] {
             let body =
@@ -6800,12 +6895,11 @@ operators:
             "bound to the session, not the token"
         );
         // A CSRF-protected action with the session's token, and without it.
-        let form = "uid=alice&access_level=1&scope_query=1";
         let resp = post_with_cookie(
             &state,
             "/admin/tokens/issue",
             &session_cookie(&handle),
-            &format!("_csrf={}&{form}", csrf_for(&state, "m")),
+            &token_confirmation(&body, &csrf_for(&state, "m")),
         )
         .await;
         assert!(body_string(resp).await.contains("stale form"));
@@ -6813,7 +6907,7 @@ operators:
             &state,
             "/admin/tokens/issue",
             &session_cookie(&handle),
-            &format!("_csrf={csrf}&{form}"),
+            &token_confirmation(&body, &csrf),
         )
         .await;
         assert!(body_string(resp).await.contains("token minted"));
@@ -6845,7 +6939,7 @@ operators:
             &state,
             "/admin/tokens/issue",
             &session_cookie(&handle),
-            &format!("_csrf={csrf}&{form}"),
+            &token_confirmation(&body, &csrf),
         )
         .await;
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
@@ -7305,12 +7399,12 @@ operators:
         // Signed in on A, used on B.
         let h = sign_in(&a, &m).await;
         assert!(admitted(&b, &h).await);
-        let (_, csrf) = page_csrf(&a, "/admin/tokens/issue", &h).await;
+        let (review, csrf) = page_csrf(&a, TOKEN_REVIEW, &h).await;
         let resp = post_with_cookie(
             &b,
             "/admin/tokens/issue",
             &session_cookie(&h),
-            &format!("_csrf={csrf}&uid=alice&access_level=1&scope_query=1"),
+            &token_confirmation(&review, &csrf),
         )
         .await;
         let body = body_string(resp).await;
