@@ -7,7 +7,9 @@ use crate::{
     charts::esc,
     console_audit::{self, Attempt, Completion, MatrixAuthorAction as Action, ServerAction},
     dashboard::{action_plan, csrf_field, inventory::urlencode, plan_ok, states, Secret},
-    matrix_mgmt::{AssetApplyReview, AssetKind, Client, Error, ResultOf, CONDITIONAL_ASSET_APPLY},
+    matrix_mgmt::{
+        check_reviewed_asset_apply, AssetApplyReview, AssetKind, Client, Error, ResultOf,
+    },
     state::AppState,
     textdiff,
 };
@@ -537,15 +539,12 @@ async fn validate(
             &format!("<p>{baseline}</p><pre><code>{}</code></pre>", esc(&diff)),
         ));
         if report.valid {
-            let capability = client.version(id).await;
+            let capability = client
+                .version(id)
+                .await
+                .and_then(|version| check_reviewed_asset_apply(&version));
             let can_apply = match capability {
-                Ok(version)
-                    if version
-                        .capabilities
-                        .iter()
-                        .flatten()
-                        .any(|item| item == CONDITIONAL_ASSET_APPLY) =>
-                {
+                Ok(()) => {
                     if page.admin.operator_token.is_some() {
                         match client.whoami(&page.admin, id).await {
                             Ok(who) if who.roles.iter().any(|role| role == "rw") => true,
@@ -561,13 +560,6 @@ async fn validate(
                     } else {
                         true
                     }
-                }
-                Ok(version) => {
-                    notice.push_str(&page.error(&Error::NotSupported {
-                        feature: CONDITIONAL_ASSET_APPLY,
-                        version: version.version,
-                    }));
-                    false
                 }
                 Err(error) => {
                     notice.push_str(&page.error(&error));

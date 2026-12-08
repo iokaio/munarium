@@ -370,27 +370,35 @@ async fn document_administration_requires_mgmt_in_both_sign_in_modes() {
 
 #[tokio::test]
 async fn asset_apply_refuses_matrix_without_conditional_review_support() {
-    let f = Fixture::new();
-    let stub = f.matrix().await;
-    let client = f.client(&stub);
-    let typed = Secret::new(TYPED.into());
-    let result = client
-        .apply(
-            &admin(false),
-            ID,
-            "{}".into(),
-            AssetApplyReview {
-                decision_id: "fixture-decision",
-                latest: None,
-            },
-            Some(&typed),
-        )
-        .await;
-    assert!(matches!(
-        result,
-        Err(Error::Refused { from_matrix: false, ref code, .. }) if code == "matrix_capability_missing"
-    ));
-    assert!(!stub.seen().iter().any(|call| call.method == "POST"));
+    for capability in [CONDITIONAL_DECISIONS, DECISION_ID_CORRELATION] {
+        let f = Fixture::new();
+        let stub = f.matrix().await;
+        let mut partial_version = version();
+        partial_version["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(capability));
+        stub.set("GET", "/version", Reply::Json(200, partial_version));
+        let client = f.client(&stub);
+        let typed = Secret::new(TYPED.into());
+        let result = client
+            .apply(
+                &admin(false),
+                ID,
+                "{}".into(),
+                AssetApplyReview {
+                    decision_id: "fixture-decision",
+                    latest: None,
+                },
+                Some(&typed),
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(Error::Refused { from_matrix: false, ref code, .. }) if code == "matrix_capability_missing"
+        ));
+        assert!(!stub.seen().iter().any(|call| call.method == "POST"));
+    }
 }
 
 #[tokio::test]
@@ -401,7 +409,7 @@ async fn other_actions_enforce_the_catalogue_and_decisions_use_the_console_reque
     conditional_version["capabilities"]
         .as_array_mut()
         .unwrap()
-        .push(json!(CONDITIONAL_ASSET_APPLY));
+        .extend([json!(CONDITIONAL_DECISIONS), json!(DECISION_ID_CORRELATION)]);
     stub.set("GET", "/version", Reply::Json(200, conditional_version));
     let client = f.client(&stub);
     let mut admin = admin(false);

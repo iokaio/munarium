@@ -634,7 +634,7 @@ pub(super) fn author_fixtures(stub: &Stub, empty: bool) {
             200,
             json!({
                 "version": "1.6.0", "contract_version": "1.0.0", "role": "all", "target_server_version": "1.6.0",
-                "capabilities": ["author-seed", "conditional-asset-apply", "operator-identity"]
+                "capabilities": ["author-seed", "conditional-decisions", "decision-id-correlation", "operator-identity"]
             }),
         ),
     );
