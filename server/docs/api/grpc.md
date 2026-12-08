@@ -50,18 +50,22 @@ Both serve the identical services — the conformance suite diffs their answers.
 
 ### 1. Direct TCP port (50051)
 
-The listener is plaintext in the legacy profile. Use a TLS-terminating proxy
-with HTTP/2 for remote access, or keep it on a trusted private network. The
-experimental platform profile instead configures direct mutual TLS using its
-certificate, key and client CA files; see [platform Stage 1](../reference/platform-stage1.md).
-`MUNARIUM_GRPC_TLS_CERT` and `MUNARIUM_GRPC_TLS_KEY` do not configure it.
+In 1.6, the direct listener serves TLS using the same
+`MUNARIUM_TLS_CERT_FILE` and `MUNARIUM_TLS_KEY_FILE` as REST.
+For a private CA, pass the CA file to your client and use the certificate's
+hostname. The experimental platform profile uses its own certificate,
+key, and client CA for mutual TLS. [Platform Stage 1](../reference/platform-stage1.md)
+
+`MUNARIUM_TLS=disabled` explicitly keeps REST and gRPC plaintext outside
+the platform profile. Use `grpcurl -plaintext` only with that listener
+or with a 1.5 plaintext listener. [Transport security](../guides/transport-security.md)
 Disable the listener with `MUNARIUM_GRPC_ADDR=disabled`.
 
 ```bash
-grpcurl -plaintext localhost:50051 list                       # reflection
-grpcurl -plaintext localhost:50051 grpc.health.v1.Health/Check
-grpcurl -plaintext \
-  -H "authorization: Bearer devtoken" \
+grpcurl -cacert ca.crt localhost:50051 list
+grpcurl -cacert ca.crt localhost:50051 grpc.health.v1.Health/Check
+grpcurl -cacert ca.crt \
+  -H "authorization: Bearer <token>" \
   -H "munarium-uid: user-1" \
   -d '{"version_id":"memv-...","as_of_seq":"5"}' \
   localhost:50051 mmp.v1.QueryService/SliceFacts

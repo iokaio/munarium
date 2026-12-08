@@ -24,6 +24,14 @@ Every command was run against the pinned 1.1.1 image while this page was written
 
 ## 1. Bring up the rig
 
+The URLs below match the pinned 1.1.1 image. If you adapt the rig to
+Server 1.6, configure a certificate and key, change the URLs to HTTPS,
+and give the scripts and CLI the issuing CA. A loopback-only plaintext
+adaptation requires `MUNARIUM_TLS=disabled`. If the optional model
+endpoint still uses HTTP, Server also requires
+`MUNARIUM_OUTBOUND_TLS=optional`.
+[Transport security](../../../server/docs/guides/transport-security.md)
+
 ```console
 cd docs/lab/example
 cp .env.example .env            # fill in four long random values; keep the file private

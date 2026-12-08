@@ -145,10 +145,17 @@ pub(super) async fn detail(
         Err(response) => return response,
     };
     let (client, admin, id) = (page.client, &page.admin, &page.request_id);
+    let yaml = match page.detail(
+        client
+            .asset_yaml(admin, id, AssetKind::DataSource, &name)
+            .await,
+    ) {
+        Ok(yaml) => yaml,
+        Err(response) => return response,
+    };
     let query = [("source", name.as_str())];
     let sync_jobs = [query[0], ("kind", "sync")];
-    let (yaml, checkpoints, runs, jobs, drift) = tokio::join!(
-        client.asset_yaml(admin, id, AssetKind::DataSource, &name),
+    let (checkpoints, runs, jobs, drift) = tokio::join!(
         client.checkpoints(admin, id, &query),
         client.sync_runs(admin, id, &query),
         client.jobs(admin, id, &sync_jobs),
@@ -166,24 +173,31 @@ pub(super) async fn detail(
         section(
             "Registry drift",
             page.result(drift, |r| {
-                let Some(reference) = yaml.as_ref().ok().and_then(|yaml| asset_reference(yaml))
-                else {
+                let Some(reference) = asset_reference(&yaml) else {
                     return Panel::Error {
                         message: "Matrix did not supply the applied source version",
                         request_id: id,
                     }
                     .render();
                 };
-                let drifted = r.assets.iter().any(|row| row.asset_ref == reference);
-                let content = if drifted {
-                    "Drifted: applied in place."
+                let mut rows = r.assets.iter().filter(|row| row.asset_ref == reference);
+                let content = if rows
+                    .clone()
+                    .any(|row| row.kind.as_deref() == Some("DataSource"))
+                {
+                    "Drifted: applied in place.".into()
+                } else if rows.any(|row| row.kind.is_none()) {
+                    format!(
+                        "drift reported for {}; Matrix did not report the kind",
+                        esc(&reference)
+                    )
                 } else {
-                    "No in-place drift recorded."
+                    "No in-place drift recorded.".into()
                 };
                 Panel::Ok(format!("<p>{content}</p>")).render()
             }),
         ),
-        page.result(yaml, yaml_panel),
+        yaml_panel(yaml),
     ]
     .concat();
     page.render(&body, None)

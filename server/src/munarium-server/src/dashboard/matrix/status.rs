@@ -16,13 +16,13 @@ use crate::{
 };
 use axum::{
     extract::{OriginalUri, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     response::Response,
 };
 use std::sync::Arc;
 
 const STATUS: &str = "/admin/matrix";
-const GUIDE: &str = "guides/evidence-hierarchy.md";
+const GUIDE: &str = "guides/console.md";
 
 pub(super) struct Page<'a> {
     pub(super) admin: AdminCtx,
@@ -121,6 +121,28 @@ impl<'a> Page<'a> {
         failure(error, self.path)
     }
 
+    pub(super) fn detail<T>(&self, result: ResultOf<T>) -> Result<T, Response> {
+        match result {
+            Ok(resource) => Ok(resource),
+            Err(Error::Refused {
+                from_matrix: true,
+                code,
+                request_id,
+                ..
+            }) if code == "not-found" => {
+                let panel = Panel::Error {
+                    message: "Matrix resource not found.",
+                    request_id: &request_id,
+                }
+                .render();
+                let mut response = self.render(&panel, None);
+                *response.status_mut() = StatusCode::NOT_FOUND;
+                Err(response)
+            }
+            Err(error) => Err(self.render(&self.failure(&error), None)),
+        }
+    }
+
     pub(super) fn render(&self, body: &str, refresh: Option<&str>) -> Response {
         render_refreshing(
             &self.admin,
@@ -176,7 +198,7 @@ fn credential_notice(admin: &AdminCtx, client: &Client) -> &'static str {
             ""
         }
     } else {
-        "<p class=\"notice\">Shared credential mode. Matrix records actions against a credential, not a person.</p>"
+        "<p class=\"notice\">Signed in with a shared token. Matrix records these actions against a credential, not a person. Configure proxy sign-on for per-person audit.</p>"
     }
 }
 

@@ -221,6 +221,14 @@ pub(super) async fn detail(
         Err(response) => return response,
     };
     let (client, admin, id) = (page.client, &page.admin, &page.request_id);
+    let asset = match page.detail(
+        client
+            .asset_yaml(admin, id, AssetKind::DocumentSource, &name)
+            .await,
+    ) {
+        Ok(asset) => asset,
+        Err(response) => return response,
+    };
     let after: Vec<_> = query
         .after
         .as_deref()
@@ -228,20 +236,16 @@ pub(super) async fn detail(
         .into_iter()
         .collect();
     let item = query.item.as_deref().filter(|item| !item.is_empty());
-    let (asset, skips, status) = tokio::join!(
-        client.asset_yaml(admin, id, AssetKind::DocumentSource, &name),
-        client.document_skips(admin, id, &name, &after),
-        async {
-            match item {
-                Some(item) => Some(
-                    client
-                        .document_status(admin, id, &name, &[("itemId", item)])
-                        .await,
-                ),
-                None => None,
-            }
-        },
-    );
+    let (skips, status) = tokio::join!(client.document_skips(admin, id, &name, &after), async {
+        match item {
+            Some(item) => Some(
+                client
+                    .document_status(admin, id, &name, &[("itemId", item)])
+                    .await,
+            ),
+            None => None,
+        }
+    },);
     let path = source_path(&name);
     let lookup = format!(
         r#"<form class="action" action="{}" method="get"><label>Vendor item ID <input type="text" name="item" value="{}" required></label><button type="submit">Look up item</button></form>"#,
@@ -269,7 +273,7 @@ pub(super) async fn detail(
             "Document skips",
             page.result(skips, |report| skip_table(report, &path, item)),
         ),
-        page.result(asset, yaml_panel),
+        yaml_panel(asset),
     ]
     .concat();
     page.render(&body, None)
