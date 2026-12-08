@@ -86,8 +86,23 @@ tls:
     caConfigMap: munarium-server-ca
     hostname: munarium-server
 
-# static demo auth; production swaps MUNARIUM_AUTH_MODE=oidc via values
+# Static API credentials. Browser sign-on is configured separately below.
 staticTokens: "demo-rw-token:demo:rw,demo-ro-token:demo:ro"
+
+console:
+  sessions: legacy
+  auth: token
+  proxy:
+    issuer: ""
+    audience: ""
+    jwksUrl: ""
+    tokenHeader: Authorization
+    tokenSignIn: enabled
+    # Mount a ConfigMap with an operators.yaml key. Mount the whole
+    # ConfigMap so a projected-volume update reaches the running process.
+    mappingConfigMap: ""
+    # Optional ConfigMap with ca.crt for the issuer and other outbound clients.
+    caConfigMap: ""
 
 # Azure workload identity. Terraform supplies the client id of the UAMI its
 # federated credential points at; empty disables the annotation entirely so

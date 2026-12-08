@@ -826,11 +826,11 @@
         "coverage": "Gap: no universal exclusion fixture across all surfaces."
       },
       "access_revocation": {
-        "read": "Sign-out and console revocation set revoked_at; every replica sharing the database refuses the handle from its next request. Each request re-resolves the bound static credential, so a removed or re-roled token ends its sessions. A session is honoured only while its environment's console fleet mode is enabled at the epoch it was issued under; console-fleet disable increments the epoch, so a re-enabled fleet refuses every earlier handle.",
+        "read": "Sign-out and console revocation set revoked_at; every replica sharing the database refuses the handle from its next request. Token sessions re-resolve the bound static credential. Proxy sessions require a verified ID token for the same issuer and subject and a current grant for the same tenant and role. A session is honoured only while its environment's console fleet mode is enabled at the epoch it was issued under; console-fleet disable increments the epoch, so a re-enabled fleet refuses every earlier handle.",
         "cleanup": "Revocation and expiry do not delete the row before pruning.",
         "holds": "Retention/hold grants no authority.",
         "restore": "An older backup can predate a revocation; run munarium-server console-fleet disable after restore (or revoke all console sessions) before serving (docs/design/console-sessions.md#rollback).",
-        "coverage": "Router tests and PostgreSQL two-replica tests cover sign-out, revocation, idle/absolute expiry, forged handles and credential rotation."
+        "coverage": "Router tests and PostgreSQL two-replica tests cover sign-out, revocation, idle/absolute expiry, forged handles, credential rotation and proxy identity and grant checks."
       },
       "logical_removal": {
         "read": "Revoked, signed-out and expired rows are never live again; the console lists them until pruning.",
@@ -2748,15 +2748,20 @@
         "revoked_at": "timestamptz",
         "revoked_reason": "text",
         "fleet_environment": "text",
-        "fleet_epoch": "bigint"
+        "fleet_epoch": "bigint",
+        "auth_kind": "text",
+        "issuer": "text",
+        "subject": "text",
+        "display_name": "text"
       },
-      "content": "Console sign-in records: digest of the opaque handle (never the handle), public session id, tenant and role, a session-salted digest of the static credential (never the token), a server-side CSRF/plan binding secret, the signing-in replica, times, recorded idle/absolute expiry and revocation reason, and the deployment environment and console fleet epoch the session was issued under.",
+      "content": "Console sign-in records: opaque handle digest, public session id, tenant and role, sign-in kind, proxy issuer, subject and display name or the static credential digest, server-side CSRF/plan binding secret, signing-in replica, times, expiry and revocation, and deployment environment and fleet epoch. Raw tokens and handles are absent.",
       "json_content": {},
       "owner": "Tenant console operators (mgmt role) and the database operator, who controls retained copies and the fleet-wide rollback revocation.",
       "policy": "console_sessions",
       "origins": [
         "src/munarium-store-pg/migrations/0050_console_sessions.sql",
         "src/munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql",
+        "src/munarium-store-pg/migrations/0093_console_proxy_identity.sql",
         "src/munarium-server/src/console_sessions.rs"
       ]
     },

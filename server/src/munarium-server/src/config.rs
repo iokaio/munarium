@@ -264,6 +264,73 @@ pub enum AuthMode {
 /// With `MUNARIUM_OUTBOUND_TLS=required`, an `http://` `MUNARIUM_MATRIX_BASE_URL`
 /// is a configuration error that names both settings; a CA bundle that is set
 /// but missing, unreadable or empty is one too.
+pub(crate) fn console_proxy_from_lookup(
+    lookup: impl Fn(&str) -> Option<String>,
+    sessions: &crate::console_sessions::ConsoleSessionSettings,
+    outbound: &munarium_providers::outbound::OutboundPolicy,
+) -> Result<Option<crate::console_sessions::ProxySignIn>, String> {
+    use crate::{
+        console_identity::IdentityMap, console_oidc::Verifier, console_sessions::ProxySignIn,
+    };
+    let get = |key: &str| {
+        lookup(key)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let proxy = match get("MUNARIUM_CONSOLE_AUTH").as_deref() {
+        None | Some("token") => false,
+        Some("proxy") => true,
+        _ => return Err("MUNARIUM_CONSOLE_AUTH must be token or proxy".into()),
+    };
+    let token_sign_in = match (proxy, get("MUNARIUM_CONSOLE_TOKEN_SIGN_IN").as_deref()) {
+        (_, None) | (true, Some("enabled")) => true,
+        (true, Some("disabled")) => false,
+        _ => return Err(
+            "MUNARIUM_CONSOLE_TOKEN_SIGN_IN must be enabled or disabled and requires proxy mode"
+                .into(),
+        ),
+    };
+    if !proxy {
+        return Ok(None);
+    }
+    if !sessions.sessions() {
+        return Err("proxy sign-on requires MUNARIUM_CONSOLE_SESSIONS=enabled".into());
+    }
+    let required = |key: &str| get(key).ok_or_else(|| format!("{key} is required in proxy mode"));
+    let header =
+        get("MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER").unwrap_or_else(|| "authorization".into());
+    let header: axum::http::HeaderName = header
+        .parse()
+        .map_err(|_| "invalid MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER")?;
+    if matches!(
+        header.as_str(),
+        "x-forwarded-user"
+            | "x-forwarded-email"
+            | "x-forwarded-preferred-username"
+            | "x-forwarded-groups"
+            | "x-forwarded-access-token"
+            | "x-auth-request-user"
+            | "x-remote-user"
+            | "remote-user"
+            | "cookie"
+    ) {
+        return Err("MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER must name an ID-token header".into());
+    }
+    let verifier = Verifier::new(
+        required("MUNARIUM_CONSOLE_OIDC_ISSUER")?,
+        required("MUNARIUM_CONSOLE_OIDC_AUDIENCE")?,
+        get("MUNARIUM_CONSOLE_OIDC_JWKS_URL"),
+        outbound,
+    )?;
+    let mapping = IdentityMap::open(required("MUNARIUM_CONSOLE_IDENTITY_MAP_FILE")?.into())?;
+    Ok(Some(ProxySignIn {
+        verifier,
+        mapping,
+        header,
+        token_sign_in,
+    }))
+}
+
 fn outbound_from_lookup(
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<(munarium_providers::outbound::OutboundPolicy, Option<String>), String> {

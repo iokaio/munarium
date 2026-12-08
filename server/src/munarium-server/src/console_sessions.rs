@@ -38,6 +38,7 @@
 //! Legacy mode never reads the session cookie, so a rolled-back replica
 //! honours no handle; rows remain until their expiry and pruning.
 
+use crate::dashboard::{Operator, SignInKind};
 use crate::state::{AppState, TenantCtx};
 use munarium_core::KernelError;
 use std::collections::HashMap;
@@ -307,11 +308,15 @@ fn cookie_posture(var: &impl Fn(&str) -> Option<String>) -> std::result::Result<
 }
 
 /// One stored session, as the sessions page shows it. Never the handle.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct SessionRecord {
     pub session_id: String,
     pub tenant_id: String,
     pub role: String,
+    pub auth_kind: String,
+    pub issuer: Option<String>,
+    pub subject: Option<String>,
+    pub display_name: Option<String>,
     pub created_by: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub last_seen_at: chrono::DateTime<chrono::Utc>,
@@ -325,6 +330,7 @@ pub struct SessionRecord {
     /// Issued under an earlier console fleet epoch (or another environment),
     /// so it is never honoured again: the fleet was switched back to
     /// `legacy` since (PostgreSQL only).
+    #[sqlx(skip)]
     pub superseded: bool,
 }
 
@@ -349,10 +355,19 @@ struct MemSession {
 #[derive(Debug, Default)]
 pub struct ConsoleSessions {
     pub settings: ConsoleSessionSettings,
+    pub(crate) proxy: Option<ProxySignIn>,
     mem: Mutex<HashMap<String, MemSession>>,
     /// Seconds added to the process clock (memory store only). Always zero
     /// outside tests; PostgreSQL uses the database clock.
     skew_secs: AtomicI64,
+}
+
+#[derive(Debug)]
+pub(crate) struct ProxySignIn {
+    pub(crate) verifier: crate::console_oidc::Verifier,
+    pub(crate) mapping: crate::console_identity::IdentityMap,
+    pub(crate) header: axum::http::HeaderName,
+    pub(crate) token_sign_in: bool,
 }
 
 fn sha256_hex(s: &str) -> String {
@@ -448,7 +463,8 @@ fn live_at(
 }
 
 const PG_RECORD_COLUMNS: &str = "session_id, tenant_id, role, created_by, created_at, \
-     last_seen_at, idle_secs, expires_at, revoked_at, revoked_reason";
+     last_seen_at, idle_secs, expires_at, revoked_at, revoked_reason, \
+     auth_kind, issuer, subject, display_name";
 
 /// The PostgreSQL liveness predicate (`$2` idle seconds, `$3` absolute
 /// seconds of this replica). Kept identical to [`live_at`]; the fleet epoch
@@ -475,36 +491,16 @@ fn pg_current_epoch(n: usize, enabled_only: bool) -> String {
     )
 }
 
-type PgRecord = (
-    String,
-    String,
-    String,
-    String,
-    chrono::DateTime<chrono::Utc>,
-    chrono::DateTime<chrono::Utc>,
-    i64,
-    chrono::DateTime<chrono::Utc>,
-    Option<chrono::DateTime<chrono::Utc>>,
-    Option<String>,
-    bool,
-    bool,
-);
+#[derive(sqlx::FromRow)]
+struct PgRecord {
+    #[sqlx(flatten)]
+    record: SessionRecord,
+    current: bool,
+}
 
-fn from_pg(r: PgRecord) -> SessionRecord {
-    SessionRecord {
-        session_id: r.0,
-        tenant_id: r.1,
-        role: r.2,
-        created_by: r.3,
-        created_at: r.4,
-        last_seen_at: r.5,
-        idle_secs: r.6,
-        expires_at: r.7,
-        revoked_at: r.8,
-        revoked_reason: r.9,
-        live: r.10,
-        superseded: !r.11,
-    }
+fn from_pg(mut r: PgRecord) -> SessionRecord {
+    r.record.superseded = !r.current;
+    r.record
 }
 
 fn storage(e: sqlx::Error) -> KernelError {
@@ -554,15 +550,45 @@ impl ConsoleSessions {
 /// environment and fleet epoch it is issued under. Also prunes rows a week
 /// past their absolute expiry.
 pub async fn create(state: &AppState, ctx: &TenantCtx, credential: &str) -> Result<Option<String>> {
+    create_bound(state, ctx, credential, None, new_session_id()).await
+}
+
+pub(crate) fn new_session_id() -> String {
+    format!("cs-{}", uuid::Uuid::new_v4().simple())
+}
+
+pub(crate) async fn create_proxy(
+    state: &AppState,
+    ctx: &TenantCtx,
+    operator: &Operator,
+    session_id: String,
+) -> Result<Option<String>> {
+    create_bound(state, ctx, "", Some(operator), session_id).await
+}
+
+async fn create_bound(
+    state: &AppState,
+    ctx: &TenantCtx,
+    credential: &str,
+    operator: Option<&Operator>,
+    session_id: String,
+) -> Result<Option<String>> {
     let sessions = &state.console;
     let handle = new_handle();
-    let session_id = format!("cs-{}", uuid::Uuid::new_v4().simple());
     let bound = if ctx.disabled_mode {
         DISABLED_CREDENTIAL
     } else {
         credential
     };
-    let credential_digest = credential_digest(&session_id, bound);
+    let credential_digest = if operator.is_some() {
+        String::new()
+    } else {
+        credential_digest(&session_id, bound)
+    };
+    let auth_kind = operator.map_or(SignInKind::Token, |o| o.sign_in).as_str();
+    let issuer = operator.map(|o| o.issuer.as_str());
+    let subject = operator.map(|o| o.subject.as_str());
+    let display_name = operator.map(|o| o.display.as_str());
     let binding_secret = random_hex64();
     let created_by = state.config.instance_id.clone();
     match state.pg_pool() {
@@ -579,10 +605,10 @@ pub async fn create(state: &AppState, ctx: &TenantCtx, credential: &str) -> Resu
                 "INSERT INTO console_sessions
                    (handle_digest, session_id, tenant_id, role, credential_digest,
                     binding_secret, created_by, idle_secs, expires_at,
-                    fleet_environment, fleet_epoch)
+                    fleet_environment, fleet_epoch, auth_kind, issuer, subject, display_name)
                  SELECT $1, $2, $3, $4, $5, $6, $7, $8::bigint,
                         now() + make_interval(secs => $9::double precision),
-                        f.environment_id, f.epoch
+                        f.environment_id, f.epoch, $11, $12, $13, $14
                    FROM console_fleet_mode f
                   WHERE f.environment_id = $10 AND f.mode = 'enabled'",
             )
@@ -596,6 +622,10 @@ pub async fn create(state: &AppState, ctx: &TenantCtx, credential: &str) -> Resu
             .bind(sessions.idle())
             .bind(sessions.max())
             .bind(state.fleet.environment())
+            .bind(auth_kind)
+            .bind(issuer)
+            .bind(subject)
+            .bind(display_name)
             .execute(pool)
             .await
             .map_err(storage)?;
@@ -616,6 +646,10 @@ pub async fn create(state: &AppState, ctx: &TenantCtx, credential: &str) -> Resu
                         session_id,
                         tenant_id: ctx.tenant_id.clone(),
                         role: ctx.role.clone(),
+                        auth_kind: auth_kind.to_owned(),
+                        issuer: issuer.map(str::to_owned),
+                        subject: subject.map(str::to_owned),
+                        display_name: display_name.map(str::to_owned),
                         created_by,
                         created_at: now,
                         last_seen_at: now,
@@ -670,31 +704,67 @@ pub enum Use {
 /// signed-out, revoked or expired handle, or a credential that no longer
 /// resolves to the same tenant and role with mgmt authority.
 pub async fn resolve(state: &AppState, handle: &str, using: Use) -> Result<Option<LiveSession>> {
+    resolve_bound(state, handle, using, None).await
+}
+
+pub(crate) async fn resolve_proxy(
+    state: &AppState,
+    handle: &str,
+    using: Use,
+    tenant: &TenantCtx,
+    operator: &Operator,
+) -> Result<Option<LiveSession>> {
+    resolve_bound(state, handle, using, Some((tenant, operator))).await
+}
+
+async fn resolve_bound(
+    state: &AppState,
+    handle: &str,
+    using: Use,
+    proxy: Option<(&TenantCtx, &Operator)>,
+) -> Result<Option<LiveSession>> {
     if !well_formed(handle) {
         return Ok(None);
     }
     let sessions = &state.console;
     let digest = handle_digest(handle);
     let touch = using == Use::Active;
+    let expected = if proxy.is_some() { "proxy" } else { "token" };
+    let identity = proxy.map(|(ctx, op)| {
+        (
+            ctx.tenant_id.as_str(),
+            ctx.role.as_str(),
+            op.issuer.as_str(),
+            op.subject.as_str(),
+        )
+    });
+    let predicate = format!(
+        "handle_digest = $1 AND {PG_LIVE} AND {} AND auth_kind = $5
+         AND ($5 = 'token' OR (tenant_id = $6 AND role = $7 AND issuer = $8 AND subject = $9))",
+        pg_current_epoch(4, true)
+    );
     let found: Option<(String, String, String, String, String)> = match state.pg_pool() {
         Some(pool) => sqlx::query_as(&if touch {
             format!(
                 "UPDATE console_sessions SET last_seen_at = now()
-                  WHERE handle_digest = $1 AND {PG_LIVE} AND {}
-              RETURNING session_id, tenant_id, role, credential_digest, binding_secret",
-                pg_current_epoch(4, true)
+                  WHERE {predicate}
+              RETURNING session_id, tenant_id, role, credential_digest, binding_secret"
             )
         } else {
             format!(
                 "SELECT session_id, tenant_id, role, credential_digest, binding_secret
-                   FROM console_sessions WHERE handle_digest = $1 AND {PG_LIVE} AND {}",
-                pg_current_epoch(4, true)
+                   FROM console_sessions WHERE {predicate}"
             )
         })
         .bind(&digest)
         .bind(sessions.idle())
         .bind(sessions.max())
         .bind(state.fleet.environment())
+        .bind(expected)
+        .bind(identity.map(|i| i.0))
+        .bind(identity.map(|i| i.1))
+        .bind(identity.map(|i| i.2))
+        .bind(identity.map(|i| i.3))
         .fetch_optional(pool)
         .await
         .map_err(storage)?,
@@ -702,7 +772,16 @@ pub async fn resolve(state: &AppState, handle: &str, using: Use) -> Result<Optio
             let now = sessions.now();
             let mut mem = sessions.lock();
             match mem.get_mut(&digest) {
-                Some(s) if live_at(&s.record, now, &sessions.settings) => {
+                Some(s)
+                    if live_at(&s.record, now, &sessions.settings)
+                        && s.record.auth_kind == expected
+                        && identity.is_none_or(|(tenant, role, issuer, subject)| {
+                            s.record.tenant_id == tenant
+                                && s.record.role == role
+                                && s.record.issuer.as_deref() == Some(issuer)
+                                && s.record.subject.as_deref() == Some(subject)
+                        }) =>
+                {
                     if touch {
                         s.record.last_seen_at = now;
                     }
@@ -721,6 +800,13 @@ pub async fn resolve(state: &AppState, handle: &str, using: Use) -> Result<Optio
     let Some((session_id, tenant_id, role, credential, binding_secret)) = found else {
         return Ok(None);
     };
+    if let Some((tenant, _)) = proxy {
+        return Ok(Some(LiveSession {
+            session_id,
+            tenant: tenant.clone(),
+            binding_secret,
+        }));
+    }
     let Some(tenant) = current_authority(state, &session_id, &credential) else {
         return Ok(None);
     };
@@ -1130,6 +1216,10 @@ mod tests {
             session_id: "cs-x".into(),
             tenant_id: "t".into(),
             role: "mgmt".into(),
+            auth_kind: "token".into(),
+            issuer: None,
+            subject: None,
+            display_name: None,
             created_by: "i".into(),
             created_at: now,
             last_seen_at: now,

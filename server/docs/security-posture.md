@@ -32,6 +32,13 @@ caller may touch**:
 
 ## 2. Division of responsibilities
 
+The optional [console proxy sign-on](guides/console-proxy-sign-on.md) mode
+applies to `/admin`. The proxy conducts the browser sign-in. Server verifies
+the forwarded ID token against the configured issuer's public keys on each
+request and resolves a tenant and role from its deployment mapping. The
+console holds the ID token in request memory. REST, gRPC, and MCP continue
+to authenticate using their existing API credentials.
+
 | Concern | API manager | munarium-server |
 |---|---|---|
 | User authentication (SSO/OIDC/MFA, sessions with the human) | ✅ owns | ❌ never |
@@ -168,7 +175,7 @@ as metadata:
 **What this deliberately is not:**
 
 - No login, no user store, no password/OTP handling.
-- No JWKS, no OIDC federation, no token introspection endpoint. Verification
+- The capability-token API uses no JWKS, OIDC federation, or introspection endpoint. Verification
   is a local HS256 check against one server-held secret
   (`MUNARIUM_TOKEN_SECRET` / `MUNARIUM_TOKEN_SECRET_FILE`, ≥ 32 bytes, injected
   from your secret store).
