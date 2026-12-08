@@ -300,6 +300,27 @@ fn validate_endpoint(endpoint: Option<&str>) -> std::result::Result<(), String> 
     Ok(())
 }
 
+/// The outbound rule for an `openai-compatible` endpoint (1.6.0, S-22): with
+/// `MUNARIUM_OUTBOUND_TLS=required`, a plain `http://` endpoint is refused.
+/// `POST /v1/providers` calls this before it stores a configuration; the
+/// governed client applies the same rule again when it is built, so a
+/// configuration stored before the upgrade is refused before any connection.
+/// Other provider kinds pass: the rule does not reach them in 1.6.0.
+pub fn check_endpoint_policy(
+    spec: &ProviderSpec,
+    policy: &crate::outbound::OutboundPolicy,
+) -> std::result::Result<(), String> {
+    if spec.provider != KIND {
+        return Ok(());
+    }
+    match spec.endpoint.as_deref() {
+        Some(endpoint) => policy
+            .refuse_plaintext("the openai-compatible endpoint", endpoint)
+            .map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
 /// Resolve the configured endpoint to the `/v1` base, once.
 ///
 /// `http://h:8787` and `http://h:8787/v1` both become `http://h:8787/v1`;
@@ -331,7 +352,10 @@ pub struct OpenAiCompatibleEndpoint {
 }
 
 impl OpenAiCompatibleEndpoint {
-    pub fn new(spec: &ProviderSpec) -> Result<Self> {
+    /// The governed client, built by the outbound builder under `policy`.
+    /// With `required`, a plain `http://` endpoint is refused here, before
+    /// any connection, and the client is HTTPS-only.
+    pub fn new(spec: &ProviderSpec, policy: &crate::outbound::OutboundPolicy) -> Result<Self> {
         if spec.provider != KIND {
             return Err(KernelError::InvalidInput(
                 "OpenAiCompatibleEndpoint requires provider: openai-compatible".into(),
@@ -340,7 +364,9 @@ impl OpenAiCompatibleEndpoint {
         validate(spec).map_err(KernelError::InvalidInput)?;
         let base = compose_base(spec.endpoint.as_deref().unwrap_or_default())
             .map_err(KernelError::InvalidInput)?;
-        let http = reqwest::Client::builder()
+        check_endpoint_policy(spec, policy).map_err(KernelError::InvalidInput)?;
+        let http = policy
+            .client_builder()
             .connect_timeout(PROVIDER_CONNECT_TIMEOUT)
             .timeout(PROVIDER_REQUEST_TIMEOUT)
             // A redirect could carry the bearer credential elsewhere.
@@ -397,6 +423,10 @@ impl OpenAiCompatibleEndpoint {
         let mut response = request.send().await.map_err(|e| {
             if e.is_timeout() {
                 InferenceFailure::new(FailureKind::DeadlineExceeded, "timeout")
+            } else if let Some(reason) = crate::outbound::tls_reason(&e) {
+                // Never retried over plaintext; the reason comes from the
+                // rustls error, not from the peer's text.
+                InferenceFailure::new(FailureKind::Unavailable, reason.code())
             } else {
                 InferenceFailure::new(FailureKind::Unavailable, "transport")
             }
@@ -684,9 +714,14 @@ pub const GOVERNED_ONLY: &str = "an openai-compatible configuration is an infere
 
 impl OpenAiCompatibleProvider {
     pub fn new(spec: &ProviderSpec) -> Result<Self> {
-        // Validate exactly as the governed client does, so a configuration
-        // either side accepts is one both accept.
-        OpenAiCompatibleEndpoint::new(spec)?;
+        // Validate the configuration exactly as the governed client does, so
+        // a configuration either side accepts is one both accept. The
+        // outbound scheme rule is a transport rule: it is applied when a
+        // configuration is stored and when the governed client is built, and
+        // this face sends nothing.
+        validate(spec).map_err(KernelError::InvalidInput)?;
+        compose_base(spec.endpoint.as_deref().unwrap_or_default())
+            .map_err(KernelError::InvalidInput)?;
         Ok(Self)
     }
 }

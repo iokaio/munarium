@@ -30,6 +30,7 @@ async fn state() -> Arc<AppState> {
         token_revocation_check: false,
         matrix_base_url: None,
         matrix_admin_url: None,
+        outbound: munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
         max_concurrency: 4,
         db_max_conns: 4,
         idempotency_ttl_secs: 0,

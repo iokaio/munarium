@@ -21,6 +21,6 @@ base64 = { workspace = true }
 
 [dev-dependencies]
 # A TLS stub with a certificate generated per test run (1.6.0, S-23).
-rcgen = { version = "=0.14.9", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { workspace = true }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 tempfile = "=3.27.0"

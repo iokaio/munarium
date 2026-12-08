@@ -84,6 +84,12 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # alpine musl builder; `reqwest` here is object_store's own 0.13 line,
 # default-features off (rustls) — no openssl enters the graph.
 object_store = { version = "0.14", default-features = false, features = ["fs", "aws-base", "azure-base", "gcp-base", "reqwest", "ring"] }
+# TLS: rcgen generates certificates (S-23 `tls-init` in munarium-server and
+# munarium-cli; per-run test certificates for the S-18 page harness and the
+# S-22 outbound TLS tests); tokio-rustls serves TLS and backs the test stubs.
+# One version each workspace-wide; ring, never aws-lc or OpenSSL.
+rcgen = { version = "=0.14.9", default-features = false, features = ["crypto", "pem", "ring"] }
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
 # telemetry
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

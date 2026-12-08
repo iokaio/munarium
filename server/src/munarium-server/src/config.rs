@@ -105,6 +105,10 @@ pub struct Config {
     /// when neither is set: an `<a>` to nowhere reads as a deployment that
     /// has one.
     pub matrix_admin_url: Option<String>,
+    /// The outbound rule (1.6.0, S-22): `MUNARIUM_OUTBOUND_TLS` and
+    /// `MUNARIUM_CA_BUNDLE_FILE`. Every Matrix and `openai-compatible` client
+    /// is built under it.
+    pub outbound: munarium_providers::outbound::OutboundPolicy,
     /// In-flight request ceiling per plane, per instance. At the limit new
     /// requests are refused immediately with 503 `overloaded` +
     /// `Retry-After: 1` (REST) / RESOURCE_EXHAUSTED (gRPC) instead of
@@ -256,6 +260,21 @@ pub enum AuthMode {
     Static(Vec<(String, String, String)>),
 }
 
+/// The outbound rule and the Matrix data-plane address it governs (S-22).
+/// With `MUNARIUM_OUTBOUND_TLS=required`, an `http://` `MUNARIUM_MATRIX_BASE_URL`
+/// is a configuration error that names both settings; a CA bundle that is set
+/// but missing, unreadable or empty is one too.
+fn outbound_from_lookup(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<(munarium_providers::outbound::OutboundPolicy, Option<String>), String> {
+    let outbound = munarium_providers::outbound::OutboundPolicy::from_lookup(&lookup)?;
+    let matrix_base_url = lookup("MUNARIUM_MATRIX_BASE_URL").filter(|v| !v.trim().is_empty());
+    if let Some(url) = &matrix_base_url {
+        outbound.check_target("MUNARIUM_MATRIX_BASE_URL", url)?;
+    }
+    Ok((outbound, matrix_base_url))
+}
+
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
@@ -346,9 +365,7 @@ impl Config {
                 ))
             }
         };
-        let matrix_base_url = std::env::var("MUNARIUM_MATRIX_BASE_URL")
-            .ok()
-            .filter(|v| !v.trim().is_empty());
+        let (outbound, matrix_base_url) = outbound_from_lookup(|k| std::env::var(k).ok())?;
         let matrix_admin_url = std::env::var("MUNARIUM_MATRIX_ADMIN_URL")
             .ok()
             .filter(|v| !v.trim().is_empty());
@@ -396,6 +413,7 @@ impl Config {
             token_revocation_check,
             matrix_base_url,
             matrix_admin_url,
+            outbound,
             max_concurrency: parse_max_concurrency()?,
             db_max_conns: parse_db_max_conns()?,
             idempotency_ttl_secs: env_or("MUNARIUM_IDEMPOTENCY_TTL_SECS", "86400")
@@ -1557,5 +1575,67 @@ mod direct_spool_tests {
                     .unwrap()
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod outbound_tests {
+    use super::outbound_from_lookup;
+
+    fn lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    /// With no new setting, an https:// Matrix is accepted as in 1.5.3.
+    #[test]
+    fn an_https_matrix_url_needs_no_new_setting() {
+        let (policy, url) = outbound_from_lookup(lookup(&[(
+            "MUNARIUM_MATRIX_BASE_URL",
+            "https://matrix:8180",
+        )]))
+        .unwrap();
+        assert!(!policy.allows_plaintext());
+        assert_eq!(url.as_deref(), Some("https://matrix:8180"));
+        let (_, url) = outbound_from_lookup(lookup(&[])).unwrap();
+        assert!(url.is_none());
+    }
+
+    /// The startup refusal: `Config::from_env` returns it and `main` exits
+    /// with status 2. The message names the setting and the opt-out.
+    #[test]
+    fn a_plain_http_matrix_url_stops_startup_unless_optional() {
+        let err = outbound_from_lookup(lookup(&[(
+            "MUNARIUM_MATRIX_BASE_URL",
+            "http://matrix:8180",
+        )]))
+        .unwrap_err();
+        assert!(err.contains("MUNARIUM_MATRIX_BASE_URL"), "{err}");
+        assert!(err.contains("MUNARIUM_OUTBOUND_TLS=optional"), "{err}");
+
+        let (policy, url) = outbound_from_lookup(lookup(&[
+            ("MUNARIUM_MATRIX_BASE_URL", "http://matrix:8180"),
+            ("MUNARIUM_OUTBOUND_TLS", "optional"),
+        ]))
+        .unwrap();
+        assert!(policy.allows_plaintext());
+        assert_eq!(url.as_deref(), Some("http://matrix:8180"));
+    }
+
+    #[test]
+    fn a_missing_bundle_or_unknown_value_stops_startup() {
+        let err = outbound_from_lookup(lookup(&[(
+            "MUNARIUM_CA_BUNDLE_FILE",
+            "/nonexistent/s22/ca-bundle.pem",
+        )]))
+        .unwrap_err();
+        assert!(err.contains("MUNARIUM_CA_BUNDLE_FILE"), "{err}");
+        let err =
+            outbound_from_lookup(lookup(&[("MUNARIUM_OUTBOUND_TLS", "disabled")])).unwrap_err();
+        assert!(err.contains("MUNARIUM_OUTBOUND_TLS"), "{err}");
     }
 }

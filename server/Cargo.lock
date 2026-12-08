@@ -2364,12 +2364,15 @@ dependencies = [
  "axum 0.8.9",
  "hex",
  "munarium-core",
+ "rcgen",
  "reqwest 0.12.28",
+ "rustls",
  "serde",
  "serde-saphyr",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

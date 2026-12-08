@@ -1322,7 +1322,13 @@ async fn semantic_inference_timeout_leaves_the_batch_pending() {
         .unwrap();
     let stage = EmbeddingStage {
         policy: StagePolicy::Require,
-        endpoint: Ok(Arc::new(OpenAiCompatibleEndpoint::new(&cfg.spec).unwrap())),
+        endpoint: Ok(Arc::new(
+            OpenAiCompatibleEndpoint::new(
+                &cfg.spec,
+                &munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
+            )
+            .unwrap(),
+        )),
         binding: "test".into(),
         model: EMBED_MODEL.into(),
         space,
