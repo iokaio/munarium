@@ -65,7 +65,7 @@ and API references when applying them to a new deployment.
 | [guides/server-1.4.md](guides/server-1.4.md) | Published 1.4.0 (2026-10-09): Haiku 5.5, Governance Platform changes, upgrade, testing, CI and release/deployment checklist |
 | [guides/collection-vocabularies.md](guides/collection-vocabularies.md) | Versioned vocabulary generation, scoped search, collection queries, publication governance, checked answers, original-file authorization and upgrade/rollback |
 | [guides/getting-started.md](guides/getting-started.md) | From the published Docker image to a persistent corpus application: authenticated writes, shapes, runbooks, ingestion, index approval and evidence retrieval, with optional model completion |
-| [guides/console.md](guides/console.md) | Operate Server, Matrix, and inference endpoints, and use Overview and Needs attention to diagnose problems |
+| [guides/console.md](guides/console.md) | Diagnose problems in Overview and Needs attention, operate Server, Matrix, and inference endpoints, and review collection changes and capability grants |
 | [guides/console-proxy-sign-on.md](guides/console-proxy-sign-on.md) | Deploy browser proxy sign-on, map operators, and configure upstream TLS, break-glass access or first-run token sign-in |
 | [guides/transport-security.md](guides/transport-security.md) | Configure verified TLS on listeners, upstream hops, and clients, and understand the explicit plaintext exception |
 | [guides/managing-key-and-secrets.md](guides/managing-key-and-secrets.md) | Supported AI providers, environment and Docker file secrets, provider verification, rotation and revocation, PostgreSQL passwords, API tokens and capability signing keys |

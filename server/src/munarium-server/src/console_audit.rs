@@ -30,6 +30,9 @@ pub(crate) enum ServerAction<'a> {
     TokenRevoke(&'a str),
     SessionRevoke(&'a str),
     StepApprove(&'a str, usize),
+    CollectionIndexActivate(&'a str),
+    InferenceEnroll(&'a str),
+    InferenceRollback(&'a str),
     InferenceCheck(Option<&'a str>),
     InferenceProbe(Option<&'a str>),
     Matrix(&'static str, &'a str),
@@ -49,6 +52,11 @@ impl ServerAction<'_> {
                 public_id(id, "run-").map(|id| format!("{id}/{ordinal}")),
             ),
             Self::InferenceCheck(target) => ("inference.check", target.map(str::to_owned)),
+            Self::CollectionIndexActivate(id) => {
+                ("collection.index.activate", public_id(id, "col-"))
+            }
+            Self::InferenceEnroll(id) => ("inference.enroll", public_id(id, "col-")),
+            Self::InferenceRollback(id) => ("inference.rollback", public_id(id, "col-")),
             Self::InferenceProbe(target) => ("inference.probe", target.map(str::to_owned)),
             Self::Matrix(action, target) => (action, Some(target.to_owned())),
             Self::SignIn => ("sign-in", None),
@@ -195,7 +203,10 @@ pub(crate) async fn begin(
         subject: operator.map(|o| o.subject.clone()),
         display_name: operator.map(|o| o.display.clone()),
         product: match action {
-            ServerAction::InferenceCheck(_) | ServerAction::InferenceProbe(_) => "inference",
+            ServerAction::InferenceCheck(_)
+            | ServerAction::InferenceProbe(_)
+            | ServerAction::InferenceEnroll(_)
+            | ServerAction::InferenceRollback(_) => "inference",
             ServerAction::Matrix(..) => "matrix",
             _ => "server",
         }

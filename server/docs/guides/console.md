@@ -68,8 +68,21 @@ Open **Runbooks** to inspect applied versions and their runs, shapes, and
 chronology rules. Use the API or `mmctl` to create collections, ingest
 documents, or apply Server definitions. [REST API](../api/rest.md)
 
-<!-- TODO(S-15): Verify collection actions, index activation, enrollment,
-     rollback, and the token form's scope choices from the wave-4 head. -->
+### Collections
+
+Open **Retrieval → Collections** and choose a collection. Under **Index versions**,
+review a built, inactive version to see the current active version, the selected version,
+its build time, and its indexed document count. Type the collection ID and supply a
+separate same-tenant `rw` credential to activate the version. Server uses that credential
+for this submission only. A change to the active version requires a new review.
+[Index activation API](../api/rest.md#route-map)
+
+The **Inference binding** panel shows the bound endpoint, stages, prior index, and
+revision. Review enrollment or rollback to see the current conformance probe and type
+the collection ID to confirm. Both changes compare the reviewed binding revision before
+writing. Rollback works with the endpoint down. Use the API or
+`mmctl inference bind <collection> binding.json` to create or change a binding.
+[Inference endpoints](inference-endpoints.md)
 
 ## Matrix
 
@@ -205,6 +218,15 @@ its deployment. [Inference setup](inference-endpoints.md)
 - **Console sessions** shows revocable sessions when the fleet uses
   them. **Operators** compares the Server and Matrix identity and
   tenant resolution. [Console actions report](../api/rest.md#console-actions-report)
+
+### Capability tokens
+
+Open **Access and audit → Tokens → Issue a token**. Choose from `query`, `ingest`,
+`mcp`, `evidence`, `findings`, `vocabulary`, and `evidence_read`. Set the recipient,
+access level, compartments, lifetime, and optional runbook name allowlist. Review the
+claims before confirming. Copy the minted token from the result page. The issuance audit
+keeps its identifier and claims, and **Console actions** records the operator and outcome.
+[Access token API](../api/rest.md#route-map)
 
 ## Platform
 
