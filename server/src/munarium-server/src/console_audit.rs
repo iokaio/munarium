@@ -35,6 +35,7 @@ pub(crate) enum ServerAction<'a> {
     InferenceRollback(&'a str),
     InferenceCheck(Option<&'a str>),
     InferenceProbe(Option<&'a str>),
+    Matrix(&'static str, &'a str),
     SignIn,
     SignOut,
     SignInRefused,
@@ -57,6 +58,7 @@ impl ServerAction<'_> {
             Self::InferenceEnroll(id) => ("inference.enroll", public_id(id, "col-")),
             Self::InferenceRollback(id) => ("inference.rollback", public_id(id, "col-")),
             Self::InferenceProbe(target) => ("inference.probe", target.map(str::to_owned)),
+            Self::Matrix(action, target) => (action, Some(target.to_owned())),
             Self::SignIn => ("sign-in", None),
             Self::SignOut => ("sign-out", None),
             Self::SignInRefused => ("sign-in.refused", None),
@@ -150,6 +152,7 @@ pub(crate) enum Completion {
     Ok,
     Issued(String),
     Refused(&'static str),
+    MatrixRefused(String),
     Unreachable(&'static str),
     Failed,
 }
@@ -204,6 +207,7 @@ pub(crate) async fn begin(
             | ServerAction::InferenceProbe(_)
             | ServerAction::InferenceEnroll(_)
             | ServerAction::InferenceRollback(_) => "inference",
+            ServerAction::Matrix(..) => "matrix",
             _ => "server",
         }
         .into(),
@@ -258,14 +262,19 @@ pub(crate) async fn begin(
 }
 
 impl Attempt {
+    pub(crate) fn id(&self) -> Uuid {
+        self.key.1
+    }
+
     /// Finish only the row opened by this attempt. Storage failures leave
     /// the initial outcome visible for investigation.
     pub(crate) async fn finish(self, state: &AppState, completion: Completion) -> Result<()> {
-        let (outcome, code, target) = match completion {
+        let (outcome, code, target) = match &completion {
             Completion::Ok => ("ok", None, None),
-            Completion::Issued(jti) => ("ok", None, public_id(&jti, "tok-")),
-            Completion::Refused(code) => ("refused", Some(code), None),
-            Completion::Unreachable(code) => ("unreachable", Some(code), None),
+            Completion::Issued(jti) => ("ok", None, public_id(jti, "tok-")),
+            Completion::Refused(code) => ("refused", Some(*code), None),
+            Completion::MatrixRefused(code) => ("refused", Some(code.as_str()), None),
+            Completion::Unreachable(code) => ("unreachable", Some(*code), None),
             Completion::Failed => ("failed", None, None),
         };
         let duration = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);

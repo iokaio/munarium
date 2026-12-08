@@ -24,6 +24,12 @@ for registry availability, digests and public signing instructions. The detailed
   revision. Capability token issuance supports all seven API scopes and
   shows the claims for review before minting. [Console guide](docs/guides/console.md)
 
+- The Matrix console can probe and introspect sources, queue sync and reconcile
+  jobs, run verification and query-document slices, reset document passes,
+  acknowledge denials, and make mapping decisions. Results link the Server
+  audit record and Matrix journal by request ID.
+  [Matrix console actions](docs/guides/console.md#run-a-matrix-action)
+
 - The console adds opt-in, one-time bootstrap on PostgreSQL, management-token
   guidance, and operator, role and sign-in kind columns in Console sessions.
   Console HSTS, plaintext banners and public-origin sign-in links follow
