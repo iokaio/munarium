@@ -162,10 +162,17 @@ resuming work.
 | Matrix | 0018 | Adds job error fields and moves legacy failure text out of run IDs. Legacy error codes remain unknown. |
 | Matrix | 0019 | Adds an index for journal lookup by asset. |
 | Matrix | 0020 | Adds the optional asset kind to journal entries, so new entries can distinguish asset kinds sharing a name and version. |
+| Matrix | 0021 | Adds the decision ID and reason to journal entries, separately from the request ID. |
 
 The Matrix consumer wire contract is unchanged. For actions taken as an
 operator, Matrix takes the journal actor from the verified identity.
 [Matrix operator identity](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/docs/security/operator-identity.md)
+
+The console enables Matrix writes according to the listener's advertised
+capabilities. Use matching 1.6 builds for reviewed writes, tenant checks
+on shared writes, and decision correlation. Check the Matrix version and
+resolved tenant in **Status** and **Operators** before using those controls.
+[Matrix console actions](console.md#run-a-matrix-action)
 
 ## Rollback
 

@@ -36,8 +36,8 @@ The [console actions report](rest.md#console-actions-report) uses
 `storage-error` when the audit store cannot be read. A row's
 `refusal_code` describes the action's recorded outcome.
 
-Matrix console actions record the Matrix refusal code when Matrix rejects a
-request. `tenant_mismatch` means the supplied credential belongs to a
+Matrix source, document, verification, and mapping actions record the Matrix
+refusal code when Matrix rejects a request. `tenant_mismatch` means the supplied credential belongs to a
 different tenant. `matrix_capability_missing` means the configured Matrix
 process does not advertise the feature required for the action.
 `tenant_unverified` returns HTTP 403 when Matrix authentication is
@@ -52,7 +52,9 @@ See [Matrix console actions](../guides/console.md#run-a-matrix-action).
 [Matrix Author](../guides/console.md#author-assets) returns an HTML refusal
 with HTTP 413 for drafts over 256 KiB. A confirmation that no longer matches
 the review or a Matrix `stale_review` returns HTTP 409. Validate the draft
-again to review the current applied version.
+again to review the current applied version. Author records other Matrix
+refusals as `matrix-refused` in the Server console action report. The
+console refusal page shows the Matrix reason.
 
 The [live inference status](rest.md#inference-status-and-report) represents
 upstream failures in its response body. The TLS reason codes shared with
