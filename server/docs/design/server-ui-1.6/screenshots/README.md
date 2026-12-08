@@ -3,8 +3,8 @@
 
 The [browser tier](../../../../ui-smoke/README.md) captured these pages on
 8 December 2026. The local stack used Chromium 156.0.8078.129, Server
-`785aa4e` (unoptimized build), Matrix `8034d4d8`, and Lens `5f6bca8` on
-its reference backend. The fixture data describe a fictional harbour.
+`7265ad9` (release build), Matrix `07b91ec`, and Lens `5f6bca8` on its
+reference backend. The fixture data describe a fictional harbour.
 
 ## TLS
 
@@ -12,6 +12,7 @@ its reference backend. The fixture data describe a fictional harbour.
 |---|---|---|
 | Login | [1440 × 900](login-1440x900.png) | [390 × 844](login-390x844.png) |
 | Overview | [1440 × 900](overview-1440x900.png) | [390 × 844](overview-390x844.png) |
+| Needs attention | [1440 × 900](needs-attention-1440x900.png) | [390 × 844](needs-attention-390x844.png) |
 | Traffic | [1440 × 900](traffic-1440x900.png) | [390 × 844](traffic-390x844.png) |
 | Traffic endpoints | [1440 × 900](traffic-endpoints-1440x900.png) | [390 × 844](traffic-endpoints-390x844.png) |
 | Usage | [1440 × 900](usage-1440x900.png) | [390 × 844](usage-390x844.png) |
@@ -40,6 +41,10 @@ its reference backend. The fixture data describe a fictional harbour.
 | Matrix mapping | [1440 × 900](matrix-mapping-1440x900.png) | [390 × 844](matrix-mapping-390x844.png) |
 | Matrix registry | [1440 × 900](matrix-registry-1440x900.png) | [390 × 844](matrix-registry-390x844.png) |
 | Matrix asset | [1440 × 900](matrix-asset-1440x900.png) | [390 × 844](matrix-asset-390x844.png) |
+| Matrix author | [1440 × 900](matrix-author-1440x900.png) | [390 × 844](matrix-author-390x844.png) |
+| Matrix validation and diff | [1440 × 900](matrix-author-validation-1440x900.png) | [390 × 844](matrix-author-validation-390x844.png) |
+| Matrix export for git | [1440 × 900](matrix-author-export-1440x900.png) | [390 × 844](matrix-author-export-390x844.png) |
+| Matrix apply review | [1440 × 900](asset-apply-review-1440x900.png) | [390 × 844](asset-apply-review-390x844.png) |
 | Inference endpoints | [1440 × 900](inference-endpoints-1440x900.png) | [390 × 844](inference-endpoints-390x844.png) |
 | Inference endpoint | [1440 × 900](inference-endpoint-1440x900.png) | [390 × 844](inference-endpoint-390x844.png) |
 | Inference probe review | [1440 × 900](inference-probe-review-1440x900.png) | [390 × 844](inference-probe-review-390x844.png) |
@@ -47,6 +52,7 @@ its reference backend. The fixture data describe a fictional harbour.
 | Providers | [1440 × 900](providers-1440x900.png) | [390 × 844](providers-390x844.png) |
 | Tokens | [1440 × 900](tokens-1440x900.png) | [390 × 844](tokens-390x844.png) |
 | Token issue | [1440 × 900](token-issue-1440x900.png) | [390 × 844](token-issue-390x844.png) |
+| Token issue review | [1440 × 900](token-issue-review-1440x900.png) | [390 × 844](token-issue-review-390x844.png) |
 | Token revoke review | [1440 × 900](token-revoke-review-1440x900.png) | [390 × 844](token-revoke-review-390x844.png) |
 | Audit trail | [1440 × 900](audit-trail-1440x900.png) | [390 × 844](audit-trail-390x844.png) |
 | Console actions | [1440 × 900](console-actions-1440x900.png) | [390 × 844](console-actions-390x844.png) |
@@ -60,6 +66,21 @@ its reference backend. The fixture data describe a fictional harbour.
 | Settings inference | [1440 × 900](settings-inference-1440x900.png) | [390 × 844](settings-inference-390x844.png) |
 | Run approval review | [1440 × 900](run-approval-review-1440x900.png) | [390 × 844](run-approval-review-390x844.png) |
 | Console session revoke review | [1440 × 900](console-session-revoke-review-1440x900.png) | [390 × 844](console-session-revoke-review-390x844.png) |
+| Index activation review | [1440 × 900](index-activate-review-1440x900.png) | [390 × 844](index-activate-review-390x844.png) |
+| Inference enrollment review | [1440 × 900](inference-enroll-review-1440x900.png) | [390 × 844](inference-enroll-review-390x844.png) |
+| Inference rollback review | [1440 × 900](inference-rollback-review-1440x900.png) | [390 × 844](inference-rollback-review-390x844.png) |
+| Data source sync review | [1440 × 900](source-sync-review-1440x900.png) | [390 × 844](source-sync-review-390x844.png) |
+| Document source sync review | [1440 × 900](document-sync-review-1440x900.png) | [390 × 844](document-sync-review-390x844.png) |
+| Query document slice run review | [1440 × 900](query-document-run-review-1440x900.png) | [390 × 844](query-document-run-review-390x844.png) |
+| Enumeration reset review | [1440 × 900](document-reset-pass-review-1440x900.png) | [390 × 844](document-reset-pass-review-390x844.png) |
+| Denial acknowledgement review | [1440 × 900](denial-acknowledge-review-1440x900.png) | [390 × 844](denial-acknowledge-review-390x844.png) |
+| Query contract verification review | [1440 × 900](contract-verification-review-1440x900.png) | [390 × 844](contract-verification-review-390x844.png) |
+| Metric view verification review | [1440 × 900](metric-view-verification-review-1440x900.png) | [390 × 844](metric-view-verification-review-390x844.png) |
+| Data view verification review | [1440 × 900](data-view-verification-review-1440x900.png) | [390 × 844](data-view-verification-review-390x844.png) |
+| Mapping run review | [1440 × 900](mapping-run-review-1440x900.png) | [390 × 844](mapping-run-review-390x844.png) |
+| Mapping promotion review | [1440 × 900](mapping-promote-review-1440x900.png) | [390 × 844](mapping-promote-review-390x844.png) |
+| Mapping demotion review | [1440 × 900](mapping-demote-review-1440x900.png) | [390 × 844](mapping-demote-review-390x844.png) |
+| Mapping rollback review | [1440 × 900](mapping-rollback-review-1440x900.png) | [390 × 844](mapping-rollback-review-390x844.png) |
 
 [Dark overview, 1440 × 900](overview-dark-1440x900.png)
 
@@ -71,15 +92,6 @@ opt out of TLS on their application listeners for these captures.
 | View | Desktop | Phone |
 |---|---|---|
 | Overview | [1440 × 900](plaintext-overview-1440x900.png) | [390 × 844](plaintext-overview-390x844.png) |
+| Needs attention | [1440 × 900](plaintext-needs-attention-1440x900.png) | [390 × 844](plaintext-needs-attention-390x844.png) |
 | Settings | [1440 × 900](plaintext-settings-1440x900.png) | [390 × 844](plaintext-settings-390x844.png) |
 | Matrix status | [1440 × 900](plaintext-matrix-1440x900.png) | [390 × 844](plaintext-matrix-390x844.png) |
-
-## Pending wave 4
-
-- S-11. Matrix action reviews.
-- S-12. Matrix author, validation, export and apply review.
-- S-15. Collection activation, inference enrollment and rollback, and token issue reviews.
-- S-17. Updated overview and Needs attention, including the plaintext variant.
-
-Run the [full browser tier](../../../../ui-smoke/README.md) after wave 4 lands.
-The [capture list](../../../../ui-smoke/captures.mjs) includes the pending views.
