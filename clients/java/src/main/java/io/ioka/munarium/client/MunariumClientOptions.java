@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package io.ioka.munarium.client;
 
+import java.nio.file.Path;
 import java.time.Duration;
 
 /**
@@ -31,7 +32,18 @@ public record MunariumClientOptions(
         String uid,
         Duration connectTimeout,
         Duration requestTimeout,
-        int readRetries) {
+        int readRetries,
+        Path caBundleFile) {
+
+    public MunariumClientOptions(String endpoint, String token, String uid,
+            Duration connectTimeout, Duration requestTimeout, int readRetries) {
+        this(endpoint, token, uid, connectTimeout, requestTimeout, readRetries, null);
+    }
+
+    /** Add PEM trust anchors for HTTPS on SDK-owned transports. */
+    public MunariumClientOptions withCaBundleFile(Path path) {
+        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, readRetries, path);
+    }
 
     public static MunariumClientOptions of(String endpoint) {
         return new MunariumClientOptions(
@@ -39,19 +51,19 @@ public record MunariumClientOptions(
     }
 
     public MunariumClientOptions withToken(String token) {
-        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, readRetries);
+        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, readRetries, caBundleFile);
     }
 
     /** Set the acting end-user id (the uid contract). */
     public MunariumClientOptions withUid(String uid) {
-        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, readRetries);
+        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, readRetries, caBundleFile);
     }
 
     public MunariumClientOptions withRequestTimeout(Duration d) {
-        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, d, readRetries);
+        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, d, readRetries, caBundleFile);
     }
 
     public MunariumClientOptions withReadRetries(int n) {
-        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, n);
+        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, n, caBundleFile);
     }
 }

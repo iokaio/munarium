@@ -88,3 +88,151 @@ pub async fn run(endpoint: &str, token: &str, grpc: bool) -> usize {
         }
     }
 }
+
+async fn open(
+    options: impl Into<munarium_client::ClientConnectionOptions>,
+    grpc: bool,
+) -> Result<ServerApiClient> {
+    if grpc {
+        ServerApiClient::grpc(options).await
+    } else {
+        ServerApiClient::rest(options)
+    }
+}
+
+fn query(parameters: &[(&str, &str)]) -> ApiRequest {
+    ApiRequest {
+        query: parameters
+            .iter()
+            .map(|&(key, value)| (key.into(), value.into()))
+            .collect(),
+        ..ApiRequest::default()
+    }
+}
+
+async fn operator_scenario(endpoint: &str, token: &str, grpc: bool) -> Result<()> {
+    use munarium_client::MunariumError;
+
+    let mgmt = std::env::var("MUNARIUM_MGMT_TOKEN").expect("management fixture token");
+    let other = std::env::var("MUNARIUM_OTHER_MGMT_TOKEN").expect("other tenant fixture token");
+    let provider = std::env::var("MUNARIUM_OPERATOR_PROVIDER").expect("operator provider fixture");
+    let bundle = std::env::var_os("MUNARIUM_TEST_CA_BUNDLE_FILE");
+    let options = MunariumClientOptions::new(endpoint).uid("c01-rust");
+    let configure = |token: &str| {
+        let options = options.clone().token(token);
+        match &bundle {
+            Some(path) => options.with_ca_bundle_file(path),
+            None => options.into(),
+        }
+    };
+    let admin = open(configure(&mgmt), grpc).await?;
+    let writer = open(configure(token), grpc).await?;
+    let foreign = open(configure(&other), grpc).await?;
+    let version: Value = admin.version_info(ApiRequest::default()).await?.json()?;
+    assert_eq!(version["version"], munarium_client::TARGET_SERVER_VERSION);
+
+    let status_request = ApiRequest::default().with_path("name", &provider);
+    let audit_request = query(&[("operator", "c01-operator"), ("limit", "1")]);
+    let window = query(&[
+        ("from", "2000-01-01T00:00:00Z"),
+        ("to", "2000-01-02T00:00:00Z"),
+    ]);
+    let status: Value = admin
+        .inference_status(status_request.clone())
+        .await?
+        .json()?;
+    assert_eq!(status["provider_config"], provider);
+    assert_eq!(status["scheme"], "https");
+    assert_eq!(status["host"], "127.0.0.1");
+    assert_eq!(status["readiness"]["state"], "unreachable");
+    let audit: Value = admin
+        .console_actions_report(audit_request.clone())
+        .await?
+        .json()?;
+    let rows = audit["rows"].as_array().expect("console action rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["action"], "token.revoke");
+    let mut older = audit_request.clone();
+    older.query.push((
+        "cursor".into(),
+        audit["next_cursor"].as_str().expect("next cursor").into(),
+    ));
+    let second_page: Value = admin.console_actions_report(older).await?.json()?;
+    let rows = second_page["rows"].as_array().expect("console action rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["action"], "token.issue");
+    assert!(second_page["next_cursor"].is_null());
+    let report: Value = admin.inference_report(window.clone()).await?.json()?;
+    assert_eq!(report["from"], window.query[0].1);
+    assert_eq!(report["to"], window.query[1].1);
+    let endpoints = report["endpoints"].as_array().expect("inference endpoints");
+    assert_eq!(endpoints.len(), 1);
+    let row = &endpoints[0];
+    assert_eq!(row["provider_config"], provider);
+    assert_eq!(row["attempts"], 1);
+    assert_eq!(row["latency_samples"], 1);
+    assert_eq!(row["p50_latency_ms"], 17.0);
+    assert_eq!(row["p95_latency_ms"], 17.0);
+
+    assert!(matches!(
+        admin.console_actions_report(query(&[("limit", "0")])).await,
+        Err(MunariumError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        foreign.inference_status(status_request.clone()).await,
+        Err(MunariumError::NotFound { .. })
+    ));
+    for refused in [
+        writer.inference_status(status_request).await,
+        writer.console_actions_report(audit_request).await,
+        writer.inference_report(window).await,
+    ] {
+        assert!(matches!(refused, Err(MunariumError::Forbidden { .. })));
+    }
+
+    if let Some(bundle) = bundle {
+        let writer_options = options.clone().token(token).with_ca_bundle_file(&bundle);
+        let typed = if grpc {
+            munarium_client::MunariumClient::grpc(writer_options).await?
+        } else {
+            munarium_client::MunariumClient::rest(writer_options)?
+        };
+        let version = typed
+            .commands
+            .create_version(Default::default(), None)
+            .await?;
+        assert_eq!(typed.query.head(&version.version_id).await?, 0);
+
+        let host = std::env::var("MUNARIUM_TEST_WRONG_TLS_HOST").expect("wrong-name TLS fixture");
+        let (_, port) = endpoint
+            .rsplit_once(':')
+            .expect("test endpoint has an explicit port");
+        let wrong = MunariumClientOptions::new(format!("https://{host}:{port}"))
+            .with_ca_bundle_file(bundle);
+        let untrusted = options.into();
+        for (label, bad) in [("missing CA", untrusted), ("wrong name", wrong)] {
+            let result = match open(bad, grpc).await {
+                Ok(client) => client.version_info(ApiRequest::default()).await,
+                Err(error) => Err(error),
+            };
+            assert!(
+                matches!(result, Err(MunariumError::Transport { .. })),
+                "{label}: {result:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_operator(endpoint: &str, token: &str, grpc: bool) -> usize {
+    match operator_scenario(endpoint, token, grpc).await {
+        Ok(()) => {
+            println!("PASS operator routes and transport trust (grpc={grpc})");
+            0
+        }
+        Err(error) => {
+            eprintln!("FAIL operator conformance (grpc={grpc}): {error}");
+            1
+        }
+    }
+}

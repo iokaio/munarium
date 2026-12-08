@@ -22,6 +22,7 @@ from ._errors import InvalidInputError, TransportError, error_from_problem
 from ._options import ClientOptions
 from ._proto.mmp.v1 import server_api_pb2 as pb
 from ._proto.mmp.v1 import server_api_pb2_grpc as stubs
+from ._tls import grpc_roots, rest_verify
 
 MAX_BYTES = 256 * 1024 * 1024
 
@@ -124,7 +125,10 @@ class BaseServerApi(_Base):
         self.http = (
             http_client
             if http_client is not None
-            else httpx.Client(timeout=httpx.Timeout(None, connect=options.connect_timeout))
+            else httpx.Client(
+                timeout=httpx.Timeout(None, connect=options.connect_timeout),
+                verify=rest_verify(options),
+            )
         )
         self.channel: Any = channel
         self.stub: Any = None
@@ -139,7 +143,9 @@ class BaseServerApi(_Base):
                 if channel is not None
                 else (
                     grpc.secure_channel(
-                        target, grpc.ssl_channel_credentials(), options=channel_options
+                        target,
+                        grpc.ssl_channel_credentials(root_certificates=grpc_roots(options)),
+                        options=channel_options,
                     )
                     if tls
                     else grpc.insecure_channel(target, options=channel_options)
@@ -244,7 +250,10 @@ class BaseAsyncServerApi(_Base):
         self.http = (
             http_client
             if http_client is not None
-            else httpx.AsyncClient(timeout=httpx.Timeout(None, connect=options.connect_timeout))
+            else httpx.AsyncClient(
+                timeout=httpx.Timeout(None, connect=options.connect_timeout),
+                verify=rest_verify(options),
+            )
         )
         self.channel: Any = channel
         self.stub: Any = None
@@ -259,7 +268,9 @@ class BaseAsyncServerApi(_Base):
                 if channel is not None
                 else (
                     grpc.aio.secure_channel(
-                        target, grpc.ssl_channel_credentials(), options=channel_options
+                        target,
+                        grpc.ssl_channel_credentials(root_certificates=grpc_roots(options)),
+                        options=channel_options,
                     )
                     if tls
                     else grpc.aio.insecure_channel(target, options=channel_options)

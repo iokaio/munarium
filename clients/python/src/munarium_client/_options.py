@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 #: The server version this client tracks (lockstep with the repo workspace).
 TARGET_SERVER_VERSION = "1.5.3"
@@ -43,6 +44,8 @@ class ClientOptions:
     #: abort cannot stop a paid completion, and bulk bodies run to 256 MiB).
     request_timeout: float = 30.0
     read_retries: int = 2
+    #: PEM trust anchors to add for an HTTPS endpoint.
+    ca_bundle_file: str | Path | None = None
 
 
 @dataclass(slots=True)

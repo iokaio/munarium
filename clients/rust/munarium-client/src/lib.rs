@@ -130,6 +130,96 @@ impl MunariumClientOptions {
         self.read_retries = n;
         self
     }
+
+    /// Add PEM trust anchors for HTTPS on REST and gRPC.
+    pub fn with_ca_bundle_file(
+        self,
+        path: impl Into<std::path::PathBuf>,
+    ) -> ClientConnectionOptions {
+        ClientConnectionOptions {
+            options: self,
+            ca_bundle_file: Some(path.into()),
+        }
+    }
+}
+
+/// Connection options with an optional PEM CA bundle for SDK-owned transports.
+#[derive(Debug, Clone)]
+pub struct ClientConnectionOptions {
+    options: MunariumClientOptions,
+    ca_bundle_file: Option<std::path::PathBuf>,
+}
+
+impl From<MunariumClientOptions> for ClientConnectionOptions {
+    fn from(options: MunariumClientOptions) -> Self {
+        Self {
+            options,
+            ca_bundle_file: None,
+        }
+    }
+}
+
+impl ClientConnectionOptions {
+    #[cfg(any(feature = "rest", feature = "grpc"))]
+    fn read_ca_bundle(&self) -> Result<Option<Vec<u8>>> {
+        self.ca_bundle_file
+            .as_ref()
+            .filter(|_| self.options.endpoint.starts_with("https://"))
+            .map(|path| {
+                std::fs::read(path).map_err(|error| MunariumError::InvalidInput {
+                    detail: format!("could not read CA bundle: {error}"),
+                })
+            })
+            .transpose()
+    }
+
+    #[cfg(feature = "rest")]
+    fn rest_roots(&self) -> Result<Vec<reqwest::Certificate>> {
+        let Some(pem) = self.read_ca_bundle()? else {
+            return Ok(Vec::new());
+        };
+        let roots = reqwest::Certificate::from_pem_bundle(&pem).map_err(|error| {
+            MunariumError::InvalidInput {
+                detail: format!("invalid CA bundle: {error}"),
+            }
+        })?;
+        if roots.is_empty() {
+            return Err(MunariumError::InvalidInput {
+                detail: "CA bundle contains no certificates".into(),
+            });
+        }
+        Ok(roots)
+    }
+
+    #[cfg(feature = "rest")]
+    fn rest_builder(&self, roots: &[reqwest::Certificate]) -> reqwest::ClientBuilder {
+        let builder = reqwest::Client::builder().connect_timeout(self.options.connect_timeout);
+        roots
+            .iter()
+            .cloned()
+            .fold(builder, reqwest::ClientBuilder::add_root_certificate)
+    }
+
+    #[cfg(feature = "grpc")]
+    fn grpc_endpoint(&self) -> Result<tonic::transport::Endpoint> {
+        let transport = |error: tonic::transport::Error| MunariumError::Transport {
+            detail: error.to_string(),
+            may_have_reached_server: false,
+        };
+        let endpoint = tonic::transport::Channel::from_shared(self.options.endpoint.clone())
+            .map_err(|error| MunariumError::InvalidInput {
+                detail: format!("bad gRPC endpoint: {error}"),
+            })?
+            .connect_timeout(self.options.connect_timeout);
+        if !self.options.endpoint.starts_with("https://") {
+            return Ok(endpoint);
+        }
+        let mut tls = tonic::transport::ClientTlsConfig::new().with_native_roots();
+        if let Some(pem) = self.read_ca_bundle()? {
+            tls = tls.ca_certificate(tonic::transport::Certificate::from_pem(pem));
+        }
+        endpoint.tls_config(tls).map_err(transport)
+    }
 }
 
 /// Options for the head-conflict write loop.
@@ -196,7 +286,7 @@ macro_rules! head_retry_loop {
 impl MunariumClient {
     /// REST transport (`:8080` in the demo posture; `:443` behind gateways).
     #[cfg(feature = "rest")]
-    pub fn rest(options: MunariumClientOptions) -> Result<Self> {
+    pub fn rest(options: impl Into<ClientConnectionOptions>) -> Result<Self> {
         let t = Arc::new(rest::RestTransport::new(options)?);
         Ok(Self {
             commands: t.clone(),
@@ -217,7 +307,7 @@ impl MunariumClient {
     /// Direct gRPC transport (`:50051`, or `:443` via the gateway plane).
     /// Plaintext is used exactly when the endpoint scheme is `http://`.
     #[cfg(feature = "grpc")]
-    pub async fn grpc(options: MunariumClientOptions) -> Result<Self> {
+    pub async fn grpc(options: impl Into<ClientConnectionOptions>) -> Result<Self> {
         let t = Arc::new(grpc::GrpcTransport::connect(options).await?);
         Ok(Self {
             commands: t.clone(),

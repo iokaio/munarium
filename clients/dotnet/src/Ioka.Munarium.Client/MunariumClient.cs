@@ -30,6 +30,9 @@ public sealed record MunariumClientOptions
     /// is a capability JWT it must equal the token's sub.</summary>
     public string? Uid { get; init; }
 
+    /// <summary>Path to PEM trust anchors to add for HTTPS on SDK-owned transports.</summary>
+    public string? CaBundleFile { get; init; }
+
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Per-request deadline, enforced by the client per attempt.

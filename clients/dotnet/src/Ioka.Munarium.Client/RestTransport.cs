@@ -53,13 +53,10 @@ internal sealed partial class RestTransport : ITransport
         _ownsHttp = httpClient is null;
         if (httpClient is null)
         {
-            _http = new HttpClient(new SocketsHttpHandler
-            {
-                ConnectTimeout = options.ConnectTimeout,
-            // The client is explicitly long-lived; without a lifetime the
-            // pool pins retired IPs across a DNS cutover forever.
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            })
+            var handler = ClientTls.CreateHandler(options);
+            // Periodically retire connections so a DNS cutover takes effect.
+            handler.PooledConnectionLifetime = TimeSpan.FromMinutes(5);
+            _http = new HttpClient(handler)
             {
                 // The per-attempt token carries the deadline (the paid/large
                 // sends and streams are exempt), so the client-level timeout

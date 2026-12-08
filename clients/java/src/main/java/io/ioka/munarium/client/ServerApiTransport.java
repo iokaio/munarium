@@ -9,7 +9,6 @@ import io.grpc.Channel;
 import io.grpc.ClientInterceptors;
 import io.grpc.Context;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.StatusRuntimeException;
@@ -70,10 +69,16 @@ public class ServerApiTransport implements AutoCloseable {
         if (grpc) {
             URI uri = URI.create(options.endpoint());
             if (uri.getHost() == null || !(uri.getScheme().equals("http") || uri.getScheme().equals("https"))) throw new InvalidInputException("gRPC endpoint must use http or https");
-            var builder = ManagedChannelBuilder.forAddress(uri.getHost(), uri.getPort() < 0 ? (uri.getScheme().equals("https") ? 443 : 50051) : uri.getPort()).maxInboundMessageSize(MAX_BYTES + 65536);
-            if (uri.getScheme().equals("https")) builder.useTransportSecurity(); else builder.usePlaintext();
-            channel = builder.build(); http = null;
-        } else { channel = null; http = HttpClient.newBuilder().connectTimeout(options.connectTimeout()).followRedirects(HttpClient.Redirect.NEVER).build(); }
+            boolean tls = uri.getScheme().equals("https");
+            int port = uri.getPort() >= 0 ? uri.getPort() : (tls ? 443 : 50051);
+            String authority = uri.getHost() + ":" + port;
+            channel = ClientTls.grpcBuilder(authority, tls, options.caBundleFile())
+                    .maxInboundMessageSize(MAX_BYTES + 65536).build();
+            http = null;
+        } else {
+            channel = null;
+            http = ClientTls.restBuilder(options).followRedirects(HttpClient.Redirect.NEVER).build();
+        }
     }
     /** Caller configures mTLS, hostname verification and disabled redirects; caller retains ownership. */
     protected ServerApiTransport(MunariumClientOptions options, HttpClient http) {

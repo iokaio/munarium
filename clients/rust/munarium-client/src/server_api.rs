@@ -120,30 +120,28 @@ impl ServerApiClient {
         }
     }
     #[cfg(feature = "rest")]
-    pub fn rest(options: MunariumClientOptions) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(options.connect_timeout)
+    pub fn rest(connection: impl Into<crate::ClientConnectionOptions>) -> Result<Self> {
+        let connection = connection.into();
+        let client = connection
+            .rest_builder(&connection.rest_roots()?)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(transport)?;
         Ok(Self {
-            options,
+            options: connection.options,
             backend: Backend::Rest(client),
         })
     }
     #[cfg(feature = "grpc")]
-    pub async fn grpc(options: MunariumClientOptions) -> Result<Self> {
-        let mut endpoint = tonic::transport::Channel::from_shared(options.endpoint.clone())
-            .map_err(transport)?
-            .connect_timeout(options.connect_timeout);
-        if options.endpoint.starts_with("https://") {
-            endpoint = endpoint
-                .tls_config(tonic::transport::ClientTlsConfig::new().with_native_roots())
-                .map_err(transport)?;
-        }
-        let channel = endpoint.connect().await.map_err(transport)?;
+    pub async fn grpc(connection: impl Into<crate::ClientConnectionOptions>) -> Result<Self> {
+        let connection = connection.into();
+        let channel = connection
+            .grpc_endpoint()?
+            .connect()
+            .await
+            .map_err(transport)?;
         Ok(Self {
-            options,
+            options: connection.options,
             backend: Backend::Grpc(channel),
         })
     }

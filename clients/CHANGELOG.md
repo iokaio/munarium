@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Connect over HTTPS to Server's REST and gRPC listeners with a private PEM
+  CA bundle in Rust, Python, .NET and Java. The bundle extends default trust
+  and the clients verify the certificate chain and host name. Server 1.6
+  uses TLS by default. [Client setup](README.md#connect-to-a-server-with-a-private-ca)
+- The complete API exposes the console action audit, live inference status,
+  and inference reporting as additive management reads over both transports.
+  [Operator report methods](docs/guides/tokens-and-reports.md#console-actions-and-inference)
+
 - Read a session turn's skipped collections (Server 1.6.0). Each stored turn
   gains an optional `skipped` list of `{collection, reason}` (Rust
   `SkippedCollectionDto`, Python `SkippedCollection`, .NET `SkippedCollection`,

@@ -9,13 +9,13 @@ import com.google.rpc.ErrorInfo;
 import io.grpc.ManagedChannel;
 import io.grpc.Channel;
 import io.grpc.ClientInterceptors;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
 import io.grpc.StatusRuntimeException;
 import io.grpc.protobuf.StatusProto;
 import io.grpc.stub.AbstractStub;
 import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
+import io.ioka.munarium.client.ClientTls;
 import io.ioka.munarium.client.MunariumClientOptions;
 import io.ioka.munarium.client.errors.HeadConflictException;
 import io.ioka.munarium.client.errors.InvalidInputException;
@@ -129,13 +129,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
         String target = options.endpoint();
         boolean plaintext = !target.startsWith("https://");
         target = target.replaceFirst("^https?://", "").replaceAll("/+$", "");
-        ManagedChannelBuilder<?> b = ManagedChannelBuilder.forTarget(target);
-        if (plaintext) {
-            // Plaintext exactly when the scheme is http:// or absent — the
-            // direct dev plane; pass https:// for the TLS gateway.
-            b.usePlaintext();
-        }
-        this.managed = b.build();
+        this.managed = ClientTls.grpcBuilder(target, !plaintext, options.caBundleFile()).build();
         this.options = options;
         this.channel = ClientInterceptors.intercept(
                 managed, MetadataUtils.newAttachHeadersInterceptor(constantHeaders()));

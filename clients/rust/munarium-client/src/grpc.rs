@@ -26,8 +26,8 @@
 //!   `Some(0.0)` are rejected as `InvalidInput` here instead of silently
 //!   meaning "absent" (REST carries them faithfully).
 use crate::error::{from_status, MunariumError, Result};
+use crate::new_idem_key;
 use crate::planes::*;
-use crate::{new_idem_key, MunariumClientOptions};
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
 use futures_util::StreamExt;
@@ -62,21 +62,11 @@ fn reject_zero(name: &str, v: Option<u64>) -> Result<()> {
 }
 
 impl GrpcTransport {
-    pub async fn connect(options: MunariumClientOptions) -> Result<Self> {
+    pub async fn connect(connection: impl Into<crate::ClientConnectionOptions>) -> Result<Self> {
+        let connection = connection.into();
+        let endpoint = connection.grpc_endpoint()?;
+        let options = connection.options;
         let url = options.endpoint.clone();
-        let mut endpoint = Channel::from_shared(url.clone())
-            .map_err(|e| MunariumError::InvalidInput {
-                detail: format!("bad gRPC endpoint '{url}': {e}"),
-            })?
-            .connect_timeout(options.connect_timeout);
-        if url.starts_with("https://") {
-            endpoint = endpoint
-                .tls_config(tonic::transport::ClientTlsConfig::new().with_native_roots())
-                .map_err(|e| MunariumError::Transport {
-                    detail: format!("tls config: {e}"),
-                    may_have_reached_server: false,
-                })?;
-        }
         let channel = endpoint
             .connect()
             .await

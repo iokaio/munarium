@@ -3,12 +3,17 @@ package io.ioka.munarium.client.conformance;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.ioka.munarium.client.Munarium;
+import io.ioka.munarium.client.MunariumClient;
 import io.ioka.munarium.client.MunariumClientOptions;
 import io.ioka.munarium.client.ServerApiClient;
 import io.ioka.munarium.client.ServerApiTransport.ApiRequest;
+import io.ioka.munarium.client.errors.ForbiddenException;
 import io.ioka.munarium.client.errors.InvalidInputException;
+import io.ioka.munarium.client.errors.MunariumTransportException;
 import io.ioka.munarium.client.errors.NotFoundException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -18,6 +23,78 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ServerApiTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void operatorConformance(boolean grpc) throws Exception {
+        String endpoint = grpc ? Env.GRPC_URL : Env.REST_URL;
+        String other = System.getenv("MUNARIUM_OTHER_MGMT_TOKEN");
+        String provider = System.getenv("MUNARIUM_OPERATOR_PROVIDER");
+        Assumptions.assumeTrue(endpoint != null && Env.MGMT_TOKEN != null && other != null && provider != null,
+                "requires the operator conformance fixture and both management tokens");
+        String bundle = System.getenv("MUNARIUM_TEST_CA_BUNDLE_FILE");
+        var options = MunariumClientOptions.of(endpoint).withToken(Env.MGMT_TOKEN).withUid("c01-java")
+                .withCaBundleFile(bundle == null ? null : Path.of(bundle));
+        var statusRequest = ApiRequest.empty().withPath("name", provider);
+        var auditRequest = query(List.of(Map.entry("operator", "c01-operator"), Map.entry("limit", "1")));
+        var window = query(List.of(Map.entry("from", "2000-01-01T00:00:00Z"), Map.entry("to", "2000-01-02T00:00:00Z")));
+        try (var admin = new ServerApiClient(options, grpc);
+             var writer = new ServerApiClient(options.withToken(Env.TOKEN == null ? "devtoken" : Env.TOKEN), grpc);
+             var foreign = new ServerApiClient(options.withToken(other), grpc)) {
+            assertEquals(Munarium.TARGET_SERVER_VERSION, admin.versionInfo(null).json().get("version").asText());
+            var status = admin.inferenceStatusAsync(statusRequest).get().json();
+            assertEquals(provider, status.get("provider_config").asText());
+            assertEquals("https", status.get("scheme").asText());
+            assertEquals("127.0.0.1", status.get("host").asText());
+            assertEquals("unreachable", status.get("readiness").get("state").asText());
+            var audit = admin.consoleActionsReport(auditRequest).json();
+            assertEquals(1, audit.get("rows").size());
+            assertEquals("token.revoke", audit.get("rows").get(0).get("action").asText());
+            String cursor = audit.get("next_cursor").asText();
+            assertFalse(cursor.isEmpty());
+            var secondPage = admin.consoleActionsReport(query(List.of(
+                    Map.entry("operator", "c01-operator"), Map.entry("limit", "1"),
+                    Map.entry("cursor", cursor)))).json();
+            assertEquals(1, secondPage.get("rows").size());
+            assertEquals("token.issue", secondPage.get("rows").get(0).get("action").asText());
+            assertTrue(secondPage.get("next_cursor").isNull());
+            var report = admin.inferenceReport(window).json();
+            assertEquals(window.query().get(0).getValue(), report.get("from").asText());
+            assertEquals(window.query().get(1).getValue(), report.get("to").asText());
+            assertEquals(1, report.get("endpoints").size());
+            var row = report.get("endpoints").get(0);
+            assertEquals(provider, row.get("provider_config").asText());
+            assertEquals(1, row.get("attempts").asInt());
+            assertEquals(1, row.get("latency_samples").asInt());
+            assertEquals(17.0, row.get("p50_latency_ms").asDouble());
+            assertEquals(17.0, row.get("p95_latency_ms").asDouble());
+            assertThrows(InvalidInputException.class, () -> admin.consoleActionsReport(query(List.of(Map.entry("limit", "0")))));
+            assertThrows(NotFoundException.class, () -> foreign.inferenceStatus(statusRequest));
+            assertThrows(ForbiddenException.class, () -> writer.inferenceStatus(statusRequest));
+            assertThrows(ForbiddenException.class, () -> writer.consoleActionsReport(auditRequest));
+            assertThrows(ForbiddenException.class, () -> writer.inferenceReport(window));
+        }
+        if (bundle != null) {
+            var writerOptions = options.withToken(Env.TOKEN == null ? "devtoken" : Env.TOKEN);
+            try (var typed = grpc ? MunariumClient.grpc(writerOptions) : MunariumClient.rest(writerOptions)) {
+                assertEquals(0L, typed.query.head(typed.commands.createVersion()));
+            }
+
+            var url = URI.create(endpoint);
+            var wrong = new URI(url.getScheme(), null, System.getenv("MUNARIUM_TEST_WRONG_TLS_HOST"),
+                    url.getPort(), null, null, null);
+            var wrongOptions = MunariumClientOptions.of(wrong.toString()).withCaBundleFile(Path.of(bundle));
+            try (var untrusted = new ServerApiClient(options.withCaBundleFile(null), grpc);
+                 var wrongName = new ServerApiClient(wrongOptions, grpc)) {
+                assertThrows(MunariumTransportException.class, () -> untrusted.versionInfo(null));
+                assertThrows(MunariumTransportException.class, () -> wrongName.versionInfo(null));
+            }
+        }
+    }
+
+    private static ApiRequest query(List<Map.Entry<String, String>> parameters) {
+        return new ApiRequest(Map.of(), parameters, new byte[0], "", Map.of(), null);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void vocabularyAcrossTransports(boolean grpc) throws Exception {
