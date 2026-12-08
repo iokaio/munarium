@@ -746,6 +746,14 @@
       "streaming": false
     },
     {
+      "name": "inference_status",
+      "rpc": "InferenceStatus",
+      "method": "GET",
+      "path": "/v1/providers/{name}/inference-status",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "audit",
       "rpc": "Audit",
       "method": "GET",
@@ -790,6 +798,14 @@
       "rpc": "EvidenceReport",
       "method": "GET",
       "path": "/v1/reports/evidence",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "inference_report",
+      "rpc": "InferenceReport",
+      "method": "GET",
+      "path": "/v1/reports/inference",
       "content_type": "application/json",
       "streaming": false
     },

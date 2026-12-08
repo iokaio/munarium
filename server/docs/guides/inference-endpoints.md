@@ -21,6 +21,7 @@ below.
 1. [What you need](#what-you-need)
 2. [Turn the capability on](#turn-the-capability-on)
 3. [Apply and probe the endpoint configuration](#apply-and-probe-the-endpoint-configuration)
+   - [Live status and reporting](#live-status-and-reporting)
 4. [Bind a collection](#bind-a-collection)
 5. [Build the semantic index](#build-the-semantic-index)
 6. [Compare in shadow](#compare-in-shadow)
@@ -585,3 +586,29 @@ Server matches the Munarium Lens LENS-1 profile.
 - Placement is checked against declarations. Qualification against real
   shared and dedicated Lens pools (SC2-T1 to SC2-T3) needs a cluster; see the
   [cluster qualification plan](../design/cluster-qualification-plan.md#plan-sc2).
+## Live status and reporting
+
+With a management credential, call
+`GET /v1/providers/{name}/inference-status` to check the tenant's
+endpoint. Server calls `/readyz` and `/v1/models` with the stored
+configuration's credential, shared outbound trust settings and a three-second
+deadline per call, including a two-second connection timeout. The response
+shows the configured scheme, whether inference is enabled on this replica,
+readiness and model discovery, and differences for each configured model.
+The check runs even on a replica with inference disabled. It makes no
+embedding or reranking calls and records no attempt or budget usage.
+
+`GET /v1/reports/inference` groups recorded attempts and fallbacks by
+endpoint configuration for the calling tenant. Use RFC 3339 `from`
+(inclusive) and `to` (exclusive) to select a window. The default is the
+24 hours ending now. Fallbacks follow the binding revision in effect when
+they occurred. Latency measures the provider call for each attempt and is
+recorded from 1.6.0. Percentiles use measured attempts only. With zero
+samples, both percentiles are null.
+
+For protocol qualification, start Lens with both reference stages over HTTPS.
+Set `MUNARIUM_TEST_LENS_URL` to its address, `MUNARIUM_TEST_LENS_CA_FILE`
+to its CA bundle and, if the listener requires a bearer,
+`MUNARIUM_TEST_LENS_BEARER_FILE` to a file containing the test credential.
+From `server/`, run
+`cargo test -p munarium-server black_box_lens_reference_status -- --ignored`.

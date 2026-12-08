@@ -183,6 +183,10 @@ proto3 zero-sentinel rules, and surface the documented transport gaps as typed e
 
 ## Plane parity notes
 
+`ServerApiService.InferenceStatus` and `ServerApiService.InferenceReport`
+provide the same management operations, tenant scope and response payloads as
+the [REST inference routes](rest.md#inference-status-and-report).
+
 - Server 1.2 supplies a named `ServerApiService` RPC for every documented REST
   operation, including reports, findings, chronology rules, provider budgets,
   authoring, bulk ingest, artifact administration and streaming turns. Operator

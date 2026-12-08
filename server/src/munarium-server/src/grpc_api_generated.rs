@@ -282,6 +282,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn probe_provider(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/providers/{name}/inference-probe", "application/json").await
     }
+    async fn inference_status(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/providers/{name}/inference-status", "application/json").await
+    }
     async fn audit(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/reports/audit", "application/json").await
     }
@@ -299,6 +302,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     }
     async fn evidence_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/reports/evidence", "application/json").await
+    }
+    async fn inference_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/inference", "application/json").await
     }
     async fn matrix_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/reports/matrix", "application/json").await

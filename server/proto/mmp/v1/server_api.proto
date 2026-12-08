@@ -210,6 +210,8 @@ service ServerApiService {
   rpc ProviderHealth(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/providers/{name}/inference-probe
   rpc ProbeProvider(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/providers/{name}/inference-status
+  rpc InferenceStatus(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/audit
   rpc Audit(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/budget-usage
@@ -222,6 +224,8 @@ service ServerApiService {
   rpc Endpoints(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/evidence
   rpc EvidenceReport(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/reports/inference
+  rpc InferenceReport(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/matrix
   rpc MatrixReport(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/money

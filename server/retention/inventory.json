@@ -2827,14 +2827,16 @@
         "outcome": "text",
         "reason": "text",
         "started_at": "timestamptz",
-        "finished_at": "timestamptz"
+        "finished_at": "timestamptz",
+        "latency_ms": "bigint"
       },
-      "content": "One row per physical inference endpoint attempt: purpose, stage, configuration and model, initiating caller, collections served, build job, budget reservation, estimated and accounted tokens, usage source, outcome, fixed reason code and times. No input or reply content.",
+      "content": "One row per physical inference endpoint attempt: purpose, stage, configuration and model, initiating caller, collections served, build job, budget reservation, estimated and accounted tokens, usage source, outcome, fixed reason code, timestamps and measured latency in milliseconds when available. No input or reply content.",
       "json_content": {},
       "owner": "Tenant budget owner and audit owner; the initiating caller is recorded for attribution.",
       "policy": "retained",
       "origins": [
         "src/munarium-store-pg/migrations/0080_inference_stages.sql",
+        "src/munarium-store-pg/migrations/0096_inference_attempt_latency.sql",
         "src/munarium-server/src/inference.rs"
       ]
     },

@@ -1351,12 +1351,14 @@ no evidence rows appear here.
 | ProviderEmbed | ServerApiRequest | ServerApiResponse | POST /v1/providers/{name}/embed |
 | ProviderHealth | ServerApiRequest | ServerApiResponse | GET /v1/providers/{name}/health |
 | ProbeProvider | ServerApiRequest | ServerApiResponse | POST /v1/providers/{name}/inference-probe |
+| InferenceStatus | ServerApiRequest | ServerApiResponse | GET /v1/providers/{name}/inference-status |
 | Audit | ServerApiRequest | ServerApiResponse | GET /v1/reports/audit |
 | BudgetUsageReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/budget-usage |
 | Budgets | ServerApiRequest | ServerApiResponse | GET /v1/reports/budgets |
 | Cost | ServerApiRequest | ServerApiResponse | GET /v1/reports/cost |
 | Endpoints | ServerApiRequest | ServerApiResponse | GET /v1/reports/endpoints |
 | EvidenceReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/evidence |
+| InferenceReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/inference |
 | MatrixReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/matrix |
 | MonetaryReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/money |
 | RunbookReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/runbooks |
