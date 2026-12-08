@@ -1216,22 +1216,22 @@ pub(crate) const NAV: &[NavGroup] = &[
                 "/admin/matrix/journal",
                 "matrix journal",
                 "journal",
-                "Every Matrix operation and refusal, with who caused it and its request id.", &["guides/matrix-console.md"]),
+                "Every Matrix operation and refusal, with who caused it and its request id.", &["guides/console.md"]),
             nav_tab(
                 "/admin/matrix/verification",
                 "matrix verification",
                 "verification",
-                "Contracts, metric views and data views, and when each was last verified.", &["guides/matrix-console.md"]),
+                "Contracts, metric views and data views, and when each was last verified.", &["guides/console.md"]),
             nav_tab(
                 "/admin/matrix/mappings",
                 "matrix mappings",
                 "mappings",
-                "Matrix mappings, their promotion state and gate history.", &["guides/matrix-console.md"]),
+                "Matrix mappings, their promotion state and gate history.", &["guides/console.md"]),
             nav_tab(
                 "/admin/matrix/registry",
                 "matrix registry",
                 "registry",
-                "Every applied Matrix asset by kind, its versions and drift from git.", &["guides/matrix-console.md"]),
+                "Every applied Matrix asset by kind, its versions and drift from git.", &["guides/console.md"]),
             nav_tab(
                 "/admin/matrix/author",
                 "matrix author",

@@ -792,16 +792,28 @@ fn registry_fixtures(stub: &Stub, populated: bool) {
             "runs":runs,"passing":usize::from(populated)
         }),
     );
-    let jobs = if populated {
-        vec![json!({
-            "id":"job-1", "queue":"reconcile","kind":"mapping","target":"sample","entity":"example",
-            "state":"refused","attempts":1,"error_code":"fixture","created_at":MATRIX_TIME,
-            "updated_at":MATRIX_TIME,"scheduled_at":MATRIX_TIME,"age_seconds":15
-        })]
+    let first_jobs = if populated {
+        json!({"jobs":[mapping_job("unrelated-job", "another-mapping")],"next_cursor":"42.unrelated-job"})
     } else {
-        vec![]
+        json!({"jobs":[]})
     };
-    set("/v1/jobs", json!({"jobs":jobs}));
+    stub.set(
+        "GET",
+        "/v1/jobs",
+        Reply::problem(400, "unexpected_query", "Unexpected mapping jobs query"),
+    );
+    stub.set_query(
+        "GET",
+        "/v1/jobs",
+        "queue=reconcile&kind=mapping&limit=50",
+        Reply::Json(200, first_jobs),
+    );
+    stub.set_query(
+        "GET",
+        "/v1/jobs",
+        "queue=reconcile&kind=mapping&limit=50&cursor=42.unrelated-job",
+        Reply::Json(200, json!({"jobs":[mapping_job("job-1", "sample")]})),
+    );
     set(
         "/v1/config/effective",
         json!({"settings":[
@@ -809,6 +821,14 @@ fn registry_fixtures(stub: &Stub, populated: bool) {
             {"name":"PROMOTION_MIN_VALUE_CONFORMANCE","value":"0.99","source":"default","class":"deploy"}
         ],"secret_references":[],"ambient_credentials":[],"warnings":[]}),
     );
+}
+
+fn mapping_job(id: &str, target: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id":id, "queue":"reconcile","kind":"mapping","target":target,"entity":"example",
+        "state":"refused","attempts":1,"error_code":"fixture","created_at":MATRIX_TIME,
+        "updated_at":MATRIX_TIME,"scheduled_at":MATRIX_TIME,"age_seconds":15
+    })
 }
 
 /// The distinct `data-state` values on a page.
@@ -1577,7 +1597,12 @@ async fn s10_registry_lists_seven_kinds_and_escapes_applied_yaml() {
     .await;
     assert_eq!(status, 200);
     assert!(body.contains("&lt;em&gt;new&lt;/em&gt;"));
-    assert!(body.contains("@@ -1,1 +1,1 @@"));
+    assert!(body.contains(concat!(
+        "<pre><code>@@ -1,1 +1,1 @@\n",
+        "-text: previous\n",
+        "+text: &lt;em&gt;new&lt;/em&gt;\n",
+        "</code></pre>",
+    )));
     let (status, body) = fetch(
         &rendered.state,
         "/admin/matrix/registry/contracts/foreign",
@@ -1586,6 +1611,62 @@ async fn s10_registry_lists_seven_kinds_and_escapes_applied_yaml() {
     .await;
     assert_eq!(status, 404);
     assert!(!body.contains("&lt;em&gt;new&lt;/em&gt;"));
+}
+
+#[tokio::test]
+async fn s10_mapping_jobs_page_by_queue_and_match_the_target() {
+    let pki = RunPki::generate();
+    let case = Case::page("/admin/matrix/mappings/sample")
+        .matrix(Transport::Tls, Condition::Healthy)
+        .matrix_registry_data();
+    let rendered = run_case(&case, &pki).await.unwrap();
+    assert!(rendered.body.contains(">job-1</td>"));
+    assert!(!rendered.body.contains("unrelated-job"));
+    let stub = rendered.matrix.as_ref().unwrap();
+    let base_query = "queue=reconcile&kind=mapping&limit=50";
+    let observed = stub.seen();
+    let requests = observed
+        .iter()
+        .filter(|r| r.path == "/v1/jobs")
+        .map(|r| r.query.as_deref().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        requests,
+        [
+            base_query,
+            "queue=reconcile&kind=mapping&limit=50&cursor=42.unrelated-job"
+        ]
+    );
+
+    for (query, cursor) in [
+        (base_query, "42.more"),
+        (
+            "queue=reconcile&kind=mapping&limit=50&cursor=42.more",
+            "41.more",
+        ),
+        (
+            "queue=reconcile&kind=mapping&limit=50&cursor=41.more",
+            "40.more",
+        ),
+    ] {
+        stub.set_query(
+            "GET",
+            "/v1/jobs",
+            query,
+            Reply::Json(
+                200,
+                serde_json::json!({
+                    "jobs":[mapping_job("unrelated-job", "another-mapping")], "next_cursor":cursor
+                }),
+            ),
+        );
+    }
+    let (_, body) = fetch(&rendered.state, case.path, Role::Mgmt).await;
+    let requests_after = stub.seen().iter().filter(|r| r.path == "/v1/jobs").count();
+    assert_eq!(requests_after - requests.len(), 3);
+    assert!(body.contains("No jobs for this mapping in the queue pages checked."));
+    assert!(body.contains("Older jobs may exist."));
+    assert!(!body.contains("unrelated-job"));
 }
 
 #[tokio::test]

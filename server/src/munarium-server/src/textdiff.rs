@@ -134,6 +134,48 @@ mod tests {
     }
 
     #[test]
+    fn crlf_is_preserved_and_line_ending_changes_are_visible() {
+        assert_eq!(unified("one\r\ntwo\r\n", "one\r\ntwo\r\n"), "");
+        assert_eq!(
+            unified("one\r\nold\r\n", "one\r\nnew\r\n"),
+            "@@ -1,2 +1,2 @@\n one\r\n-old\r\n+new\r\n",
+        );
+        assert_eq!(
+            unified("one\r\n", "one\n"),
+            "@@ -1,1 +1,1 @@\n-one\r\n+one\n",
+        );
+    }
+
+    #[test]
+    fn large_inputs_keep_context_and_bound_the_changed_region() {
+        let unchanged = "prefix\n".repeat(2_000);
+        let suffix = "suffix\n".repeat(2_000);
+        let old = format!("{unchanged}old\n{suffix}");
+        let new = format!("{unchanged}new\n{suffix}");
+        assert_eq!(
+            unified(&old, &new),
+            "@@ -1998,7 +1998,7 @@\n prefix\n prefix\n prefix\n-old\n+new\n suffix\n suffix\n suffix\n",
+        );
+
+        let old = format!(
+            "head\n{}middle\n{}tail\n",
+            "old\n".repeat(1_000),
+            "old\n".repeat(1_000)
+        );
+        let new = format!(
+            "head\n{}middle\n{}tail\n",
+            "new\n".repeat(1_000),
+            "new\n".repeat(1_000)
+        );
+        let diff = unified(&old, &new);
+        // The work cap treats the common interior line as part of the replacement.
+        assert!(diff.starts_with("@@ -1,2003 +1,2003 @@\n head\n-old\n"));
+        assert!(diff.ends_with("+new\n tail\n"));
+        assert!(diff.contains("\n-middle\n"));
+        assert!(diff.contains("\n+middle\n"));
+    }
+
+    #[test]
     fn two_changes_in_seventy_lines_get_three_lines_of_context() {
         let old: String = (1..=70).map(|i| format!("line {i}\n")).collect();
         let new = old
