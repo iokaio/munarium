@@ -127,10 +127,9 @@ pub(super) fn attention_strip(checks: &[Check], preview: bool) -> String {
     for c in checks {
         match &c.observed {
             Ok(n) if *n > 0 => needs.push(format!(
-                r#"<li>{} <a href="{}">{}</a></li>"#,
+                "<li>{} {}</li>",
                 pill(&n.to_string(), c.tone),
-                charts::esc(&c.href),
-                charts::esc(&c.what)
+                super::link(&c.href, &c.what)
             )),
             Ok(_) => {}
             Err(reason) => unavailable.push(format!(
@@ -894,9 +893,10 @@ mod tests {
         for t in super::super::FIRST_TASKS {
             assert!(
                 html.contains(&format!(
-                    r#"<a href="{}{}">{}</a>"#,
+                    r#"<a href="{}{}"{}>{}</a>"#,
                     super::super::DOCS_BASE,
                     t.doc,
+                    super::super::DOC_LINK_ATTRS,
                     t.title
                 )),
                 "{html}"

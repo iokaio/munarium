@@ -814,8 +814,9 @@ mod tests {
         let body = render(&failed(Some("storage_error")));
         assert!(
             body.contains(&format!(
-                r#"<a href="{}api/errors.md#job-failure-storage_error" aria-label="storage_error in the error registry"><code>storage_error</code></a>"#,
-                super::super::DOCS_BASE
+                r#"<a href="{}api/errors.md#job-failure-storage_error"{} aria-label="storage_error in the error registry"><code>storage_error</code></a>"#,
+                super::super::DOCS_BASE,
+                super::super::DOC_LINK_ATTRS
             )),
             "{body}"
         );

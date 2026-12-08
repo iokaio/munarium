@@ -1023,8 +1023,41 @@ pub(crate) struct NavPage {
 
 /// Where the console's documentation links point. The server serves no
 /// guides itself (`/docs` is the OpenAPI page), so links go to the public
-/// repository; the same relative path names the file in a source checkout.
-pub(crate) const DOCS_BASE: &str = "https://github.com/iokaio/munarium/blob/main/server/docs/";
+/// repository at the running Server's release tag, or the integration branch
+/// while the 1.6 console is still built with the previous package version.
+pub(crate) const DOCS_BASE: &str = console_docs_url(
+    env!("CARGO_PKG_VERSION"),
+    RELEASE_DOCS_BASE,
+    "https://github.com/iokaio/munarium/blob/integration/console-1.6.0/server/docs/",
+);
+pub(crate) const RELEASE_DOCS_BASE: &str = concat!(
+    "https://github.com/iokaio/munarium/blob/v",
+    env!("CARGO_PKG_VERSION"),
+    "/server/docs/"
+);
+const DOC_LINK_ATTRS: &str = r#" target="_blank" rel="noopener noreferrer""#;
+
+const fn console_docs_url<'a>(version: &str, release: &'a str, integration: &'a str) -> &'a str {
+    // v1.5.3 predates the unified console. This source only uses that package
+    // version until the 1.6 release bump.
+    if matches!(version.as_bytes(), b"1.5.3") {
+        integration
+    } else {
+        release
+    }
+}
+
+#[test]
+fn console_docs_use_integration_only_before_the_package_version_bump() {
+    assert_eq!(
+        console_docs_url("1.5.3", "release", "integration"),
+        "integration"
+    );
+    assert_eq!(
+        console_docs_url("1.6.0", "release", "integration"),
+        "release"
+    );
+}
 
 /// The error registry, under `DOCS_BASE`.
 pub(crate) const ERRORS_DOC: &str = "api/errors.md";
@@ -1055,7 +1088,7 @@ pub(crate) fn job_failure_link(code: &str) -> String {
 
 fn registry_link(kind: &str, key: &str) -> String {
     format!(
-        r#"<a href="{}" aria-label="{} in the error registry"><code>{}</code></a>"#,
+        r#"<a href="{}"{DOC_LINK_ATTRS} aria-label="{} in the error registry"><code>{}</code></a>"#,
         charts::esc(&format!("{DOCS_BASE}{ERRORS_DOC}#{kind}-{key}")),
         charts::esc(key),
         charts::esc(key)
@@ -1593,8 +1626,13 @@ pub struct WindowParam {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn link(href: &str, text: &str) -> String {
+    let attrs = if href.starts_with("https://github.com/") {
+        DOC_LINK_ATTRS
+    } else {
+        ""
+    };
     format!(
-        r#"<a href="{}">{}</a>"#,
+        r#"<a href="{}"{attrs}>{}</a>"#,
         charts::esc(href),
         charts::esc(text)
     )
@@ -1882,7 +1920,7 @@ fn token_login_page(state: &AppState, error: Option<&str>, bootstrap_active: boo
 <label for="token">management token</label>
 <input id="token" name="token" type="password" autocomplete="current-password" autofocus>
 <button type="submit">sign in</button>
-<p>A management token is a credential with the <code>mgmt</code> role for one tenant. Set it in <code>MUNARIUM_STATIC_TOKENS</code> in <code>token:tenant:mgmt</code> form. See the <a href="{DOCS_BASE}guides/getting-started.md">setup guide</a>.</p>
+<p>A management token is a credential with the <code>mgmt</code> role for one tenant. Set it in <code>MUNARIUM_STATIC_TOKENS</code> in <code>token:tenant:mgmt</code> form. See the <a href="{DOCS_BASE}guides/getting-started.md"{DOC_LINK_ATTRS}>setup guide</a>.</p>
 {first_run}</form></body></html>"#,
         charts::STYLE
     ))
@@ -2827,7 +2865,9 @@ mod tests {
                 // U11: the page links its documentation.
                 for doc in page.docs {
                     assert!(
-                        body.contains(&format!(r#"href="{DOCS_BASE}{doc}">docs/{doc}</a>"#)),
+                        body.contains(&format!(
+                            r#"href="{DOCS_BASE}{doc}"{DOC_LINK_ATTRS}>docs/{doc}</a>"#
+                        )),
                         "{} lacks {doc}: {body}",
                         page.href
                     );
@@ -4285,10 +4325,7 @@ mod tests {
             ),
         ] {
             assert!(
-                body.contains(&format!(
-                    r#"{n}</span> <a href="{}">{what}</a>"#,
-                    charts::esc(href)
-                )),
+                body.contains(&format!("{n}</span> {}", link(href, what))),
                 "{what}: {body}"
             );
         }
@@ -5046,7 +5083,7 @@ spec:
         let body = body_string(get(&state, "/admin/shapes/nope@9", Some("m"), false).await).await;
         assert!(
             body.contains(&format!(
-                r#"· problem <a href="{DOCS_BASE}api/errors.md#problem-not-found" aria-label="not-found in the error registry"><code>not-found</code></a></div>"#
+                r#"· problem <a href="{DOCS_BASE}api/errors.md#problem-not-found"{DOC_LINK_ATTRS} aria-label="not-found in the error registry"><code>not-found</code></a></div>"#
             )),
             "{body}"
         );
@@ -5261,7 +5298,7 @@ spec:
             for t in FIRST_TASKS {
                 assert!(
                     body.contains(&format!(
-                        r#"<a href="{DOCS_BASE}{}">{}</a>"#,
+                        r#"<a href="{DOCS_BASE}{}"{DOC_LINK_ATTRS}>{}</a>"#,
                         t.doc, t.title
                     )),
                     "{}: {body}",
@@ -5476,6 +5513,23 @@ spec:
         assert!(!body.contains("test-secret-for-the-admin-tests"), "{body}");
         // Static tokens never render either.
         assert!(!body.contains(">w2<"), "{body}");
+        let repository = DOCS_BASE.strip_suffix("server/docs/").unwrap();
+        assert!(body.contains(&format!(
+            r#"href="{repository}clients/compatibility.json"{DOC_LINK_ATTRS}"#
+        )));
+        let inference = body_string(
+            get(
+                &state,
+                "/admin/settings?product=inference",
+                Some("m"),
+                false,
+            )
+            .await,
+        )
+        .await;
+        assert!(inference.contains(&format!(
+            r#"href="{DOCS_BASE}guides/inference-endpoints.md"{DOC_LINK_ATTRS}>Inference endpoint guide</a>"#
+        )));
     }
 
     // -----------------------------------------------------------------------
@@ -5589,7 +5643,7 @@ operators:
             "File last modified {}",
             states::timestamp(&modified.into())
         )));
-        assert!(body.contains("https://github.com/iokaio/munarium/blob/main/server/docs/guides/console-proxy-sign-on.md"));
+        assert!(body.contains(&format!("{DOCS_BASE}guides/console-proxy-sign-on.md")));
         assert!(body.contains("<h2>Your identity in Matrix</h2>"));
         assert!(body.contains(r#"data-state="not-configured""#));
         assert!(body.contains("Test operator"));

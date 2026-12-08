@@ -26,7 +26,7 @@
 #![allow(dead_code)]
 
 use super::{action, action_plan, admin_auth, csrf_field, csrf_ok, pill, plan_ok, AdminCtx, Tone};
-use super::{render, DOCS_BASE};
+use super::{link, render, DOCS_BASE, DOC_LINK_ATTRS};
 use crate::charts::{esc, STACK_ABOVE_COLUMNS};
 use crate::state::AppState;
 use axum::http::{HeaderMap, StatusCode};
@@ -271,11 +271,10 @@ impl Panel<'_> {
             } => boxed(
                 "card",
                 format!(
-                    r#"{} is not configured: <code>{}</code> is not set. See <a href="{}">docs/{}</a>."#,
+                    "{} is not configured: <code>{}</code> is not set. See {}.",
                     esc(feature),
                     esc(setting),
-                    esc(&format!("{DOCS_BASE}{guide}")),
-                    esc(guide)
+                    link(&format!("{DOCS_BASE}{guide}"), &format!("docs/{guide}"))
                 ),
             ),
             Panel::NotSupported {
@@ -332,7 +331,11 @@ impl Panel<'_> {
                     .unwrap_or_default();
                 let code = match registry {
                     Some(href) => {
-                        format!(r#"<code><a href="{}">{}</a></code>"#, esc(href), esc(code))
+                        format!(
+                            r#"<code><a href="{}"{DOC_LINK_ATTRS}>{}</a></code>"#,
+                            esc(href),
+                            esc(code)
+                        )
                     }
                     None => format!("<code>{}</code>", esc(code)),
                 };
@@ -863,7 +866,7 @@ mod tests {
                     request_id: "req-3",
                     registry: Some("https://example.test/errors.md#role_insufficient&x"),
                 },
-                r#"Matrix refused this: <code><a href="https://example.test/errors.md#role_insufficient&amp;x">role_insufficient</a></code>. needs rw · request id <code>req-3</code>"#,
+                r#"Matrix refused this: <code><a href="https://example.test/errors.md#role_insufficient&amp;x" target="_blank" rel="noopener noreferrer">role_insufficient</a></code>. needs rw · request id <code>req-3</code>"#,
                 "badge bad",
             ),
             (
@@ -934,7 +937,7 @@ mod tests {
         let html = cases[1].0.render();
         assert!(
             html.contains(&format!(
-                r#"<a href="{DOCS_BASE}guides/evidence-hierarchy.md">docs/guides/evidence-hierarchy.md</a>"#
+                r#"<a href="{DOCS_BASE}guides/evidence-hierarchy.md"{DOC_LINK_ATTRS}>docs/guides/evidence-hierarchy.md</a>"#
             )),
             "{html}"
         );

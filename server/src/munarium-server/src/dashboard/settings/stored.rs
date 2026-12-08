@@ -2,7 +2,7 @@
 //! Read-only tenant records and the inference tab.
 
 use super::{esc, states, Panel, INFERENCE};
-use crate::dashboard::{inference as console_inference, AdminCtx};
+use crate::dashboard::{inference as console_inference, link, AdminCtx, DOCS_BASE};
 use crate::inference::{inference_status_for_config, LoadedConfig};
 use crate::state::AppState;
 use chrono::{DateTime, Utc};
@@ -232,10 +232,13 @@ fn code_json(value: &serde_json::Value) -> String {
 }
 
 pub(super) async fn inference(state: &Arc<AppState>, admin: &AdminCtx) -> String {
-    let mut html = String::from(concat!(
-        r#"<h2>Inference endpoints</h2><p><a href="/admin/inference">Inference console</a> · "#,
-        r#"<a href="https://github.com/iokaio/munarium/blob/main/server/docs/guides/inference-endpoints.md">Inference endpoint guide</a></p>"#,
-    ));
+    let mut html = format!(
+        r#"<h2>Inference endpoints</h2><p><a href="/admin/inference">Inference console</a> · {}</p>"#,
+        link(
+            &format!("{DOCS_BASE}guides/inference-endpoints.md"),
+            "Inference endpoint guide"
+        )
+    );
     if !state.inference.enabled() {
         html.push_str(r#"<p class="notice"><code>MUNARIUM_INFERENCE</code> is disabled.</p>"#);
     }

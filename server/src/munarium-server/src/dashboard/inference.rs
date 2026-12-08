@@ -204,8 +204,11 @@ fn disabled(state: &AppState) -> String {
         String::new()
     } else {
         format!(
-            r#"<div class="card" data-state="not-configured">Inference is disabled on this replica. Set <code>MUNARIUM_INFERENCE=enabled</code> to allow inference and conformance probes. See <a href="{}{GUIDE}">the inference guide</a>.</div>"#,
-            super::DOCS_BASE
+            r#"<div class="card" data-state="not-configured">Inference is disabled on this replica. Set <code>MUNARIUM_INFERENCE=enabled</code> to allow inference and conformance probes. See {}.</div>"#,
+            super::link(
+                &format!("{}{GUIDE}", super::DOCS_BASE),
+                "the inference guide"
+            )
         )
     }
 }
