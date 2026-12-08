@@ -1023,8 +1023,12 @@ pub(crate) struct NavPage {
 
 /// Where the console's documentation links point. The server serves no
 /// guides itself (`/docs` is the OpenAPI page), so links go to the public
-/// repository; the same relative path names the file in a source checkout.
-pub(crate) const DOCS_BASE: &str = "https://github.com/iokaio/munarium/blob/main/server/docs/";
+/// repository at the running Server's release tag.
+pub(crate) const DOCS_BASE: &str = concat!(
+    "https://github.com/iokaio/munarium/blob/v",
+    env!("CARGO_PKG_VERSION"),
+    "/server/docs/"
+);
 
 /// The error registry, under `DOCS_BASE`.
 pub(crate) const ERRORS_DOC: &str = "api/errors.md";
@@ -5476,6 +5480,24 @@ spec:
         assert!(!body.contains("test-secret-for-the-admin-tests"), "{body}");
         // Static tokens never render either.
         assert!(!body.contains(">w2<"), "{body}");
+        assert!(body.contains(concat!(
+            r#"href="https://github.com/iokaio/munarium/blob/v"#,
+            env!("CARGO_PKG_VERSION"),
+            r#"/clients/compatibility.json""#
+        )));
+        let inference = body_string(
+            get(
+                &state,
+                "/admin/settings?product=inference",
+                Some("m"),
+                false,
+            )
+            .await,
+        )
+        .await;
+        assert!(inference.contains(&format!(
+            r#"href="{DOCS_BASE}guides/inference-endpoints.md">Inference endpoint guide</a>"#
+        )));
     }
 
     // -----------------------------------------------------------------------
@@ -5589,7 +5611,7 @@ operators:
             "File last modified {}",
             states::timestamp(&modified.into())
         )));
-        assert!(body.contains("https://github.com/iokaio/munarium/blob/main/server/docs/guides/console-proxy-sign-on.md"));
+        assert!(body.contains(&format!("{DOCS_BASE}guides/console-proxy-sign-on.md")));
         assert!(body.contains("<h2>Your identity in Matrix</h2>"));
         assert!(body.contains(r#"data-state="not-configured""#));
         assert!(body.contains("Test operator"));

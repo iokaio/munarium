@@ -7,6 +7,8 @@ store, and read time. It also shows the operator, role, and sign-in kind
 when the sign-in names them. Check the tenant before reviewing or submitting an
 action. When a read fails, use the reason shown on the affected panel.
 An empty result means the read succeeded and returned no rows.
+Console help links open the GitHub documentation for the running Server
+version.
 
 ## Sign in
 

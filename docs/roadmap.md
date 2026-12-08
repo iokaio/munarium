@@ -58,3 +58,13 @@ revision `8034d4d`. The `msgraph` connector uses OData for Microsoft Graph.
 
 **Workaround.** Where an existing adapter applies, use the landing
 adapter for extracts or a supported database adapter to read from a replica.
+
+## Built-in console help
+
+Built-in console help is planned for 1.7. Server would bundle the guides
+and serve them as console pages, with a topic index and search. Operators
+could use the help without access to GitHub.
+
+**1.6 today.** The console provides per-page purpose lines, links to the
+version-pinned GitHub docs, login help, and explanatory empty and refused
+states.

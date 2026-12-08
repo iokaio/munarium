@@ -7,6 +7,8 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- Console help links open the documentation for the running Server version.
+
 - See the [1.6 upgrade guide](docs/guides/server-1.6.md) for HTTPS
   defaults, settings and database migrations, and the
   [operator console guide](docs/guides/console.md) for the unified console.

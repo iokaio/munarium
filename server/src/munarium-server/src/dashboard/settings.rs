@@ -78,7 +78,11 @@ pub(super) async fn page(
         super::kv(&[
             ("Server", esc(env!("CARGO_PKG_VERSION"))),
             ("Pinned Matrix contract", esc(CONTRACT_VERSION)),
-            ("Client compatibility", r#"Each client minor supports its target Server minor and the preceding minor. <a href="https://github.com/iokaio/munarium/blob/main/clients/compatibility.json">Declared client versions and ranges</a>"#.into()),
+            ("Client compatibility", concat!(
+                r#"Each client minor supports its target Server minor and the preceding minor. <a href="https://github.com/iokaio/munarium/blob/v"#,
+                env!("CARGO_PKG_VERSION"),
+                r#"/clients/compatibility.json">Declared client versions and ranges</a>"#,
+            ).into()),
         ])
     );
     body.push_str(&content);
