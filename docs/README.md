@@ -6,8 +6,9 @@ beside its code under `server/` and `clients/`; this directory holds what spans 
 Lens document themselves in their own repositories; see
 [companion products](#companion-products) below.
 
-The current published versions are Server 1.5.2 and client libraries 1.5.2, published on
-6 December 2026. Matrix 1.5.2 and Lens 1.5.2 were published the same day.
+The current published versions are Server 1.5.3, Matrix 1.5.3 and Lens 1.5.3, published on
+7 December 2026. See the [client registry status](../clients/README.md#installation-and-publication)
+for 1.5.3 packages.
 
 **AI agents:** read [ai/README.md](ai/README.md). It is a compact, structured description of the
 product, its APIs, its configuration and how to run the Docker image inside another project.
@@ -180,7 +181,7 @@ beside their code under `server/deploy/`.
 | [Releasing](../server/docs/guides/releasing.md) | The maintainer's procedure: rehearsal, certification, approval, promotion |
 | [Publication record](../server/CONTAINER.md#versions-and-verification) | Image digests, signing identities and qualification for each release |
 | [Server changelog](../server/CHANGELOG.md), [client changelog](../clients/CHANGELOG.md) | Source release notes |
-| [Server 1.5](../server/docs/guides/server-1.5.md) | Changes since 1.4.0, the 1.5.1 and [1.5.2](../server/docs/guides/server-1.5.md#server-152) releases, migrations 0043 to 0091, upgrade and rollback |
+| [Server 1.5](../server/docs/guides/server-1.5.md) | Changes since 1.4.0, the 1.5.1 through [1.5.3](../server/docs/guides/server-1.5.md#server-153) releases, migrations 0043 to 0092, upgrade and rollback |
 | [Server 1.4](../server/docs/guides/server-1.4.md) | Haiku 5.5, Governance Platform changes, upgrade |
 | [Server 1.3](../server/docs/guides/server-1.3.md), [1.3.0 release notes](../server/docs/guides/release-notes-1.3.0.md) | Changes since 1.2.1, and all 42 pull requests in detail |
 | [Clients for Server 1.2](../clients/docs/guides/server-1.2.md), [for Server 1.1.1](../clients/docs/guides/server-1.1.1.md) | Client alignment notes for older Server versions |
@@ -218,15 +219,15 @@ disagrees with the code or the reference pages, the code is right.
 ## Companion products
 
 Matrix and Lens are separate repositories with their own images and documentation. The links
-below are pinned to the 1.5.2 sources.
+below are pinned to the 1.5.3 sources.
 
 | Document | What it is |
 |---|---|
-| [Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/README.md) | The index for Matrix 1.5.2: structured evidence from databases and file exports |
-| [Matrix local folder source](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/adapters/local-folder.md) | New in Matrix 1.5.2: documents from a local or mounted folder |
-| [Matrix query documents](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/guides/query-documents.md) | New in Matrix 1.5.2: dated, point-in-time documents built from reviewed SQL, DynamoDB and Cosmos queries |
-| [Lens README](https://github.com/iokaio/munarium-lens/blob/v1.5.2/README.md) | Lens 1.5.2: the self-hosted embedding and reranking endpoint, with CPU and `-cuda` image tags |
-| [Lens documentation](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/README.md) | The index for Lens: design, guides and operations |
+| [Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/README.md) | The index for Matrix 1.5.3: structured evidence from databases and file exports |
+| [Matrix local folder source](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/adapters/local-folder.md) | New in Matrix 1.5.2: documents from a local or mounted folder |
+| [Matrix query documents](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/guides/query-documents.md) | New in Matrix 1.5.2: dated, point-in-time documents built from reviewed SQL, DynamoDB and Cosmos queries |
+| [Lens README](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md) | Lens 1.5.3: the self-hosted embedding and reranking endpoint, with CPU and `-cuda` image tags |
+| [Lens documentation](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/README.md) | The index for Lens: design, guides and operations |
 | [Evidence hierarchy](../server/docs/guides/evidence-hierarchy.md), [Lens guide](../server/docs/guides/lens.md) | The Server's side of each integration, in this repository |
 | [Integration pilot](lab/integration/README.md) | All three running together on one machine, in this repository |
 

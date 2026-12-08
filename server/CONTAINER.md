@@ -1,15 +1,15 @@
 # Munarium Server container
 
 `docker.io/iokaio/munarium` packages the Apache-2.0 Munarium Server and its
-`/mmctl` command-line client. Source: [iokaio/munarium](https://github.com/iokaio/munarium/tree/v1.5.2).
+`/mmctl` command-line client. Source: [iokaio/munarium](https://github.com/iokaio/munarium/blob/v1.5.3/README.md).
 The image runs as a nonroot user. Server platforms are `linux/amd64` and
 `linux/arm64`; Windows hosts use Docker Desktop in Linux container mode.
 
 ## Quick start
 
-These examples use the published **1.5.2** image. For source builds and 1.5
-upgrade requirements, see [building from source](https://github.com/iokaio/munarium/blob/v1.5.2/server/CONTAINER.md#building-from-source) and the
-[1.5 release guide](https://github.com/iokaio/munarium/blob/v1.5.2/server/docs/guides/server-1.5.md).
+These examples use the published **1.5.3** image. For source builds and 1.5
+upgrade requirements, see [building from source](https://github.com/iokaio/munarium/blob/v1.5.3/server/CONTAINER.md#building-from-source) and the
+[1.5 release guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/server-1.5.md).
 
 For an isolated, temporary evaluation from PowerShell:
 
@@ -18,7 +18,7 @@ docker run --rm --name munarium-evaluation `
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:50051:50051 `
   -e MUNARIUM_STORE=memory -e MUNARIUM_AUTH_MODE=static `
   -e MUNARIUM_STATIC_TOKENS=evaluation-token:evaluation:rw `
-  iokaio/munarium:1.5.2
+  iokaio/munarium:1.5.3
 ```
 
 Open `http://127.0.0.1:8080/admin` or `/docs`. Check `/healthz`, `/readyz`,
@@ -34,16 +34,16 @@ Lens 768-dimensional embeddings require Server 1.5.2 or later; earlier Servers r
 Lens finds passages by meaning when questions use different words. Server fuses
 those matches with lexical search and can rerank the candidates. Inference is
 opt-in; Server works without Lens using hash-based retrieval.
-See the [Lens guide](https://github.com/iokaio/munarium/blob/v1.5.2/server/docs/guides/lens.md)
+See the [Lens guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/lens.md)
 for examples, security, sizing, enrollment and rollback. Lens is distributed
 as Docker Hub images; production qualification remains pending.
 
-For local evaluation, clone https://github.com/iokaio/munarium at tag `v1.5.2`.
+For local evaluation, clone https://github.com/iokaio/munarium at tag `v1.5.3`.
 From the checkout, build Server and run it beside PostgreSQL and Lens using
 these local-only credentials and an isolated Docker network:
 
 ```sh
-docker build -t munarium-server:local-1.5.2 ./server
+docker build -t munarium-server:local-1.5.3 ./server
 docker network create munarium-lens-eval
 docker run -d --rm --name munarium-lens-db --network munarium-lens-eval \
   -e POSTGRES_USER=munarium -e POSTGRES_PASSWORD=local-only-password \
@@ -51,23 +51,23 @@ docker run -d --rm --name munarium-lens-db --network munarium-lens-eval \
 until docker exec munarium-lens-db pg_isready -U munarium; do sleep 1; done
 docker run -d --rm --name munarium-lens-local --network munarium-lens-eval \
   -e LENS_HOST=0.0.0.0 -e LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=1 \
-  docker.io/iokaio/munarium-lens:1.5.2
+  docker.io/iokaio/munarium-lens:1.5.3
 docker run -d --rm --name munarium-server-local --network munarium-lens-eval \
   -p 127.0.0.1:8080:8080 -e MUNARIUM_STORE=postgres \
   -e MUNARIUM_SOURCE_STORE=pg -e MUNARIUM_INFERENCE=enabled \
   -e MUNARIUM_DATASTORE_BUILDER=enabled -e MUNARIUM_AUTH_MODE=static \
   -e MUNARIUM_DATABASE_URL=postgres://munarium:local-only-password@munarium-lens-db:5432/munarium \
   -e MUNARIUM_STATIC_TOKENS=local-mgmt:local:mgmt,local-rw:local:rw \
-  munarium-server:local-1.5.2
+  munarium-server:local-1.5.3
 ```
 
 The unauthenticated Lens override is for this isolated evaluation only. Server
 is on host loopback; PostgreSQL and Lens have no host ports.
 For service deployments use a Lens bearer and private TLS as described in the
-[Lens serving guide](https://github.com/iokaio/munarium-lens/blob/main/docs/ops/serving.md).
+[Lens serving guide](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/operations/serving.md).
 Configure Server's
 provider endpoint as `http://munarium-lens-local:8787/v1`, then follow the
-[probe, bind and enrollment steps](https://github.com/iokaio/munarium/blob/v1.5.2/server/docs/guides/inference-endpoints.md).
+[probe, bind and enrollment steps](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/inference-endpoints.md).
 For this local unauthenticated Lens, omit `credentialRef` from the provider
 configuration; the test Server tokens are `local-mgmt` and `local-rw`.
 Starting the containers alone does not enroll a collection. When finished,
@@ -110,7 +110,7 @@ Provide a reachable PostgreSQL service, backups, and TLS ingress for remote
 clients. Do not publish the operations listener to the Internet. With the `pg`
 source store, persistence lives in PostgreSQL; the Server requires no data volume.
 Other source stores and datastore modes have their own storage requirements.
-See [Server configuration](https://github.com/iokaio/munarium/tree/v1.5.2/server/docs).
+See [Server configuration](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/README.md).
 
 | Container port | Interface |
 |---|---|
@@ -189,12 +189,62 @@ change when a later release uses a different workflow.
 | 1.3.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/release/server-1.3.0` |
 | 1.4.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/release/server-1.4.0` |
 | 1.5.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/main` |
-| 1.5.1–1.5.2 | `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main` |
+| 1.5.1–1.5.3 | `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main` |
 | Later releases from this workflow | `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main` |
 
-The [release guide](https://github.com/iokaio/munarium/blob/v1.5.2/server/docs/guides/releasing.md) describes the maintainer process.
+The [release guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/releasing.md) describes the maintainer process.
 
-### Last published image: 1.5.2
+### Last published image: 1.5.3
+
+Published and verified on **2026-12-07 UTC**. `1.5.3` is immutable. The `1.5`,
+`latest` and `sha-3518883efcede1edb07bdf4dbf94db9618cfad03` tags named
+the same index at publication. Pin the verified digest for deployment.
+
+| Artifact | Identity |
+|---|---|
+| Server | `1.5.3`, `1.5`, `latest` on [Docker Hub](https://hub.docker.com/r/iokaio/munarium/tags) |
+| OCI index | `sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb` |
+| AMD64 manifest | `sha256:ec32cbccc30b9b6b022d0f2c61d3f405d1d7977b9636d702da57abd7b22784df` |
+| ARM64 manifest | `sha256:c645b0c04631a8bad443782c175a2f1bfb65a0c669f9ab214e88b94316f29fdb` |
+| Image and acceptance-suite source | [`3518883efcede1edb07bdf4dbf94db9618cfad03`](https://github.com/iokaio/munarium/commit/3518883efcede1edb07bdf4dbf94db9618cfad03), tag `v1.5.3` |
+| Release tooling | [`198d11790944122620c3ced9b07a84f5c27f044c`](https://github.com/iokaio/munarium/commit/198d11790944122620c3ced9b07a84f5c27f044c) ([#103](https://github.com/iokaio/munarium/pull/103)) |
+
+The [release run](https://github.com/iokaio/munarium/actions/runs/47833631582) certified both architectures natively, verified the
+signed image pulled from Docker Hub and promoted the certified index. The
+AMD64 rehearsal exercised the upgrade from 1.5.2 and compatible backup
+restores on synthetic data.
+
+Migration 0092 is additive. Back up the database and matching source and
+artifact stores before upgrading. To roll back to 1.5.2, restore a compatible
+pre-upgrade backup. See the
+[1.5 upgrade and rollback guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/server-1.5.md#server-153).
+
+```console
+docker pull iokaio/munarium@sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb
+cosign verify --certificate-identity https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com docker.io/iokaio/munarium@sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb
+```
+
+The Server client and wire tags are `clients-v1.5.3` and
+`server-crates-v1.5.3`. Version 1.5.3 is verified on
+[PyPI (`munarium-client`)](https://pypi.org/project/munarium-client/1.5.3/)
+and crates.io
+([`munarium-client`](https://crates.io/crates/munarium-client/1.5.3),
+[`munarium-proto`](https://crates.io/crates/munarium-proto/1.5.3),
+[`munarium-api-types`](https://crates.io/crates/munarium-api-types/1.5.3)).
+The .NET client is verified on
+[NuGet (`Ioka.Munarium.Client`)](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.3).
+The Java client is published to
+[Maven Central (`io.ioka.munarium:munarium-client`)](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.3).
+The separate client publisher ran the
+[wire crates](https://github.com/iokaio/munarium-clients-publish/actions/runs/47839427850),
+[client packages](https://github.com/iokaio/munarium-clients-publish/actions/runs/47840948499) and
+[Rust client](https://github.com/iokaio/munarium-clients-publish/actions/runs/47841541192) jobs.
+
+## Historical release records
+
+<a id="last-published-image-152"></a>
+
+### Previous image: 1.5.2
 
 Published and verified on **2026-12-06 UTC**. `1.5.2` is immutable; `1.5`
 and `latest` may advance. Candidate `1.5.2-rc.1` and source tag
@@ -464,19 +514,19 @@ licenses. [License](https://github.com/iokaio/munarium/blob/v1.5.2/LICENSE) and
 
 ## Building from source
 
-Migration 0091 prevents an image-only rollback from 1.5.2 to 1.5.1. Restore a
-compatible pre-upgrade backup instead.
+To roll back from 1.5.3 to 1.5.2 after applying migration 0092, restore a
+compatible pre-upgrade backup.
 
 To reproduce a local build, use a
-clean, recorded source commit whose Server workspace version is 1.5.2. The OCI
+clean, recorded source commit whose Server workspace version is 1.5.3. The OCI
 export below builds an OCI archive and does not push it. Use the
-[release guide](https://github.com/iokaio/munarium/blob/v1.5.2/server/docs/guides/releasing.md) before
+[release guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/releasing.md) before
 any future publication. Never overwrite immutable published tags, including
-`1.5.2`, `1.5.1`, `1.5.0` and `1.4.0`.
+`1.5.3`, `1.5.2`, `1.5.1`, `1.5.0` and `1.4.0`.
 Migrations 0043–0090 prevent an image-only downgrade from 1.5.0 to 1.4.0:
 take a backup before upgrading, and roll back by restoring it into 1.4.0. Data
 written by 1.5.0 after the upgrade is lost on rollback. See the
-[1.5 upgrade and rollback guide](https://github.com/iokaio/munarium/blob/v1.5.2/server/docs/guides/server-1.5.md).
+[1.5 upgrade and rollback guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/server-1.5.md).
 The pinned compiler cross-compiles
 both binaries and verifies their architecture and static linkage. A Buildx
 builder using the `docker-container` driver supports the OCI export and attestations:
@@ -485,10 +535,10 @@ builder using the `docker-container` driver supports the OCI export and attestat
 docker buildx create --name munarium-builder --driver docker-container
 $revision = git rev-parse HEAD
 docker buildx build --builder munarium-builder --platform linux/amd64,linux/arm64 `
-  --build-arg SOURCE_REVISION=$revision --build-arg BUILD_VERSION=1.5.2 `
+  --build-arg SOURCE_REVISION=$revision --build-arg BUILD_VERSION=1.5.3 `
   --sbom=SELECT_CATALOGERS=+rust-cargo-lock-cataloger --provenance=mode=max `
-  --tag iokaio/munarium:local-1.5.2 `
-  --output type=oci,dest=munarium-1.5.2.oci.tar ./server
+  --tag iokaio/munarium:local-1.5.3 `
+  --output type=oci,dest=munarium-1.5.3.oci.tar ./server
 ```
 
 Building ARM64 does not prove it runs: execute and test each platform before

@@ -1,6 +1,6 @@
 # Munarium history
 
-This page records the state of the `iokaio/munarium` repository on 6 December 2026 and the
+This page records the state of the `iokaio/munarium` repository on 7 December 2026 and the
 significant efforts and releases that led to it. It is written from public sources only: the Git
 history, tags and merged pull requests of this repository, the changelogs, the container
 publication record and the design documents. Every entry cites a tag, commit or pull request.
@@ -30,33 +30,30 @@ Matrix only through a versioned wire contract, vendored under `server/contract/m
 pinned in `server/src/munarium-core/src/matrix_pin.rs`.
 
 Each of the two has an index of its own documentation:
-[Matrix](https://github.com/iokaio/munarium-matrix/blob/matrix-clients-v1.5.2/docs/README.md) and [Lens](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/README.md).
+[Matrix](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/README.md) and [Lens](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/README.md).
 
 ### Versions and release channels
 
 | Artifact | Current published version | Channel |
 |---|---|---|
-| Server image | 1.5.2 | `docker.io/iokaio/munarium`, tags `1.5.2`, `1.5` and `latest`, for `linux/amd64` and `linux/arm64`. The OCI index is `sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89`. Platform digests and signing identities are in the [publication record](../server/CONTAINER.md#versions-and-verification) |
-| Server source | 1.5.2 | Tag `v1.5.2` at `1d21c9a` |
-| Wire crates | 1.5.2 | `munarium-proto` and `munarium-api-types` on crates.io, tag `server-crates-v1.5.2` |
-| Client libraries | 1.5.2 | crates.io, PyPI, NuGet and Maven Central, tag `clients-v1.5.2`. They support Server 1.5 and 1.4, as recorded in `clients/compatibility.json` |
+| Server image | 1.5.3 | `docker.io/iokaio/munarium`, tags `1.5.3`, `1.5` and `latest`, for `linux/amd64` and `linux/arm64`. The OCI index is `sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb`. Platform digests and signing identities are in the [publication record](../server/CONTAINER.md#versions-and-verification) |
+| Server source | 1.5.3 | Tag `v1.5.3` at `3518883` |
+| Wire crates | 1.5.3 | `munarium-proto` and `munarium-api-types` on crates.io, tag `server-crates-v1.5.3` |
+| Client libraries | 1.5.3 | crates.io, PyPI, NuGet and Maven Central, tag `clients-v1.5.3`. They support Server 1.5 and 1.4, as recorded in `clients/compatibility.json` |
 
 Server images are built, certified, signed and promoted by this repository's
-`.github/workflows/server-release.yml` since 1.5.1. Client packages 1.4.0 and 1.5.0 to 1.5.2 were published through
+`.github/workflows/server-release.yml` since 1.5.1. Client publication runs for 1.4.0 and 1.5.0 through 1.5.3 used
 [iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish), as the
 [client README](../clients/README.md#installation-and-publication) and the
 [client changelog](../clients/CHANGELOG.md) record. The maintainer's procedure is in
 [the release guide](../server/docs/guides/releasing.md).
 
-The companion products were published on the same day as Server 1.5.2:
+The companion products were published on the same day as Server 1.5.3:
 
 | Product | Version | Channel |
 |---|---|---|
-| Matrix | 1.5.2 | `docker.io/iokaio/munarium-matrix`, tag `1.5.2`, index `sha256:ca2ef662b4070eb619fe64497c90eda0d90baf23c86339f252eabc071b0cc4b0`, built from Matrix commit `8e6d43d`. The Server's wire-contract pin did not move |
-| Lens | 1.5.2 | `docker.io/iokaio/munarium-lens`, tags `1.5.2` (CPU) and `1.5.2-cuda`. It works with Server 1.5.2 at 768 dimensions |
-
-The Matrix and Lens rows come from the Docker Hub tag listings and the two repositories, read on
-6 December 2026; this repository's own README still names Matrix 1.5.1.
+| Matrix | 1.5.3 | `docker.io/iokaio/munarium-matrix`, tag `1.5.3`, index `sha256:87f90cd6e427bc3fa136209ec796925295df48925a57d2cae09c27d7bdb93c2a`, built from Matrix commit `a4ed512`. The Server's wire-contract pin did not move |
+| Lens | 1.5.3 | `docker.io/iokaio/munarium-lens`, tags `1.5.3` (CPU) and `1.5.3-cuda`. CPU index `sha256:b12cdc96cc9b84c29cc1fcf6a4b38b3b12295ad75037023484250e232a2382be`. CUDA OCI image manifest `sha256:bc8a8de808fe0ec2eedff73e7b2619e50d518b95173ca0e55f7232d532a8554f` |
 
 ### Documentation layout
 
@@ -297,6 +294,27 @@ local stack with fictional records: Matrix materializes PostgreSQL rows and fold
 into Server, and a grader compares hash retrieval with Lens CPU retrieval against one evidence
 key. The [recorded run](lab/integration/RECORDED-RUN.md) gives the image identities, the results
 and the unresolved limitations. It is a small pilot and not a benchmark.
+
+**Server, Matrix and Lens 1.5.3, 7 December UTC.** Server source
+`3518883efcede1edb07bdf4dbf94db9618cfad03` carries `v1.5.3`, `server-crates-v1.5.3`
+and `clients-v1.5.3`. [#102](https://github.com/iokaio/munarium/pull/102)
+restores search on a new index version after a prefix or media-type rebuild
+skips denied sources. Backfill continues past denied historical versions,
+semantic indexing skips denied chunks, and migration 0092 is additive.
+The [release run](https://github.com/iokaio/munarium/actions/runs/47833631582) used the tooling repinned by
+[#103](https://github.com/iokaio/munarium/pull/103) at `198d11790944122620c3ced9b07a84f5c27f044c`.
+The signed index and separate client registry status are in the
+[publication record](../server/CONTAINER.md#last-published-image-153).
+
+[Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/9d41986c6b69e88879a93896c2b8513cf1737983/CHANGELOG.md#153--released-2026-12-07)
+resolves the 1.5.2 class-selection limit. When permitted classes tie at the
+highest access level, Matrix returns `class_selection_ambiguous`. The
+[Matrix image run](https://github.com/iokaio/munarium-matrix/actions/runs/47764652156)
+and [client publish run](https://github.com/iokaio/munarium-clients-publish/actions/runs/47833547176) were separate.
+[Lens 1.5.3](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md)
+synchronizes the version and corrects a doc comment. Its
+[release run](https://github.com/iokaio/munarium-lens/actions/runs/47766586450)
+published CPU and CUDA images.
 
 ## Uncertain or unrecorded
 

@@ -1,6 +1,6 @@
 # Ioka.Munarium.Client (.NET)
 
-The prepared client **1.5.3** targets **Munarium Server 1.5.3** and declares support for
+The client **1.5.3** targets **Munarium Server 1.5.3** and declares support for
 Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
 
 The complete API carries inference bindings as JSON. Server 1.5.2 supports
@@ -16,14 +16,14 @@ ledger, and guides.
 
 ## Install
 
-The registry example below pins the published **1.5.2** client release, which
-supports Server 1.5 and 1.4. Published 1.4.0 retains its Server 1.4/1.3 range.
+The registry example pins the published **1.5.3** client, which supports
+Server 1.5 and 1.4.
 
-Install [Ioka.Munarium.Client from NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client)
+Install [Ioka.Munarium.Client from NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.3)
 in your .NET 10 application:
 
 ```console
-dotnet add package Ioka.Munarium.Client --version 1.5.2
+dotnet add package Ioka.Munarium.Client --version 1.5.3
 ```
 
 Or reference the project from a full checkout; adjust the path relative to your
