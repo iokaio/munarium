@@ -2963,6 +2963,25 @@ mod tests {
     // S-04 (1.6.0): the inventory page defects, at page level
     // -----------------------------------------------------------------------
 
+    /// Apply the fictional `article@1` shape the S-04 fixtures' runbooks use.
+    async fn s04_article_shape(state: &AppState, tenant: &str) {
+        crate::runbooks_api::op_apply_shape(
+            state,
+            tenant,
+            "apiVersion: munarium.ioka.io/v1
+kind: Shape
+metadata: { name: article, version: 1 }
+spec:
+  fact:
+    schema: { type: object }
+",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
     /// A PostgreSQL-backed console state for one fresh tenant, with a mgmt
     /// token `m`; `None` when no test database is configured.
     async fn s04_pg_state(prefix: &str) -> Option<(Arc<AppState>, String)> {
@@ -2992,6 +3011,7 @@ mod tests {
         let Some((state, tenant)) = s04_pg_state("f3").await else {
             return;
         };
+        s04_article_shape(&state, &tenant).await;
         let retrieval = state.retrieval_for(&tenant).unwrap();
         let indexed = retrieval
             .ensure_collection("indexed", "article@1", 0, &[], None)
@@ -3101,6 +3121,7 @@ mod tests {
         let Some((state, tenant)) = s04_pg_state("s04").await else {
             return;
         };
+        s04_article_shape(&state, &tenant).await;
         let pool = state.pg_pool().expect("pool").clone();
         sqlx::query(
             "INSERT INTO interactions

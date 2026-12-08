@@ -1231,6 +1231,7 @@ no evidence rows appear here.
 | 5 | envelope_json | string |  |
 | 6 | completion_json | string | empty = no completion that turn |
 | 7 | created_at | string | RFC 3339 |
+| 8 | skipped_json | string | The permitted collections the turn skipped, as the JSON array REST returns in `skipped` ([{"collection","reason"}]; "[]" = none skipped). Empty string = not recorded: the turn predates Server 1.6.0. |
 
 ### message GetSessionResponse
 
