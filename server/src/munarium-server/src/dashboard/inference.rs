@@ -60,7 +60,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         )
 }
 
-fn endpoint_path(name: &str) -> String {
+pub(super) fn endpoint_path(name: &str) -> String {
     // The literal bindings tab belongs to the collection inventory.
     let segment = if name == "bindings" {
         "%62indings".into()
@@ -79,11 +79,15 @@ pub(super) fn endpoint_link(name: &str) -> String {
 }
 
 #[derive(Clone)]
-struct Observation {
+pub(super) struct Observation {
     checked: DateTime<Utc>,
     last_answer: Option<DateTime<Utc>>,
     version: Option<String>,
-    readiness: &'static str,
+    pub(super) readiness: &'static str,
+    pub(super) readiness_issue: Option<&'static str>,
+    pub(super) readiness_unavailable: bool,
+    pub(super) tls_issue: Option<&'static str>,
+    pub(super) mismatched_models: Option<i64>,
 }
 
 #[derive(Default)]
@@ -103,7 +107,12 @@ impl InferenceStatusCache {
         (cached.revision == config.review_revision()).then(|| cached.observation.clone())
     }
 
-    fn record(
+    pub(super) fn recent(&self, tenant: &str, config: &LoadedConfig) -> Option<Observation> {
+        self.get(tenant, config)
+            .filter(|observed| Utc::now() - observed.checked < chrono::Duration::seconds(30))
+    }
+
+    pub(super) fn record(
         &self,
         tenant: &str,
         config: &LoadedConfig,
@@ -124,6 +133,38 @@ impl InferenceStatusCache {
                 .as_ref()
                 .and_then(|value| value.version.clone()),
             readiness: status_label(&status.readiness.state),
+            readiness_issue: [
+                (&status.readiness.state, status.readiness.reason),
+                (&status.models.state, status.models.reason),
+            ]
+            .into_iter()
+            .find_map(|(state, reason)| {
+                (matches!(
+                    state,
+                    StatusState::NotReady | StatusState::Refused | StatusState::Unreachable
+                ) && reason != Some("plaintext_refused"))
+                .then(|| status_label(state))
+            }),
+            readiness_unavailable: matches!(
+                status.readiness.state,
+                StatusState::Error | StatusState::NotOffered
+            ),
+            tls_issue: [status.readiness.reason, status.models.reason]
+                .into_iter()
+                .flatten()
+                .find(|reason| reason.starts_with("tls_")),
+            mismatched_models: status.models.data.as_ref().map(|_| {
+                status
+                    .comparison
+                    .iter()
+                    .filter(|row| {
+                        matches!(
+                            row.reason,
+                            Some("model_not_listed" | "stage_mismatch" | "dimension_mismatch")
+                        )
+                    })
+                    .count() as i64
+            }),
         };
         if let Ok(mut entries) = self.entries.lock() {
             let key = (tenant.into(), config.doc.metadata.name.clone());
@@ -383,8 +424,7 @@ async fn endpoint_rows(state: &AppState, pool: &PgPool, tenant: &str) -> Result<
             let readiness = state
                 .inference
                 .console_status
-                .get(tenant, config)
-                .filter(|observed| Utc::now() - observed.checked < chrono::Duration::seconds(30))
+                .recent(tenant, config)
                 .map_or("No recent check", |observed| observed.readiness);
             vec![
                 endpoint_link(name),

@@ -1477,6 +1477,7 @@ pub struct AuditParams {
     /// Text for the same reason as the token form: `limit=` must not 422.
     #[serde(default)]
     limit: Option<String>,
+    errors: Option<String>,
 }
 
 fn non_empty(s: &Option<String>) -> Option<String> {
@@ -1510,9 +1511,11 @@ pub(super) async fn audit(
         limit: Some(limit),
         bodies: false,
         before: non_empty(&q.before),
+        errors_only: q.errors.as_deref() == Some("1"),
     };
+    let error_filter = if filter.errors_only { " checked" } else { "" };
     let form = format!(
-        r#"<p>See <a href="/admin/console-actions">console actions</a> for operator actions and the <a href="/admin/matrix/journal">Matrix journal</a> for Matrix operations.</p><form class="action" method="get" action="/admin/audit"><label>uid <input type="text" name="uid" value="{}"></label><label>session <input type="text" name="session" value="{}"></label><label>runbook <input type="text" name="runbook" value="{}"></label><button type="submit">filter</button></form>"#,
+        r#"<p>See <a href="/admin/console-actions">console actions</a> for operator actions and the <a href="/admin/matrix/journal">Matrix journal</a> for Matrix operations.</p><form class="action" method="get" action="/admin/audit"><label>uid <input type="text" name="uid" value="{}"></label><label>session <input type="text" name="session" value="{}"></label><label>runbook <input type="text" name="runbook" value="{}"></label><label><input type="checkbox" name="errors" value="1"{error_filter}> Failed requests only</label><button type="submit">filter</button></form>"#,
         esc(filter.uid.as_deref().unwrap_or_default()),
         esc(filter.session_id.as_deref().unwrap_or_default()),
         esc(filter.runbook.as_deref().unwrap_or_default()),
@@ -1579,6 +1582,9 @@ pub(super) async fn audit(
                 .as_deref()
                 .map(|nb| {
                     let mut href = format!("/admin/audit?before={}&limit={limit}", urlencode(nb));
+                    if filter.errors_only {
+                        href.push_str("&errors=1");
+                    }
                     for (k, v) in [
                         ("uid", &filter.uid),
                         ("session", &filter.session_id),

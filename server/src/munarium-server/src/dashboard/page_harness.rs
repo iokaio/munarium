@@ -39,6 +39,7 @@
 //! A waiver is a ratchet: once the page passes the rule, the waiver itself
 //! is reported as a failure, so it cannot outlive its reason.
 
+mod attention;
 mod matrix;
 
 use super::states::PROXY_PREFIX;
@@ -264,8 +265,26 @@ const PROVIDERS_TABLES: &[Waiver] = &[Waiver::WideTablesWithoutDataLabel { remov
 pub(super) fn cases() -> Vec<Case> {
     let mut cases = vec![
         // overview
-        Case::page("/admin"),
-        Case::page("/admin/attention").expect(NOT_YET),
+        Case::page("/admin").expect(&["not-configured"]),
+        Case::page("/admin").view().expect(&["not-configured"]),
+        Case::page("/admin")
+            .matrix(Transport::Tls, Condition::Healthy)
+            .expect(&["not-configured"]),
+        Case::page("/admin")
+            .matrix(Transport::Tls, Condition::Unavailable)
+            .expect(&["not-configured"]),
+        Case::page("/admin")
+            .matrix(Transport::NameMismatch, Condition::Healthy)
+            .expect(&["not-configured"]),
+        Case::page("/admin/attention"),
+        Case::page("/admin/attention").view(),
+        Case::page("/admin/attention").matrix(Transport::Tls, Condition::Healthy),
+        Case::page("/admin/attention").matrix(Transport::Tls, Condition::Refusing),
+        Case::page("/admin/attention").matrix(Transport::Tls, Condition::OldVersion),
+        Case::page("/admin/attention").matrix(Transport::UntrustedCertificate, Condition::Healthy),
+        Case::page("/admin/attention")
+            .listener(Listener::PlaintextBehindHttps)
+            .matrix(Transport::Plaintext, Condition::Healthy),
         // traffic
         Case::page("/admin/traffic"),
         Case::page("/admin/endpoints"),
@@ -284,6 +303,7 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/tokens/tok-x/revoke"),
         Case::page("/admin/runs/run-x/steps/0/approve"),
         Case::page("/admin/audit"),
+        Case::page("/admin/audit?errors=1"),
         Case::page("/admin/findings"),
         Case::page("/admin/mcp"),
         Case::page("/admin/console-sessions"),
@@ -378,8 +398,12 @@ pub(super) fn cases() -> Vec<Case> {
             .login(LoginCase::ProxyUnmapped)
             .status(403),
         Case::page("/admin/login?token=1").login(LoginCase::BreakGlass),
-        Case::page("/admin").listener(Listener::Plaintext),
-        Case::page("/admin").listener(Listener::PlaintextBehindHttps),
+        Case::page("/admin")
+            .listener(Listener::Plaintext)
+            .expect(&["not-configured"]),
+        Case::page("/admin")
+            .listener(Listener::PlaintextBehindHttps)
+            .expect(&["not-configured"]),
     ];
     cases.extend(matrix_cases());
     let mut cases = with_view_cases(cases);
@@ -623,9 +647,22 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
         let registry = is_matrix_registry(case.path);
         let settings = case.path.starts_with("/admin/settings");
         let author = case.path.starts_with("/admin/matrix/author");
-        if operations || registry || settings || author || case.path == "/admin/operators" {
+        let attention = matches!(case.path, "/admin" | "/admin/attention");
+        if operations
+            || registry
+            || settings
+            || author
+            || attention
+            || case.path == "/admin/operators"
+        {
             let token = self::matrix::configure(&mut config, pki, stub)?;
-            self::matrix::replies(stub, condition, case.matrix_empty, operations, None);
+            self::matrix::replies(
+                stub,
+                condition,
+                case.matrix_empty,
+                operations || attention,
+                None,
+            );
             if author && matches!(condition, Condition::Healthy | Condition::Faulting) {
                 self::matrix::author_fixtures(stub, case.matrix_empty);
                 if condition == Condition::Faulting {
@@ -652,6 +689,26 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
                         ],
                         "secret_references": [], "ambient_credentials": [], "warnings": []
                     })),
+                );
+            }
+            if attention && condition == Condition::Healthy {
+                let (listener, outbound) = if stub.transport() == Transport::Plaintext {
+                    ("disabled", "optional")
+                } else {
+                    ("enabled", "required")
+                };
+                stub.set("GET", "/v1/config/effective", Reply::Json(200, serde_json::json!({
+                    "settings": [
+                        {"name": "TLS", "class": "deploy", "value": listener, "source": "environment"},
+                        {"name": "OUTBOUND_TLS", "class": "deploy", "value": outbound, "source": "environment"}
+                    ],
+                    "secret_references": [], "ambient_credentials": [], "warnings": []
+                })));
+                stub.set_query(
+                    "GET",
+                    "/v1/document-denials",
+                    "after=denial-1",
+                    Reply::Json(200, serde_json::json!({"events": []})),
                 );
             }
             Some(token)
@@ -1400,7 +1457,9 @@ mod tests {
     async fn plaintext_cases_render_the_configured_banner() {
         let pki = RunPki::generate();
         for listener in [Listener::Plaintext, Listener::PlaintextBehindHttps] {
-            let case = Case::page("/admin").listener(listener);
+            let case = Case::page("/admin")
+                .listener(listener)
+                .expect(&["not-configured"]);
             let rendered = run_case(&case, &pki).await.unwrap();
             assert!(page_failures(&case, rendered.status, &rendered.body).is_empty());
         }

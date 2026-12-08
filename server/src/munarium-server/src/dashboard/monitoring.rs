@@ -96,16 +96,21 @@ pub(super) fn first_tasks(tokens: i64, shapes: &str, providers: &str) -> String 
 /// what the count counts, where the detail lives, how serious a non-zero
 /// count is, and the observed count — or why it could not be read.
 pub(super) struct Check {
-    pub what: &'static str,
+    pub what: String,
     pub href: String,
     pub tone: Tone,
     pub observed: Result<i64, String>,
 }
 
 impl Check {
-    fn new(what: &'static str, href: &str, tone: Tone, observed: Result<i64, String>) -> Self {
+    pub(super) fn new(
+        what: impl Into<String>,
+        href: &str,
+        tone: Tone,
+        observed: Result<i64, String>,
+    ) -> Self {
         Check {
-            what,
+            what: what.into(),
             href: href.to_string(),
             tone,
             observed,
@@ -116,7 +121,7 @@ impl Check {
 /// The attention strip: only the abnormal, each with its count and a link
 /// to its page. A check whose read failed is listed as unavailable — never
 /// as zero, and never folded into "nothing needs attention".
-pub(super) fn attention_strip(checks: &[Check]) -> String {
+pub(super) fn attention_strip(checks: &[Check], preview: bool) -> String {
     let mut needs = Vec::new();
     let mut unavailable = Vec::new();
     for c in checks {
@@ -125,13 +130,13 @@ pub(super) fn attention_strip(checks: &[Check]) -> String {
                 r#"<li>{} <a href="{}">{}</a></li>"#,
                 pill(&n.to_string(), c.tone),
                 charts::esc(&c.href),
-                charts::esc(c.what)
+                charts::esc(&c.what)
             )),
             Ok(_) => {}
             Err(reason) => unavailable.push(format!(
                 r#"<li>{} {}: {}</li>"#,
                 pill("unavailable", Tone::Neutral),
-                charts::esc(c.what),
+                super::link(&c.href, &c.what),
                 charts::esc(reason)
             )),
         }
@@ -157,15 +162,23 @@ pub(super) fn attention_strip(checks: &[Check]) -> String {
             format!("<ul>{}</ul>", items.concat())
         }
     };
+    let more = if preview {
+        let count = needs.len() + unavailable.len();
+        needs.truncate(5);
+        unavailable.truncate(5 - needs.len());
+        format!(r#"<p><a href="/admin/attention">All attention items ({count})</a></p>"#)
+    } else {
+        String::new()
+    };
     format!(
-        r#"<section class="attention" aria-labelledby="attention-h"><h2 id="attention-h">needs attention</h2>{summary}{}{}</section>"#,
+        r#"<section class="attention" aria-labelledby="attention-h"><h2 id="attention-h">needs attention</h2>{summary}{}{}{more}</section>"#,
         list(&needs),
         list(&unavailable)
     )
 }
 
 /// The checks the overview runs, in the order the strip lists them.
-async fn attention_checks(
+pub(super) async fn attention_checks(
     state: &AppState,
     tenant: &str,
     counts: &munarium_core::Result<reports_api::ControlPlaneCounts>,
@@ -285,23 +298,35 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
 
     // Control-plane inventory: the registries render on both stores; the
     // table-backed counts degrade to a note on the memory store.
-    let shapes = tile_count(
-        "shapes",
-        crate::runbooks_api::op_list_shapes(&state, tenant)
-            .await
-            .map(|s| s.len()),
-        "published",
+    let local = async {
+        let (shapes, providers, counts, traffic, sessions) = tokio::join!(
+            crate::runbooks_api::op_list_shapes(&state, tenant),
+            crate::providers_api::op_list_providers(&state, tenant),
+            reports_api::op_control_plane_counts(&state, tenant),
+            reports_api::op_timeseries(&state, tenant, "24h", None),
+            reports_api::op_sessions_report(&state, tenant, "24h"),
+        );
+        let checks = attention_checks(&state, tenant, &counts, &providers).await;
+        (shapes, providers, counts, traffic, sessions, checks)
+    };
+    let ((shapes, provider_list, counts, traffic, sessions, mut checks), products, server_tile) = tokio::join!(
+        local,
+        super::attention::products(&state, &admin),
+        super::attention::server_tile(&state),
     );
-    let provider_list = crate::providers_api::op_list_providers(&state, tenant).await;
+    let shapes = tile_count("shapes", shapes.map(|s| s.len()), "published");
     let providers = tile_count(
         "providers",
         provider_list.as_ref().map(|p| p.len()),
         "applied + defaults",
     );
     let read_notes = format!("{}{}", shapes.note, providers.note);
-    let counts = reports_api::op_control_plane_counts(&state, tenant).await;
-    let attention =
-        attention_strip(&attention_checks(&state, tenant, &counts, &provider_list).await);
+    let (product_tiles, product_checks) = products;
+    checks.extend(product_checks);
+    let attention = attention_strip(&checks, true);
+    let products = format!(
+        r#"<h2>products</h2><div class="tiles product-tiles">{server_tile}{product_tiles}</div>"#
+    );
     let empty = is_empty_deployment(&counts, shapes.ok && providers.ok);
     let inventory = match counts {
         Ok(c) if empty => first_tasks(c.tokens_active, &shapes.value, &providers.value),
@@ -364,11 +389,11 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
         ),
     };
 
-    let ts = match reports_api::op_timeseries(&state, tenant, "24h", None).await {
+    let ts = match traffic {
         Ok(t) => t,
         Err(e) => {
             let body = format!(
-                "{attention}<h2>control plane</h2>{inventory}<h2>traffic</h2>{}",
+                "{attention}{products}<h2>control plane</h2>{inventory}<h2>traffic</h2>{}",
                 store_note(&e)
             );
             return render(&admin, "overview", "Overview", &body);
@@ -388,14 +413,12 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
         .fold(0.0_f64, f64::max);
     let sessions = tile_count(
         "sessions opened",
-        reports_api::op_sessions_report(&state, tenant, "24h")
-            .await
-            .map(|s| {
-                s.buckets
-                    .iter()
-                    .map(|b| b.sessions_opened.max(0) as usize)
-                    .sum::<usize>()
-            }),
+        sessions.map(|s| {
+            s.buckets
+                .iter()
+                .map(|b| b.sessions_opened.max(0) as usize)
+                .sum::<usize>()
+        }),
         "",
     );
     let depth = state
@@ -430,12 +453,17 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
         ],
     );
     let body = format!(
-        r#"{attention}<h2>control plane</h2>{inventory}
+        r#"{attention}{products}<h2>control plane</h2>{inventory}
 <h2>traffic · 24h</h2><div class="tiles">{}{}{}{}{}</div>{}
 <h2>requests (24h)</h2><div class="card">{spark}</div>
 <h2>latency (24h)</h2><div class="card">{lat}</div>"#,
         charts::tile("requests · 24h", &requests.to_string(), "all planes"),
-        charts::tile("error rate · 24h", &err_rate, "status ≥ 400"),
+        tile_link(
+            "/admin/audit?errors=1",
+            "error rate · 24h",
+            &err_rate,
+            "status ≥ 400"
+        ),
         charts::tile("worst p95 · 24h", &format!("{p95:.0} ms"), "per bucket"),
         charts::tile("sessions opened · 24h", &sessions.value, &sessions.sub),
         charts::tile(
@@ -886,7 +914,10 @@ mod tests {
     /// and a failed read is unavailable: never 0, never an all-clear.
     #[test]
     fn the_attention_strip_lists_only_the_abnormal_and_never_hides_a_failed_read() {
-        let clear = attention_strip(&[check("runs waiting", Ok(0)), check("findings", Ok(0))]);
+        let clear = attention_strip(
+            &[check("runs waiting", Ok(0)), check("findings", Ok(0))],
+            false,
+        );
         assert!(
             clear.contains("Nothing observed needs attention: 2 of 2 checks read"),
             "{clear}"
@@ -897,7 +928,10 @@ mod tests {
         );
         assert!(!clear.contains("<li>"), "{clear}");
 
-        let needs = attention_strip(&[check("runs waiting", Ok(3)), check("findings", Ok(0))]);
+        let needs = attention_strip(
+            &[check("runs waiting", Ok(3)), check("findings", Ok(0))],
+            false,
+        );
         assert!(
             needs.contains(
                 r#"<li><span class="badge warn">3</span> <a href="/admin/x?a=1&amp;b=2">runs waiting</a></li>"#
@@ -910,12 +944,15 @@ mod tests {
         );
         assert!(!needs.contains("Nothing observed"), "{needs}");
 
-        let failed = attention_strip(&[
-            check("runs waiting", Ok(0)),
-            check("findings", Err("needs the postgres store <x>".into())),
-        ]);
+        let failed = attention_strip(
+            &[
+                check("runs waiting", Ok(0)),
+                check("findings", Err("needs the postgres store <x>".into())),
+            ],
+            false,
+        );
         assert!(
-            failed.contains("unavailable</span> findings: needs the postgres store &lt;x&gt;"),
+            failed.contains(">findings</a>: needs the postgres store &lt;x&gt;"),
             "{failed}"
         );
         assert!(
