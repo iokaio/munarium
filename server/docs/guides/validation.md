@@ -109,10 +109,12 @@ which includes M-04e. The effective configuration response reports file
 readability at startup using the existing presence values. The pinned
 checkout revision is the only workflow change.
 
-The [M-04f integration candidate](https://github.com/iokaio/munarium-matrix/commit/f0211e869b25d2af185dfd20fbc2a704a268d683)
-provides conditional management writes for S-11 and S-12. The CI checkout
-uses the same candidate revision as the generated pin. Move both to the
-merged Matrix commit before merging the Server integration PR into main.
+The [M-04f integration candidate](https://github.com/iokaio/munarium-matrix/commit/07b91ec104bb41898b67e504b332142452c57bf1)
+provides conditional management writes for S-11 and S-12, including
+management responses with the acting principal and the query-document job
+response schema. The CI checkout uses the same candidate revision as the
+generated pin. Move both to the merged Matrix commit before merging the
+Server integration PR into main.
 
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public
 mirror fallback for the two Server CI services, client conformance and the
