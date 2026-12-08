@@ -129,6 +129,20 @@ fn start(mut cmd: Command) -> Running {
     }
 }
 
+/// Writes `contents` to `dir/name`, readable by its owner only on Unix (the
+/// mode a usable key has), so that a fixture used as a key reaches the error
+/// its case targets rather than the key-permission check.
+fn private_file(dir: &Path, name: &str, contents: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, contents).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    path
+}
+
 fn with_set(set: &Path) -> Command {
     let mut cmd = server();
     cmd.env("MUNARIUM_TLS_CERT_FILE", set.join("server.crt"))
@@ -418,6 +432,10 @@ fn every_invalid_listener_configuration_stops_startup_before_binding() {
     let set = tls_init(dir.path());
     let garbage = dir.path().join("not-pem.txt");
     std::fs::write(&garbage, "this is not a certificate\n").unwrap();
+    // The same kind of bytes as a key fixture, readable by its owner only, so
+    // that on Unix the key-permission check passes and the case reaches the
+    // PEM error it targets (the permission case has its own fixture below).
+    let garbage_key = private_file(dir.path(), "not-pem.key", "this is not a key\n");
     let absent = dir.path().join("absent.pem");
 
     // No certificate and no opt-out.
@@ -427,19 +445,27 @@ fn every_invalid_listener_configuration_stops_startup_before_binding() {
     cmd.env("MUNARIUM_TLS_CERT_FILE", set.join("server.crt"));
     assert_refused(cmd, "MUNARIUM_TLS_KEY_FILE is not set");
     // An unreadable (missing) file.
+    // Each message is matched whole enough that another error (such as the
+    // key-permission check, which Windows never reaches) cannot stand in.
     let mut cmd = with_set(&set);
     cmd.env("MUNARIUM_TLS_CERT_FILE", &absent);
     assert_refused(cmd, "MUNARIUM_TLS_CERT_FILE");
     let mut cmd = with_set(&set);
+    cmd.env("MUNARIUM_TLS_CERT_FILE", &absent);
+    assert_refused(cmd, "cannot read the file");
+    let mut cmd = with_set(&set);
     cmd.env("MUNARIUM_TLS_KEY_FILE", &absent);
     assert_refused(cmd, "MUNARIUM_TLS_KEY_FILE");
+    let mut cmd = with_set(&set);
+    cmd.env("MUNARIUM_TLS_KEY_FILE", &absent);
+    assert_refused(cmd, "cannot read the file");
     // Not PEM.
     let mut cmd = with_set(&set);
     cmd.env("MUNARIUM_TLS_CERT_FILE", &garbage);
-    assert_refused(cmd, "not a PEM file");
+    assert_refused(cmd, "not a PEM file holding a certificate chain");
     let mut cmd = with_set(&set);
-    cmd.env("MUNARIUM_TLS_KEY_FILE", &garbage);
-    assert_refused(cmd, "not a PEM file");
+    cmd.env("MUNARIUM_TLS_KEY_FILE", &garbage_key);
+    assert_refused(cmd, "not a PEM file holding a private key");
     // A key that does not match the certificate.
     let mut cmd = with_set(&set);
     cmd.env("MUNARIUM_TLS_KEY_FILE", set.join("matrix.key"));
