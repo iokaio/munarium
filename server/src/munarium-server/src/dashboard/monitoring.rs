@@ -551,7 +551,15 @@ fn endpoints_body(report: &munarium_api_types::EndpointsResponse) -> String {
                 (
                     r.method.clone(),
                     r.requests as f64,
-                    format!("requests, {:.1}% err", r.error_rate * 100.0),
+                    format!(
+                        "{}, {:.1}% err",
+                        if r.requests == 1 {
+                            "request"
+                        } else {
+                            "requests"
+                        },
+                        r.error_rate * 100.0
+                    ),
                 )
             })
             .collect::<Vec<_>>(),
@@ -990,6 +998,9 @@ mod tests {
         assert!(!html.contains("<th>method</th>"), "{html}");
         assert!(html.contains("GET /v1/sessions/{id}"), "{html}");
         assert!(html.contains("requests, 50.0% err"), "{html}");
+        // One request is singular, as on the usage page.
+        assert!(html.contains("request, 50.0% err"), "{html}");
+        assert!(!html.contains("1 requests"), "{html}");
 
         let empty = endpoints_body(&munarium_api_types::EndpointsResponse {
             window: "1h".into(),

@@ -1770,18 +1770,19 @@ mod endpoint_route_tests {
             assert!(resp.status().is_client_error() || resp.status().is_success());
         }
 
-        // A row as a pre-0095 binary wrote it (no template), and a gRPC row.
+        // A row as a pre-0095 binary wrote it (no template), and rows as
+        // GrpcCapture writes them for a native gRPC service (no template).
         for (id, plane, method) in [
             ("int-s03-old-1", "rest", "GET /v1/sessions/ses-s03-old"),
             (
                 "int-s03-grpc-1",
                 "grpc",
-                "/mmp.v1.ServerApiService/GetSession",
+                "/mmp.v1.SessionService/GetSession",
             ),
             (
                 "int-s03-grpc-2",
                 "grpc",
-                "/mmp.v1.ServerApiService/GetSession",
+                "/mmp.v1.SessionService/GetSession",
             ),
         ] {
             sqlx::query(
@@ -1842,7 +1843,7 @@ mod endpoint_route_tests {
         assert_eq!(
             rows,
             vec![
-                ("/mmp.v1.ServerApiService/GetSession", 2),
+                ("/mmp.v1.SessionService/GetSession", 2),
                 ("GET /v1/sessions/{id}", 2),
                 ("GET /v1/sessions/ses-s03-old", 1),
             ],
