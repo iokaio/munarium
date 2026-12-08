@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::{sync::Mutex, time::Instant};
 
+mod dns;
+
 const MAX_TOKEN: usize = 64 * 1024;
 const MAX_DOCUMENT: usize = 1024 * 1024;
 const REFRESH: Duration = Duration::from_secs(3600);
@@ -120,9 +122,7 @@ impl Verifier {
             .as_deref()
             .map(|url| check_url(outbound, "MUNARIUM_CONSOLE_OIDC_JWKS_URL", url))
             .transpose()?;
-        let client = outbound
-            .client_builder()
-            .timeout(Duration::from_secs(5))
+        let client = issuer_client_builder(outbound, dns::IssuerDns::default())
             .build()
             .map_err(|_| "could not build console OIDC client")?;
         Ok(Self {
@@ -281,6 +281,16 @@ impl Verifier {
     }
 }
 
+fn issuer_client_builder(
+    outbound: &munarium_providers::outbound::OutboundPolicy,
+    dns: dns::IssuerDns,
+) -> reqwest::ClientBuilder {
+    outbound
+        .client_builder()
+        .dns_resolver(std::sync::Arc::new(dns))
+        .timeout(Duration::from_secs(5))
+}
+
 fn check_url(
     outbound: &munarium_providers::outbound::OutboundPolicy,
     setting: &str,
@@ -359,7 +369,7 @@ pub(crate) mod tests {
     pub(crate) struct Issuer {
         pub(crate) url: String,
         signing: EncodingKey,
-        keys: Value,
+        pub(super) keys: Value,
         hits: Arc<AtomicUsize>,
         task: JoinHandle<()>,
     }

@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- Console OIDC discovery and key fetches preserve IPv4 and IPv6 DNS
+  results for issuers with large address lists, including Entra on
+  IPv4-only Docker networks.
+
 - Proxy console sign-out can end identity-provider SSO with
   `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL`. Sign-out and revocation require a
   newer ID token before Server creates a replacement console session.

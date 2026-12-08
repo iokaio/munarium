@@ -42,7 +42,10 @@ TLS. Only the two private hops into the plaintext Server listener change.
    with the same tenant ID as `Q01_TENANT_ID`. Keep the encoded
    post-logout return URI. Use unquoted values and keep the file local.
 4. **Start the main pass.** Run
-   `pwsh -NoProfile -File server/q01/run.ps1 Start`. Import
+   `pwsh -NoProfile -File server/q01/run.ps1 Start`. The runner uses DNS
+   for the Entra hostname, including on IPv4-only Docker networks. No
+   host pin is required. If a previous run used a manual Compose override,
+   run `Stop` from that checkout before starting a fresh project. Import
    `server/scratch/q01/q01-live/ca.crt` into the current user's Trusted Root
    Certification Authorities store. Keep the imported certificate's
    thumbprint for cleanup. Open `https://q01-console.localhost:4180/admin`.
