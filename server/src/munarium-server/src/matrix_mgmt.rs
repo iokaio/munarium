@@ -33,6 +33,9 @@ const QUERY_DOCUMENT_RUN: Operation = Operation::post(
     Plane::Control,
     WRITE,
 );
+const DECISION_ID: &str = "x-munarium-decision-id";
+const EXPECTED_ASSET_VERSION: &str = "x-munarium-expected-asset-version";
+const DECISION_ID_CORRELATION: &str = "decision-id-correlation";
 const READ: Duration = Duration::from_secs(5);
 const WRITE: Duration = Duration::from_secs(30);
 const LONG_ACTION: Duration = Duration::from_secs(60);
@@ -280,6 +283,7 @@ struct Call<'a> {
     name: Option<&'a str>,
     query: Query<'a>,
     body: Body,
+    asset_review: Option<AssetApplyReview<'a>>,
 }
 
 impl<'a> Call<'a> {
@@ -289,6 +293,7 @@ impl<'a> Call<'a> {
             name: None,
             query: &[],
             body: Body::Empty,
+            asset_review: None,
         }
     }
 }
@@ -657,6 +662,13 @@ impl Client {
             .operation
             .check(&version)
             .and_then(|()| WHOAMI.check(&version))
+            .and_then(|()| {
+                if call.asset_review.is_some() {
+                    check_reviewed_asset_apply(&version)
+                } else {
+                    Ok(())
+                }
+            })
         {
             if write && version.capabilities.is_some() {
                 return Err(refused(
@@ -733,6 +745,14 @@ impl Client {
             .timeout(call.operation.timeout)
             .header(REQUEST_ID, id)
             .query(call.query);
+        if let Some(review) = call.asset_review {
+            request = request.header(DECISION_ID, review.decision_id).header(
+                EXPECTED_ASSET_VERSION,
+                review
+                    .latest
+                    .map_or_else(|| "absent".to_owned(), |version| version.to_string()),
+            );
+        }
         if let Some(credentials) = credentials {
             let sensitive = |value: &str| {
                 let mut header = HeaderValue::from_str(value).map_err(|_| failure(id))?;
@@ -1242,9 +1262,11 @@ impl Client {
         admin: &AdminCtx,
         id: &str,
         draft: String,
+        review: AssetApplyReview<'_>,
         token: Option<&Secret>,
     ) -> ResultOf<ApplyResponse> {
         let call = Call {
+            asset_review: Some(review),
             body: draft_body(draft, id)?,
             ..Call::new(Operation::post("/v1/assets", None, Plane::Control, WRITE))
         };
@@ -1313,6 +1335,26 @@ impl Client {
         };
         self.action(call, admin, id, ActionRole::Rw, token).await
     }
+}
+
+pub(crate) struct AssetApplyReview<'a> {
+    pub decision_id: &'a str,
+    pub latest: Option<u32>,
+}
+
+/// A reviewed apply needs both an enforced precondition and a separate
+/// decision ID in the Matrix journal.
+pub(crate) fn check_reviewed_asset_apply(version: &VersionResponse) -> ResultOf<()> {
+    let advertised = version.capabilities.as_deref().unwrap_or_default();
+    for feature in [CONDITIONAL_DECISIONS, DECISION_ID_CORRELATION] {
+        if !advertised.iter().any(|capability| capability == feature) {
+            return Err(Error::NotSupported {
+                feature,
+                version: version.version.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 impl AssetKind {

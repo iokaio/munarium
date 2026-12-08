@@ -47,6 +47,11 @@ Open a fresh review to confirm a changed target. If the result says the
 outcome is unknown, check the Matrix journal by request ID before retrying.
 See [Matrix console actions](../guides/console.md#run-a-matrix-action).
 
+[Matrix Author](../guides/console.md#author-assets) returns an HTML refusal
+with HTTP 413 for drafts over 256 KiB. A confirmation that no longer matches
+the review or a Matrix `stale_review` returns HTTP 409. Validate the draft
+again to review the current applied version.
+
 The [live inference status](rest.md#inference-status-and-report) represents
 upstream failures in its response body. The TLS reason codes shared with
 inference probes and attempts are `tls_not_trusted`, `tls_name_mismatch`,

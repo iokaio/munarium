@@ -86,9 +86,6 @@ pub(super) const BANNER: (&str, &str) = ("data-banner", "plaintext");
 /// the one form a `view` page may carry.
 const SIGN_OUT: &str = "/admin/logout";
 
-/// The `data-state` marker of a page whose unit has not landed (S-01 stubs).
-const NOT_YET: &[&str] = &["not-yet-available"];
-
 /// Who views the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Role {
@@ -362,7 +359,27 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/inference/bindings").expect(&["not-configured"]),
         Case::page("/admin/inference/fixture").expect(&["not-configured"]),
         // matrix
-        Case::page("/admin/matrix/author").expect(NOT_YET),
+        Case::page("/admin/matrix/author").expect(&["not-configured"]),
+        Case::page("/admin/matrix/author/apply"),
+        Case::page("/admin/matrix/author")
+            .matrix(Tls, Healthy)
+            .expect(&["ok"]),
+        Case::page("/admin/matrix/author")
+            .matrix(Tls, Healthy)
+            .matrix_empty()
+            .expect(&["empty"]),
+        Case::page("/admin/matrix/author")
+            .matrix(Tls, Faulting)
+            .expect(&["error"]),
+        Case::page("/admin/matrix/author")
+            .matrix(Tls, OldVersion)
+            .expect(&["not-supported"]),
+        Case::page("/admin/matrix/author")
+            .matrix(Tls, Refusing)
+            .expect(&["refused"]),
+        Case::page("/admin/matrix/author")
+            .matrix(Tls, Unavailable)
+            .expect(&["unreachable"]),
         Case::page("/admin/providers")
             .inference(Transport::Tls, Condition::Healthy)
             .waive(PROVIDERS_TABLES),
@@ -638,8 +655,15 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
         let operations = is_matrix_operations(case.path);
         let registry = is_matrix_registry(case.path);
         let settings = case.path.starts_with("/admin/settings");
+        let author = case.path.starts_with("/admin/matrix/author");
         let attention = matches!(case.path, "/admin" | "/admin/attention");
-        if operations || registry || settings || attention || case.path == "/admin/operators" {
+        if operations
+            || registry
+            || settings
+            || author
+            || attention
+            || case.path == "/admin/operators"
+        {
             let token = self::matrix::configure(&mut config, pki, stub)?;
             self::matrix::replies(
                 stub,
@@ -648,6 +672,16 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
                 operations || attention,
                 None,
             );
+            if author && matches!(condition, Condition::Healthy | Condition::Faulting) {
+                self::matrix::author_fixtures(stub, case.matrix_empty);
+                if condition == Condition::Faulting {
+                    stub.set(
+                        "GET",
+                        "/v1/datasources",
+                        Reply::Json(500, serde_json::json!({})),
+                    );
+                }
+            }
             if registry && condition == Condition::Healthy {
                 registry_fixtures(stub, case.matrix_registry_data);
             }
