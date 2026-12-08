@@ -121,6 +121,9 @@ fn record_http_metrics(state: &AppState, route: &str, method: &str, status: u16,
     );
 }
 
+/// The metrics label and route stand-in for a path that matched no route.
+const UNMATCHED_ROUTE: &str = "(unmatched)";
+
 /// The REST capture middleware. Applied to the whole router; only /v1 paths
 /// are subject to the uid contract and recorded (meta routes — health,
 /// version, docs, openapi, healthai — stay exempt from CAPTURE, but every
@@ -139,7 +142,7 @@ pub async fn capture(
         .extensions()
         .get::<axum::extract::MatchedPath>()
         .map(|m| m.as_str().to_string())
-        .unwrap_or_else(|| "(unmatched)".to_string());
+        .unwrap_or_else(|| UNMATCHED_ROUTE.to_string());
     let started = Instant::now();
     if !path.starts_with("/v1/") && !path.starts_with("/v1.2/") {
         let response = next.run(req).await;
@@ -344,6 +347,7 @@ pub async fn capture(
             request_id,
             plane: "rest",
             method: format!("{http_method} {path}"),
+            route_template: route_template(&http_method, &route),
             runbook_ref: None,
             collection_ids: None,
             token_jti,
@@ -407,6 +411,7 @@ pub async fn capture(
             request_id,
             plane: "rest",
             method: format!("{http_method} {path}"),
+            route_template: route_template(&http_method, &route),
             runbook_ref: meta.runbook_ref,
             collection_ids: meta.collection_ids,
             token_jti,
@@ -418,6 +423,13 @@ pub async fn capture(
     );
 
     axum::response::Response::from_parts(res_parts, Body::from(res_bytes))
+}
+
+/// The interaction row's route template: `METHOD /v1/path/{param}` for a
+/// matched route, `None` for an unmatched one (the endpoints report then
+/// falls back to the literal `method`, as for rows written before 0095).
+fn route_template(http_method: &str, route: &str) -> Option<String> {
+    (route != UNMATCHED_ROUTE).then(|| format!("{http_method} {route}"))
 }
 
 fn is_event_stream(response: &axum::response::Response) -> bool {
@@ -690,6 +702,7 @@ where
                 request_id,
                 plane: "grpc",
                 method: path.clone(),
+                route_template: None,
                 runbook_ref: meta.runbook_ref,
                 collection_ids: meta.collection_ids,
                 token_jti,
@@ -788,7 +801,7 @@ impl Drop for GrpcStatusCapture {
         // pruned; a scanner would grow them without bound.)
         let unmatched = record.status == Some(tonic::Code::Unimplemented as i32);
         let route = if unmatched {
-            "(unmatched)"
+            UNMATCHED_ROUTE
         } else {
             self.route.as_str()
         };
@@ -1008,6 +1021,52 @@ mod tests {
             ),
             "the recorded outcome must be the terminal event's status, not the 200 \
              the stream opened with; metrics were:\n{rendered}"
+        );
+    }
+
+    /// S-03 (F2): the capture middleware records the matched route template
+    /// beside the literal request line, and none for an unmatched path. Runs
+    /// on the memory store through the test tap on the record queue.
+    #[tokio::test]
+    async fn interaction_rows_carry_the_route_template_and_the_literal_method() {
+        let state = AppState::new(test_config()).await.expect("state");
+        let uid = "s03-route-template-tester";
+        for path in [
+            "/v1/sessions/ses-s03-a",
+            "/v1/sessions/ses-s03-b",
+            "/v1/no-such-route/x",
+        ] {
+            crate::rest::router(state.clone())
+                .oneshot(
+                    axum::http::Request::get(path)
+                        .header("x-munarium-uid", uid)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        // `record` runs before the response is returned, so the tap is full.
+        let got: Vec<(String, Option<String>)> = crate::interactions::TEST_TAP
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(u, _, _)| u == uid)
+            .map(|(_, m, t)| (m.clone(), t.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "GET /v1/sessions/ses-s03-a".to_string(),
+                    Some("GET /v1/sessions/{id}".to_string())
+                ),
+                (
+                    "GET /v1/sessions/ses-s03-b".to_string(),
+                    Some("GET /v1/sessions/{id}".to_string())
+                ),
+                ("GET /v1/no-such-route/x".to_string(), None),
+            ]
         );
     }
 }
