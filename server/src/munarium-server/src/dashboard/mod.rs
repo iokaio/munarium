@@ -6297,9 +6297,10 @@ operators:
             }
             let text = std::fs::read_to_string(&path).unwrap();
             let production = text
-                .split("#[cfg(test)]\nmod tests {")
-                .next()
-                .unwrap()
+                .lines()
+                .take_while(|line| *line != "mod tests {")
+                .collect::<Vec<_>>()
+                .join("\n")
                 .to_ascii_lowercase();
             for header in [
                 "x-forwarded-proto",
