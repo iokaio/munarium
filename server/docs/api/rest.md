@@ -13,6 +13,14 @@ command recovery at `GET/POST /v1/command-recovery`, and inspect claim metadata
 at `GET /v1/command-recovery/receipt?key=...`. See the
 [activation, retry and rollback contract](../ops/command-recovery.md).
 
+**Server 1.6.0 additions (unreleased).** `GET /v1/sessions/{id}` returns each
+recorded turn's `skipped` list: the permitted collections the turn did not
+search, each as `{collection, reason}`, where `reason` is `no_active_index`.
+An empty list means none was skipped. The member is absent on turns recorded
+before 1.6.0 (migration `0097_session_turn_skipped.sql` adds the column), which
+did not record it. `SessionService.GetSession` carries the same array as
+`SessionTurn.skipped_json`, empty when not recorded.
+
 **ClearView additions (Server 1.5, release ready).** Each is opt-in or
 an optional member; an omitted option returns the v1.4 response byte for byte.
 See [wire compatibility](../reference/wire-compatibility.md#clearview-phase-2-explain-a-retrieval-result).

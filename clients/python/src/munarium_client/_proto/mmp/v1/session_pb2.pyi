@@ -202,7 +202,7 @@ class GetSessionRequest(_message.Message):
     def __init__(self, session_id: _Optional[str] = ...) -> None: ...
 
 class SessionTurn(_message.Message):
-    __slots__ = ("ordinal", "query", "collections_searched", "hits_json", "envelope_json", "completion_json", "created_at")
+    __slots__ = ("ordinal", "query", "collections_searched", "hits_json", "envelope_json", "completion_json", "created_at", "skipped_json")
     ORDINAL_FIELD_NUMBER: _ClassVar[int]
     QUERY_FIELD_NUMBER: _ClassVar[int]
     COLLECTIONS_SEARCHED_FIELD_NUMBER: _ClassVar[int]
@@ -210,6 +210,7 @@ class SessionTurn(_message.Message):
     ENVELOPE_JSON_FIELD_NUMBER: _ClassVar[int]
     COMPLETION_JSON_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    SKIPPED_JSON_FIELD_NUMBER: _ClassVar[int]
     ordinal: int
     query: str
     collections_searched: _containers.RepeatedScalarFieldContainer[str]
@@ -217,7 +218,8 @@ class SessionTurn(_message.Message):
     envelope_json: str
     completion_json: str
     created_at: str
-    def __init__(self, ordinal: _Optional[int] = ..., query: _Optional[str] = ..., collections_searched: _Optional[_Iterable[str]] = ..., hits_json: _Optional[str] = ..., envelope_json: _Optional[str] = ..., completion_json: _Optional[str] = ..., created_at: _Optional[str] = ...) -> None: ...
+    skipped_json: str
+    def __init__(self, ordinal: _Optional[int] = ..., query: _Optional[str] = ..., collections_searched: _Optional[_Iterable[str]] = ..., hits_json: _Optional[str] = ..., envelope_json: _Optional[str] = ..., completion_json: _Optional[str] = ..., created_at: _Optional[str] = ..., skipped_json: _Optional[str] = ...) -> None: ...
 
 class GetSessionResponse(_message.Message):
     __slots__ = ("session_id", "uid", "runbook_ref", "access_level", "compartments", "state", "created_at", "turns")

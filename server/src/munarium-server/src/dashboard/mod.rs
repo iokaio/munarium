@@ -2807,9 +2807,11 @@ mod tests {
     // U6: separate facts stay separate
     // -----------------------------------------------------------------------
 
-    /// Against PostgreSQL: the collections list and a collection's page show
-    /// status, active index version, serving engine, residency on this
-    /// replica and build jobs as separate values read from the tables.
+    /// Against PostgreSQL: the collections list shows status, active index
+    /// version, documents, last source bound and inference as separate columns
+    /// (F5: six in all), the recent bulk uploads count stored and skipped
+    /// files apart (F15), and a collection's page shows serving engine,
+    /// residency on this replica and build jobs, read from the tables.
     #[tokio::test]
     async fn collection_facts_render_separately_on_postgres() {
         let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
@@ -2829,7 +2831,7 @@ mod tests {
         let col = format!("col-u6-{}", uuid::Uuid::new_v4().simple());
         let bare = format!("{col}-bare");
         let version = format!("iv-u6-{}", uuid::Uuid::new_v4().simple());
-        let seeds: [(&str, Vec<&str>); 4] = [
+        let seeds: [(&str, Vec<&str>); 7] = [
             (
                 "INSERT INTO collections (tenant_id, id, name, shape_ref) VALUES
                    ($1, $2, 'served', 's@1'), ($1, $3, 'bare', 's@1')",
@@ -2854,6 +2856,33 @@ mod tests {
                         ($1, 'job-u6-b', 'backfill', 'collection', $3, 'succeeded', 't')",
                 vec![&tenant, &col, &bare],
             ),
+            (
+                "INSERT INTO collection_sources (tenant_id, collection_id, source_id, bound_at)
+                 VALUES ($1, $2, 'src-a', '2026-12-07 15:37:19.5+00'),
+                        ($1, $2, 'src-b', '2026-12-06 09:00:00+00')",
+                vec![&tenant, &col],
+            ),
+            (
+                "INSERT INTO collection_inference_bindings
+                   (tenant_id, collection_id, revision, state, provider_config,
+                    timeout_ms, updated_by)
+                 VALUES ($1, $2, 1, 'enrolled', 'p', 1000, 't')",
+                vec![&tenant, &col],
+            ),
+            // F15: two stored, one skipped as already held, one failed.
+            (
+                "WITH b AS (
+                   INSERT INTO bulk_uploads (tenant_id, bulk_id, total, created_by, expires_at)
+                   VALUES ($1, 'blk-u6', 4, 't', now() + interval '1 day')
+                   RETURNING tenant_id, bulk_id)
+                 INSERT INTO bulk_upload_files
+                   (tenant_id, bulk_id, filename, sha256, bytes_len, media_type, status)
+                 SELECT b.tenant_id, b.bulk_id, f.name, 'h', 1, 'text/plain', f.status
+                   FROM b, (VALUES ('a', 'stored'), ('b', 'stored'),
+                                   ('c', 'skipped_existing'), ('d', 'failed'))
+                        AS f(name, status)",
+                vec![&tenant],
+            ),
         ];
         for (sql, params) in seeds {
             let mut q = sqlx::query(sql);
@@ -2865,32 +2894,52 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{sql}: {e}"));
         }
         let body = body_string(get(&state, "/admin/collections", Some("m"), false).await).await;
-        for header in [
-            "<th>collection status</th>",
-            "<th>active index version</th>",
+        assert!(
+            body.contains(
+                "<tr><th>collection</th><th>status</th><th>active index</th><th>documents</th><th>last source bound</th><th>inference</th></tr>"
+            ),
+            "{body}"
+        );
+        for moved in [
             "<th>serving engine</th>",
-            "<th>serving artifact on this replica</th>",
-            "<th>build jobs</th>",
+            "<th>shape</th>",
+            "<th>compartments</th>",
         ] {
-            assert!(body.contains(header), "{header}: {body}");
+            assert!(!body.contains(moved), "{moved}: {body}");
         }
-        // The served collection: four facts, four cells.
+        // The served collection: five facts, five cells, then the id
+        // unbroken under the name.
         assert!(
             body.contains(&format!(
-                r#"<td><span class="badge good">active</span></td><td><span class="badge good">exists</span> <code>{}</code></td><td><span class="badge">datastore</span></td><td><span class="muted">no serving artifact bound</span></td><td>0 running · 1 queued</td>"#,
+                r#"<td><span class="badge good">active</span></td><td><span class="badge good">exists</span> <code>{}</code></td><td>2</td><td>2026-12-07 15:37:19 UTC</td><td><span class="badge good">enrolled</span></td>"#,
                 charts::esc(&short(&version, 16))
             )),
             "{body}"
         );
-        // The bare one: active, but no version, default engine, no builds
-        // (a finished job is not one).
+        assert!(
+            body.contains(&format!(
+                r#"<code style="white-space:nowrap">{}</code>"#,
+                charts::esc(&col)
+            )),
+            "{body}"
+        );
+        // The bare one: active, but no version, nothing bound.
         assert!(
             body.contains(
-                r#"<td><span class="badge good">active</span></td><td><span class="badge warn">none</span> searches find nothing until a cutover</td><td><span class="badge">postgres</span> <span class="muted">default: no rollout row</span></td><td><span class="muted">no active version</span></td><td>0 running · 0 queued</td>"#
+                r#"<td><span class="badge good">active</span></td><td><span class="badge warn">none</span> searches find nothing until a cutover</td><td>0</td><td><span class="muted">no document bound yet</span></td><td><span class="muted">not bound to an inference endpoint</span></td>"#
             ),
             "{body}"
         );
         assert!(!body.contains("unavailable"), "{body}");
+        // F15: declared 4, stored 2, skipped 1, failed 1, pending 0.
+        assert!(
+            body.contains("<th>files stored</th><th>files skipped (already held)</th>"),
+            "{body}"
+        );
+        assert!(
+            body.contains("<td>4</td><td>2</td><td>1</td><td>1</td><td>0</td>"),
+            "{body}"
+        );
 
         let body = body_string(
             get(
@@ -2910,6 +2959,354 @@ mod tests {
         assert!(body.contains("0 running · 1 queued"), "{body}");
         assert_classes_styled("/admin/collections/{id}", &body);
         assert_status_cues_have_text("/admin/collections/{id}", &body);
+    }
+
+    // -----------------------------------------------------------------------
+    // S-04 (1.6.0): the inventory page defects, at page level
+    // -----------------------------------------------------------------------
+
+    /// Apply the fictional `article@1` shape the S-04 fixtures' runbooks use.
+    async fn s04_article_shape(state: &AppState, tenant: &str) {
+        crate::runbooks_api::op_apply_shape(
+            state,
+            tenant,
+            "apiVersion: munarium.ioka.io/v1
+kind: Shape
+metadata: { name: article, version: 1 }
+spec:
+  fact:
+    schema: { type: object }
+",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// A PostgreSQL-backed console state for one fresh tenant, with a mgmt
+    /// token `m`, and a mgmt token `mx` for a second tenant (`<tenant>-other`)
+    /// for isolation checks; `None` when no test database is configured.
+    async fn s04_pg_state(prefix: &str) -> Option<(Arc<AppState>, String)> {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!(
+                "console S-04 {prefix} PostgreSQL test NOT RUN: MUNARIUM_TEST_DATABASE_URL unset"
+            );
+            return None;
+        };
+        let tenant = format!("console-{prefix}-{}", uuid::Uuid::new_v4().simple());
+        let mut cfg = test_config(AuthMode::Static(vec![
+            ("m".into(), tenant.clone(), "mgmt".into()),
+            ("mx".into(), format!("{tenant}-other"), "mgmt".into()),
+        ]));
+        cfg.store = StoreKind::Postgres;
+        cfg.database_url = Some(url);
+        Some((AppState::new(cfg).await.expect("state"), tenant))
+    }
+
+    /// F3, against PostgreSQL: a turn records each permitted collection it
+    /// skipped and why (migration 0097). The REST transcript, its gRPC twin
+    /// and the session page all show the record, and a turn written before
+    /// the migration reads as "not recorded", never as "none skipped".
+    #[tokio::test]
+    async fn a_turn_keeps_its_skipped_collections_on_postgres() {
+        let Some((state, tenant)) = s04_pg_state("f3").await else {
+            return;
+        };
+        s04_article_shape(&state, &tenant).await;
+        let retrieval = state.retrieval_for(&tenant).unwrap();
+        let indexed = retrieval
+            .ensure_collection("indexed", "article@1", 0, &[], None)
+            .await
+            .unwrap();
+        let (source, _, _) = retrieval
+            .put_source(
+                "",
+                "text/plain",
+                "fixture/orchid.txt",
+                None,
+                b"Fictional orchid nebula notes.",
+            )
+            .await
+            .unwrap();
+        retrieval
+            .bind_source(&indexed.id, &source, None)
+            .await
+            .unwrap();
+        retrieval
+            .build_collection_index(&indexed.id, 400, 1, true)
+            .await
+            .unwrap();
+        // Permitted, but never indexed: the turn must skip it.
+        retrieval
+            .ensure_collection("pending", "article@1", 0, &[], None)
+            .await
+            .unwrap();
+        crate::runbooks_api::op_apply_runbook(
+            &state,
+            &tenant,
+            "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: { name: f3-session, version: 1 }\nspec:\n  collections: [{ name: indexed, shape: article@1 }, { name: pending, shape: article@1 }]\n  steps: [{ buildIndex: {} }]\n",
+        )
+        .await
+        .unwrap();
+        let access = munarium_access::AccessCtx::unrestricted("analyst", &tenant);
+        let session = crate::sessions_api::op_create_session(&state, &access, "f3-session")
+            .await
+            .unwrap()
+            .session_id;
+        let request =
+            serde_json::from_value(serde_json::json!({"query": "orchid", "complete": false}))
+                .unwrap();
+        let (turn, _) = crate::sessions_api::op_turn(&state, &access, &session, request, None)
+            .await
+            .unwrap();
+        assert_eq!(turn.skipped, vec!["pending".to_string()]);
+        // A turn written by a pre-1.6.0 Server: the column is NULL.
+        sqlx::query(
+            "INSERT INTO session_turns
+               (tenant_id, session_id, ordinal, uid, query, collections_searched,
+                hits, envelope)
+             VALUES ($1, $2, 2, 'analyst', 'before 1.6.0', '{indexed}', '[]', '[]')",
+        )
+        .bind(&tenant)
+        .bind(&session)
+        .execute(state.pg_pool().unwrap())
+        .await
+        .unwrap();
+
+        // REST: the recorded turn carries the record; the old one omits it.
+        let saved = crate::sessions_api::op_get_session(&state, &tenant, &session)
+            .await
+            .unwrap();
+        assert_eq!(saved.turns.len(), 2);
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(
+            json["turns"][0]["skipped"],
+            serde_json::json!([{"collection": "pending", "reason": "no_active_index"}])
+        );
+        assert!(json["turns"][1].get("skipped").is_none(), "{json}");
+        // gRPC: the same array, and empty for not recorded.
+        let pb = crate::grpc_platform::session_to_pb(saved);
+        let twin: serde_json::Value = serde_json::from_str(&pb.turns[0].skipped_json).unwrap();
+        assert_eq!(twin, json["turns"][0]["skipped"]);
+        assert_eq!(pb.turns[1].skipped_json, "");
+
+        // The page names the skipped collection and the reason.
+        let body = body_string(
+            get(
+                &state,
+                &format!("/admin/sessions/{session}"),
+                Some("m"),
+                false,
+            )
+            .await,
+        )
+        .await;
+        assert!(
+            body.contains(r#"<tr><td>collections skipped</td><td>pending <span class="muted">— no active index version, so there was nothing to search (<code>no_active_index</code>)</span></td></tr>"#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<tr><td>collections skipped</td><td><span class="muted">not recorded: this turn predates Server 1.6.0</span></td></tr>"#),
+            "{body}"
+        );
+        assert_classes_styled("/admin/sessions/{id}", &body);
+        assert_status_cues_have_text("/admin/sessions/{id}", &body);
+    }
+
+    /// F3 tenant isolation: a turn's skipped record stays in its tenant on
+    /// every read path. Another tenant cannot open the session by id (op,
+    /// MCP `get_session`, console page). And when that tenant holds a session
+    /// with the SAME id — the key is `(tenant_id, id)` — every read returns
+    /// that tenant's own empty transcript, so the turns queries' own tenant
+    /// filter is what keeps the record out, not only the session lookup.
+    #[tokio::test]
+    async fn a_turns_skipped_collections_stay_in_their_tenant_on_postgres() {
+        let Some((state, tenant)) = s04_pg_state("f3x").await else {
+            return;
+        };
+        let other = format!("{tenant}-other");
+        let pool = state.pg_pool().unwrap();
+        let session = format!("ses-{}", uuid::Uuid::new_v4().simple());
+        let add_session = |t: String| {
+            sqlx::query(
+                "INSERT INTO sessions (tenant_id, id, uid, runbook_ref, access_level)
+                 VALUES ($1, $2, 'analyst', 'f3x@1', 0)",
+            )
+            .bind(t)
+            .bind(session.clone())
+            .execute(pool)
+        };
+        add_session(tenant.clone()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO session_turns
+               (tenant_id, session_id, ordinal, uid, query, collections_searched,
+                hits, envelope, skipped)
+             VALUES ($1, $2, 1, 'analyst', 'q', '{indexed}', '[]', '[]',
+                     '[{\"collection\": \"pending\", \"reason\": \"no_active_index\"}]')",
+        )
+        .bind(&tenant)
+        .bind(&session)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mcp_args = |id: &str| {
+            let mut args = serde_json::Map::new();
+            args.insert("session_id".into(), serde_json::json!(id));
+            args
+        };
+        let owner = munarium_access::AccessCtx::unrestricted("analyst", &tenant);
+        let outsider = munarium_access::AccessCtx::unrestricted("analyst", &other);
+
+        // Positive control: the owning tenant reads the record on each path.
+        let own = crate::sessions_api::op_get_session(&state, &tenant, &session)
+            .await
+            .unwrap();
+        assert_eq!(
+            own.turns[0].skipped.as_ref().unwrap()[0].collection,
+            "pending"
+        );
+        let own_mcp = crate::mcp_tools::session_projection(&state, &owner, &mcp_args(&session))
+            .await
+            .unwrap();
+        assert!(own_mcp.to_string().contains("no_active_index"), "{own_mcp}");
+        let resp = get(
+            &state,
+            &format!("/admin/sessions/{session}"),
+            Some("m"),
+            false,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(body_string(resp).await.contains("no_active_index"));
+
+        // Another tenant cannot open the session at all.
+        assert!(matches!(
+            crate::sessions_api::op_get_session(&state, &other, &session).await,
+            Err(KernelError::NotFound { .. })
+        ));
+        assert!(
+            crate::mcp_tools::session_projection(&state, &outsider, &mcp_args(&session))
+                .await
+                .is_err()
+        );
+        let resp = get(
+            &state,
+            &format!("/admin/sessions/{session}"),
+            Some("mx"),
+            false,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let body = body_string(resp).await;
+        assert!(!body.contains("pending"), "{body}");
+        assert!(!body.contains("no_active_index"), "{body}");
+
+        // Same session id in the other tenant: its own, empty transcript.
+        add_session(other.clone()).await.unwrap();
+        let theirs = crate::sessions_api::op_get_session(&state, &other, &session)
+            .await
+            .unwrap();
+        assert!(theirs.turns.is_empty(), "{:?}", theirs.turns);
+        assert!(crate::grpc_platform::session_to_pb(theirs).turns.is_empty());
+        let their_mcp =
+            crate::mcp_tools::session_projection(&state, &outsider, &mcp_args(&session))
+                .await
+                .unwrap();
+        assert!(!their_mcp.to_string().contains("pending"), "{their_mcp}");
+        let resp = get(
+            &state,
+            &format!("/admin/sessions/{session}"),
+            Some("mx"),
+            false,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_string(resp).await;
+        assert!(!body.contains("pending"), "{body}");
+        assert!(!body.contains("no_active_index"), "{body}");
+    }
+
+    /// F6, F9, F12 and F13 at page level, against PostgreSQL: the audit
+    /// request id wraps, the storage legends keep their emphasis inside the
+    /// sentence, an empty build jobs list explains in-process builds, and a
+    /// runbook's API line shows `@`.
+    #[tokio::test]
+    async fn inventory_page_defects_are_fixed_on_postgres() {
+        let Some((state, tenant)) = s04_pg_state("s04").await else {
+            return;
+        };
+        s04_article_shape(&state, &tenant).await;
+        let pool = state.pg_pool().expect("pool").clone();
+        sqlx::query(
+            "INSERT INTO interactions
+               (tenant_id, id, uid, request_id, plane, method, status, latency_ms)
+             VALUES ($1, 'int-s04', 'u', 'req-01a2512720bb78b1b2b60090000000000', 'rest',
+                     'GET /v1/collections', 200, 3)",
+        )
+        .bind(&tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::runbooks_api::op_apply_runbook(
+            &state,
+            &tenant,
+            "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: { name: handbook-qa, version: 1 }\nspec:\n  collections: [{ name: handbook, shape: article@1 }]\n  steps: [{ buildIndex: {} }]\n",
+        )
+        .await
+        .unwrap();
+
+        // F6
+        let body = body_string(get(&state, "/admin/audit", Some("m"), false).await).await;
+        assert!(
+            body.contains(r#"<code style="overflow-wrap:anywhere">req-01a2512720bb78b1b2b60090000000000</code>"#),
+            "{body}"
+        );
+        // F9
+        let body = body_string(get(&state, "/admin/storage", Some("m"), false).await).await;
+        assert!(body.contains("<em>as of last verification</em>"), "{body}");
+        assert_eq!(
+            storage::split_legends(&body),
+            Vec::<String>::new(),
+            "{body}"
+        );
+        // F12
+        let body = body_string(get(&state, "/admin/build-jobs", Some("m"), false).await).await;
+        assert!(
+            body.contains("<code>buildIndex</code> step builds in-process"),
+            "{body}"
+        );
+        assert!(body.contains(r#"href="/admin/runbooks#runs""#), "{body}");
+        let runbooks = body_string(get(&state, "/admin/runbooks", Some("m"), false).await).await;
+        assert!(
+            runbooks.contains(r#"<h2 id="runs">runs</h2>"#),
+            "{runbooks}"
+        );
+        // F13
+        let body =
+            body_string(get(&state, "/admin/runbooks/handbook-qa@1", Some("m"), false).await).await;
+        assert!(
+            body.contains("<code class=\"cmd\">GET /v1/runbooks/handbook-qa@1</code>"),
+            "{body}"
+        );
+        assert!(!body.contains("handbook-qa%401"), "{body}");
+    }
+
+    /// F8 at page level: the providers legend is one block, so its sentence
+    /// does not split into columns at the inline `<code>`.
+    #[tokio::test]
+    async fn the_providers_legend_renders_as_one_block() {
+        let state = state(static_auth()).await;
+        let body = body_string(get(&state, "/admin/providers", Some("m"), false).await).await;
+        assert!(
+            body.contains("The reserved config name <code>default</code> resolves"),
+            "{body}"
+        );
+        assert_eq!(
+            storage::split_legends(&body),
+            Vec::<String>::new(),
+            "{body}"
+        );
     }
 
     // -----------------------------------------------------------------------

@@ -200,10 +200,18 @@ pub(super) async fn hub(
         r#"<h2>hosted runbooks</h2><div class="card">{runbooks_html}</div>
 <h2>published shapes</h2><div class="card">{shapes_html}</div>
 <h2>chronology rules</h2><div class="card">{chrono_html}</div>
-<h2>runs</h2>{runs_html}
+<h2 id="runs">runs</h2>{runs_html}
 <div class="notice">Publishing stays on the API/CLI by design (<code>mmctl apply -f</code>, <code>mmctl bundle apply</code>): the applied bytes are the deploy artifact, and GitOps is their source of truth. This page reads them.</div>"#
     );
     render(&admin, "runbooks", "Runbooks", &body)
+}
+
+/// A path segment for the displayed API line (F13). `@` is a legal path
+/// character (RFC 3986 `pchar`), and `/v1/runbooks/handbook-qa@1` is the
+/// request an operator would type, so it is shown unencoded; everything
+/// else is encoded as `path_segment` does.
+fn api_segment(s: &str) -> String {
+    path_segment(s).replace("%40", "@")
 }
 
 /// /admin/runbooks/{name} — one runbook (latest, or name@version) as
@@ -473,7 +481,7 @@ pub(super) async fn runbook(
         runs,
         pre(&src.yaml),
         complete_result(
-            &format!("GET /v1/runbooks/{}", path_segment(&src.runbook_ref)),
+            &format!("GET /v1/runbooks/{}", api_segment(&src.runbook_ref)),
             Some(&format!(
                 "mmctl runbook info {}",
                 shell_word(&src.runbook_ref)
@@ -1112,5 +1120,19 @@ pub(super) async fn approve_confirm(
             conflict("This step was approved by another request first. Nothing changed.")
         }
         Err(e) => notice(&admin, "runbooks", &title, &e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F13: the API line shows `@`, not `%40`, and still encodes what a
+    /// path segment cannot carry.
+    #[test]
+    fn the_api_line_shows_the_version_separator_unencoded() {
+        assert_eq!(api_segment("handbook-qa@1"), "handbook-qa@1");
+        assert_eq!(api_segment("a b/c@2"), "a%20b%2Fc@2");
+        assert_eq!(path_segment("handbook-qa@1"), "handbook-qa%401");
     }
 }

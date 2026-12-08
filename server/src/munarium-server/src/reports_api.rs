@@ -779,6 +779,12 @@ pub struct CollectionOps {
     /// Build jobs for this collection or one of its versions, by state.
     pub builds_running: i64,
     pub builds_pending: i64,
+    /// When a source was last bound to the collection, as
+    /// `YYYY-MM-DD HH:MM:SS UTC`; `None` when nothing is bound.
+    pub last_bound_at: Option<String>,
+    /// The inference binding's state (`bound`, `enrolled`, `rolled_back`);
+    /// `None` when the collection has no binding.
+    pub inference_state: Option<String>,
 }
 
 /// [`CollectionOps`] for every collection of the tenant, or for one.
@@ -795,6 +801,8 @@ pub async fn op_collection_ops(
         Option<String>,
         i64,
         i64,
+        Option<String>,
+        Option<String>,
     )> = sqlx::query_as(
         "SELECT c.id, av.id, r.serving, b.artifact_id,
                     (SELECT count(*) FROM index_build_jobs j
@@ -808,7 +816,12 @@ pub async fn op_collection_ops(
                         AND ((j.scope_kind = 'collection' AND j.scope_id = c.id)
                              OR j.index_version_id IN (SELECT v.id FROM index_versions v
                                                         WHERE v.tenant_id = $1
-                                                          AND v.collection_id = c.id)))
+                                                          AND v.collection_id = c.id))),
+                    (SELECT to_char(max(s.bound_at) AT TIME ZONE 'UTC',
+                                    'YYYY-MM-DD HH24:MI:SS \"UTC\"')
+                       FROM collection_sources s
+                      WHERE s.tenant_id = $1 AND s.collection_id = c.id),
+                    ib.state
                FROM collections c
                LEFT JOIN LATERAL (SELECT v.id FROM index_versions v
                                    WHERE v.tenant_id = $1 AND v.collection_id = c.id
@@ -818,6 +831,8 @@ pub async fn op_collection_ops(
                       ON r.tenant_id = $1 AND r.scope_kind = 'collection' AND r.scope_id = c.id
                LEFT JOIN index_artifact_bindings b
                       ON b.tenant_id = $1 AND b.index_version_id = av.id AND b.slot = 'serving'
+               LEFT JOIN collection_inference_bindings ib
+                      ON ib.tenant_id = $1 AND ib.collection_id = c.id
               WHERE c.tenant_id = $1 AND ($2::text IS NULL OR c.id = $2)",
     )
     .bind(tenant)
@@ -828,15 +843,24 @@ pub async fn op_collection_ops(
     Ok(rows
         .into_iter()
         .map(
-            |(collection_id, active_version, serving_engine, serving_artifact, run, pend)| {
-                CollectionOps {
-                    collection_id,
-                    active_version,
-                    serving_engine,
-                    serving_artifact,
-                    builds_running: run,
-                    builds_pending: pend,
-                }
+            |(
+                collection_id,
+                active_version,
+                serving_engine,
+                serving_artifact,
+                run,
+                pend,
+                last_bound_at,
+                inference_state,
+            )| CollectionOps {
+                collection_id,
+                active_version,
+                serving_engine,
+                serving_artifact,
+                builds_running: run,
+                builds_pending: pend,
+                last_bound_at,
+                inference_state,
             },
         )
         .collect())

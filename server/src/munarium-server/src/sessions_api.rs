@@ -1822,16 +1822,20 @@ pub async fn op_turn_covered(
         .as_ref()
         .map(|h| crate::error::to_json(h, "turn hierarchy"))
         .transpose()?;
+    // F3: the recorded turn keeps what it skipped and why, so the transcript
+    // explains an empty result after the fact. Every skip today is a member
+    // with no active index version (`KernelError::NotFound` above).
+    let skipped_json = crate::error::to_json(&skipped_records(&skipped), "turn skipped")?;
     let mut ordinal: i32 = 0;
     for attempt in 0..3 {
         let inserted: std::result::Result<i32, sqlx::Error> = sqlx::query_scalar(
             "INSERT INTO session_turns
                 (tenant_id, session_id, ordinal, uid, query, collections_searched,
-                 hits, envelope, completion, hierarchy)
+                 hits, envelope, completion, hierarchy, skipped)
              VALUES ($1,$2,
                      (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM session_turns
                        WHERE tenant_id = $1 AND session_id = $2),
-                     $3,$4,$5,$6,$7,$8,$9)
+                     $3,$4,$5,$6,$7,$8,$9,$10)
              RETURNING ordinal",
         )
         .bind(tenant)
@@ -1845,6 +1849,7 @@ pub async fn op_turn_covered(
         // NULL when no profile ran — an empty object would claim a
         // hierarchy ran and decided nothing.
         .bind(&hierarchy_json)
+        .bind(&skipped_json)
         .fetch_one(crate::runbooks_api::pool(state)?)
         .await;
         match inserted {
@@ -1907,6 +1912,22 @@ pub async fn op_turn_covered(
     ))
 }
 
+/// The reason recorded for a member skipped because it has no active index
+/// version. It is the same code a `collection_availability` member outcome
+/// carries for that case.
+pub const SKIPPED_NO_ACTIVE_INDEX: &str = "no_active_index";
+
+/// The skipped members of a turn as recorded: each name with its reason.
+pub(crate) fn skipped_records(skipped: &[String]) -> Vec<dto::SkippedCollectionDto> {
+    skipped
+        .iter()
+        .map(|c| dto::SkippedCollectionDto {
+            collection: c.clone(),
+            reason: SKIPPED_NO_ACTIVE_INDEX.into(),
+        })
+        .collect()
+}
+
 #[allow(clippy::type_complexity)]
 pub async fn op_get_session(
     state: &AppState,
@@ -1935,8 +1956,10 @@ pub async fn op_get_session(
         sqlx::types::Json<dto::json::LiteralValue>,
         Option<sqlx::types::Json<dto::json::LiteralValue>>,
         String,
+        Option<sqlx::types::Json<Vec<dto::SkippedCollectionDto>>>,
     )> = sqlx::query_as(
-        "SELECT ordinal, query, collections_searched, hits, envelope, completion, created_at::text
+        "SELECT ordinal, query, collections_searched, hits, envelope, completion, created_at::text,
+                skipped
            FROM session_turns WHERE tenant_id = $1 AND session_id = $2 ORDER BY ordinal",
     )
     .bind(tenant)
@@ -1955,7 +1978,7 @@ pub async fn op_get_session(
         turns: turns
             .into_iter()
             .map(
-                |(ordinal, query, searched, hits, envelope, completion, created_at)| {
+                |(ordinal, query, searched, hits, envelope, completion, created_at, skipped)| {
                     dto::SessionTurnDto {
                         ordinal: ordinal as u32,
                         query,
@@ -1964,6 +1987,7 @@ pub async fn op_get_session(
                         envelope: envelope.0 .0,
                         completion: completion.map(|v| v.0 .0),
                         created_at,
+                        skipped: skipped.map(|v| v.0),
                     }
                 },
             )

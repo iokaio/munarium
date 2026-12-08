@@ -76,6 +76,20 @@ for registry availability, digests and public signing instructions. The detailed
   checked for scripts, labels, CSRF fields, styles, state markers, secret
   markers, stacked-table labels, served links, `view` forms and the
   plaintext banner. A navigation page without cases fails. Test-only.
+- Console page fixes (1.6.0 unit S-04). The collections list has six
+  columns: collection, status, active index, documents, last source bound
+  and inference; the other facts are on each collection's page. Recent bulk
+  uploads count files stored and files skipped as already held separately.
+  The audit trail's request id wraps inside its card. The providers and
+  tiered-storage legends no longer split around inline code or emphasis.
+  An empty build jobs list explains that runbook `buildIndex` steps build
+  in-process, and links recent runs. The runbook page's API line shows `@`
+  rather than `%40`.
+- A recorded session turn keeps the collections it skipped and the reason for
+  each. `GET /v1/sessions/{id}` returns them as `skipped` on each turn, and
+  `SessionService.GetSession` as `skipped_json`; both are absent or empty on
+  turns recorded earlier. The console's session page shows them. Additive
+  migration `0097_session_turn_skipped.sql` adds the nullable column.
 
 ## 1.5.3 — 2026-12-07
 
