@@ -247,7 +247,7 @@ fn tier_cards(s: &StorageSnapshot) -> String {
 <div class="card">
   <h3>L2 — shared object store</h3>
   {}
-  <p class="legend">Counts come from the catalog. Object existence is <em>as of last verification</em>; this page never contacts the store.</p>
+  <p class="legend"><span>Counts come from the catalog. Object existence is <em>as of last verification</em>; this page never contacts the store.</span></p>
 </div>
 <div class="card">
   <h3>L1 — per-node local cache</h3>
@@ -338,7 +338,7 @@ fn nodes_table(s: &StorageSnapshot) -> String {
         return r#"<h2>Nodes</h2>
 <div class="card">
   <p>No node has reported.</p>
-  <p class="legend">This is <em>unknown</em>, not <em>empty</em>: a fleet cannot be judged by who happens to answer. Compare against the expectations above.</p>
+  <p class="legend"><span>This is <em>unknown</em>, not <em>empty</em>: a fleet cannot be judged by who happens to answer. Compare against the expectations above.</span></p>
 </div>"#
             .to_string();
     }
@@ -484,6 +484,55 @@ fn human_bytes(n: i64) -> String {
     }
 }
 
+/// Legends whose prose would be split by the stylesheet (F8, F9).
+///
+/// `.legend` is a flex row (`charts::STYLE`), built for swatch legends.
+/// Bare text beside an inline element at the legend's top level makes
+/// each piece its own flex item, so emphasis gets 16 px gaps around it and
+/// a long sentence breaks into columns. Prose legends wrap their text in
+/// one `<span>`. Returns the start of each offending legend.
+#[cfg(test)]
+pub(super) fn split_legends(html: &str) -> Vec<String> {
+    // Links are left out: link legends (window pickers, pagers) are rows
+    // of separate controls by design.
+    const INLINE: &[&str] = &["em", "strong", "code", "b", "i"];
+    let tags = super::html_checks::tags(html);
+    let mut out = Vec::new();
+    for (k, open) in tags.iter().enumerate() {
+        let is_legend = !open.closing
+            && open
+                .attr("class")
+                .is_some_and(|c| c.split_whitespace().any(|c| c == "legend"));
+        if !is_legend {
+            continue;
+        }
+        let end_of = |t: &super::html_checks::Tag| t.at + html[t.at..].find('>').unwrap() + 1;
+        let (mut depth, mut text, mut inline) = (0usize, false, false);
+        let mut cursor = end_of(open);
+        for t in &tags[k + 1..] {
+            if depth == 0 && !html[cursor..t.at].trim().is_empty() {
+                text = true;
+            }
+            cursor = end_of(t);
+            if t.closing {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            } else {
+                if depth == 0 && INLINE.contains(&t.name.as_str()) {
+                    inline = true;
+                }
+                depth += 1;
+            }
+        }
+        if text && inline {
+            out.push(html[open.at..(open.at + 80).min(html.len())].to_string());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,6 +663,29 @@ mod tests {
             !html.contains("No node has reported.</p>\n  <p>0 nodes"),
             "{html}"
         );
+    }
+
+    /// F9: the emphasised phrases in the storage legends sit inside one
+    /// flex item, so the stylesheet cannot open gaps around them.
+    #[test]
+    fn emphasis_in_a_legend_is_not_split_from_its_sentence() {
+        let mut s = snapshot("datastore");
+        s.nodes.clear();
+        let html = render_body(&s);
+        assert!(html.contains("<em>as of last verification</em>"), "{html}");
+        assert!(
+            html.contains("<em>unknown</em>, not <em>empty</em>"),
+            "{html}"
+        );
+        assert_eq!(split_legends(&html), Vec::<String>::new());
+        // The check itself catches the 1.5.3 markup.
+        let old = r#"<p class="legend">This is <em>unknown</em>, not <em>empty</em>.</p>"#;
+        assert_eq!(split_legends(old).len(), 1);
+        // A swatch legend and a legend of paragraphs are not prose to join.
+        let swatches = r#"<div class="legend"><span>a</span><span>b</span></div>"#;
+        let paragraphs = r#"<div class="legend"><p><strong>x</strong> y</p><p>z</p></div>"#;
+        assert!(split_legends(swatches).is_empty());
+        assert!(split_legends(paragraphs).is_empty());
     }
 
     #[test]

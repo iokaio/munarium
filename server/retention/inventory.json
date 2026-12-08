@@ -1509,20 +1509,23 @@
         "completion": "jsonb",
         "interaction_id": "text",
         "created_at": "timestamptz",
-        "hierarchy": "jsonb"
+        "hierarchy": "jsonb",
+        "skipped": "jsonb"
       },
       "content": "Query, hits, envelopes, completion and hierarchy may copy source text/generated answers/sealed evidence.",
       "json_content": {
         "hits": "Serialized collection hits and citation text.",
         "envelope": "Collection provenance envelopes, pinned versions and source references.",
         "completion": "Generated text, model audit and usage.",
-        "hierarchy": "Hierarchy decision, layer, citation and evidence-id metadata; sealed result rows are not stored here today. Completion may copy rendered evidence."
+        "hierarchy": "Hierarchy decision, layer, citation and evidence-id metadata; sealed result rows are not stored here today. Completion may copy rendered evidence.",
+        "skipped": "Names of permitted collections the turn skipped and a reason code; NULL on turns recorded before the column existed."
       },
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "sessions",
       "origins": [
         "src/munarium-store-pg/migrations/0013_sessions.sql",
-        "src/munarium-store-pg/migrations/0024_turn_hierarchy.sql"
+        "src/munarium-store-pg/migrations/0024_turn_hierarchy.sql",
+        "src/munarium-store-pg/migrations/0097_session_turn_skipped.sql"
       ]
     },
     "gate_findings": {

@@ -1049,9 +1049,12 @@ pub struct BulkUploadRow {
     pub created_at: String,
     pub expires_at: String,
     pub completed_at: Option<String>,
-    /// Files stored this session OR skipped because the bytes already
-    /// existed — both mean "the corpus holds it".
+    /// Files whose bytes this session stored.
     pub stored: i64,
+    /// Files skipped because the corpus already held their bytes. Counted
+    /// apart from `stored` (F15): both mean "the corpus holds it", but only
+    /// `stored` means this upload wrote it.
+    pub skipped: i64,
     pub failed: i64,
     pub pending: i64,
 }
@@ -1074,10 +1077,12 @@ pub async fn op_recent_bulk_uploads(
         i64,
         i64,
         i64,
+        i64,
     )> = sqlx::query_as(
         "SELECT b.bulk_id, b.label, b.status, b.total, b.created_by,
                 b.created_at::text, b.expires_at::text, b.completed_at::text,
-                count(f.filename) FILTER (WHERE f.status IN ('stored', 'skipped_existing')),
+                count(f.filename) FILTER (WHERE f.status = 'stored'),
+                count(f.filename) FILTER (WHERE f.status = 'skipped_existing'),
                 count(f.filename) FILTER (WHERE f.status = 'failed'),
                 count(f.filename) FILTER (WHERE f.status = 'pending')
            FROM bulk_uploads b
@@ -1105,6 +1110,7 @@ pub async fn op_recent_bulk_uploads(
                 expires_at,
                 completed_at,
                 stored,
+                skipped,
                 failed,
                 pending,
             )| BulkUploadRow {
@@ -1117,6 +1123,7 @@ pub async fn op_recent_bulk_uploads(
                 expires_at,
                 completed_at,
                 stored,
+                skipped,
                 failed,
                 pending,
             },

@@ -2057,7 +2057,7 @@ async fn list_runbooks(
 /// `get_session`: the session header and one turn or a short page of turns,
 /// with the native field values of `GET /v1/sessions/{id}`, read with a
 /// bounded store query. Authority was checked before dispatch.
-async fn session_projection(
+pub(crate) async fn session_projection(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     args: &Args,
@@ -2103,8 +2103,10 @@ async fn session_projection(
         sqlx::types::Json<munarium_api_types::json::LiteralValue>,
         Option<sqlx::types::Json<munarium_api_types::json::LiteralValue>>,
         String,
+        Option<sqlx::types::Json<Vec<munarium_api_types::SkippedCollectionDto>>>,
     )> = sqlx::query_as(
-        "SELECT ordinal, query, collections_searched, hits, envelope, completion, created_at::text
+        "SELECT ordinal, query, collections_searched, hits, envelope, completion, created_at::text,
+                skipped
            FROM session_turns
           WHERE tenant_id = $1 AND session_id = $2 AND ordinal >= $3
             AND ($5 = false OR ordinal = $3)
@@ -2123,7 +2125,7 @@ async fn session_projection(
         .into_iter()
         .take(limit as usize)
         .map(
-            |(ordinal, query, searched, hits, envelope, completion, created_at)| {
+            |(ordinal, query, searched, hits, envelope, completion, created_at, skipped)| {
                 munarium_api_types::SessionTurnDto {
                     ordinal: ordinal as u32,
                     query,
@@ -2132,6 +2134,7 @@ async fn session_projection(
                     envelope: envelope.0 .0,
                     completion: completion.map(|v| v.0 .0),
                     created_at,
+                    skipped: skipped.map(|v| v.0),
                 }
             },
         )

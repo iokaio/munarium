@@ -64,6 +64,11 @@ fn pager(shown: usize, total: i64, newest: Option<String>, older: Option<String>
 // providers
 // ---------------------------------------------------------------------------
 
+/// The providers legend (F8): one sentence-level block. Its text is wrapped
+/// in a single `<span>` because `.legend` is a flex row, which split the
+/// 1.5.3 legend into columns at the inline `<code>`.
+const PROVIDERS_LEGEND: &str = r#"<div class="legend"><span>source: applied = a tenant ProviderConfig (POST /v1/providers); default = synthesized from the family's MUNARIUM_SECRET_* env var. The reserved config name <code>default</code> resolves anthropic → openai → openrouter, first usable credential wins. Ollama uses an applied config with an explicit endpoint and model; credential readiness also includes local endpoints that need no key.</span></div>"#;
+
 pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
@@ -147,7 +152,7 @@ pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: Heade
     };
     let body = format!(
         r#"<h2>configured providers</h2><div class="card">{configs}</div>
-<div class="legend">source: applied = a tenant ProviderConfig (POST /v1/providers); default = synthesized from the family's MUNARIUM_SECRET_* env var. The reserved config name <code>default</code> resolves anthropic → openai → openrouter, first usable credential wins. Ollama uses an applied config with an explicit endpoint and model; credential readiness also includes local endpoints that need no key.</div>
+{PROVIDERS_LEGEND}
 <h2>completion token spend by provider/model (all time)</h2><div class="card">{spend}</div>
 <div class="notice">Token facts only — dollar pricing lives upstream. Live provider probes are <a href="/healthai">/healthai</a> (legacy mode probes cloud defaults; managed diagnostics mode probes capped tenant configs with management access. Named provider health checks do not request completions).</div>"#
     );
@@ -179,6 +184,10 @@ pub(super) struct CollectionFacts {
     pub residency: String,
     /// Build jobs for the collection, running and queued, each labeled.
     pub builds: String,
+    /// When a source was last bound to the collection.
+    pub last_bound: String,
+    /// The inference binding's state, or that there is none.
+    pub inference: String,
 }
 
 /// Whether this replica's local (L1) cache holds an artifact. Process state,
@@ -243,8 +252,10 @@ pub(super) fn collection_facts(
             pill("none", Tone::Warn)
         ),
     };
-    let (engine, residency, builds) = match ops {
+    let (engine, residency, builds, last_bound, inference) = match ops {
         Err(reason) => (
+            unavailable(reason),
+            unavailable(reason),
             unavailable(reason),
             unavailable(reason),
             unavailable(reason),
@@ -281,7 +292,24 @@ pub(super) fn collection_facts(
                 },
                 o.builds_pending
             );
-            (engine, residency, builds)
+            let last_bound = match &o.last_bound_at {
+                Some(at) => esc(at),
+                None => r#"<span class="muted">no document bound yet</span>"#.to_string(),
+            };
+            let inference = match o.inference_state.as_deref() {
+                None => {
+                    r#"<span class="muted">not bound to an inference endpoint</span>"#.to_string()
+                }
+                Some(s) => pill(
+                    s,
+                    match s {
+                        "enrolled" => Tone::Good,
+                        "rolled_back" => Tone::Warn,
+                        _ => Tone::Neutral,
+                    },
+                ),
+            };
+            (engine, residency, builds, last_bound, inference)
         }
     };
     CollectionFacts {
@@ -290,39 +318,37 @@ pub(super) fn collection_facts(
         engine,
         residency,
         builds,
+        last_bound,
+        inference,
     }
 }
 
+/// One row of the collections list (F5): six columns, so that none wraps
+/// at 1440 px. Shape, access level, compartments, serving engine,
+/// residency, build jobs and creation time are on the collection's page.
+/// The id sits under the name and never breaks mid-token.
 fn collection_row(c: &dto::CollectionDto, f: CollectionFacts) -> Vec<String> {
     vec![
-        link(&format!("/admin/collections/{}", c.id), &c.name),
-        format!("<code>{}</code>", esc(&c.id)),
-        link(&format!("/admin/shapes/{}", c.shape_ref), &c.shape_ref),
-        c.access_level.to_string(),
-        list_or_dash(&c.compartments),
-        c.source_count.to_string(),
+        format!(
+            r#"{}<br><code style="white-space:nowrap">{}</code>"#,
+            link(&format!("/admin/collections/{}", c.id), &c.name),
+            esc(&c.id)
+        ),
         f.status,
         f.active_index,
-        f.engine,
-        f.residency,
-        f.builds,
-        esc(&c.created_at),
+        c.source_count.to_string(),
+        f.last_bound,
+        f.inference,
     ]
 }
 
 const COLLECTION_HEADERS: &[&str] = &[
     "collection",
-    "id",
-    "shape",
-    "level",
-    "compartments",
-    "bound sources",
-    "collection status",
-    "active index version",
-    "serving engine",
-    "serving artifact on this replica",
-    "build jobs",
-    "created",
+    "status",
+    "active index",
+    "documents",
+    "last source bound",
+    "inference",
 ];
 
 pub(super) async fn collections(
@@ -355,7 +381,7 @@ pub(super) async fn collections(
                 .collect();
             let note = match &ops {
                 Err(e) if !rows.is_empty() => format!(
-                    r#"<div class="notice">serving engine, residency and build jobs unavailable: {}</div>"#,
+                    r#"<div class="notice">last source bound and inference unavailable: {}</div>"#,
                     esc(e)
                 ),
                 _ => String::new(),
@@ -372,6 +398,7 @@ pub(super) async fn collections(
                 "status",
                 "files declared",
                 "files stored",
+                "files skipped (already held)",
                 "files failed",
                 "files pending",
                 "opened by",
@@ -388,6 +415,7 @@ pub(super) async fn collections(
                         esc(&b.status),
                         b.total.to_string(),
                         b.stored.to_string(),
+                        b.skipped.to_string(),
                         b.failed.to_string(),
                         b.pending.to_string(),
                         esc(&b.created_by),
@@ -402,8 +430,7 @@ pub(super) async fn collections(
     };
     let body = format!(
         r#"<h2>collections</h2><div class="card">{table}</div>
-<div class="legend">level = the access level a capability token must dominate; compartments = the need-to-know tags it must carry (all of them). Physical index data is never deleted by any API — retirement is soft.</div>
-<div class="legend">Each operational fact is its own column: whether the collection is active, whether an active index version exists, which engine serves it, whether the serving artifact is in this replica's cache (replicas differ), and its build jobs.</div>
+<div class="legend"><span>documents = sources bound to the collection; last source bound = when one was last bound. Open a collection for its shape, access level, compartments, serving engine, whether its serving artifact is in this replica's cache, and its build jobs. Physical index data is never deleted by any API — retirement is soft.</span></div>
 <h2>recent bulk upload sessions</h2><div class="card">{bulk}</div>"#
     );
     render(&admin, "collections", "Collections", &body)
@@ -713,6 +740,35 @@ pub(super) async fn sessions(
     render(&admin, "sessions", "Sessions", &body)
 }
 
+/// What a turn skipped and why (F3), from the recorded turn. A turn
+/// recorded before Server 1.6.0 has no record, which is said rather than
+/// shown as "none skipped".
+fn skipped_cell(skipped: Option<&[dto::SkippedCollectionDto]>) -> String {
+    match skipped {
+        None => r#"<span class="muted">not recorded: this turn predates Server 1.6.0</span>"#
+            .to_string(),
+        Some([]) => r#"<span class="muted">no permitted collection was skipped</span>"#.to_string(),
+        Some(list) => list
+            .iter()
+            .map(|c| {
+                let why = match c.reason.as_str() {
+                    crate::sessions_api::SKIPPED_NO_ACTIVE_INDEX => {
+                        "no active index version, so there was nothing to search"
+                    }
+                    _ => "skipped",
+                };
+                format!(
+                    r#"{} <span class="muted">— {} (<code>{}</code>)</span>"#,
+                    esc(&c.collection),
+                    why,
+                    esc(&c.reason)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("<br>"),
+    }
+}
+
 pub(super) async fn session(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -770,6 +826,7 @@ pub(super) async fn session(
             kv(&[
                 ("query", esc(&t.query)),
                 ("collections searched", list_or_dash(&t.collections_searched)),
+                ("collections skipped", skipped_cell(t.skipped.as_deref())),
             ]),
             json_block(&t.hits),
         ));
@@ -1463,7 +1520,7 @@ pub(super) async fn audit(
                                 .unwrap_or_else(|| "—".into()),
                             e.request_id
                                 .as_deref()
-                                .map(|r| format!("<code>{}</code>", esc(r)))
+                                .map(request_id_cell)
                                 .unwrap_or_else(|| "—".into()),
                             e.token_jti
                                 .as_deref()
@@ -1499,6 +1556,14 @@ pub(super) async fn audit(
 <div class="notice">Every /v1 request is one row (uid-attributed; bodies capped and never shown here — <code>GET /v1/reports/audit?bodies=true</code> has them). Dashboard reads are not captured. One <code>x-munarium-request-id</code> ties a failing response, its log span, and its row together.</div>"#
     );
     render(&admin, "audit", "Audit trail", &body)
+}
+
+/// An audit row's request id (F6). A request id is one long token with no
+/// break opportunity, so without `overflow-wrap:anywhere` it sets the
+/// column's minimum width and the table runs past the card at 1440 px.
+/// `anywhere`, unlike `break-word`, also lowers that minimum width.
+fn request_id_cell(id: &str) -> String {
+    format!(r#"<code style="overflow-wrap:anywhere">{}</code>"#, esc(id))
 }
 
 /// Minimal percent-encoding for query values and path segments we build
@@ -1845,6 +1910,8 @@ mod tests {
             serving_artifact: artifact.map(String::from),
             builds_running: 1,
             builds_pending: 2,
+            last_bound_at: None,
+            inference_state: None,
         }
     }
 
@@ -1925,7 +1992,13 @@ mod tests {
             Err("needs the postgres store <x>"),
             &never,
         );
-        for v in [&f.engine, &f.residency, &f.builds] {
+        for v in [
+            &f.engine,
+            &f.residency,
+            &f.builds,
+            &f.last_bound,
+            &f.inference,
+        ] {
             assert!(v.contains(">unavailable</span>"), "{v}");
             assert!(v.contains("needs the postgres store &lt;x&gt;"), "{v}");
             assert!(
@@ -1935,5 +2008,98 @@ mod tests {
         }
         // The DTO-backed facts are still shown.
         assert!(f.active_index.contains(">exists</span>"));
+    }
+
+    /// F5: the collections list has six columns, one per header, and the
+    /// collection id cannot break mid-token.
+    #[test]
+    fn the_collections_list_has_six_columns_and_unbroken_ids() {
+        assert_eq!(
+            COLLECTION_HEADERS,
+            &[
+                "collection",
+                "status",
+                "active index",
+                "documents",
+                "last source bound",
+                "inference"
+            ]
+        );
+        let mut o = ops(Some("iv-1"), None, None);
+        o.last_bound_at = Some("2026-12-07 15:37:19 UTC".into());
+        o.inference_state = Some("enrolled".into());
+        let c = collection("active", Some("iv-1"));
+        let row = collection_row(&c, collection_facts(&c, Ok(&o), &never));
+        assert_eq!(row.len(), COLLECTION_HEADERS.len());
+        assert_eq!(
+            row[0],
+            r#"<a href="/admin/collections/col-1">contracts</a><br><code style="white-space:nowrap">col-1</code>"#
+        );
+        assert_eq!(row[3], "3");
+        assert_eq!(row[4], "2026-12-07 15:37:19 UTC");
+        assert_eq!(row[5], r#"<span class="badge good">enrolled</span>"#);
+
+        // Nothing bound: says so, rather than an empty cell or "none".
+        let o = ops(None, None, None);
+        let c = collection("active", None);
+        let row = collection_row(&c, collection_facts(&c, Ok(&o), &never));
+        assert!(row[4].contains("no document bound yet"), "{}", row[4]);
+        assert!(
+            row[5].contains("not bound to an inference endpoint"),
+            "{}",
+            row[5]
+        );
+        // A rolled-back binding is a warning, not a plain fact.
+        let mut o = ops(None, None, None);
+        o.inference_state = Some("rolled_back".into());
+        let f = collection_facts(&c, Ok(&o), &never);
+        assert_eq!(
+            f.inference,
+            r#"<span class="badge warn">rolled_back</span>"#
+        );
+    }
+
+    /// F6: the audit request id may wrap anywhere, so it cannot push the
+    /// table past its card; it is still escaped.
+    #[test]
+    fn the_audit_request_id_wraps_inside_its_cell() {
+        assert_eq!(
+            request_id_cell("req-01a25<1>"),
+            r#"<code style="overflow-wrap:anywhere">req-01a25&lt;1&gt;</code>"#
+        );
+    }
+
+    /// F8: the providers legend is one flex item, so its sentence is not
+    /// split into columns at the inline `<code>`.
+    #[test]
+    fn the_providers_legend_is_one_block() {
+        assert!(PROVIDERS_LEGEND.contains("<code>default</code>"));
+        assert_eq!(
+            super::super::storage::split_legends(PROVIDERS_LEGEND),
+            Vec::<String>::new()
+        );
+    }
+
+    /// F3: each recorded state of a turn's skipped list reads differently:
+    /// not recorded, none skipped, and each skipped collection with its
+    /// reason. Names are escaped; an unknown reason is still shown.
+    #[test]
+    fn a_turns_skipped_collections_render_with_their_reasons() {
+        assert!(skipped_cell(None).contains("not recorded"));
+        assert!(skipped_cell(Some(&[])).contains("no permitted collection was skipped"));
+        let list = [
+            dto::SkippedCollectionDto {
+                collection: "a<b".into(),
+                reason: "no_active_index".into(),
+            },
+            dto::SkippedCollectionDto {
+                collection: "c".into(),
+                reason: "later_reason".into(),
+            },
+        ];
+        assert_eq!(
+            skipped_cell(Some(&list)),
+            r#"a&lt;b <span class="muted">— no active index version, so there was nothing to search (<code>no_active_index</code>)</span><br>c <span class="muted">— skipped (<code>later_reason</code>)</span>"#
+        );
     }
 }

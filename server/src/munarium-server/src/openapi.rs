@@ -445,6 +445,7 @@ impl Modify for SecurityAddon {
         munarium_api_types::SourceRetentionRecord,
         munarium_api_types::SourceRetentionList,
         munarium_api_types::SessionTurnDto,
+        munarium_api_types::SkippedCollectionDto,
         munarium_api_types::SessionResponse,
         munarium_api_types::CreateCollectionRequest,
         munarium_api_types::CollectionDto,

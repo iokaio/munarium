@@ -279,7 +279,20 @@ public final class SessionsApi {
         }
     }
 
-    /** One stored transcript row (JSON-shaped fields ride verbatim). */
+    /**
+     * A permitted collection a turn did not search, and why (Server 1.6.0).
+     * {@code reason} is {@code no_active_index} today — a string, not an
+     * enum, so a newer server's code arrives readable.
+     */
+    public record SkippedCollection(String collection, String reason) {}
+
+    /**
+     * One stored transcript row (JSON-shaped fields ride verbatim).
+     *
+     * <p>{@code skipped} (Server 1.6.0) lists the permitted collections the
+     * turn skipped, each with its reason: empty = none skipped; null = not
+     * recorded, for a turn from before Server 1.6.0 or an older server.
+     */
     public record SessionTurn(
             int ordinal,
             String query,
@@ -287,7 +300,21 @@ public final class SessionsApi {
             JsonNode hits,
             JsonNode envelope,
             JsonNode completion,
-            String createdAt) {}
+            String createdAt,
+            List<SkippedCollection> skipped) {
+        /** The 1.5 component list: no skipped collections. */
+        public SessionTurn(
+                int ordinal,
+                String query,
+                List<String> collectionsSearched,
+                JsonNode hits,
+                JsonNode envelope,
+                JsonNode completion,
+                String createdAt) {
+            this(ordinal, query, collectionsSearched, hits, envelope, completion, createdAt,
+                    null);
+        }
+    }
 
     public record Session(
             String sessionId,
