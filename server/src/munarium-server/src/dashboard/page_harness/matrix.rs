@@ -1546,10 +1546,17 @@ async fn author_validate_export_download_and_apply_review() {
     assert_eq!(status, 409);
     assert!(String::from_utf8(bytes).unwrap().contains("stale_review"));
     let before = stub.seen().len();
-    stub.set("POST", "/v1/assets", Reply::Json(403, json!({
-        "type": "https://munarium.ioka.io/problems/matrix/tenant_mismatch",
-        "detail": "The credential belongs to a different tenant."
-    })));
+    stub.set(
+        "POST",
+        "/v1/assets",
+        Reply::Json(
+            403,
+            json!({
+                "type": "https://munarium.ioka.io/problems/matrix/tenant_mismatch",
+                "detail": "The credential belongs to a different tenant."
+            }),
+        ),
+    );
     let (_, status, bytes) = author_post(
         &page.state,
         "/admin/matrix/author/apply",
@@ -1558,7 +1565,9 @@ async fn author_validate_export_download_and_apply_review() {
     )
     .await;
     assert_eq!(status, 403);
-    assert!(String::from_utf8(bytes).unwrap().contains("tenant_mismatch"));
+    assert!(String::from_utf8(bytes)
+        .unwrap()
+        .contains("tenant_mismatch"));
     let seen = stub.seen();
     let requests = &seen[before..];
     let writes: Vec<_> = requests.iter().filter(|row| row.method == "POST").collect();
