@@ -1556,7 +1556,7 @@ mod tests {
         // An explicit console URL wins over the service address, verbatim —
         // it names the console, so nothing is appended to it.
         let mut cfg = test_config(static_auth());
-        cfg.matrix_base_url = Some("http://matrix.internal:8180".into());
+        cfg.matrix_base_url = Some("https://matrix.internal:8180".into());
         cfg.matrix_admin_url = Some("https://matrix.example.com/admin/".into());
         let state = AppState::new(cfg).await.expect("state");
         let body = body_string(get(&state, "/admin/matrix", Some("m"), false).await).await;
