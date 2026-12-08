@@ -33,7 +33,9 @@ and control values for fixture credentials before writing each PNG.
 
 Run with `-Interim` while wave 4 is still in progress. That run prints the
 pending cases. The standard command requires all cases, then runs the
-plaintext variant to capture the transport notices.
+plaintext variant to capture the transport notices. The full run seeds an
+enrolled collection, an open document enumeration pass and a prior denial
+for the corresponding reviews.
 
 Review the [screenshots](../docs/design/server-ui-1.6/screenshots/README.md)
 before committing them.

@@ -130,8 +130,8 @@ async function captureForms(page, suffix, errors) {
 }
 
 async function reviewUrl(page, source, label) {
-  const links = page.getByRole("link", { name: label })
-    .filter({ hasNotText: /documentation|guide/i });
+  const links = typeof label === "string" ? page.locator(label)
+    : page.getByRole("link", { name: label }).filter({ hasNotText: /documentation|guide/i });
   const buttons = page.locator('form[method="get" i]').getByRole("button", { name: label });
   const target = await links.count()
     ? await links.first().getAttribute("href")
@@ -146,7 +146,7 @@ async function reviewUrl(page, source, label) {
 
 try {
   console.log(`Chromium ${browser.version()}, ${tls ? "TLS" : "plaintext opt-out"} variant`);
-  const ids = await seed();
+  const ids = await seed(interim);
   const extraSession = await newConsole(desktop);
   await extraSession.context.close();
   for (const viewport of [desktop, phone]) {

@@ -46,6 +46,7 @@ services:
       - data:/var/lib/postgresql/data
       - ./databases.sql:/docker-entrypoint-initdb.d/01-databases.sql:ro
       - ./postgres.sh:/fixtures/postgres.sh:ro
+      - ./document-status.sql:/fixtures/document-status.sql:ro
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, smoke, -d, smoke]
       interval: 2s

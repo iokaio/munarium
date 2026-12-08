@@ -48,6 +48,10 @@ function Invoke-Capture($files) {
         docker compose @files up --no-build -d proxy lens
         docker compose @files run --no-deps --rm -e NODE_EXTRA_CA_CERTS=/tls/ca.crt browser node --input-type=module --eval 'import { ready, server } from "./fixtures.mjs"; await ready(server, "/version");'
         docker compose @files up --no-build -d matrix
+        if (!$Interim) {
+            docker compose @files run --no-deps --rm -e NODE_EXTRA_CA_CERTS=/tls/ca.crt browser node --input-type=module --eval 'import { ready, matrix } from "./fixtures.mjs"; await ready(matrix, "/version");'
+            docker compose @files exec -T postgres psql -U smoke -d matrix -v ON_ERROR_STOP=1 -f /fixtures/document-status.sql
+        }
         docker compose @files run --no-deps --rm browser
     }
     finally {

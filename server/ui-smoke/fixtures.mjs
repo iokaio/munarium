@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 export const tls = process.env.SMOKE_SCHEME !== "http";
 export const server = `${tls ? "https" : "http"}://server:8080`;
-const matrix = `${tls ? "https" : "http"}://matrix:8180`;
+export const matrix = `${tls ? "https" : "http"}://matrix:8180`;
 const lens = `${tls ? "https" : "http"}://lens:8787`;
 export const proxy = "https://proxy:4180";
 export const credentials = [];
@@ -93,7 +93,7 @@ function folderScope(name, path, sourceClass) {
   return `folder:${hash.digest("hex")}`;
 }
 
-export async function seed() {
+export async function seed(interim) {
   await Promise.all([ready(server, "/version"), ready(matrix, "/version"),
     ready(lens, "/readyz"), ready(proxy, "/ping")]);
   const rw = api(server, process.env.SMOKE_RW);
@@ -172,6 +172,21 @@ spec:
     embedding: { model: "lens-reference/embedding-v1-64d", policy: "prefer" },
     rerank: { model: "lens-reference/rerank-v1", policy: "prefer" },
   });
+  let rollbackCollection;
+  if (!interim) {
+    const enrolled = await rw("POST", "/v1/collections", {
+      name: "harbour-log", shape_ref: "harbour-documents@1",
+      description: "Daily log of pier inspections.",
+    });
+    rollbackCollection = enrolled.collection_id ?? enrolled.id;
+    const binding = await mgmt("PUT", `/v1/collections/${rollbackCollection}/inference`, {
+      expected_revision: 0, provider_config: "harbour-lens",
+      rerank: { model: "lens-reference/rerank-v1", policy: "prefer" },
+    });
+    await mgmt("POST", `/v1/collections/${rollbackCollection}/inference/enroll`, {
+      expected_revision: binding.revision,
+    });
+  }
 
   await matrixRw("POST", "/v1/assets", asset("DataSource", "harbour-register", `
   adapter: postgres
@@ -211,6 +226,26 @@ spec:
       conflict: preserve_and_disclose
 `));
   await matrixRw("POST", "/v1/assets", pierContract);
+  if (!interim) {
+    const view = `
+  source: harbour-register
+  measures:
+    pier_count: {type: int64, additivity: additive}
+  dimensions:
+    name: {type: string}
+  filters: {allowedDimensions: [name]}
+  maxDimensions: 1
+  limits: {maxRows: 25, maxBytes: 16384, timeoutMs: 3000}
+  evidence: {retentionDays: 30, replayLevel: sealed_result}
+  verifiedQuestions:
+    - question: How many piers are registered?
+      intent: {measures: [pier_count]}
+      expect: {rows: 1}
+`;
+    await matrixRw("POST", "/v1/assets", asset("MetricView", "pier-metrics", `${view}  view: public.pier_metrics\n`));
+    await matrixRw("POST", "/v1/assets", asset("DataView", "pier-counts",
+      view.replace("pier_count: {type", "pier_count: {op: count, type") + "  table: piers\n"));
+  }
   await matrixRw("POST", "/v1/assets", asset("DocumentSource", "harbour-notices", `
   connector: folder
   connection: {settings: {path: notices}}
@@ -234,6 +269,6 @@ spec:
 
   return {
     collection: collectionId, token: token.jti, session: session.session_id,
-    job: job.job_id, run: run.run_id, matrixJob: matrixSync.jobs?.[0],
+    job: job.job_id, run: run.run_id, matrixJob: matrixSync.jobs?.[0], rollbackCollection,
   };
 }
