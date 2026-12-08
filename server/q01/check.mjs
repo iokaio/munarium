@@ -114,6 +114,8 @@ async function check(label, test) {
 
 async function signIn(browser, identity, path = "/admin") {
   const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  page.setDefaultNavigationTimeout(15_000);
   await page.goto(`${proxy}/oauth2/start?rd=${encodeURIComponent(path)}`);
   const [response] = await Promise.all([
     page.waitForResponse((res) => new URL(res.url()).pathname === path &&
@@ -186,6 +188,22 @@ async function exercise(browser) {
   await transportChecks(mgmt?.page, mgmt?.response);
   if (upstream) return;
 
+  await check("Proxy sign-in uses at least three secure session-cookie chunks", async () => {
+    const chunks = (await mgmt.page.context().cookies(proxy))
+      .filter((item) => /^_oauth2_proxy_\d+$/.test(item.name));
+    assert.ok(chunks.length >= 3);
+    assert.ok(chunks.every((item) => item.secure));
+  });
+  await check("Refused console handle on the login page is cleared without reissue", async () => {
+    const { page } = await signIn(browser, "management");
+    assert.ok((await page.context().cookies(proxy)).some((item) => item.name === cookie));
+    await page.context().addCookies([{ name: cookie, value: "refused-fixture-handle", url: proxy + "/", secure: true }]);
+    assert.equal((await page.goto(proxy + "/admin/login")).status(), 401);
+    assert.equal((await page.context().cookies(proxy)).filter((item) => item.name === cookie).length, 0);
+    assert.equal(await page.getByRole("link", { name: "Sign in again" }).count(), 1);
+    await page.context().close();
+  });
+
   let viewer;
   await check("Mapped viewer can read and sees no actions", async () => {
     viewer = await signIn(browser, "viewer", "/admin/matrix/sources/harbour-register");
@@ -243,13 +261,32 @@ async function exercise(browser) {
   await check("Sign-out clears IdP SSO and reopening the console requires sign-in", async () => {
     const { page } = mgmt;
     await page.goto(proxy + "/admin");
-    await page.locator('form[action="/admin/logout"] button').click();
-    await page.waitForLoadState();
+    const sessionCookies = (await page.context().cookies(proxy)).filter((item) => proxyCookie.test(item.name));
+    const provider = new URL(process.env.Q01_SIGN_OUT_URL);
+    const [serverLogout, proxyLogout, providerLogout, landing] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === "/admin/logout"),
+      page.waitForResponse((response) => new URL(response.url()).pathname === "/oauth2/sign_out"),
+      page.waitForResponse((response) => new URL(response.url()).pathname === provider.pathname),
+      page.waitForResponse((response) => response.url() === proxy + "/"),
+      page.locator('form[action="/admin/logout"] button').click(),
+    ]);
+    const proxyTarget = new URL(await serverLogout.headerValue("location"), proxy);
+    assert.equal(proxyTarget.pathname, "/oauth2/sign_out");
+    assert.equal(proxyTarget.searchParams.get("rd"), provider.href);
+    assert.equal(await proxyLogout.headerValue("location"), provider.href);
+    const cleared = (await proxyLogout.headersArray())
+      .filter(({ name }) => name.toLowerCase() === "set-cookie")
+      .map(({ value }) => value.split("=", 1)[0]);
+    assert.ok(sessionCookies.length >= 3 && sessionCookies.every(({ name }) => cleared.includes(name)));
+    assert.equal(await providerLogout.headerValue("location"), proxy + "/");
+    assert.equal(landing.status(), 200);
+    assert.equal(page.url(), proxy + "/");
+    assert.equal(await page.getByRole("heading", { name: "Signed out", exact: true }).count(), 1);
+    const cookies = await page.context().cookies(proxy);
+    assert.equal(cookies.filter((item) => item.name === cookie || proxyCookie.test(item.name)).length, 0);
     await page.goto(proxy + "/admin");
     assert.equal(new URL(page.url()).pathname, "/authorize");
     assert.equal(await page.getByRole("link", { name: "management", exact: true }).count(), 1);
-    const cookies = await page.context().cookies(proxy);
-    assert.equal(cookies.filter((item) => item.name === cookie || proxyCookie.test(item.name)).length, 0);
   });
 }
 

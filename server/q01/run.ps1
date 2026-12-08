@@ -17,7 +17,11 @@ $settings = if ($dry) { Join-Path $state '.env' } else { Join-Path $scratch '.en
 $stateFile = Join-Path $state 'fixtures.json'
 $gate = Join-Path $env:USERPROFILE '.cargo/gate/gated.ps1'
 $base = @('--project-name', $project, '-f', "$serverRoot/ui-smoke/compose.yaml", '-f', "$PSScriptRoot/compose.yaml")
-if ($dry) { $base += @('--profile', 'dry') }
+if ($dry) {
+    $base += @('-f', "$PSScriptRoot/dry.yaml", '--profile', 'dry')
+    # Compose expands DNS settings even when starting only the resolver.
+    $env:Q01_DNS_ADDRESS = '127.0.0.11'
+}
 $keys = 'Q01_TENANT_ID', 'Q01_CLIENT_ID', 'Q01_CLIENT_SECRET', 'Q01_MGMT_GROUP', 'Q01_VIEW_GROUP', 'Q01_COOKIE_SECRET', 'Q01_SIGN_OUT_URL'
 $results = [Collections.Generic.List[string]]::new()
 
@@ -60,10 +64,10 @@ function Use-Settings {
     $env:SMOKE_OIDC_SECRET = if ($dry) { $identity.Q01_CLIENT_SECRET } else { 'unused' }
     $env:SMOKE_COOKIE = $identity.Q01_COOKIE_SECRET
     $env:Q01_MODE = if ($dry) { 'dry' } else { 'live' }
-    $env:Q01_SIGN_OUT_DOMAIN = if ($dry) { 'issuer:8443' } else { 'login.microsoftonline.com' }
+    $env:Q01_SIGN_OUT_DOMAIN = if ($dry) { 'issuer.q01.test:8443' } else { 'login.microsoftonline.com' }
     $env:Q01_HOST_PORT = if ($dry) { '0' } else { '4180' }
     $env:Q01_ORIGIN = if ($dry) { 'https://proxy:4180' } else { 'https://q01-console.localhost:4180' }
-    $env:Q01_ISSUER = if ($dry) { 'https://issuer:8443' } else {
+    $env:Q01_ISSUER = if ($dry) { 'https://issuer.q01.test:8443' } else {
         "https://login.microsoftonline.com/$($identity.Q01_TENANT_ID)/v2.0"
     }
     # A JSON-quoted scalar is also valid YAML. The map stays in scratch.
@@ -119,6 +123,12 @@ function Build-Images {
 }
 
 function Start-Main {
+    if ($dry) {
+        Invoke-Compose up --no-build -d resolver
+        $resolver = Invoke-Compose ps -q resolver
+        $env:Q01_DNS_ADDRESS = docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $resolver
+        if (!$env:Q01_DNS_ADDRESS) { throw 'The disposable DNS resolver has no IPv4 address.' }
+    }
     $bootstrap = @('-f', "$serverRoot/ui-smoke/bootstrap.yaml")
     docker compose @base @bootstrap up --no-build -d server
     $enabled = $false
@@ -171,6 +181,24 @@ function Compare-Journal {
     Result 'Matrix journal and Server action match on request ID and subject' $ok
 }
 
+function Check-Sync {
+    $status = ''
+    for ($attempt = 0; $attempt -lt 30; $attempt++) {
+        $status = Read-Database matrix @'
+SELECT j.state || '|' || COALESCE(r.refusal_json->>'code', '')
+FROM matrix.sync_jobs j LEFT JOIN matrix.sync_runs r ON r.id = j.run_id
+WHERE j.tenant_id = 'harbour' AND j.source_name = 'harbour-register' AND j.entity = 'piers'
+ORDER BY j.created_at DESC, j.id DESC LIMIT 1
+'@
+        if ($status -match '^(done|refused|failed)\|') { break }
+        Start-Sleep -Seconds 2
+    }
+    Result 'Harbour register CDC sync completed' ($status -eq 'done|')
+    if ($status -match '^(refused|failed)\|([a-z0-9_]+)$') {
+        Write-Host "CDC sync ended with $($Matches[2])"
+    }
+}
+
 function Confirm-Observed([string]$Label) {
     Result $Label ((Read-Host "Observed $Label [y/N]") -eq 'y')
 }
@@ -178,6 +206,13 @@ function Confirm-Observed([string]$Label) {
 function Check-Pass {
     if ($env:Q01_PASS -eq 'main') {
         Result 'Server qualified Lens over HTTPS during startup' $true
+        if ($dry) {
+            $PSNativeCommandUseErrorActionPreference = $false
+            Invoke-Compose run --rm --no-deps dns-check | Out-Null
+            $dnsCode = $LASTEXITCODE
+            $PSNativeCommandUseErrorActionPreference = $true
+            Result 'System musl resolver reproduced IPv6-only failure with working IPv4' ($dnsCode -eq 0)
+        }
     }
     $PSNativeCommandUseErrorActionPreference = $false
     $lines = @(Invoke-Browser check)
@@ -187,7 +222,10 @@ function Check-Pass {
         if ($line -match '^(PASS|FAIL) ') { $results.Add($line); Write-Host $line }
     }
     if ($code -ne 0 -and !($lines -match '^FAIL ')) { Result 'Browser checker ran to completion' $false }
-    if ($env:Q01_PASS -eq 'main') { Compare-Journal }
+    if ($env:Q01_PASS -eq 'main') {
+        Compare-Journal
+        Check-Sync
+    }
     if ($dry) { return }
     if ($env:Q01_PASS -eq 'main') {
         $proxySessions = @{}
@@ -217,7 +255,7 @@ function Write-Receipt([string]$Name) {
     $lensRevision = '5f6bca8d4dda0e29eac05e18777171854ea5aa07'
     $buildInfo = [Collections.Generic.List[string]]::new()
     $services = @('server', 'matrix', 'lens', 'proxy', 'postgres')
-    if ($dry) { $services += 'issuer' }
+    if ($dry) { $services += @('issuer', 'resolver') }
     foreach ($service in $services) {
         $container = Invoke-Compose ps -q $service
         $digest = docker inspect --format '{{.Image}}' $container
@@ -292,7 +330,7 @@ try {
             $cookie = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).Replace('+', '-').Replace('/', '_')
             @('Q01_TENANT_ID=fixture', 'Q01_CLIENT_ID=q01-fixture', "Q01_CLIENT_SECRET=$(New-Secret)",
                 'Q01_MGMT_GROUP=management', 'Q01_VIEW_GROUP=viewer', "Q01_COOKIE_SECRET=$cookie",
-                'Q01_SIGN_OUT_URL=https://issuer:8443/end-session') |
+                'Q01_SIGN_OUT_URL=https://issuer.q01.test:8443/end-session?post_logout_redirect_uri=https%3A%2F%2Fproxy%3A4180%2F') |
                 Set-Content -LiteralPath $settings
         }
         $fixtures | ConvertTo-Json | Set-Content -LiteralPath $stateFile

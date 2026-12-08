@@ -70,12 +70,15 @@ TLS. Only the two private hops into the plaintext Server listener change.
    shows **Session revoked** on both reloads. Choose **Sign in again** in the
    viewer profile and confirm a deliberate new sign-in restores viewer access.
    In the management profile click **Sign out** and complete any Entra
-   logout prompt. Reopen `/admin` and confirm Entra shows its sign-in
+   logout prompt. Confirm the return to `/` shows **Signed out**.
+   In DevTools, confirm the proxy sign-out response expires all proxy
+   session-cookie chunks. Reopen `/admin` and confirm Entra shows its sign-in
    screen or account picker. A silent return to the console fails the check.
 8. **Run the main checks.** Run
    `pwsh -NoProfile -File server/q01/run.ps1 Check` and answer the
    observation prompts from steps 5–7. The checker also compares the two
-   audit stores and exercises direct forwarded-header refusals and the
+   audit stores, verifies that the harbour-register CDC job completed, and
+   exercises direct forwarded-header refusals and the
    labelled break-glass token sign-in over the private HTTPS listener.
 9. **Start and check the upstream pass.** Run
    `pwsh -NoProfile -File server/q01/run.ps1 Upstream`. Use a fresh browser
@@ -98,9 +101,13 @@ TLS. Only the two private hops into the plaintext Server listener change.
 
 Run `pwsh -NoProfile -File server/q01/run.ps1 Dry`. The script uses the
 disposable S-19 HTTPS issuer with separate management, viewer and unmapped
-identities and an extra group-overage case. The issuer keeps an SSO cookie
-and clears it at its end-session endpoint. The browser checks repeated
-viewer reloads after revocation and reopens the console after sign-out.
+identities and an extra group-overage case. The issuer keeps an SSO cookie,
+issues ID tokens large enough to split the proxy session cookie, and clears
+its SSO cookie at the end-session endpoint. The dry DNS fixture supplies a
+working IPv4 address alongside 64 unreachable IPv6 addresses. The browser
+checks repeated viewer reloads after revocation, clears every proxy chunk
+at sign-out, and reopens the console. The CDC check waits for the worker,
+whose fixture publication matches the source's projection and row policy.
 The script runs both passes, writes
 `server/scratch/q01/dry-receipt.md` and removes the Docker project and its
 local source image tags. The issuer never starts in an Entra run. Heavy

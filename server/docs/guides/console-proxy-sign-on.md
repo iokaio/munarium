@@ -202,8 +202,11 @@ token when you reopen the console.
 For Microsoft Entra, use
 `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/logout` and add
 a `post_logout_redirect_uri` query parameter with the URL-encoded public
-console origin. Register that return URI on the Entra app and allowlist
-`login.microsoftonline.com` in oauth2-proxy. Reopening the console should
+console origin, including its trailing slash. Register that return URI
+on the Entra app and allowlist `login.microsoftonline.com` in oauth2-proxy.
+Let anonymous `GET /` requests reach Server with oauth2-proxy's
+`--skip-auth-route=GET=^/$`. Server serves the **Signed out** page at this
+route when the provider logout URL is configured. Reopening `/admin` should
 show Entra's sign-in or account picker. [Microsoft Entra sign-out](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc#send-a-sign-out-request)
 
 After sign-out or revocation, Server refuses to create another session

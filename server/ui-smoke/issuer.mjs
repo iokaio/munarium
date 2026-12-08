@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Disposable OIDC fixture. All identities are fictional, and its
 // signing key and single-use authorization codes exist only in this process.
-import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
 
-const issuer = "https://issuer:8443";
+const issuer = process.env.Q01_ISSUER ?? "https://issuer:8443";
 const clientId = process.env.Q01_CLIENT_ID ?? "smoke-console";
 const callback = process.env.Q01_CALLBACK ?? "https://proxy:4180/oauth2/callback";
 const privateClientSecret = process.env.SMOKE_OIDC_SECRET;
@@ -40,6 +40,9 @@ function idToken(nonce, choice) {
   const identity = choice ? {
     ...user, ...choices[choice], sub: choice, name: choice,
     preferred_username: choice, email: `${choice}@example.test`,
+    // Use an opaque, incompressible claim to exercise the real proxy's
+    // cookie splitting without granting any additional authority.
+    fixture_padding: randomBytes(1600).toString("base64url"),
   } : user;
   const claims = encode({ ...identity, iss: issuer, aud: clientId, iat: now, exp: now + 3600, nonce });
   const input = `${header}.${claims}`;
@@ -60,9 +63,13 @@ const server = createServer({
     .find((cookie) => cookie.startsWith(ssoCookie + "="))?.slice(ssoCookie.length + 1);
 
   if (choices && request.method === "GET" && pathname === "/end-session") {
+    const target = new URL("/", callback).href;
+    if (query.get("post_logout_redirect_uri") !== target) {
+      return json(response, { error: "invalid_post_logout_redirect_uri" }, 400);
+    }
     sso.delete(session);
     response.writeHead(302, {
-      location: new URL("/", callback).href,
+      location: target,
       "set-cookie": `${ssoCookie}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`,
       "cache-control": "no-store",
     });
@@ -140,7 +147,7 @@ const server = createServer({
     }
     return json(response, {
       id_token: idToken(grant.nonce, grant.choice),
-      access_token: randomUUID(),
+      access_token: choices ? randomBytes(2100).toString("base64url") : randomUUID(),
       token_type: "Bearer",
       expires_in: 3600,
     });

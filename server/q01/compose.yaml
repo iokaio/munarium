@@ -2,8 +2,12 @@
 # Apply after ui-smoke/compose.yaml. Relative mounts resolve from ui-smoke.
 x-no-logs: &no-logs {driver: none}
 services:
+  postgres:
+    command: [-c, wal_level=logical]
+    volumes:
+      - ../q01/cdc.sql:/docker-entrypoint-initdb.d/02-q01-cdc.sql:ro
   tls-init:
-    command: [tls-init, --out, /tls/generated, --keep-existing, --name, server, --name, matrix, --name, lens, --name, proxy, --name, issuer, --name, postgres, --san, q01-console.localhost]
+    command: [tls-init, --out, /tls/generated, --keep-existing, --name, server, --name, matrix, --name, lens, --name, proxy, --name, issuer, --name, postgres, --san, q01-console.localhost, --san, issuer.q01.test]
   tls-distribute:
     # Use both public roots and the disposable CA so oauth2-proxy verifies
     # the provider and the Server upstream.
@@ -59,6 +63,7 @@ services:
       OAUTH2_PROXY_PASS_ACCESS_TOKEN: "false"
       OAUTH2_PROXY_PASS_HOST_HEADER: "true"
       OAUTH2_PROXY_WHITELIST_DOMAINS: ${Q01_SIGN_OUT_DOMAIN}
+      OAUTH2_PROXY_SKIP_AUTH_ROUTES: GET=^/$
     ports: !override ["127.0.0.1:${Q01_HOST_PORT}:4180"]
   browser:
     profiles: [checks]
@@ -73,6 +78,7 @@ services:
       Q01_ORIGIN: ${Q01_ORIGIN}
       Q01_PASS: ${Q01_PASS}
       Q01_MODE: ${Q01_MODE}
+      Q01_SIGN_OUT_URL: ${Q01_SIGN_OUT_URL}
 
 networks:
   default:
