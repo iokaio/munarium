@@ -2,45 +2,45 @@
   "$comment": "The compatibility record for the Munarium client libraries. Generated and maintained by hand at release time. Update this file, never the historical notes in README.md, which are a dated changelog of what was true when they were written.",
   "policy": "Each Clients minor release supports the current Server minor and the one before it (N and N-1). A breaking MMP wire change bumps mmp_contract_major; Server serves both majors for one Server minor release so Clients can move without a flag day. Clients version independently of Server: a shared version number on a given release is a coincidence of that release, not a rule.",
   "mmp_contract_major": 1,
-  "updated": "2026-12-07",
-  "target_server": "1.5.3",
+  "updated": "2026-12-08",
+  "target_server": "1.6.0",
   "clients": {
     "rust": {
-      "version": "1.5.3",
+      "version": "1.6.0",
       "package": "munarium-client",
       "registry": "crates.io",
       "supported_server": [
-        "1.5",
-        "1.4"
+        "1.6",
+        "1.5"
       ]
     },
     "python": {
-      "version": "1.5.3",
+      "version": "1.6.0",
       "package": "munarium-client",
       "registry": "PyPI",
       "supported_server": [
-        "1.5",
-        "1.4"
+        "1.6",
+        "1.5"
       ]
     },
     "dotnet": {
-      "version": "1.5.3",
+      "version": "1.6.0",
       "package": "Ioka.Munarium.Client",
       "registry": "NuGet",
       "supported_server": [
-        "1.5",
-        "1.4"
+        "1.6",
+        "1.5"
       ]
     },
     "java": {
-      "version": "1.5.3",
+      "version": "1.6.0",
       "package": "io.ioka.munarium:munarium-client",
       "registry": "Maven Central",
       "supported_server": [
-        "1.5",
-        "1.4"
+        "1.6",
+        "1.5"
       ]
     }
   },
-  "note": "Server client packages 1.5.3 target Server 1.5.3 with the declared N/N-1 range 1.5/1.4. See the client README for current registry availability. The upcoming Server 1.6 release adds the console actions and inference APIs and defaults its listeners to HTTPS. New operations require a Server that implements them, and platform operations also require its enrolled platform profile. Matrix client compatibility is maintained in iokaio/munarium-matrix."
+  "note": "Server client packages 1.6.0 target Server 1.6.0 with the declared N/N-1 range 1.6/1.5. See the client README for current registry availability. Server 1.6 adds the console actions and inference APIs and defaults its listeners to HTTPS. New operations require a Server that implements them, and platform operations also require its enrolled platform profile. Matrix client compatibility is maintained in iokaio/munarium-matrix."
 }

@@ -230,7 +230,7 @@ function Write-Receipt([string]$Name) {
         "# Q-01 $Name receipt"
         ''
         "- Date (UTC): $([DateTime]::UtcNow.ToString('yyyy-MM-dd'))"
-        "- Server 1.6.0 qualification source (package 1.5.3): $revision"
+        "- Server 1.6.0 qualification source (package 1.6.0): $revision"
         "- Matrix $matrixVersion source: $matrixRevision"
         "- Lens 1.6.0 source: $lensRevision"
         '- oauth2-proxy: 7.12.0'

@@ -779,7 +779,7 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
 name = "munarium-api-types"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "munarium-proto",
  "serde",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-client"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-client-conformance"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "base64",
  "futures-util",
@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-proto"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "prost",
  "prost-types",

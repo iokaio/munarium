@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 #: The server version this client tracks (lockstep with the repo workspace).
-TARGET_SERVER_VERSION = "1.5.3"
+TARGET_SERVER_VERSION = "1.6.0"
 
 
 @dataclass(slots=True)

@@ -217,6 +217,11 @@ signed image pulled from Docker Hub and promoted the certified index. The
 AMD64 rehearsal exercised the upgrade from 1.5.2 and compatible backup
 restores on synthetic data.
 
+The prepared 1.6.0 release uses the published 1.5.3 OCI index above as its
+upgrade baseline. Its rehearsal checks migration 0100, startup refusal when
+TLS files are missing, and successful startup with the explicit plaintext
+opt-out.
+
 Migration 0092 is additive. Back up the database and matching source and
 artifact stores before upgrading. To roll back to 1.5.2, restore a compatible
 pre-upgrade backup. See the
@@ -521,7 +526,7 @@ To roll back from 1.5.3 to 1.5.2 after applying migration 0092, restore a
 compatible pre-upgrade backup.
 
 To reproduce a local build, use a
-clean, recorded source commit whose Server workspace version is 1.5.3. The OCI
+clean, recorded source commit whose Server workspace version is 1.6.0. The OCI
 export below builds an OCI archive and does not push it. Use the
 [release guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/releasing.md) before
 any future publication. Never overwrite immutable published tags, including
@@ -538,10 +543,10 @@ builder using the `docker-container` driver supports the OCI export and attestat
 docker buildx create --name munarium-builder --driver docker-container
 $revision = git rev-parse HEAD
 docker buildx build --builder munarium-builder --platform linux/amd64,linux/arm64 `
-  --build-arg SOURCE_REVISION=$revision --build-arg BUILD_VERSION=1.5.3 `
+  --build-arg SOURCE_REVISION=$revision --build-arg BUILD_VERSION=1.6.0 `
   --sbom=SELECT_CATALOGERS=+rust-cargo-lock-cataloger --provenance=mode=max `
-  --tag iokaio/munarium:local-1.5.3 `
-  --output type=oci,dest=munarium-1.5.3.oci.tar ./server
+  --tag iokaio/munarium:local-1.6.0 `
+  --output type=oci,dest=munarium-1.6.0.oci.tar ./server
 ```
 
 Building ARM64 does not prove it runs: execute and test each platform before
