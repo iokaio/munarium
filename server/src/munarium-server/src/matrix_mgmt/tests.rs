@@ -924,7 +924,7 @@ async fn live_journal_lookup_filters_matrix_refusals_by_console_action_id() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, Error::Refused { code, request_id, seen_as: Some(_), .. }
+            matches!(&err, Error::Refused { code, request_id, seen_as: None, .. }
                 if code == "not_covered" && request_id == id),
             "unexpected Matrix refusal: {err:?}"
         );
