@@ -72,7 +72,7 @@ fn endpoint_path(name: &str) -> String {
 
 pub(super) fn endpoint_link(name: &str) -> String {
     format!(
-        r#"<a href="{}"><code>{}</code></a>"#,
+        r#"<code><a href="{}">{}</a></code>"#,
         esc(&endpoint_path(name)),
         esc(name)
     )
