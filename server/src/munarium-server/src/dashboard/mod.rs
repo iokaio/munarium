@@ -6593,7 +6593,7 @@ operators:
                 .await
                 .unwrap();
                 let suffix = if upgraded {
-                    " - 'token_sign_in_kind'"
+                    " - 'token_sign_in_kind' - 'decision_id'"
                 } else {
                     ""
                 };
@@ -6618,6 +6618,7 @@ operators:
         for (table, column) in [
             ("console_sessions", "bootstrap"),
             ("console_actions", "token_sign_in_kind"),
+            ("console_actions", "decision_id"),
         ] {
             let count: i64 = sqlx::query_scalar(&format!(
                 "SELECT count(*) FROM {table} WHERE {column} IS NOT NULL"
@@ -8161,7 +8162,8 @@ operators:
                 | "/admin/settings"
                 | "/admin/matrix/sources"
                 | "/admin/matrix/document-sources"
-                | "/admin/matrix/jobs" => "not-configured",
+                | "/admin/matrix/jobs"
+                | "/admin/matrix/author" => "not-configured",
                 _ => "not-yet-available",
             };
             if *href == "/admin/attention" {
