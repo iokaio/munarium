@@ -374,6 +374,10 @@ impl ServerApiClient {
     pub async fn probe_provider(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ProbeProvider", "POST", "/v1/providers/{name}/inference-probe", "application/json", request).await
     }
+    /// GET /v1/providers/{name}/inference-status
+    pub async fn inference_status(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("InferenceStatus", "GET", "/v1/providers/{name}/inference-status", "application/json", request).await
+    }
     /// GET /v1/reports/audit
     pub async fn audit(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("Audit", "GET", "/v1/reports/audit", "application/json", request).await
@@ -397,6 +401,10 @@ impl ServerApiClient {
     /// GET /v1/reports/evidence
     pub async fn evidence_report(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("EvidenceReport", "GET", "/v1/reports/evidence", "application/json", request).await
+    }
+    /// GET /v1/reports/inference
+    pub async fn inference_report(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("InferenceReport", "GET", "/v1/reports/inference", "application/json", request).await
     }
     /// GET /v1/reports/matrix
     pub async fn matrix_report(&self, request: ApiRequest) -> Result<ApiResponse> {

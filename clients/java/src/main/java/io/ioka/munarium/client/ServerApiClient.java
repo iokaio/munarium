@@ -288,6 +288,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/providers/{name}/inference-probe */
     public ApiResponse probeProvider(ApiRequest request) { return call("ProbeProvider", "POST", "/v1/providers/{name}/inference-probe", "application/json", request); }
     public CompletableFuture<ApiResponse> probeProviderAsync(ApiRequest request) { return async(() -> probeProvider(request)); }
+    /** GET /v1/providers/{name}/inference-status */
+    public ApiResponse inferenceStatus(ApiRequest request) { return call("InferenceStatus", "GET", "/v1/providers/{name}/inference-status", "application/json", request); }
+    public CompletableFuture<ApiResponse> inferenceStatusAsync(ApiRequest request) { return async(() -> inferenceStatus(request)); }
     /** GET /v1/reports/audit */
     public ApiResponse audit(ApiRequest request) { return call("Audit", "GET", "/v1/reports/audit", "application/json", request); }
     public CompletableFuture<ApiResponse> auditAsync(ApiRequest request) { return async(() -> audit(request)); }
@@ -306,6 +309,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/reports/evidence */
     public ApiResponse evidenceReport(ApiRequest request) { return call("EvidenceReport", "GET", "/v1/reports/evidence", "application/json", request); }
     public CompletableFuture<ApiResponse> evidenceReportAsync(ApiRequest request) { return async(() -> evidenceReport(request)); }
+    /** GET /v1/reports/inference */
+    public ApiResponse inferenceReport(ApiRequest request) { return call("InferenceReport", "GET", "/v1/reports/inference", "application/json", request); }
+    public CompletableFuture<ApiResponse> inferenceReportAsync(ApiRequest request) { return async(() -> inferenceReport(request)); }
     /** GET /v1/reports/matrix */
     public ApiResponse matrixReport(ApiRequest request) { return call("MatrixReport", "GET", "/v1/reports/matrix", "application/json", request); }
     public CompletableFuture<ApiResponse> matrixReportAsync(ApiRequest request) { return async(() -> matrixReport(request)); }

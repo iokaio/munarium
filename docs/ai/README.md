@@ -11,9 +11,10 @@ Munarium, or to work in this repository. They are short, factual and cite the fi
 checked against. Paths are relative to the repository root of
 [iokaio/munarium](https://github.com/iokaio/munarium) unless a page says otherwise.
 
-**Versions.** The pages describe the published **Server 1.5.2** and **client libraries 1.5.2**,
-checked against the source at tag `v1.5.2` on 6 December 2026. Matrix 1.5.2 and Lens 1.5.2 were
-published the same day from their own repositories. When a page and the code disagree, the code
+**Versions.** These pages describe **Server 1.5.3** and **client libraries 1.5.3** at
+tag `v1.5.3`. Server, Matrix and Lens images were published on 7 December 2026 UTC.
+See the [client registry status](../../clients/README.md#installation-and-publication)
+for 1.5.3 packages. When a page and the code disagree, the code
 and the references linked from each page are right.
 
 **If you will change this repository,** read [AGENTS.md](../../AGENTS.md) first. It holds the

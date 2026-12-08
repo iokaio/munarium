@@ -74,14 +74,16 @@ utoipa = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 async-trait = { workspace = true }
-tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { workspace = true }
 rustls-pemfile = "=2.2.0"
+# `munarium-server tls-init` (1.6.0), the listener tests and the page
+# harness's per-run stub-service certificates (S-18): certificate
+# generation on the ring backend; the version and features (default
+# features off, so aws-lc-rs and OpenSSL stay out of the graph; deny.toml
+# bans OpenSSL) are pinned once in [workspace.dependencies].
+rcgen = { workspace = true }
 
 [dev-dependencies]
 ed25519-dalek = { workspace = true }
 tempfile = "=3.27.0"
-syn = { version = "2", features = ["full"] }
-# Test-only certificates generated per run for the page harness's stub
-# services (S-18). S-23 pins the same version as a runtime dependency for
-# `tls-init`; whichever lands second drops the duplicate.
-rcgen = { version = "=0.14.9", default-features = false, features = ["crypto", "pem", "ring"] }
+syn = { version = "2", features = ["full", "visit"] }

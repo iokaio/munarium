@@ -1578,6 +1578,10 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             post(crate::inference::probe_provider),
         )
         .route(
+            "/v1/providers/{name}/inference-status",
+            get(crate::inference::inference_status),
+        )
+        .route(
             "/v1/runbooks",
             post(crate::runbooks_api::apply_runbook).get(crate::runbooks_api::list_runbooks),
         )
@@ -1761,6 +1765,10 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             get(crate::reports_api::timeseries),
         )
         .route("/v1/reports/endpoints", get(crate::reports_api::endpoints))
+        .route(
+            "/v1/reports/inference",
+            get(crate::inference::report::inference_report),
+        )
         // How the evidence hierarchy behaved, and whether the
         // structured-evidence plane is reachable.
         .route(

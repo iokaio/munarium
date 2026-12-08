@@ -7,15 +7,93 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
-- Update `serde_json` to 1.0.157.
+- Management callers can check live inference readiness and model discovery
+  without spending inference budget, and report tenant-scoped attempts,
+  fallbacks and measured latency. Migration 0096 adds nullable attempt latency.
+
+- Update `serde_json` to 1.0.157 and fix literal JSON decoding from
+  `serde_json::Value` via `from_value`. With `preserve_order` enabled, literal
+  object keys now follow the input order.
+- **Breaking deployment change: HTTPS by default.** The REST listener (API,
+  `/mcp`, `/docs`, the console) and the direct gRPC listener serve TLS from
+  `MUNARIUM_TLS_CERT_FILE` and `MUNARIUM_TLS_KEY_FILE`. With neither set and
+  no opt-out, Server exits with status 2 and binds nothing.
+  `MUNARIUM_TLS=disabled` is the explicit plaintext opt-out and logs a
+  warning. A TLS port never answers or redirects plain HTTP. The ops listener
+  (9090) and the platform profile's mutual TLS are unchanged.
+- Server refuses a TLS key that other users can read (Unix): a key owned by
+  any user but root must be `0600` or stricter, a root-owned key `0640`.
+- One-shot subcommands (`console-fleet`, `artifact-damage`,
+  `platform-enroll`) bind no listener and need no certificate or opt-out.
+- `munarium-server tls-init` generates a CA certificate and an ECDSA P-256
+  certificate and key for each of Server, Matrix and Lens. It never writes the
+  CA key, never overwrites a file, and writes the set atomically: a failed
+  run leaves nothing behind. `--keep-existing` succeeds without writing only
+  when the existing set is complete, matches, chains to `ca.crt` and is
+  within its validity period.
+- `MUNARIUM_CONSOLE_PUBLIC_URL` states the console's browser origin. With a
+  TLS listener or an `https://` public URL every console cookie, the default
+  v1.4 login's `__munarium_admin` included, is always `Secure` with the
+  `__Host-` name and `Path=/`; `MUNARIUM_CONSOLE_COOKIE_SECURE` now applies to
+  every login and decides only on a plaintext path. Operators sign in again
+  once.
+- `mmctl` defaults to `https://localhost:8080` and trusts extra roots from
+  `MUNARIUMCTL_CA_BUNDLE_FILE`, for Server and for `mmctl matrix`.
+- The Helm chart mounts a certificate Secret, probes over HTTPS, and has the
+  gateway verify Server's certificate; `tls.enabled: false` is the opt-out,
+  and an `http://` `tls.publicUrl` with TLS fails the render. The Gateway's
+  listener serves HTTPS on 443 with the `gateway.tls.secretName` Secret;
+  `gateway.tls.enabled: false` is its explicit opt-out (HTTP on 80).
+- The dev Compose stack generates a set with a one-shot `tls-init` service.
+  Each container mounts only its own files; Envoy serves TLS on :8443 and
+  never holds Server's key. Remove an older dev set with `docker compose
+  down -v`, because the set now includes Envoy's certificate.
+- The endpoints report (`GET /v1/reports/endpoints` and the console's
+  Endpoints page) groups REST calls by route template, so requests to
+  different ids are one row. Migration 0095 adds the nullable
+  `interactions.route_template` column; the audit trail's `method` still
+  records the literal request line. Calls recorded before the upgrade, gRPC
+  calls and MCP calls are grouped by `method`, as before.
+- The console's Usage page names the unit of every count, and the Endpoints
+  page says when a window has no requests.
+- The Health page's concurrency caption wraps inside its tile, and an empty
+  build queue shows "none pending" as caption text instead of a value.
 - Repository: `AGENTS.md` is now the only agent instruction file and points to
   the AI documentation in `docs/ai/`. `CLAUDE.md` is removed, and the hygiene
   and gate-equivalence checks reject it if it returns.
+- Outbound calls to Matrix and to `openai-compatible` inference endpoints
+  require HTTPS by default (`MUNARIUM_OUTBOUND_TLS=required`). An `http://`
+  `MUNARIUM_MATRIX_BASE_URL` stops startup, `POST /v1/providers` refuses an
+  `http://` inference endpoint, and a stored one is refused before any
+  connection. `MUNARIUM_OUTBOUND_TLS=optional` is the explicit opt-out.
+  `MUNARIUM_CA_BUNDLE_FILE` adds trust anchors to the built-in public roots.
+  TLS failures are reported with a fixed reason (certificate not trusted,
+  name mismatch, expired, not yet valid, handshake failed, plaintext
+  refused). **Breaking for deployments that call Matrix or an inference
+  endpoint over plain HTTP:** set the opt-out or move the peer to HTTPS.
+  Outbound clients no longer follow redirects: Matrix, inference, Ollama,
+  OpenAI, OpenRouter and Anthropic calls treat a redirect answer as a
+  failed call instead of carrying credentials to the new address. Point
+  the configured endpoint at its final address.
 - Add the console page-test harness: every console page is rendered in
   each listed state against loopback Matrix and inference stubs, and
   checked for scripts, labels, CSRF fields, styles, state markers, secret
   markers, stacked-table labels, served links, `view` forms and the
   plaintext banner. A navigation page without cases fails. Test-only.
+- Console page fixes (1.6.0 unit S-04). The collections list has six
+  columns: collection, status, active index, documents, last source bound
+  and inference; the other facts are on each collection's page. Recent bulk
+  uploads count files stored and files skipped as already held separately.
+  The audit trail's request id wraps inside its card. The providers and
+  tiered-storage legends no longer split around inline code or emphasis.
+  An empty build jobs list explains that runbook `buildIndex` steps build
+  in-process, and links recent runs. The runbook page's API line shows `@`
+  rather than `%40`.
+- A recorded session turn keeps the collections it skipped and the reason for
+  each. `GET /v1/sessions/{id}` returns them as `skipped` on each turn, and
+  `SessionService.GetSession` as `skipped_json`; both are absent or empty on
+  turns recorded earlier. The console's session page shows them. Additive
+  migration `0097_session_turn_skipped.sql` adds the nullable column.
 - The operator console's navigation has the eight 1.6.0 groups: `matrix` and
   `inference` are new, providers move to `inference`, and `platform` gains
   settings. Pages that later 1.6.0 changes implement (needs attention, the
@@ -23,7 +101,7 @@ for registry availability, digests and public signing instructions. The detailed
   actions, operators and settings) are already routed and show "not yet
   available". Every existing console URL still serves.
 
-## 1.5.3 — unreleased
+## 1.5.3 — 2026-12-07
 
 - Rebuilding a prefix- or media-bound collection skips denied sources and
   records each exclusion on the new index version. Search resumes after
@@ -32,11 +110,12 @@ for registry availability, digests and public signing instructions. The detailed
   [Upgrade notes](docs/guides/server-1.5.md#server-153)
 - Datastore backfill reports denied historical versions as
   `retention-unavailable` and continues with the current version.
-- Semantic indexing skips denied sources.
+- Semantic indexing skips denied chunks.
+- Migration 0092 is additive.
 
 Matrix 1.5.3 replaces declaration-order selection for interactive Mode B with
 a refusal when two or more permitted authorization classes tie at the highest
-access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/CHANGELOG.md#153--unreleased)
+access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/9d41986c6b69e88879a93896c2b8513cf1737983/CHANGELOG.md#153--released-2026-12-07)
 with Server 1.5.3.
 
 ## 1.5.2 — 2026-12-06

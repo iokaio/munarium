@@ -1217,6 +1217,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def inference_status(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/providers/{name}/inference-status"""
+        return self._call(
+            "InferenceStatus",
+            "GET",
+            "/v1/providers/{name}/inference-status",
+            "application/json",
+            request,
+        )
+
     def audit(
         self,
         request: ApiRequest | None = None,
@@ -1291,6 +1304,19 @@ class ServerApiClient(BaseServerApi):
             "EvidenceReport",
             "GET",
             "/v1/reports/evidence",
+            "application/json",
+            request,
+        )
+
+    def inference_report(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reports/inference"""
+        return self._call(
+            "InferenceReport",
+            "GET",
+            "/v1/reports/inference",
             "application/json",
             request,
         )
@@ -3143,6 +3169,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             request,
         )
 
+    async def inference_status(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/providers/{name}/inference-status"""
+        return await self._call(
+            "InferenceStatus",
+            "GET",
+            "/v1/providers/{name}/inference-status",
+            "application/json",
+            request,
+        )
+
     async def audit(
         self,
         request: ApiRequest | None = None,
@@ -3217,6 +3256,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "EvidenceReport",
             "GET",
             "/v1/reports/evidence",
+            "application/json",
+            request,
+        )
+
+    async def inference_report(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reports/inference"""
+        return await self._call(
+            "InferenceReport",
+            "GET",
+            "/v1/reports/inference",
             "application/json",
             request,
         )

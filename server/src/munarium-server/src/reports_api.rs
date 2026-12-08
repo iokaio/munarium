@@ -779,6 +779,12 @@ pub struct CollectionOps {
     /// Build jobs for this collection or one of its versions, by state.
     pub builds_running: i64,
     pub builds_pending: i64,
+    /// When a source was last bound to the collection, as
+    /// `YYYY-MM-DD HH:MM:SS UTC`; `None` when nothing is bound.
+    pub last_bound_at: Option<String>,
+    /// The inference binding's state (`bound`, `enrolled`, `rolled_back`);
+    /// `None` when the collection has no binding.
+    pub inference_state: Option<String>,
 }
 
 /// [`CollectionOps`] for every collection of the tenant, or for one.
@@ -795,6 +801,8 @@ pub async fn op_collection_ops(
         Option<String>,
         i64,
         i64,
+        Option<String>,
+        Option<String>,
     )> = sqlx::query_as(
         "SELECT c.id, av.id, r.serving, b.artifact_id,
                     (SELECT count(*) FROM index_build_jobs j
@@ -808,7 +816,12 @@ pub async fn op_collection_ops(
                         AND ((j.scope_kind = 'collection' AND j.scope_id = c.id)
                              OR j.index_version_id IN (SELECT v.id FROM index_versions v
                                                         WHERE v.tenant_id = $1
-                                                          AND v.collection_id = c.id)))
+                                                          AND v.collection_id = c.id))),
+                    (SELECT to_char(max(s.bound_at) AT TIME ZONE 'UTC',
+                                    'YYYY-MM-DD HH24:MI:SS \"UTC\"')
+                       FROM collection_sources s
+                      WHERE s.tenant_id = $1 AND s.collection_id = c.id),
+                    ib.state
                FROM collections c
                LEFT JOIN LATERAL (SELECT v.id FROM index_versions v
                                    WHERE v.tenant_id = $1 AND v.collection_id = c.id
@@ -818,6 +831,8 @@ pub async fn op_collection_ops(
                       ON r.tenant_id = $1 AND r.scope_kind = 'collection' AND r.scope_id = c.id
                LEFT JOIN index_artifact_bindings b
                       ON b.tenant_id = $1 AND b.index_version_id = av.id AND b.slot = 'serving'
+               LEFT JOIN collection_inference_bindings ib
+                      ON ib.tenant_id = $1 AND ib.collection_id = c.id
               WHERE c.tenant_id = $1 AND ($2::text IS NULL OR c.id = $2)",
     )
     .bind(tenant)
@@ -828,15 +843,24 @@ pub async fn op_collection_ops(
     Ok(rows
         .into_iter()
         .map(
-            |(collection_id, active_version, serving_engine, serving_artifact, run, pend)| {
-                CollectionOps {
-                    collection_id,
-                    active_version,
-                    serving_engine,
-                    serving_artifact,
-                    builds_running: run,
-                    builds_pending: pend,
-                }
+            |(
+                collection_id,
+                active_version,
+                serving_engine,
+                serving_artifact,
+                run,
+                pend,
+                last_bound_at,
+                inference_state,
+            )| CollectionOps {
+                collection_id,
+                active_version,
+                serving_engine,
+                serving_artifact,
+                builds_running: run,
+                builds_pending: pend,
+                last_bound_at,
+                inference_state,
             },
         )
         .collect())
@@ -962,15 +986,20 @@ pub async fn op_endpoints(
     limit: i64,
 ) -> Result<dto::EndpointsResponse> {
     let (window_secs, _) = parse_window(window)?;
+    // Group by the REST route template (`GET /v1/sessions/{id}`), so calls
+    // to different ids are one row. Rows without one keep their literal
+    // `method`: those written before migration 0095, gRPC and MCP calls
+    // (already bounded by RPC path and tool) and REST requests that matched
+    // no route. The stored `method` is never rewritten.
     let rows: Vec<(String, i64, f64, Option<f64>, Option<f64>)> = sqlx::query_as(
-        "SELECT method, count(*) AS requests,
+        "SELECT coalesce(route_template, method) AS route, count(*) AS requests,
                 (count(*) FILTER (WHERE status >= 400))::float8 / count(*)::float8 AS error_rate,
                 avg(latency_ms)::float8 AS avg_ms,
                 percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)::float8 AS p95
            FROM interactions
           WHERE tenant_id = $1
             AND created_at >= now() - make_interval(secs => $2)
-          GROUP BY method ORDER BY requests DESC LIMIT $3",
+          GROUP BY route ORDER BY requests DESC, route LIMIT $3",
     )
     .bind(tenant)
     .bind(window_secs as f64)
@@ -1719,5 +1748,136 @@ mod s35_tests {
         assert_eq!(percentile(&[42], 0.95), 42);
         // No observations is not a latency of anything.
         assert_eq!(percentile(&[], 0.50), 0);
+    }
+}
+
+#[cfg(test)]
+mod endpoint_route_tests {
+    //! Unit S-03 (F2): the endpoints report groups REST calls by route
+    //! template, keeps pre-0095 and gRPC rows, and leaves `method` alone.
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn endpoints_group_by_route_template_and_keep_old_and_grpc_rows() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("S-03 endpoints PostgreSQL test NOT RUN: MUNARIUM_TEST_DATABASE_URL unset");
+            return;
+        };
+        let tenant = format!("s03-{}", uuid::Uuid::now_v7().simple());
+        let state = crate::providers_api::usage_tests::test_state_with_auth(
+            Some(url),
+            crate::config::AuthMode::Static(vec![(
+                "s03-admin".into(),
+                tenant.clone(),
+                "mgmt".into(),
+            )]),
+        )
+        .await;
+        let pool = state.pg_pool().expect("postgres store").clone();
+
+        // Two requests to different session ids through the real router and
+        // capture middleware. Neither session exists; the rows are recorded
+        // all the same, which is what the report counts.
+        for id in ["ses-s03-a", "ses-s03-b"] {
+            let resp = crate::rest::router(state.clone())
+                .oneshot(
+                    axum::http::Request::get(format!("/v1/sessions/{id}"))
+                        .header("authorization", "Bearer s03-admin")
+                        .header("x-munarium-uid", "s03-operator")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(resp.status().is_client_error() || resp.status().is_success());
+        }
+
+        // A row as a pre-0095 binary wrote it (no template), and rows as
+        // GrpcCapture writes them for a native gRPC service (no template).
+        for (id, plane, method) in [
+            ("int-s03-old-1", "rest", "GET /v1/sessions/ses-s03-old"),
+            (
+                "int-s03-grpc-1",
+                "grpc",
+                "/mmp.v1.SessionService/GetSession",
+            ),
+            (
+                "int-s03-grpc-2",
+                "grpc",
+                "/mmp.v1.SessionService/GetSession",
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO interactions (tenant_id, id, uid, request_id, plane, method, status, latency_ms)
+                 VALUES ($1, $2, 's03-operator', $2, $3, $4, 200, 5)",
+            )
+            .bind(&tenant)
+            .bind(id)
+            .bind(plane)
+            .bind(method)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        // The writer is asynchronous: wait for both captured rows.
+        let mut stored: Vec<(String, Option<String>)> = Vec::new();
+        for _ in 0..100 {
+            stored = sqlx::query_as(
+                "SELECT method, route_template FROM interactions
+                  WHERE tenant_id = $1 AND plane = 'rest' AND route_template IS NOT NULL
+                  ORDER BY method",
+            )
+            .bind(&tenant)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            if stored.len() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        // `method` keeps the literal request line for the audit trail.
+        assert_eq!(
+            stored,
+            vec![
+                (
+                    "GET /v1/sessions/ses-s03-a".to_string(),
+                    Some("GET /v1/sessions/{id}".to_string())
+                ),
+                (
+                    "GET /v1/sessions/ses-s03-b".to_string(),
+                    Some("GET /v1/sessions/{id}".to_string())
+                ),
+            ]
+        );
+
+        let report = op_endpoints(&state, &tenant, "1h", 20).await.unwrap();
+        let mut rows: Vec<(&str, i64)> = report
+            .rows
+            .iter()
+            .map(|r| (r.method.as_str(), r.requests))
+            .collect();
+        // Ranked by volume; equal counts follow the database collation, so
+        // compare those in byte order.
+        assert!(rows.windows(2).all(|w| w[0].1 >= w[1].1), "{rows:?}");
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        assert_eq!(
+            rows,
+            vec![
+                ("/mmp.v1.SessionService/GetSession", 2),
+                ("GET /v1/sessions/{id}", 2),
+                ("GET /v1/sessions/ses-s03-old", 1),
+            ],
+            "two ids are one route row; the pre-0095 row and gRPC rows still appear"
+        );
+
+        // Another tenant's report sees none of these rows.
+        let other = op_endpoints(&state, &format!("{tenant}-other"), "1h", 20)
+            .await
+            .unwrap();
+        assert!(other.rows.is_empty(), "{:?}", other.rows);
     }
 }

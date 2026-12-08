@@ -1,6 +1,7 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */}}
 {{- if include "munarium.builderEnabled" . }}
 {{- $mcpPolicy := (.Values.mcp | default dict).generationPolicy -}}
+{{- $tls := include "munarium.tlsEnabled" . -}}
 {{- $b := .Values.builder }}
 {{- $replicas := include "munarium.builderReplicas" . }}
 {{- $graceValue := dig "shutdownGraceSecs" 20 $b }}
@@ -60,6 +61,9 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        {{- if $tls }}
+        fsGroup: 65532
+        {{- end }}
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: munarium-builder
@@ -87,25 +91,31 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           livenessProbe:
-            httpGet: { path: /healthz, port: 8080 }
+            httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:
-            httpGet: { path: /readyz, port: 8080 }
-          {{- if or $staging.sizeLimit $mcpPolicy }}
+            httpGet: { path: /readyz, port: 8080{{ include "munarium.probeScheme" . }} }
+          {{- if or $staging.sizeLimit $mcpPolicy $tls }}
           volumeMounts:
             {{- if $mcpPolicy }}
             {{- include "munarium.mcpPolicyMount" . | nindent 12 }}
+            {{- end }}
+            {{- if $tls }}
+            {{- include "munarium.tlsMount" . | nindent 12 }}
             {{- end }}
             {{- if $staging.sizeLimit }}
             - { name: staging, mountPath: /var/munarium/staging }
             - { name: scratch, mountPath: /tmp }
             {{- end }}
           {{- end }}
-      {{- if or $staging.sizeLimit $mcpPolicy }}
+      {{- if or $staging.sizeLimit $mcpPolicy $tls }}
       # Build workspace and Tantivy scratch (TMPDIR defaults to /tmp): the
       # root filesystem is read-only. Disk-backed, lost with the pod.
       volumes:
         {{- if $mcpPolicy }}
         {{- include "munarium.mcpPolicyVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if $tls }}
+        {{- include "munarium.tlsVolume" . | nindent 8 }}
         {{- end }}
         {{- if $staging.sizeLimit }}
         - name: staging

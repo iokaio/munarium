@@ -21,19 +21,15 @@
 //!   mmctl matrix journal [--limit N]            GET  /v1/journal
 //!
 //! Env: MUNARIUMCTL_MATRIX_URL (default http://localhost:8180),
-//!      MUNARIUMCTL_MATRIX_TOKEN, MUNARIUMCTL_UID (shared with the server side).
-
-use std::time::Duration;
+//!      MUNARIUMCTL_MATRIX_TOKEN, MUNARIUMCTL_UID (shared with the server side),
+//!      MUNARIUMCTL_CA_BUNDLE_FILE (the same trust anchors as for Server).
 
 fn base() -> String {
     std::env::var("MUNARIUMCTL_MATRIX_URL").unwrap_or_else(|_| "http://localhost:8180".into())
 }
 
 fn client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .build()
-        .unwrap_or_else(|e| die(&format!("could not build the HTTP client: {e}")))
+    crate::http_client(crate::ca_bundle_setting().as_deref()).unwrap_or_else(|e| die(&e))
 }
 
 fn auth(rb: reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder {

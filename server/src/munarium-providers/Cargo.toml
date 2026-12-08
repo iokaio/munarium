@@ -16,7 +16,15 @@ reqwest = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 tokio = { workspace = true }
+# The rustls error type, to map a transport failure onto a TLS reason
+# (outbound.rs). Same 0.23 line reqwest links; ring stays the provider and no
+# OpenSSL enters the graph.
+rustls = { version = "0.23", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 axum = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+# Certificates generated per test run for the outbound TLS tests; nothing is
+# committed. ring, never aws-lc or OpenSSL.
+rcgen = { workspace = true }
+tokio-rustls = { workspace = true }

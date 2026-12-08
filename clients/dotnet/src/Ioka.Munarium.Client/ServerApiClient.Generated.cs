@@ -189,6 +189,8 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ProviderHealthAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ProviderHealth", "GET", "/v1/providers/{name}/health", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/providers/{name}/inference-probe</summary>
     public Task<ApiResponse> ProbeProviderAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ProbeProvider", "POST", "/v1/providers/{name}/inference-probe", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/providers/{name}/inference-status</summary>
+    public Task<ApiResponse> InferenceStatusAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("InferenceStatus", "GET", "/v1/providers/{name}/inference-status", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/audit</summary>
     public Task<ApiResponse> AuditAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("Audit", "GET", "/v1/reports/audit", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/budget-usage</summary>
@@ -201,6 +203,8 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> EndpointsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("Endpoints", "GET", "/v1/reports/endpoints", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/evidence</summary>
     public Task<ApiResponse> EvidenceReportAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("EvidenceReport", "GET", "/v1/reports/evidence", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/reports/inference</summary>
+    public Task<ApiResponse> InferenceReportAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("InferenceReport", "GET", "/v1/reports/inference", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/matrix</summary>
     public Task<ApiResponse> MatrixReportAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("MatrixReport", "GET", "/v1/reports/matrix", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/money</summary>

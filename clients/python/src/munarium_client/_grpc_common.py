@@ -164,6 +164,19 @@ def _json_opt(s: str) -> Any | None:
         return None
 
 
+def _skipped_opt(s: str) -> list[m.SkippedCollection] | None:
+    """``SessionTurn.skipped_json``: empty = not recorded (``None``, as REST
+    omits the member); a row that does not parse is also ``None`` rather
+    than failing the whole session read."""
+    value = _json_opt(s)
+    if not isinstance(value, list):
+        return None
+    try:
+        return [m.SkippedCollection.model_validate(v) for v in value]
+    except ValueError:
+        return None
+
+
 def _opt(s: str) -> str | None:
     return s or None
 
@@ -579,6 +592,7 @@ def parse_session(resp: Any) -> m.Session:
                 envelope=_json_opt(t.envelope_json),
                 completion=_json_opt(t.completion_json),
                 created_at=t.created_at,
+                skipped=_skipped_opt(t.skipped_json),
             )
             for t in resp.turns
         ],

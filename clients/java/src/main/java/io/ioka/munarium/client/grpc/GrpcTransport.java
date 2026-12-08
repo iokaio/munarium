@@ -1465,7 +1465,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                         + " (POST /v1/sessions/{id}/turns/stream), or the unary turn here");
     }
 
-    private static SessionsApi.Session session(Session.GetSessionResponse resp) {
+    static SessionsApi.Session session(Session.GetSessionResponse resp) {
         return new SessionsApi.Session(resp.getSessionId(), resp.getUid(), resp.getRunbookRef(),
                 resp.getAccessLevel(), resp.getCompartmentsList(), resp.getState(),
                 resp.getCreatedAt(),
@@ -1476,8 +1476,31 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                                 // — parse-or-null keeps a mangled row visible
                                 // instead of failing the whole session read.
                                 jsonOpt(t.getHitsJson()), jsonOpt(t.getEnvelopeJson()),
-                                jsonOpt(t.getCompletionJson()), t.getCreatedAt()))
+                                jsonOpt(t.getCompletionJson()), t.getCreatedAt(),
+                                skippedOpt(t.getSkippedJson())))
                         .toList());
+    }
+
+    /**
+     * {@code SessionTurn.skipped_json}: empty = not recorded (null, as REST
+     * omits the member); a value that does not parse as the array is also
+     * null rather than failing the whole session read.
+     */
+    static List<SessionsApi.SkippedCollection> skippedOpt(String s) {
+        JsonNode array = jsonOpt(s);
+        if (array == null || !array.isArray()) {
+            return null;
+        }
+        var list = new ArrayList<SessionsApi.SkippedCollection>();
+        for (JsonNode item : array) {
+            JsonNode c = item.get("collection");
+            JsonNode r = item.get("reason");
+            if (c == null || !c.isTextual() || r == null || !r.isTextual()) {
+                return null;
+            }
+            list.add(new SessionsApi.SkippedCollection(c.asText(), r.asText()));
+        }
+        return List.copyOf(list);
     }
 
     @Override

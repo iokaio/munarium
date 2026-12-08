@@ -1,0 +1,11 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- 0095 (2026-12-07, unified console 1.6.0, unit S-03): the matched route
+-- template of a REST interaction, such as `POST /v1/sessions/{id}/turns`.
+--
+-- `method` keeps the literal request line, so the audit trail keeps its
+-- meaning. The endpoints report groups by `coalesce(route_template, method)`:
+-- rows written before this migration, gRPC and MCP rows, and REST requests
+-- that matched no route have no template and group by `method` as before.
+--
+-- Additive: one nullable column, unindexed; no existing row is rewritten.
+ALTER TABLE interactions ADD COLUMN IF NOT EXISTS route_template TEXT;

@@ -261,8 +261,17 @@ impl MatrixProvider {
     /// and it fails startup (`AppState::new`) rather than panicking.
     /// `unwrap_or_default()` would have silently handed out a client with NO
     /// connect timeout, which is the one property this function exists for.
-    pub fn client(connect_timeout: Duration) -> Result<reqwest::Client> {
-        reqwest::Client::builder()
+    ///
+    /// Built by the outbound builder (1.6.0, S-22): the CA bundle's roots are
+    /// added to the built-in ones and, with `MUNARIUM_OUTBOUND_TLS=required`,
+    /// the client is HTTPS-only, so an `http://` base URL or a redirect to
+    /// one fails before any request is sent.
+    pub fn client(
+        connect_timeout: Duration,
+        outbound: &munarium_providers::outbound::OutboundPolicy,
+    ) -> Result<reqwest::Client> {
+        outbound
+            .client_builder()
             .connect_timeout(connect_timeout)
             .pool_idle_timeout(Duration::from_secs(90))
             .build()
@@ -832,6 +841,388 @@ mod tests {
             EvidenceBlock::CompleteTable(t) => assert_eq!(t.row_ids, vec!["r0001"]),
             other => panic!("expected a table, got {}", other.kind_str()),
         }
+    }
+
+    /// S-22: the data-plane client, built through `MatrixProvider::client`,
+    /// follows no redirect, so a Matrix answer cannot send the bearer on to
+    /// another address. The redirect comes back as the response.
+    #[tokio::test]
+    async fn the_matrix_client_follows_no_redirect() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let target = axum::Router::new().fallback(move || {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                "{}"
+            }
+        });
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let location = format!("http://{}/elsewhere", target_listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(target_listener, target).await.unwrap() });
+        let matrix = axum::Router::new().fallback(move || {
+            let location = location.clone();
+            async move {
+                (
+                    axum::http::StatusCode::TEMPORARY_REDIRECT,
+                    [(axum::http::header::LOCATION, location)],
+                )
+            }
+        });
+        let matrix_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/v1/data-contracts/x/execute",
+            matrix_listener.local_addr().unwrap()
+        );
+        tokio::spawn(async move { axum::serve(matrix_listener, matrix).await.unwrap() });
+
+        // Plain HTTP is allowed here only so a loopback stub can answer; the
+        // redirect rule is the same under `required`.
+        let client = MatrixProvider::client(
+            Duration::from_secs(2),
+            &munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
+        )
+        .unwrap();
+        let response = client
+            .post(&url)
+            .bearer_auth("matrix-token")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "the redirect was not followed"
+        );
+    }
+
+    /// S-22: the data-plane client is the outbound builder's. Under the
+    /// default `required` it is HTTPS-only, so a plain `http://` Matrix gets
+    /// no request (and no bearer); `optional` reaches it as written.
+    #[tokio::test]
+    async fn the_matrix_client_refuses_plain_http_unless_optional() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = axum::Router::new().fallback(move || {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                "ok"
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let url = format!("http://{addr}/v1/data-contracts/x/execute");
+
+        let required = MatrixProvider::client(
+            Duration::from_secs(2),
+            &munarium_providers::outbound::OutboundPolicy::required(),
+        )
+        .unwrap();
+        let err = required
+            .post(&url)
+            .bearer_auth("matrix-token")
+            .send()
+            .await
+            .expect_err("an http:// Matrix is refused under required");
+        assert!(err.is_builder() || err.is_request(), "{err}");
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "no request reached Matrix");
+
+        let optional = MatrixProvider::client(
+            Duration::from_secs(2),
+            &munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
+        )
+        .unwrap();
+        let ok = optional
+            .post(&url)
+            .send()
+            .await
+            .expect("optional reaches it");
+        assert!(ok.status().is_success());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    /// S-22: no Matrix or inference client is built outside the outbound
+    /// builder. Every production file of the server crate is scanned: the
+    /// module tree is walked from `main.rs` through its `mod` declarations
+    /// (following `#[path]`), and a module declared `#[cfg(test)]` is not
+    /// production code. Inside each file, `#[cfg(test)]` items are skipped and
+    /// everything else is read, wherever it sits. The `openai-compatible`
+    /// endpoint in the providers crate is scanned too.
+    #[test]
+    fn no_matrix_or_inference_client_is_built_outside_the_outbound_builder() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        // Outside the outbound rule, each with its reason. A stale entry fails
+        // below, so the list cannot outlive the code it excuses.
+        let exempt = [(
+            "platform_activation.rs",
+            "the platform mTLS client: its own client certificate and a pinned \
+             CA with built-in roots off, not a Matrix or inference target",
+        )];
+        let mut files = production_files(&root.join("src/main.rs"));
+        assert!(files.len() > 50, "the module walk found {files:?}");
+        for expected in [
+            "evidence_providers.rs",
+            "evidence_hierarchy.rs",
+            "runbooks_api.rs",
+        ] {
+            assert!(files.iter().any(|f| f.ends_with(expected)), "{expected}");
+        }
+        assert!(
+            !files
+                .iter()
+                .any(|f| f.components().any(|c| c.as_os_str() == "test_support")),
+            "test-only modules are not production code"
+        );
+        files.push(root.join("../munarium-providers/src/openai_compatible.rs"));
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let found = direct_client_builds(&text);
+            match exempt.iter().find(|(name, _)| file.ends_with(name)) {
+                Some((name, _)) => assert!(
+                    !found.is_empty(),
+                    "{name} no longer builds a client; drop its exemption"
+                ),
+                None => assert!(
+                    found.is_empty(),
+                    "{} builds a client outside the outbound builder: {found:?}",
+                    file.display()
+                ),
+            }
+        }
+    }
+
+    fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
+        attrs.iter().any(|a| {
+            a.path().is_ident("cfg")
+                && a.parse_args::<syn::Meta>()
+                    .is_ok_and(|m| m.path().is_ident("test"))
+        })
+    }
+
+    /// The source files of the crate rooted at `root`, outside `#[cfg(test)]`
+    /// modules, found the way rustc finds them.
+    fn production_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        fn walk(file: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let text =
+                std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+            let parsed = syn::parse_file(&text).expect("the crate's files parse");
+            out.push(file.to_path_buf());
+            let parent = file.parent().unwrap().to_path_buf();
+            let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+            let children = if matches!(stem.as_str(), "main" | "lib" | "mod") {
+                parent.clone()
+            } else {
+                parent.join(&stem)
+            };
+            items(&parsed.items, &parent, &children, out);
+        }
+        fn items(
+            list: &[syn::Item],
+            parent: &std::path::Path,
+            children: &std::path::Path,
+            out: &mut Vec<std::path::PathBuf>,
+        ) {
+            for item in list {
+                let syn::Item::Mod(m) = item else { continue };
+                if is_cfg_test(&m.attrs) {
+                    continue;
+                }
+                let name = m.ident.to_string();
+                if let Some((_, inner)) = &m.content {
+                    let dir = children.join(&name);
+                    items(inner, &dir, &dir, out);
+                    continue;
+                }
+                let explicit = m.attrs.iter().find_map(|a| match &a.meta {
+                    syn::Meta::NameValue(nv) if nv.path.is_ident("path") => match &nv.value {
+                        syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(s),
+                            ..
+                        }) => Some(parent.join(s.value())),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                let file = explicit.unwrap_or_else(|| {
+                    let flat = children.join(format!("{name}.rs"));
+                    if flat.is_file() {
+                        flat
+                    } else {
+                        children.join(&name).join("mod.rs")
+                    }
+                });
+                walk(&file, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, &mut out);
+        out
+    }
+
+    /// The guard bites: a direct build anywhere in production code is found,
+    /// however it is spelled, while the same build inside a `#[cfg(test)]`
+    /// module or function is not.
+    #[test]
+    fn the_outbound_builder_guard_finds_direct_builds_in_production_code() {
+        let cases = [
+            "fn a() { let c = reqwest::Client::builder().build(); }",
+            "fn a() { let c = reqwest::Client::new(); }",
+            "fn a() { let c = reqwest::Client::default(); }",
+            "fn a() { let c = reqwest::ClientBuilder::new(); }",
+            "use reqwest::Client;\nfn a() { let c = Client::builder(); }",
+            "use reqwest::{Client as Http};\nfn a() { let c = Http::new(); }",
+            "use reqwest::ClientBuilder as B;\nfn a() { let c = B::new(); }",
+            "use reqwest::Client;\nfn a() -> Client { Default::default() }",
+            "struct S;\nimpl S { fn a() { let c = reqwest::Client::new(); } }",
+            // After a test module, which the old first-#[cfg(test)] split missed.
+            "#[cfg(test)]\nmod tests {}\nfn a() { let c = reqwest::Client::new(); }",
+            "#[cfg(test)]\nfn t() {}\nmod inner { fn a() { reqwest::Client::new(); } }",
+            // The one-shot helper builds a default client internally.
+            "async fn a() { reqwest::get(\"https://x.test\").await; }",
+            "use reqwest::get;\nasync fn a() { get(\"https://x.test\").await; }",
+            "use reqwest::get as fetch;\nasync fn a() { fetch(\"https://x.test\").await; }",
+        ];
+        for case in cases {
+            assert!(!direct_client_builds(case).is_empty(), "missed: {case}");
+        }
+        let allowed = [
+            "#[cfg(test)]\nmod tests { fn a() { reqwest::Client::new(); } }",
+            "struct S;\nimpl S {\n#[cfg(test)]\nfn a() { reqwest::Client::new(); } }",
+            "fn a(p: &OutboundPolicy) { p.client_builder().build(); }",
+            "fn a() { HttpClient::new(); OtherClientBuilder::new(); }",
+        ];
+        for case in allowed {
+            assert!(direct_client_builds(case).is_empty(), "false hit: {case}");
+        }
+    }
+
+    /// Every direct reqwest client build in `source` outside `#[cfg(test)]`
+    /// items: `Client::builder()`, `Client::new()`, `Client::default()`,
+    /// `ClientBuilder::new()`/`default()`, `reqwest::get(...)`, through any
+    /// `use` alias, and a bare `Default::default()` in a file that imports
+    /// the client type.
+    fn direct_client_builds(source: &str) -> Vec<String> {
+        use syn::visit::Visit;
+        fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+            match item {
+                syn::Item::Fn(i) => &i.attrs,
+                syn::Item::Mod(i) => &i.attrs,
+                syn::Item::Impl(i) => &i.attrs,
+                syn::Item::Use(i) => &i.attrs,
+                syn::Item::Static(i) => &i.attrs,
+                syn::Item::Const(i) => &i.attrs,
+                syn::Item::Trait(i) => &i.attrs,
+                _ => &[],
+            }
+        }
+        /// Local names for reqwest's `Client`, `ClientBuilder` and `get`.
+        #[derive(Default)]
+        struct Imports {
+            types: Vec<String>,
+            gets: Vec<String>,
+        }
+        impl Imports {
+            fn name(&mut self, ident: &syn::Ident, local: &syn::Ident) {
+                if ident == "Client" || ident == "ClientBuilder" {
+                    self.types.push(local.to_string());
+                } else if ident == "get" {
+                    self.gets.push(local.to_string());
+                }
+            }
+            fn tree(&mut self, tree: &syn::UseTree, under_reqwest: bool) {
+                match tree {
+                    syn::UseTree::Path(p) => {
+                        self.tree(&p.tree, under_reqwest || p.ident == "reqwest")
+                    }
+                    syn::UseTree::Name(n) if under_reqwest => self.name(&n.ident, &n.ident),
+                    syn::UseTree::Rename(r) if under_reqwest => self.name(&r.ident, &r.rename),
+                    syn::UseTree::Group(g) => {
+                        for t in &g.items {
+                            self.tree(t, under_reqwest);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        impl<'a> Visit<'a> for Imports {
+            fn visit_item(&mut self, item: &'a syn::Item) {
+                if !is_cfg_test(item_attrs(item)) {
+                    syn::visit::visit_item(self, item);
+                }
+            }
+            fn visit_item_use(&mut self, u: &'a syn::ItemUse) {
+                self.tree(&u.tree, false);
+            }
+        }
+        struct Builds {
+            names: Vec<String>,
+            gets: Vec<String>,
+            imports_client: bool,
+            found: Vec<String>,
+        }
+        impl<'a> Visit<'a> for Builds {
+            fn visit_item(&mut self, item: &'a syn::Item) {
+                if !is_cfg_test(item_attrs(item)) {
+                    syn::visit::visit_item(self, item);
+                }
+            }
+            fn visit_impl_item_fn(&mut self, f: &'a syn::ImplItemFn) {
+                if !is_cfg_test(&f.attrs) {
+                    syn::visit::visit_impl_item_fn(self, f);
+                }
+            }
+            fn visit_expr_path(&mut self, e: &'a syn::ExprPath) {
+                let segments: Vec<String> = e
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect();
+                match segments.as_slice() {
+                    [.., ty, call] => {
+                        let constructor = matches!(call.as_str(), "builder" | "new" | "default");
+                        if constructor && self.names.contains(ty) {
+                            self.found.push(format!("{ty}::{call}"));
+                        }
+                        if ty == "reqwest" && call == "get" {
+                            self.found.push("reqwest::get".into());
+                        }
+                        if self.imports_client && ty == "Default" && call == "default" {
+                            self.found
+                                .push("Default::default with a reqwest client import".into());
+                        }
+                    }
+                    [single] if self.gets.contains(single) => {
+                        self.found.push(format!("{single} (reqwest::get)"));
+                    }
+                    _ => {}
+                }
+                syn::visit::visit_expr_path(self, e);
+            }
+        }
+        let file = syn::parse_file(source).expect("the scanned file parses");
+        let mut imports = Imports::default();
+        imports.visit_file(&file);
+        let imports_client = !imports.types.is_empty();
+        let mut names = imports.types;
+        names.extend(["Client".to_string(), "ClientBuilder".to_string()]);
+        let mut builds = Builds {
+            names,
+            gets: imports.gets,
+            imports_client,
+            found: Vec::new(),
+        };
+        builds.visit_file(&file);
+        builds.found
     }
 
     #[test]

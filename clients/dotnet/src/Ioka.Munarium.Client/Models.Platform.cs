@@ -745,6 +745,16 @@ public abstract record TurnStreamEvent
     public sealed record Done(TurnResult Response) : TurnStreamEvent;
 }
 
+/// <summary>A permitted collection a turn did not search, and why
+/// (Server 1.6.0).</summary>
+public sealed record SkippedCollection
+{
+    [JsonPropertyName("collection")] public required string Collection { get; init; }
+    /// <summary><c>no_active_index</c>: the collection has no active index
+    /// version. Modeled as a string so a newer server's code stays readable.</summary>
+    [JsonPropertyName("reason")] public required string Reason { get; init; }
+}
+
 public sealed record SessionTurn
 {
     [JsonPropertyName("ordinal")] public uint Ordinal { get; init; }
@@ -755,6 +765,10 @@ public sealed record SessionTurn
     [JsonPropertyName("envelope")] public JsonElement? Envelope { get; init; }
     [JsonPropertyName("completion")] public JsonElement? Completion { get; init; }
     [JsonPropertyName("created_at")] public required string CreatedAt { get; init; }
+    /// <summary>The permitted collections the turn skipped, each with its
+    /// reason (Server 1.6.0). Empty = none skipped; null = not recorded, for a
+    /// turn from before Server 1.6.0 or an older server.</summary>
+    [JsonPropertyName("skipped")] public IReadOnlyList<SkippedCollection>? Skipped { get; init; }
 }
 
 /// <summary>The session envelope + stored turn transcript.</summary>

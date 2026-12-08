@@ -45,6 +45,7 @@ fn config(database_url: Option<String>, tenant: &str, instance: &str) -> Config 
         token_revocation_check: true,
         matrix_base_url: None,
         matrix_admin_url: None,
+        outbound: munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
         max_concurrency: 16,
         db_max_conns: 6,
         idempotency_ttl_secs: 86400,

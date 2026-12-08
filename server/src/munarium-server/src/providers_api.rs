@@ -31,6 +31,118 @@ pub(crate) mod usage_tests;
 #[path = "providers_diagnostics_tests.rs"]
 mod diagnostics_tests;
 
+/// The outbound rule at configuration time (1.6.0, S-22): REST and gRPC apply
+/// the same check, so neither plane stores a plain `http://` inference
+/// endpoint under `MUNARIUM_OUTBOUND_TLS=required`.
+#[cfg(test)]
+mod outbound_tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use munarium_proto::mmp::v1::provider_service_server::ProviderService;
+    use munarium_providers::outbound::OutboundPolicy;
+    use tower::ServiceExt;
+
+    fn yaml(name: &str, endpoint: &str) -> String {
+        format!(
+            "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: {name}}}\nspec:\n  provider: openai-compatible\n  endpoint: {endpoint}\n  models:\n    embed: [e]\n  inference: {{embedDimensions: 4}}\n  budgets: {{dailyTotalTokens: 1000}}\n"
+        )
+    }
+
+    async fn state(outbound: OutboundPolicy) -> Arc<AppState> {
+        let mut config = usage_tests::test_config(
+            None,
+            crate::config::AuthMode::Static(vec![("writer".into(), "tenant".into(), "rw".into())]),
+            false,
+        );
+        config.outbound = outbound;
+        AppState::new(config).await.unwrap()
+    }
+
+    async fn apply_rest(state: &Arc<AppState>, body: String) -> (u16, String) {
+        let response = crate::rest::router(state.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/v1/providers")
+                    .header("authorization", "Bearer writer")
+                    .header("content-type", "text/yaml")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn apply_grpc(
+        state: &Arc<AppState>,
+        body: String,
+    ) -> std::result::Result<String, Status> {
+        let mut request = Request::new(pb::ApplyProviderConfigRequest { yaml: body });
+        request
+            .metadata_mut()
+            .insert("authorization", "Bearer writer".parse().unwrap());
+        ProviderSvc {
+            state: state.clone(),
+        }
+        .apply_provider_config(request)
+        .await
+        .map(|r| r.into_inner().config_name)
+    }
+
+    async fn stored(state: &Arc<AppState>, name: &str) -> bool {
+        state
+            .providers
+            .entries
+            .read()
+            .await
+            .contains_key(&("tenant".to_string(), name.to_string()))
+    }
+
+    #[tokio::test]
+    async fn a_plain_http_inference_endpoint_is_refused_on_both_planes_when_tls_is_required() {
+        let state = state(OutboundPolicy::required()).await;
+        let (status, body) =
+            apply_rest(&state, yaml("lens-rest", "http://lens.test:8080/v1")).await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("https://"), "{body}");
+        assert!(!stored(&state, "lens-rest").await, "nothing stored");
+
+        let error = apply_grpc(&state, yaml("lens-grpc", "http://lens.test:8080/v1"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument, "{error}");
+        assert!(error.message().contains("https://"), "{error}");
+        assert!(!stored(&state, "lens-grpc").await, "nothing stored");
+
+        // The same configuration over https:// is accepted on both planes.
+        let (status, body) = apply_rest(&state, yaml("lens-rest", "https://lens.test/v1")).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            apply_grpc(&state, yaml("lens-grpc", "https://lens.test/v1"))
+                .await
+                .unwrap(),
+            "lens-grpc"
+        );
+    }
+
+    #[tokio::test]
+    async fn optional_accepts_a_plain_http_inference_endpoint_on_both_planes() {
+        let state = state(OutboundPolicy::plaintext_allowed()).await;
+        let (status, body) =
+            apply_rest(&state, yaml("lens-rest", "http://lens.test:8080/v1")).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            apply_grpc(&state, yaml("lens-grpc", "http://lens.test:8080/v1"))
+                .await
+                .unwrap(),
+            "lens-grpc"
+        );
+    }
+}
+
 /// Reserved config name engaging the default-provider rule.
 pub const DEFAULT_SELECTOR: &str = "default";
 
@@ -68,6 +180,13 @@ const EMBED_CACHE_MAX_ENTRIES: usize = 10_000;
 impl ProviderRegistry {
     pub async fn apply(&self, state: &AppState, tenant: &str, yaml: &str) -> Result<String> {
         let doc = parse_provider_config(yaml).map_err(KernelError::InvalidInput)?;
+        // The outbound rule (1.6.0, S-22): a plain http:// openai-compatible
+        // endpoint is refused under MUNARIUM_OUTBOUND_TLS=required.
+        munarium_providers::openai_compatible::check_endpoint_policy(
+            &doc.spec,
+            &state.config.outbound,
+        )
+        .map_err(KernelError::InvalidInput)?;
         if doc.metadata.name == DEFAULT_SELECTOR {
             return Err(KernelError::InvalidInput(
                 "config name 'default' is reserved for the default-provider rule".into(),

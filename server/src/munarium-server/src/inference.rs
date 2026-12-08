@@ -38,6 +38,7 @@ use munarium_core::{KernelError, Result};
 use munarium_providers::openai_compatible::{
     self, check_discovery, OpenAiCompatibleEndpoint, Placement, PlacementMode,
 };
+use munarium_providers::outbound::{tls_reason, OutboundPolicy, TlsReason};
 use munarium_providers::{parse_provider_config, ProviderConfigDoc};
 use munarium_retrieval::inference::{
     rerank_identity, CollectionPlan, EmbeddingStage, InferenceGovernor, InferenceRecorder,
@@ -49,6 +50,9 @@ use tokio::sync::Semaphore;
 
 use crate::error::ApiError;
 use crate::state::AppState;
+
+#[path = "inference_report.rs"]
+pub(crate) mod report;
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
 
@@ -149,11 +153,14 @@ pub struct InferenceRuntime {
     /// (tenant, configuration, text hash) -> client. A changed configuration
     /// text is a new key, so no client outlives the text it was built from.
     clients: std::sync::Mutex<HashMap<(String, String, String), Arc<OpenAiCompatibleEndpoint>>>,
+    /// The outbound rule every inference client is built under (S-22).
+    outbound: munarium_providers::outbound::OutboundPolicy,
 }
 
 impl InferenceRuntime {
     pub fn new(
         settings: InferenceSettings,
+        outbound: munarium_providers::outbound::OutboundPolicy,
         pool: Option<PgPool>,
         budgets: Arc<dyn BudgetStore>,
     ) -> Self {
@@ -163,6 +170,7 @@ impl InferenceRuntime {
             pool,
             budgets,
             clients: Default::default(),
+            outbound,
         }
     }
 
@@ -199,8 +207,22 @@ impl InferenceRuntime {
         if let Some(c) = clients.get(&key) {
             return Ok(c.clone());
         }
+        // A plain http:// endpoint stored before the upgrade, under
+        // MUNARIUM_OUTBOUND_TLS=required: refused here, before any client or
+        // connection exists, with its own reason (S-22).
+        if munarium_providers::openai_compatible::check_endpoint_policy(
+            &config.doc.spec,
+            &self.outbound,
+        )
+        .is_err()
+        {
+            return Err(InferenceFailure::new(
+                FailureKind::Unconfigured,
+                munarium_providers::outbound::TlsReason::PlaintextRefused.code(),
+            ));
+        }
         let client = Arc::new(
-            OpenAiCompatibleEndpoint::new(&config.doc.spec)
+            OpenAiCompatibleEndpoint::new(&config.doc.spec, &self.outbound)
                 .map_err(|_| InferenceFailure::new(FailureKind::Unconfigured, "config_invalid"))?,
         );
         // Bounded by the number of configurations; drop superseded texts.
@@ -628,6 +650,7 @@ impl Metered {
         estimate: u64,
         reservation: Option<BudgetReservation>,
         outcome: std::result::Result<Usage, InferenceFailure>,
+        latency_ms: i64,
     ) {
         let (accounted, source, label, reason) = match &outcome {
             Ok(usage) => match usage.input_tokens {
@@ -651,7 +674,7 @@ impl Metered {
             let updated = sqlx::query(
                 "UPDATE inference_attempts
                     SET outcome = $3, reason = $4, accounted_units = $5, usage_source = $6,
-                        finished_at = now()
+                        finished_at = now(), latency_ms = $7
                   WHERE tenant_id = $1 AND attempt_id = $2 AND finished_at IS NULL",
             )
             .bind(&self.tenant)
@@ -660,6 +683,7 @@ impl Metered {
             .bind(reason)
             .bind(accounted.map(|u| i64::try_from(u).unwrap_or(i64::MAX)))
             .bind(source)
+            .bind(latency_ms)
             .execute(pool)
             .await;
             if updated.is_err() {
@@ -721,13 +745,16 @@ impl Metered {
                     return Err(f);
                 }
             };
+            let started = Instant::now();
             let result = op().await;
+            let latency_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
             drop(permit);
             self.finish(
                 &id,
                 estimate,
                 reservation,
                 result.as_ref().map(usage_of).map_err(|f| *f),
+                latency_ms,
             )
             .await;
             match result {
@@ -1261,6 +1288,310 @@ async fn collection_id(state: &AppState, tenant: &str, id_or_name: &str) -> Resu
         Err(e) => return Err(e),
     };
     Ok(info.id)
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StatusState {
+    Ready,
+    NotReady,
+    NotOffered,
+    Refused,
+    Unreachable,
+    Error,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct StatusCheck<T> {
+    pub state: StatusState,
+    pub reason: Option<&'static str>,
+    pub detail: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<T>,
+}
+
+impl<T> StatusCheck<T> {
+    fn failed(state: StatusState, reason: &'static str) -> Self {
+        Self {
+            state,
+            reason: Some(reason),
+            detail: None,
+            data: None,
+        }
+    }
+
+    fn tls(reason: TlsReason) -> Self {
+        Self {
+            detail: Some(match reason {
+                TlsReason::PlaintextRefused => "plaintext refused (MUNARIUM_OUTBOUND_TLS=required)",
+                _ => reason.as_str(),
+            }),
+            ..Self::failed(StatusState::Unreachable, reason.code())
+        }
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct ReadyLimits {
+    pub max_body_bytes: u64,
+    pub max_items: u64,
+    pub max_input_tokens: u64,
+    pub max_batch_tokens: u64,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct ReadyStage {
+    pub stage: String,
+    pub model: String,
+    pub backend: String,
+    pub retrieval_model: bool,
+    pub dimensions: Option<u64>,
+    pub manifest_sha256: Option<String>,
+    pub limits: ReadyLimits,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct Readiness {
+    pub version: Option<String>,
+    #[serde(default)]
+    pub stages: Vec<ReadyStage>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct ServedModel {
+    pub id: String,
+    pub stage: Option<String>,
+    pub retrieval_model: Option<bool>,
+    pub dimensions: Option<u64>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct ServedModels {
+    pub data: Vec<ServedModel>,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct ModelComparison {
+    pub model: String,
+    pub stage: &'static str,
+    pub reason: Option<&'static str>,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct InferenceStatusResponse {
+    pub provider_config: String,
+    pub scheme: String,
+    pub host: String,
+    pub inference_enabled: bool,
+    pub readiness: StatusCheck<Readiness>,
+    pub models: StatusCheck<ServedModels>,
+    pub comparison: Vec<ModelComparison>,
+}
+
+fn status_transport<T>(error: reqwest::Error) -> StatusCheck<T> {
+    if let Some(reason) = tls_reason(&error) {
+        StatusCheck::tls(reason)
+    } else {
+        let reason = if error.is_timeout() {
+            "timeout"
+        } else {
+            "transport"
+        };
+        StatusCheck::failed(StatusState::Unreachable, reason)
+    }
+}
+
+async fn status_get<T: serde::de::DeserializeOwned>(
+    http: &reqwest::Client,
+    url: &str,
+    credential: Option<&str>,
+    readiness: bool,
+) -> StatusCheck<T> {
+    const MAX_STATUS_BYTES: usize = 1024 * 1024;
+    let mut request = http.get(url);
+    if let Some(credential) = credential {
+        request = request.bearer_auth(credential);
+    }
+    let mut response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => return status_transport(error),
+    };
+    match response.status() {
+        reqwest::StatusCode::OK => {}
+        reqwest::StatusCode::NOT_FOUND if readiness => {
+            return StatusCheck::failed(StatusState::NotOffered, "readyz_not_offered");
+        }
+        reqwest::StatusCode::UNAUTHORIZED => {
+            return StatusCheck::failed(StatusState::Refused, "service_auth_required");
+        }
+        status if status.is_redirection() => {
+            return StatusCheck::failed(StatusState::Error, "redirect");
+        }
+        reqwest::StatusCode::SERVICE_UNAVAILABLE if readiness => {}
+        _ => return StatusCheck::failed(StatusState::Error, "endpoint_status"),
+    }
+    let status = response.status();
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if body.len() + chunk.len() <= MAX_STATUS_BYTES => {
+                body.extend_from_slice(&chunk);
+            }
+            Ok(Some(_)) => return StatusCheck::failed(StatusState::Error, "reply_too_large"),
+            Ok(None) => break,
+            Err(error) => return status_transport(error),
+        }
+    }
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        let backend_not_ready = serde_json::from_slice::<serde_json::Value>(&body)
+            .is_ok_and(|value| value["code"] == "backend_not_ready");
+        return if backend_not_ready {
+            StatusCheck::failed(StatusState::NotReady, "backend_not_ready")
+        } else {
+            StatusCheck::failed(StatusState::Error, "endpoint_status")
+        };
+    }
+    match serde_json::from_slice(&body) {
+        Ok(data) => StatusCheck {
+            state: StatusState::Ready,
+            reason: None,
+            detail: None,
+            data: Some(data),
+        },
+        Err(_) => StatusCheck::failed(StatusState::Error, "invalid_reply"),
+    }
+}
+
+/// Fresh, uncached management read. No probe, inference attempt or budget admission.
+pub(crate) async fn op_inference_status(
+    state: &AppState,
+    tenant: &str,
+    name: &str,
+) -> Result<InferenceStatusResponse> {
+    let runtime = &state.inference;
+    let config = match load_config(runtime.pool()?, tenant, name).await? {
+        Some(Ok(config)) => config,
+        Some(Err(_)) => {
+            return Err(KernelError::InvalidInput(
+                "inference status requires a valid openai-compatible configuration".into(),
+            ))
+        }
+        None => {
+            return Err(KernelError::NotFound {
+                kind: "provider-config",
+                id: name.to_string(),
+            })
+        }
+    };
+    if let Err(reason) = placement_check(tenant, declared_placement(&config), None) {
+        return Err(not_qualified(placement_refusal(reason)));
+    }
+    check_endpoint_status(&runtime.outbound, &config.doc, runtime.enabled()).await
+}
+
+async fn check_endpoint_status(
+    outbound: &OutboundPolicy,
+    doc: &ProviderConfigDoc,
+    inference_enabled: bool,
+) -> Result<InferenceStatusResponse> {
+    let spec = &doc.spec;
+    let endpoint = spec.endpoint.as_deref().unwrap_or_default();
+    let base = openai_compatible::compose_base(endpoint).map_err(KernelError::InvalidInput)?;
+    let root = base.strip_suffix("/v1").unwrap_or(&base);
+    let url = reqwest::Url::parse(&base)
+        .map_err(|_| KernelError::InvalidInput("invalid endpoint URL".into()))?;
+    let (readiness, models): (StatusCheck<Readiness>, StatusCheck<ServedModels>) = if outbound
+        .refuse_plaintext("inference endpoint", endpoint)
+        .is_err()
+    {
+        let reason = TlsReason::PlaintextRefused;
+        (StatusCheck::tls(reason), StatusCheck::tls(reason))
+    } else {
+        let credential = spec
+            .credential_ref
+            .as_ref()
+            .map(munarium_providers::resolve_credential)
+            .transpose();
+        match credential {
+            Ok(credential) => {
+                let http = outbound
+                    .client_builder()
+                    .connect_timeout(Duration::from_secs(2))
+                    .timeout(Duration::from_secs(3))
+                    .build()
+                    .map_err(|_| {
+                        KernelError::Provider("inference HTTP client unavailable".into())
+                    })?;
+                let ready_url = format!("{root}/readyz");
+                let models_url = format!("{base}/models");
+                let readiness = status_get(&http, &ready_url, credential.as_deref(), true).await;
+                let models = status_get(&http, &models_url, credential.as_deref(), false).await;
+                (readiness, models)
+            }
+            Err(_) => (
+                StatusCheck::failed(StatusState::Refused, "credential_unavailable"),
+                StatusCheck::failed(StatusState::Refused, "credential_unavailable"),
+            ),
+        }
+    };
+    let mut comparison = Vec::new();
+    if let Some(models) = &models.data {
+        let discovered: Vec<_> = models
+            .data
+            .iter()
+            .map(|m| openai_compatible::DiscoveredModel {
+                id: m.id.clone(),
+                stage: m.stage.clone(),
+                retrieval_model: m.retrieval_model,
+                dimensions: m.dimensions,
+            })
+            .collect();
+        let profile = spec.inference.clone().unwrap_or_default();
+        for (stage, configured, dimensions) in [
+            ("embedding", &spec.models.embed, profile.embed_dimensions),
+            ("reranking", &spec.models.rerank, None),
+        ] {
+            comparison.extend(configured.iter().map(|model| {
+                ModelComparison {
+                    model: model.clone(),
+                    stage,
+                    reason: check_discovery(
+                        &discovered,
+                        model,
+                        stage,
+                        dimensions,
+                        profile.allow_test_backend,
+                    )
+                    .err(),
+                }
+            }));
+        }
+    }
+    Ok(InferenceStatusResponse {
+        provider_config: doc.metadata.name.clone(),
+        scheme: url.scheme().to_owned(),
+        host: url.host_str().unwrap_or_default().to_owned(),
+        inference_enabled,
+        readiness,
+        models,
+        comparison,
+    })
+}
+
+#[utoipa::path(get, path = "/v1/providers/{name}/inference-status",
+    tag = "providers",
+    params(("name" = String, Path, description = "an openai-compatible provider configuration")),
+    responses((status = 200, description = "live readiness and model comparison", body = InferenceStatusResponse)))]
+pub(crate) async fn inference_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ApiResult<Json<InferenceStatusResponse>> {
+    let ctx = crate::rest::auth_ctx(&state, &headers)?;
+    ctx.require_mgmt()?;
+    Ok(Json(
+        op_inference_status(&state, &ctx.tenant_id, &name).await?,
+    ))
 }
 
 /// IR-1: probe a configuration's declared models and record the result.
@@ -2143,6 +2474,53 @@ pub async fn rollback_inference(
 mod tests {
     use super::*;
 
+    fn lens_config(endpoint: &str) -> LoadedConfig {
+        let yaml = format!(
+            "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: lens}}\nspec:\n  provider: openai-compatible\n  endpoint: {endpoint}\n  models:\n    embed: [e]\n  inference: {{embedDimensions: 4}}\n  budgets: {{dailyTotalTokens: 1000}}\n"
+        );
+        LoadedConfig {
+            doc: parse_provider_config(&yaml).unwrap(),
+            hash: "fixture".into(),
+            text_changed_at: chrono::Utc::now(),
+        }
+    }
+
+    fn runtime(outbound: munarium_providers::outbound::OutboundPolicy) -> InferenceRuntime {
+        InferenceRuntime::new(
+            InferenceSettings::default(),
+            outbound,
+            None,
+            Arc::new(munarium_store_mem::MemBudgetStore::new()),
+        )
+    }
+
+    /// A plain `http://` endpoint stored before the upgrade is refused by the
+    /// runtime under `required` with the fixed "plaintext refused" reason, and
+    /// no client is built or cached for it. `optional` builds the client.
+    #[test]
+    fn a_stored_plain_http_endpoint_is_refused_with_the_plaintext_reason() {
+        let config = lens_config("http://lens.test:8080/v1");
+        let required = runtime(munarium_providers::outbound::OutboundPolicy::required());
+        let failure = required.client("tenant", &config).err().unwrap();
+        assert_eq!(failure.kind, FailureKind::Unconfigured);
+        assert_eq!(failure.reason, "plaintext_refused");
+        assert_eq!(
+            failure.reason,
+            munarium_providers::outbound::TlsReason::PlaintextRefused.code()
+        );
+        assert!(
+            required.clients.lock().unwrap().is_empty(),
+            "nothing cached"
+        );
+        // An https:// endpoint under the same rule is built.
+        assert!(required
+            .client("tenant", &lens_config("https://lens.test/v1"))
+            .is_ok());
+
+        let optional = runtime(munarium_providers::outbound::OutboundPolicy::plaintext_allowed());
+        assert!(optional.client("tenant", &config).is_ok());
+    }
+
     #[test]
     fn binding_dimensions_have_matching_rest_and_grpc_errors() {
         for dims in [64, 768, 1024, 4096] {
@@ -2193,5 +2571,359 @@ mod tests {
         assert!(never_sent(&f("credential_unavailable")));
         assert!(!never_sent(&f("transport")));
         assert!(!never_sent(&f("status_503")));
+    }
+
+    fn status_doc(endpoint: &str, credential: &std::path::Path) -> ProviderConfigDoc {
+        let mut doc = parse_provider_config(&format!(
+            "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: s13}}\n\
+             spec:\n  provider: openai-compatible\n  endpoint: {endpoint}\n  models: {{embed: [fixture]}}\n  \
+             inference: {{embedDimensions: 1024}}\n  budgets: {{dailyTotalTokens: 1000}}\n"
+        ))
+        .unwrap();
+        doc.spec.credential_ref = Some(munarium_providers::CredentialRef::File {
+            file: credential.display().to_string(),
+        });
+        doc
+    }
+
+    fn status_certificates(dir: &std::path::Path, today: chrono::NaiveDate) {
+        crate::tls_init::run_with(
+            &crate::tls_init::Options {
+                out: dir.to_owned(),
+                services: vec!["lens".into()],
+                sans: vec![],
+                days: 1,
+                keep_existing: false,
+            },
+            today,
+            tokio_rustls::rustls::pki_types::UnixTime::now(),
+        )
+        .unwrap();
+    }
+
+    async fn status_stub(
+        dir: &std::path::Path,
+        app: axum::Router,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let tls =
+            crate::listener_tls::LoadedTls::load(&dir.join("lens.crt"), &dir.join("lens.key"))
+                .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(tls.listener(listener), app).await.unwrap();
+        });
+        (addr, task)
+    }
+
+    #[tokio::test]
+    async fn status_over_tls_classifies_replies_and_rejects_redirects() {
+        use axum::http::{header, StatusCode};
+        use axum::routing::get;
+        use serde_json::json;
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempfile::Builder::new().prefix("s13-").tempdir().unwrap();
+        status_certificates(dir.path(), chrono::Utc::now().date_naive());
+        let credential = dir.path().join("bearer");
+        std::fs::write(&credential, "s13-test-bearer").unwrap();
+        let redirected = Arc::new(AtomicUsize::new(0));
+        let hits = redirected.clone();
+        let app = axum::Router::new()
+            .route(
+                "/lens/readyz",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer s13-test-bearer");
+                    StatusCode::NOT_FOUND
+                }),
+            )
+            .route(
+                "/lens/v1/models",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer s13-test-bearer");
+                    Json(json!({"data":[{"id":"fixture","stage":"embedding","dimensions":768}]}))
+                }),
+            )
+            .route(
+                "/redirect/readyz",
+                get(|| async {
+                    (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [(header::LOCATION, "/destination")],
+                    )
+                }),
+            )
+            .route(
+                "/redirect/v1/models",
+                get(|| async { StatusCode::UNAUTHORIZED }),
+            )
+            .route(
+                "/not-ready/readyz",
+                get(|| async {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"code":"backend_not_ready"})),
+                    )
+                }),
+            )
+            .route(
+                "/destination",
+                get(move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }),
+            );
+        let (addr, task) = status_stub(dir.path(), app).await;
+        let policy = OutboundPolicy::required()
+            .with_bundle_pem(&std::fs::read(dir.path().join("ca.crt")).unwrap())
+            .unwrap();
+        let call = |path| {
+            let doc = status_doc(&format!("https://{addr}/{path}"), &credential);
+            let policy = &policy;
+            async move {
+                serde_json::to_value(check_endpoint_status(policy, &doc, false).await.unwrap())
+                    .unwrap()
+            }
+        };
+        let value = call("lens/v1/").await;
+        assert_eq!(value["scheme"], "https");
+        assert_eq!(value["inference_enabled"], false);
+        assert_eq!(value["readiness"]["state"], "not_offered");
+        assert_eq!(value["models"]["state"], "ready");
+        assert_eq!(value["comparison"][0]["reason"], "dimension_mismatch");
+        let value = call("redirect").await;
+        assert_eq!(value["readiness"]["reason"], "redirect");
+        assert_eq!(value["models"]["reason"], "service_auth_required");
+        assert_eq!(redirected.load(Ordering::SeqCst), 0);
+        assert_eq!(call("not-ready").await["readiness"]["state"], "not_ready");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn status_reports_certificate_failures_before_sending_credentials() {
+        use std::sync::atomic::AtomicUsize;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hit = hits.clone();
+        let app = axum::Router::new().fallback(move || async move {
+            hit.fetch_add(1, Ordering::SeqCst);
+            Json(serde_json::json!({}))
+        });
+        let dir = tempfile::Builder::new().prefix("s13-").tempdir().unwrap();
+        let today = chrono::Utc::now().date_naive();
+        let credential = dir.path().join("bearer");
+        std::fs::write(&credential, "s13-test-bearer").unwrap();
+        for (path, date, trust, expected) in [
+            ("untrusted", today, false, TlsReason::NotTrusted),
+            (
+                "expired",
+                today - chrono::Days::new(3),
+                true,
+                TlsReason::Expired,
+            ),
+        ] {
+            let certs = dir.path().join(path);
+            status_certificates(&certs, date);
+            let (addr, task) = status_stub(&certs, app.clone()).await;
+            let mut policy = OutboundPolicy::required();
+            if trust {
+                policy = policy
+                    .with_bundle_pem(&std::fs::read(certs.join("ca.crt")).unwrap())
+                    .unwrap();
+            }
+            let doc = status_doc(&format!("https://{addr}"), &credential);
+            let response = check_endpoint_status(&policy, &doc, true).await.unwrap();
+            assert_eq!(response.readiness.reason, Some(expected.code()));
+            assert_eq!(response.models.reason, Some(expected.code()));
+            task.abort();
+        }
+        let certs = dir.path().join("mismatch");
+        status_certificates(&certs, today);
+        let (addr, task) = status_stub(&certs, app).await;
+        let http = OutboundPolicy::required()
+            .with_bundle_pem(&std::fs::read(certs.join("ca.crt")).unwrap())
+            .unwrap()
+            .client_builder()
+            .no_proxy()
+            .resolve("wrong-name.test", addr)
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let url = format!("https://wrong-name.test:{}/readyz", addr.port());
+        let state = status_get::<Readiness>(&http, &url, Some("s13-test-bearer"), true).await;
+        assert_eq!(state.reason, Some(TlsReason::NameMismatch.code()));
+        let doc = status_doc(&format!("http://{addr}"), &credential);
+        let response = check_endpoint_status(&OutboundPolicy::required(), &doc, true)
+            .await
+            .unwrap();
+        assert_eq!(response.scheme, "http");
+        assert_eq!(
+            response.readiness.reason,
+            Some(TlsReason::PlaintextRefused.code())
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn pg_status_requires_management_and_does_not_meter() {
+        use crate::config::AuthMode;
+        use crate::providers_api::usage_tests::test_config;
+        use axum::http::{Request, StatusCode};
+        use serde_json::{json, Value};
+        use tower::ServiceExt;
+
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("inference status PostgreSQL test not run: MUNARIUM_TEST_DATABASE_URL unset");
+            return;
+        };
+        let tenant = format!("s13-{}", uuid::Uuid::new_v4());
+        let other = format!("{tenant}-other");
+        let auth = AuthMode::Static(vec![
+            ("s13-management".into(), tenant.clone(), "mgmt".into()),
+            ("s13-writer".into(), tenant.clone(), "rw".into()),
+            ("s13-other".into(), other, "mgmt".into()),
+        ]);
+        let dir = tempfile::Builder::new().prefix("s13-").tempdir().unwrap();
+        status_certificates(dir.path(), chrono::Utc::now().date_naive());
+        let app = axum::Router::new()
+            .route(
+                "/readyz",
+                axum::routing::get(|| async {
+                    Json(json!({"status":"ready","version":"fixture","stages":[]}))
+                }),
+            )
+            .route(
+                "/v1/models",
+                axum::routing::get(|| async {
+                    Json(json!({"data":[{"id":"fixture","stage":"embedding","dimensions":1024}]}))
+                }),
+            );
+        let (addr, task) = status_stub(dir.path(), app).await;
+        let mut config = test_config(Some(url), auth, false);
+        config.outbound = OutboundPolicy::required()
+            .with_bundle_pem(&std::fs::read(dir.path().join("ca.crt")).unwrap())
+            .unwrap();
+        let state = AppState::new(config).await.unwrap();
+        state.inference.set_enabled(false);
+        let pool = state.inference.pool().unwrap();
+        let yaml = format!(
+            "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: s13}}\n\
+             spec:\n  provider: openai-compatible\n  endpoint: https://{addr}\n  models: {{embed: [fixture]}}\n  \
+             inference: {{embedDimensions: 1024}}\n  budgets: {{dailyTotalTokens: 1000}}\n"
+        );
+        state.providers.apply(&state, &tenant, &yaml).await.unwrap();
+        let router = crate::rest::router(state.clone());
+        let request = |token, path| {
+            let router = router.clone();
+            async move {
+                let response = router
+                    .oneshot(
+                        Request::builder()
+                            .uri(path)
+                            .header("authorization", format!("Bearer {token}"))
+                            .body(axum::body::Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+        let path = "/v1/providers/s13/inference-status";
+        assert_eq!(request("s13-writer", path).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(request("s13-other", path).await.0, StatusCode::NOT_FOUND);
+        let (status, body) = request("s13-management", path).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["readiness"]["data"]["version"], "fixture");
+        assert_eq!(body["comparison"][0]["reason"], Value::Null);
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM inference_attempts WHERE tenant_id = $1),
+                    (SELECT count(*) FROM token_budget_reservations WHERE tenant_id = $1),
+                    (SELECT count(*) FROM inference_probes WHERE tenant_id = $1)",
+        )
+        .bind(&tenant)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0, 0));
+        let report = "/v1/reports/inference";
+        assert_eq!(request("s13-writer", report).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            request("s13-management", report).await.1["endpoints"],
+            json!([])
+        );
+        let untrusted = dir.path().join("untrusted");
+        status_certificates(&untrusted, chrono::Utc::now().date_naive());
+        let (untrusted_addr, untrusted_task) = status_stub(&untrusted, axum::Router::new()).await;
+        let yaml = yaml.replace(&addr.to_string(), &untrusted_addr.to_string());
+        state.providers.apply(&state, &tenant, &yaml).await.unwrap();
+        state.inference.set_enabled(true);
+        let probe = op_probe(&state, &tenant, "operator", "s13").await.unwrap();
+        assert!(!probe.passed);
+        assert_eq!(probe.checks.len(), 2);
+        assert!(probe.checks.iter().all(|check| {
+            !check.passed && check.reason.as_deref() == Some(TlsReason::NotTrusted.code())
+        }));
+        let attempt: (String, Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT outcome, reason, latency_ms FROM inference_attempts WHERE tenant_id = $1",
+        )
+        .bind(&tenant)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(attempt.0, "failed");
+        assert_eq!(attempt.1.as_deref(), Some(TlsReason::NotTrusted.code()));
+        assert!(attempt.2.is_some_and(|latency| latency >= 0));
+        assert_eq!(request("s13-other", report).await.1["endpoints"], json!([]));
+        let (status, body) = request("s13-management", report).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["endpoints"][0]["attempts"], 1);
+        assert_eq!(body["endpoints"][0]["latency_samples"], 1);
+        untrusted_task.abort();
+        task.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a separately launched Lens reference backend over HTTPS"]
+    async fn black_box_lens_reference_status() {
+        let endpoint =
+            std::env::var("MUNARIUM_TEST_LENS_URL").expect("HTTPS Lens address required");
+        let ca = std::env::var_os("MUNARIUM_TEST_LENS_CA_FILE").expect("Lens CA file required");
+        let policy = OutboundPolicy::required()
+            .with_bundle_pem(&std::fs::read(ca).unwrap())
+            .unwrap();
+        let yaml = format!(
+            "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: lens}}\n\
+             spec:\n  provider: openai-compatible\n  endpoint: {endpoint}\n  \
+             models: {{embed: [lens-reference/embedding-v1-1024d], rerank: [lens-reference/rerank-v1]}}\n  \
+             inference: {{embedDimensions: 1024, allowTestBackend: true}}\n  \
+             budgets: {{dailyTotalTokens: 1000}}\n"
+        );
+        let mut doc = parse_provider_config(&yaml).unwrap();
+        if let Some(file) = std::env::var_os("MUNARIUM_TEST_LENS_BEARER_FILE") {
+            doc.spec.credential_ref = Some(munarium_providers::CredentialRef::File {
+                file: file.into_string().unwrap(),
+            });
+        }
+        let response = check_endpoint_status(&policy, &doc, true).await.unwrap();
+        assert_eq!(response.scheme, "https");
+        let ready = response.readiness.data.expect("Lens readiness");
+        assert!(ready.version.is_some());
+        assert_eq!(ready.stages.len(), 2);
+        assert!(ready
+            .stages
+            .iter()
+            .all(|stage| stage.backend == "reference"));
+        assert_eq!(response.models.data.expect("Lens discovery").data.len(), 2);
+        assert_eq!(response.comparison.len(), 2);
+        assert!(response
+            .comparison
+            .iter()
+            .all(|model| model.reason.is_none()));
     }
 }

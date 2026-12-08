@@ -156,6 +156,10 @@ message SessionTurn {
   string envelope_json = 5;
   string completion_json = 6;         // empty = no completion that turn
   string created_at = 7;              // RFC 3339
+  // The permitted collections the turn skipped, as the JSON array REST
+  // returns in `skipped` ([{"collection","reason"}]; "[]" = none skipped).
+  // Empty string = not recorded: the turn predates Server 1.6.0.
+  string skipped_json = 8;
 }
 
 message GetSessionResponse {

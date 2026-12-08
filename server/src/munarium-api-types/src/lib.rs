@@ -1611,8 +1611,10 @@ pub struct TimeseriesResponse {
 }
 
 /// Per-endpoint traffic row (GET /v1/reports/endpoints). `method` is the
-/// recorded interaction method string ("GET /v1/versions/{id}/facts" style
-/// raw paths — the audit trail stores what was called, not the template).
+/// REST route template ("GET /v1/versions/{version_id}/facts"), so calls to
+/// different ids share one row. Interactions without a template keep their
+/// recorded method: REST calls recorded before Server 1.6.0 or matching no
+/// route (the literal path), gRPC calls (the RPC path) and MCP calls.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct EndpointRow {
     pub method: String,
@@ -2484,6 +2486,16 @@ pub struct SourceRetentionList {
     pub next: Option<String>,
 }
 
+/// A permitted collection a turn did not search, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SkippedCollectionDto {
+    /// The collection name, as `collections_searched` names collections.
+    pub collection: String,
+    /// Why it was skipped: `no_active_index`, the collection has no active
+    /// index version to search.
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SessionTurnDto {
     pub ordinal: u32,
@@ -2500,6 +2512,11 @@ pub struct SessionTurnDto {
     #[serde(deserialize_with = "json::optional")]
     pub completion: Option<serde_json::Value>,
     pub created_at: String,
+    /// The permitted collections this turn skipped, each with its reason;
+    /// empty when none was skipped. Absent on a turn recorded before Server
+    /// 1.6.0, which did not record them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Vec<SkippedCollectionDto>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

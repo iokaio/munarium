@@ -100,7 +100,7 @@ pub struct SessionSvc {
     pub state: Arc<AppState>,
 }
 
-fn session_to_pb(v: munarium_api_types::SessionResponse) -> pb::GetSessionResponse {
+pub(crate) fn session_to_pb(v: munarium_api_types::SessionResponse) -> pb::GetSessionResponse {
     pb::GetSessionResponse {
         session_id: v.session_id,
         uid: v.uid,
@@ -120,6 +120,23 @@ fn session_to_pb(v: munarium_api_types::SessionResponse) -> pb::GetSessionRespon
                 envelope_json: t.envelope.to_string(),
                 completion_json: t.completion.map(|c| c.to_string()).unwrap_or_default(),
                 created_at: t.created_at,
+                // Empty = not recorded (a pre-1.6.0 turn); "[]" = none skipped.
+                skipped_json: t
+                    .skipped
+                    .map(|s| {
+                        serde_json::Value::Array(
+                            s.iter()
+                                .map(|c| {
+                                    serde_json::json!({
+                                        "collection": c.collection,
+                                        "reason": c.reason,
+                                    })
+                                })
+                                .collect(),
+                        )
+                        .to_string()
+                    })
+                    .unwrap_or_default(),
             })
             .collect(),
     }

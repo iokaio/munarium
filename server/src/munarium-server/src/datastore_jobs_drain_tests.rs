@@ -36,6 +36,7 @@ fn config(store: StoreKind, database_url: Option<String>) -> Config {
         token_revocation_check: false,
         matrix_base_url: None,
         matrix_admin_url: None,
+        outbound: munarium_providers::outbound::OutboundPolicy::required(),
         max_concurrency: 4,
         db_max_conns: 4,
         idempotency_ttl_secs: 0,

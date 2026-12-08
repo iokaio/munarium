@@ -6,6 +6,10 @@ questions use different words from the documents. Lens is the recommended
 self-hosted companion for semantic search. Server also works without it:
 inference is disabled by default, and enrollment is per collection.
 
+Use the Server [live status check](inference-endpoints.md#live-status-and-reporting)
+to see readiness, the reported Lens version and the models served over HTTPS.
+Behind a load balancer, each check describes the worker that answered it.
+
 Lens 768-dimensional embeddings require Server 1.5.2 or later; earlier Servers refuse that binding, while Lens reranking works from Server 1.5.1.
 
 Without an endpoint, Server combines lexical retrieval with its
@@ -107,7 +111,7 @@ candidate list, the reranker scores it as a more direct answer and moves it
 above the planning guide. A different corpus or model can produce a different
 order.
 
-The Lens [reranker evaluation](https://github.com/iokaio/munarium-lens/blob/v1.5.2/docs/design/reranker-eval.md)
+The Lens [reranker evaluation](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/design/reranker-eval.md)
 records a CPU-indicative pilot on authored, non-held-out queries using BM25
 candidates, not Server retrieval. It is exploratory, not production
 qualification or a measurement of the example above.
@@ -146,11 +150,11 @@ flowchart LR
     RR --> R2[Results]
 ```
 
-Lens 1.5.2 supplies learned 768-dimensional gte-modernbert-base embeddings
+Lens 1.5.3 supplies learned 768-dimensional gte-modernbert-base embeddings
 and an optional gte-reranker-modernbert-base cross-encoder. It receives plain
 text without instructions. Server preserves citations when reranking; neither
 semantic retrieval nor reranking guarantees relevance. The [Lens runtime
-record](https://github.com/iokaio/munarium-lens/blob/main/docs/design/model-runtime.md)
+record](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/design/model-runtime.md)
 identifies the models and their served names.
 
 ## Deploy Lens
@@ -174,9 +178,9 @@ flowchart LR
   [placement requirements](inference-endpoints.md#shared-and-dedicated-placement)
   permit their processing and isolation requirements. Size the shared queue and
   budget for concurrent indexing and queries.
-- **GPU node:** the `1.5.2-cuda` image supports Linux amd64, FP16 on a usable
+- **GPU node:** the `1.5.3-cuda` image supports Linux amd64, FP16 on a usable
   CUDA GPU and INT8 on CPU. GPU serving has a single-host pilot; production
-  qualification remains pending. The CPU `1.5.2` image supports Linux amd64
+  qualification remains pending. The CPU `1.5.3` image supports Linux amd64
   and arm64 with INT8 weights.
 - **Offline or air-gapped:** import and verify the image and required artifacts
   before disconnecting the environment. The release images include their
@@ -185,7 +189,7 @@ flowchart LR
   behavior alone does not enforce a network policy.
 
 The images are signed. Verify them using the [Lens release
-instructions](https://github.com/iokaio/munarium-lens/blob/main/docs/guides/release.md).
+instructions](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/guides/release.md).
 Lens releases are distributed as Docker Hub images. For memory, storage and
 exact-scan planning, start with [retrieval sizing](retrieval-sizing.md); measure
 CPU or GPU latency and throughput under your own load before sharing capacity.
@@ -198,7 +202,7 @@ your deployment and raise the binding's `timeout_ms` if needed.
 Lens defaults to a loopback listener. For service use, configure a pool bearer
 through `LENS_SERVICE_BEARER_FILE`, set Server's provider `credentialRef` to
 that same value, and protect remote traffic with private TLS. The Lens
-[serving guide](https://github.com/iokaio/munarium-lens/blob/main/docs/ops/serving.md)
+[serving guide](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/operations/serving.md)
 explains file format, readiness authentication, TLS, rotation and container
 binding. The unauthenticated non-loopback override is for isolated local
 experiments; do not expose it to an untrusted network. Configure network policy
@@ -272,5 +276,5 @@ collection: a required stage can refuse a request when Lens is unavailable.
 [Roll back a collection](inference-endpoints.md#roll-back) to its prior approved
 index when necessary. Switching embedding models or dimensions requires a new
 index; existing vectors are not converted. For binary rollback across the
-1.5.2 migration, restore a compatible pre-upgrade backup as described in the
-[1.5 upgrade guide](server-1.5.md#preparing-for-152).
+1.5.3 migration, restore a compatible pre-upgrade backup as described in the
+[1.5.3 upgrade guide](server-1.5.md#server-153).

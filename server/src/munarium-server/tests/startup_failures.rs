@@ -13,6 +13,8 @@ use std::time::Duration;
 /// The server binary with a minimal, isolated configuration: memory store, no
 /// authentication, nothing inherited from the caller's MUNARIUM_* variables.
 /// The rest of the environment is kept (Windows sockets need `SystemRoot`).
+/// These cases are about binding, not transport, so they set the explicit
+/// plaintext opt-out; `listener_tls.rs` covers TLS (1.6.0).
 fn server() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_munarium-server"));
     for (key, _) in std::env::vars() {
@@ -22,6 +24,7 @@ fn server() -> Command {
     }
     cmd.env("MUNARIUM_STORE", "memory")
         .env("MUNARIUM_AUTH_MODE", "disabled")
+        .env("MUNARIUM_TLS", "disabled")
         .env("MUNARIUM_OPS_ADDR", "127.0.0.1:0");
     cmd
 }

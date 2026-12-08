@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source_commit": "5fbc92958552c21612f60b6236e6dbc8b8a81ef4",
-  "preserved_sha256": "2bc16cbe1d9f0b074a16fd3dd7b59610ca502ae48314b13e98b6d1796c6f1bdf",
+  "preserved_sha256": "c14f29eb55d7d3456504145fdaffdffde5b4bf231864f7ed14ca57524cad69ec",
   "steps": {
     "fmt": {
       "ids": [
@@ -598,5 +598,6 @@
       }
     }
   },
-  "permissions_audit": "December 2026: default permissions emptied; each of the five existing jobs retains contents: read. No trigger, step, command, prerequisite, service or job was changed. The release-location comment now names the in-repository release workflow; orchestration is unchanged."
+  "permissions_audit": "December 2026: default permissions emptied; each of the five existing jobs retains contents: read. No trigger, step, command, prerequisite, service or job was changed. The release-location comment now names the in-repository release workflow; orchestration is unchanged.",
+  "transport_audit": "December 2026, 1.6.0 unit S-23: Server serves TLS on its REST and direct gRPC listeners by default. The three live conformance steps outside the catalog (black-box both planes, platform surface, cluster) each gain the explicit plaintext opt-out MUNARIUM_TLS=disabled on the server command line, and the black-box step gains a comment saying why. No trigger, path filter, job, permission, service, prerequisite, feature flag, catalog step or conformance command changed; every step still runs the same binaries against the same database and ports. Listener TLS itself is tested by tests/listener_tls.rs in tests.workspace. preserved_sha256 was recomputed only after this audit of the complete diff."
 }

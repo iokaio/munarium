@@ -601,7 +601,27 @@ internal sealed partial class GrpcTransport
             : null,
     };
 
-    private static Session ToSession(GetSessionResponse resp) => new()
+    /// <summary><c>SessionTurn.skipped_json</c>: empty = not recorded (null,
+    /// as REST omits the member); a value that does not parse as the array is
+    /// also null rather than failing the whole session read.</summary>
+    internal static IReadOnlyList<SkippedCollection>? SkippedOpt(string s)
+    {
+        if (JsonOpt(s) is not { ValueKind: JsonValueKind.Array } array) return null;
+        var list = new List<SkippedCollection>();
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object
+                || !item.TryGetProperty("collection", out var c) || c.ValueKind != JsonValueKind.String
+                || !item.TryGetProperty("reason", out var r) || r.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+            list.Add(new SkippedCollection { Collection = c.GetString()!, Reason = r.GetString()! });
+        }
+        return list;
+    }
+
+    internal static Session ToSession(GetSessionResponse resp) => new()
     {
         SessionId = resp.SessionId,
         Uid = resp.Uid,
@@ -623,6 +643,7 @@ internal sealed partial class GrpcTransport
                 Envelope = JsonOpt(t.EnvelopeJson),
                 Completion = JsonOpt(t.CompletionJson),
                 CreatedAt = t.CreatedAt,
+                Skipped = SkippedOpt(t.SkippedJson),
             })
             .ToArray(),
     };

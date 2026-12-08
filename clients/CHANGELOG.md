@@ -1,9 +1,22 @@
 # Munarium clients — release notes
 
-## 1.5.3 — prepared, Server 1.5.3 clients
+## Unreleased
+
+- Read a session turn's skipped collections (Server 1.6.0). Each stored turn
+  gains an optional `skipped` list of `{collection, reason}` (Rust
+  `SkippedCollectionDto`, Python `SkippedCollection`, .NET `SkippedCollection`,
+  Java `SessionsApi.SkippedCollection`). An empty list means none was skipped;
+  null means not recorded, for a turn from before Server 1.6.0 or an older
+  Server. The typed gRPC transports read the new `SessionTurn.skipped_json`
+  field (8) and map it to the same shape; a value that does not parse is null
+  rather than failing the session read. Python's committed protobuf stubs are
+  regenerated; Java keeps the previous `SessionTurn` constructor.
+
+## 1.5.3 — 2026-12-07, Server 1.5.3 clients
 
 - Align the Rust, Python, .NET and Java package versions and version-handshake
   targets with Server 1.5.3. The declared support range covers Server 1.5 and 1.4.
+- See the [registry status](README.md#installation-and-publication) for 1.5.3 availability.
 
 ## 1.5.2 — 2026-12-06, Server 1.5.2 clients
 

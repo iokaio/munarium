@@ -1387,9 +1387,10 @@
         "status": "integer",
         "latency_ms": "integer",
         "created_at": "timestamptz",
-        "instance_id": "text"
+        "instance_id": "text",
+        "route_template": "text"
       },
-      "content": "Capped request/response or hash/length summaries plus uid/session/token/collection/instance ids/status/latency.",
+      "content": "Capped request/response or hash/length summaries plus uid/session/token/collection/instance ids/status/latency and the matched REST route template.",
       "json_content": {
         "request": "Inbound DTO/body including queries and source text; oversized capture becomes sha256/bytes_len.",
         "response": "Outbound DTO/body including quotes/answers/evidence; oversized capture becomes sha256/bytes_len."
@@ -1398,7 +1399,8 @@
       "policy": "interactions",
       "origins": [
         "src/munarium-store-pg/migrations/0010_identity_interactions.sql",
-        "src/munarium-store-pg/migrations/0016_interactions_instance.sql"
+        "src/munarium-store-pg/migrations/0016_interactions_instance.sql",
+        "src/munarium-store-pg/migrations/0095_interactions_route_template.sql"
       ]
     },
     "collections": {
@@ -1507,20 +1509,23 @@
         "completion": "jsonb",
         "interaction_id": "text",
         "created_at": "timestamptz",
-        "hierarchy": "jsonb"
+        "hierarchy": "jsonb",
+        "skipped": "jsonb"
       },
       "content": "Query, hits, envelopes, completion and hierarchy may copy source text/generated answers/sealed evidence.",
       "json_content": {
         "hits": "Serialized collection hits and citation text.",
         "envelope": "Collection provenance envelopes, pinned versions and source references.",
         "completion": "Generated text, model audit and usage.",
-        "hierarchy": "Hierarchy decision, layer, citation and evidence-id metadata; sealed result rows are not stored here today. Completion may copy rendered evidence."
+        "hierarchy": "Hierarchy decision, layer, citation and evidence-id metadata; sealed result rows are not stored here today. Completion may copy rendered evidence.",
+        "skipped": "Names of permitted collections the turn skipped and a reason code; NULL on turns recorded before the column existed."
       },
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "sessions",
       "origins": [
         "src/munarium-store-pg/migrations/0013_sessions.sql",
-        "src/munarium-store-pg/migrations/0024_turn_hierarchy.sql"
+        "src/munarium-store-pg/migrations/0024_turn_hierarchy.sql",
+        "src/munarium-store-pg/migrations/0097_session_turn_skipped.sql"
       ]
     },
     "gate_findings": {
@@ -2822,14 +2827,16 @@
         "outcome": "text",
         "reason": "text",
         "started_at": "timestamptz",
-        "finished_at": "timestamptz"
+        "finished_at": "timestamptz",
+        "latency_ms": "bigint"
       },
-      "content": "One row per physical inference endpoint attempt: purpose, stage, configuration and model, initiating caller, collections served, build job, budget reservation, estimated and accounted tokens, usage source, outcome, fixed reason code and times. No input or reply content.",
+      "content": "One row per physical inference endpoint attempt: purpose, stage, configuration and model, initiating caller, collections served, build job, budget reservation, estimated and accounted tokens, usage source, outcome, fixed reason code, timestamps and measured latency in milliseconds when available. No input or reply content.",
       "json_content": {},
       "owner": "Tenant budget owner and audit owner; the initiating caller is recorded for attribution.",
       "policy": "retained",
       "origins": [
         "src/munarium-store-pg/migrations/0080_inference_stages.sql",
+        "src/munarium-store-pg/migrations/0096_inference_attempt_latency.sql",
         "src/munarium-server/src/inference.rs"
       ]
     },

@@ -1,6 +1,6 @@
 # munarium-client (Java)
 
-The prepared client **1.5.3** targets **Munarium Server 1.5.3** and declares support for
+The client **1.5.3** targets **Munarium Server 1.5.3** and declares support for
 Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
 
 The complete API carries inference bindings as JSON. Server 1.5.2 supports
@@ -42,15 +42,15 @@ problem-slug registry, and the head-conflict write loop built in.
 
 ## Install
 
-The registry examples below pin the published **1.5.2** client release, which
-supports Server 1.5 and 1.4. Published 1.4.0 retains its Server 1.4/1.3 range.
+The registry examples pin [**1.5.3** on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.3),
+which supports Server 1.5 and 1.4.
 
-Add the published package to your application's Gradle build (Java 21+):
+Add the package to your application's Gradle build (Java 21+):
 
 ```kotlin
 // build.gradle.kts
 repositories { mavenCentral() }
-dependencies { implementation("io.ioka.munarium:munarium-client:1.5.2") }
+dependencies { implementation("io.ioka.munarium:munarium-client:1.5.3") }
 ```
 
 For Maven:
@@ -59,12 +59,11 @@ For Maven:
 <dependency>
   <groupId>io.ioka.munarium</groupId>
   <artifactId>munarium-client</artifactId>
-  <version>1.5.2</version>
+  <version>1.5.3</version>
 </dependency>
 ```
 
-Maven Central's published 1.5.2 POM and JAR were verified on 2026-12-06 UTC. The published
-jar includes the generated gRPC stubs; the source instructions build the same version.
+The registry JAR includes the generated gRPC stubs.
 
 ### Install from source
 
@@ -75,7 +74,7 @@ application's Gradle build, adjusting the path for your checkout:
 // settings.gradle.kts
 includeBuild("path/to/munarium/clients/java")
 // build.gradle.kts
-dependencies { implementation("io.ioka.munarium:munarium-client:1.5.2") }
+dependencies { implementation("io.ioka.munarium:munarium-client:1.5.3") }
 ```
 
 ## Quickstart

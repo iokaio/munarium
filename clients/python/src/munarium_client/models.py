@@ -579,6 +579,14 @@ class TurnProgress(_Model):
 TurnStreamEvent = TurnProgress | TurnResult
 
 
+class SkippedCollection(_Model):
+    """A permitted collection a turn did not search, and why."""
+
+    collection: str
+    #: ``no_active_index``: the collection has no active index version.
+    reason: str
+
+
 class SessionTurn(_Model):
     """One stored transcript row. The JSON-shaped fields come back as
     parsed values, not re-typed models — the transcript is a record."""
@@ -590,6 +598,10 @@ class SessionTurn(_Model):
     envelope: Any = None
     completion: Any = None
     created_at: str
+    #: The permitted collections the turn skipped, each with its reason
+    #: (Server 1.6.0). ``[]`` = none skipped; ``None`` = not recorded, for a
+    #: turn from before Server 1.6.0 or an older server.
+    skipped: list[SkippedCollection] | None = None
 
 
 class Session(_Model):
