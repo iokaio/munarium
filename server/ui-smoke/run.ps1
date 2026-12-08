@@ -61,11 +61,12 @@ function Invoke-Capture($files) {
 
 try {
     New-Item -ItemType Directory -Path $source, $capture -Force | Out-Null
-    $revision = git -C $PSScriptRoot rev-parse HEAD
+    $repository = Join-Path $PSScriptRoot '../..'
+    $revision = git -C $repository rev-parse HEAD
     $archive = Join-Path $source 'server.tar'
     $context = Join-Path $source 'server'
     New-Item -ItemType Directory -Path $context | Out-Null
-    git -C $PSScriptRoot archive --format=tar "--output=$archive" "${revision}:server"
+    git -C $repository archive --format=tar "--output=$archive" "${revision}:server"
     tar -xf $archive -C $context
     docker build --tag "$project-server" --build-arg "SOURCE_REVISION=$revision" $context
     docker compose @compose build matrix lens browser
