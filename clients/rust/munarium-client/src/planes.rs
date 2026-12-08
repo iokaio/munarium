@@ -231,6 +231,7 @@ pub const BULK_MAX_FILES_PER_CHUNK: usize = 500;
 /// Reject an over-cap file list before it ships 256 MiB the server will
 /// refuse. `what` names the calling surface ("batch" / "bulk chunk") so the
 /// error speaks the API the caller actually used.
+#[cfg(any(feature = "rest", feature = "grpc"))]
 pub(crate) fn check_bulk_chunk_size(what: &str, n: usize) -> crate::Result<()> {
     if n == 0 || n > BULK_MAX_FILES_PER_CHUNK {
         return Err(crate::MunariumError::InvalidInput {
@@ -498,6 +499,7 @@ pub type CoveredTurnStream = BoxStream<'static, Result<CoveredTurnStreamEvent>>;
 /// give a request that selects a ClearView C1 policy: their response type
 /// has no `coverage` member, and a partial read without its coverage report
 /// would read as a complete one.
+#[cfg(any(feature = "rest", feature = "grpc"))]
 pub(crate) fn reject_collection_availability(req: &dto::TurnRequest) -> Result<()> {
     if req.collection_availability.is_some() {
         return Err(crate::MunariumError::InvalidInput {
@@ -511,6 +513,7 @@ pub(crate) fn reject_collection_availability(req: &dto::TurnRequest) -> Result<(
 
 /// The refusal [`RetrievalPlane::search`] gives a request that asks for the
 /// ClearView R1 disclosure its response type cannot carry.
+#[cfg(any(feature = "rest", feature = "grpc"))]
 pub(crate) fn reject_disclose_execution(req: &dto::SearchRequest) -> Result<()> {
     if req.disclose_execution == Some(true) {
         return Err(crate::MunariumError::InvalidInput {
@@ -849,6 +852,7 @@ impl ClaimOutcome for dto::AppendEventsResponse {
 pub const PROMISE_STATUSES: [&str; 4] = ["open", "fulfilled", "expired", "violated"];
 
 /// Reject a promise status filter the server would silently drop.
+#[cfg(any(test, feature = "rest", feature = "grpc"))]
 pub(crate) fn check_promise_status(status: Option<&str>) -> crate::Result<()> {
     match status {
         Some(s) if !PROMISE_STATUSES.contains(&s) => Err(crate::MunariumError::InvalidInput {

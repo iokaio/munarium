@@ -3,6 +3,7 @@ package io.ioka.munarium.client.rest;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
+import io.ioka.munarium.client.internal.ClientTls;
 import io.ioka.munarium.client.MunariumClientOptions;
 import io.ioka.munarium.client.Transport;
 import io.ioka.munarium.client.errors.InvalidInputException;
@@ -107,8 +108,9 @@ public final class RestTransport implements Transport {
     private final ScheduledExecutorService watchdog;
 
     public RestTransport(MunariumClientOptions options) {
-        this.http = HttpClient.newBuilder().connectTimeout(options.connectTimeout()).build();
-        this.base = options.endpoint().replaceAll("/+$", "");
+        var endpoint = ClientTls.endpoint(options.endpoint());
+        this.http = ClientTls.restBuilder(endpoint, options).build();
+        this.base = endpoint.toString().replaceAll("/+$", "");
         this.requestTimeout = options.requestTimeout();
         this.readRetries = options.readRetries();
         this.token = options.token();

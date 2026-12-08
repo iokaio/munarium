@@ -203,6 +203,7 @@ from the components' own license files. Reviewed by: _(name, date)_.
 | wasm-streams | 0.4.2 | MIT OR Apache-2.0 | https://github.com/MattiasBuelens/wasm-streams/ |
 | web-sys | 0.3.104 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys |
 | web-time | 1.1.0 | MIT OR Apache-2.0 | https://github.com/daxpedda/web-time |
+| webpki-roots | 0.26.11 | CDLA-Permissive-2.0 | https://github.com/rustls/webpki-roots |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | https://github.com/rustls/webpki-roots |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | windows-sys | 0.52.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
@@ -3310,7 +3311,7 @@ Software.
 
 ### Text 3b68c51aac02 — 1 component(s)
 
-Used by: webpki-roots 1.0.12 (LICENSE)
+Used by: webpki-roots 0.26.11 (LICENSE), webpki-roots 1.0.12 (LICENSE)
 
 ```text
 # Community Data License Agreement - Permissive - Version 2.0

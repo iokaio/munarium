@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Assumptions;
  *
  * <pre>
  * # dev box (port 8080 is owned by another project; CI uses 8080/50051):
- * MUNARIUM_REST_URL=http://127.0.0.1:18080 MUNARIUM_GRPC_URL=127.0.0.1:15051 \
+ * MUNARIUM_REST_URL=http://127.0.0.1:18080 MUNARIUM_GRPC_URL=http://127.0.0.1:15051 \
  * MUNARIUM_TOKEN=devtoken MUNARIUM_MGMT_TOKEN=devmgmt ./gradlew conformanceTest
  * </pre>
  */

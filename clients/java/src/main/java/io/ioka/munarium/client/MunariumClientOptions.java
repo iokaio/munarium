@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 package io.ioka.munarium.client;
 
+import java.nio.file.Path;
 import java.time.Duration;
 
 /**
  * Connection + behavior options, shared by both transports.
  *
  * <p>{@code endpoint}: REST base URL ({@code http://host:8080}) or gRPC
- * target ({@code host:50051}, plaintext exactly when the scheme is
- * {@code http://} or absent-with-loopback intent — pass {@code https://}
- * for TLS). {@code token}: bearer — a static token or a capability JWT;
+ * target ({@code host:50051}). A bare host and port use TLS, and an explicit
+ * {@code http://} URL uses plaintext.
+ * {@code token}: bearer — a static token or a capability JWT;
  * {@code null} only works against {@code MUNARIUM_AUTH_MODE=disabled}.
  * {@code uid}: the acting end-user id (uid contract), sent as
  * {@code X-Munarium-Uid} (REST) / {@code munarium-uid} metadata (gRPC) on every
@@ -31,7 +32,18 @@ public record MunariumClientOptions(
         String uid,
         Duration connectTimeout,
         Duration requestTimeout,
-        int readRetries) {
+        int readRetries,
+        Path caBundleFile) {
+
+    public MunariumClientOptions(String endpoint, String token, String uid,
+            Duration connectTimeout, Duration requestTimeout, int readRetries) {
+        this(endpoint, token, uid, connectTimeout, requestTimeout, readRetries, null);
+    }
+
+    /** Add PEM trust anchors for HTTPS on SDK-owned transports. */
+    public MunariumClientOptions withCaBundleFile(Path path) {
+        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, readRetries, path);
+    }
 
     public static MunariumClientOptions of(String endpoint) {
         return new MunariumClientOptions(
@@ -39,19 +51,19 @@ public record MunariumClientOptions(
     }
 
     public MunariumClientOptions withToken(String token) {
-        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, readRetries);
+        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, readRetries, caBundleFile);
     }
 
     /** Set the acting end-user id (the uid contract). */
     public MunariumClientOptions withUid(String uid) {
-        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, readRetries);
+        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, readRetries, caBundleFile);
     }
 
     public MunariumClientOptions withRequestTimeout(Duration d) {
-        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, d, readRetries);
+        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, d, readRetries, caBundleFile);
     }
 
     public MunariumClientOptions withReadRetries(int n) {
-        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, n);
+        return new MunariumClientOptions(endpoint, token, uid, connectTimeout, requestTimeout, n, caBundleFile);
     }
 }

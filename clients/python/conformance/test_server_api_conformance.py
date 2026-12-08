@@ -7,7 +7,9 @@ import json
 import os
 import re
 import uuid
+from dataclasses import replace
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import grpc
 import pytest
@@ -15,11 +17,19 @@ import pytest
 from munarium_client import (
     TARGET_SERVER_VERSION,
     ApiRequest,
+    AsyncMunariumClient,
     AsyncServerApiClient,
     ClientOptions,
+    MunariumClient,
     ServerApiClient,
 )
-from munarium_client._errors import InvalidInputError, MunariumError, NotFoundError
+from munarium_client._errors import (
+    ForbiddenError,
+    InvalidInputError,
+    MunariumError,
+    NotFoundError,
+    TransportError,
+)
 from munarium_client._grpc_common import target_from_endpoint
 from munarium_client._proto.mmp.v1 import server_api_pb2 as pb
 from munarium_client._proto.mmp.v1 import server_api_pb2_grpc as stubs
@@ -32,6 +42,105 @@ def options(grpc_transport):
     return ClientOptions(
         endpoint, token=os.environ.get("MUNARIUM_TOKEN", "devtoken"), uid="api-conformance"
     )
+
+
+@pytest.mark.parametrize("grpc_transport", [False, True])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_operator_conformance(grpc_transport, asynchronous):
+    rw = options(grpc_transport)
+    mgmt = os.environ.get("MUNARIUM_MGMT_TOKEN")
+    other = os.environ.get("MUNARIUM_OTHER_MGMT_TOKEN")
+    provider = os.environ.get("MUNARIUM_OPERATOR_PROVIDER")
+    if not (mgmt and other and provider):
+        pytest.skip("requires the operator conformance fixture and both management tokens")
+    bundle = os.environ.get("MUNARIUM_TEST_CA_BUNDLE_FILE")
+    rw = replace(rw, ca_bundle_file=bundle)
+    client_type = AsyncServerApiClient if asynchronous else ServerApiClient
+
+    async def call(method, *args):
+        result = method(*args)
+        return await result if asynchronous else result
+
+    admin = client_type(replace(rw, token=mgmt), grpc_transport=grpc_transport)
+    writer = client_type(rw, grpc_transport=grpc_transport)
+    foreign = client_type(replace(rw, token=other), grpc_transport=grpc_transport)
+    status_request = ApiRequest(path={"name": provider})
+    audit_query = [("operator", "c01-operator"), ("limit", "1")]
+    audit_request = ApiRequest(query=audit_query)
+    window = [("from", "2000-01-01T00:00:00Z"), ("to", "2000-01-02T00:00:00Z")]
+    try:
+        assert (await call(admin.version_info)).json()["version"] == TARGET_SERVER_VERSION
+        status = (await call(admin.inference_status, status_request)).json()
+        assert status["provider_config"] == provider
+        assert status["scheme"] == "https" and status["host"] == "127.0.0.1"
+        assert status["readiness"]["state"] == "unreachable"
+        audit = (await call(admin.console_actions_report, audit_request)).json()
+        assert [row["action"] for row in audit["rows"]] == ["token.revoke"]
+        assert audit["next_cursor"]
+        older = ApiRequest(query=[*audit_query, ("cursor", audit["next_cursor"])])
+        second_page = (await call(admin.console_actions_report, older)).json()
+        assert [row["action"] for row in second_page["rows"]] == ["token.issue"]
+        assert second_page["next_cursor"] is None
+        report = (await call(admin.inference_report, ApiRequest(query=window))).json()
+        assert (report["from"], report["to"]) == (window[0][1], window[1][1])
+        (endpoint,) = report["endpoints"]
+        assert endpoint["provider_config"] == provider
+        assert endpoint["attempts"] == endpoint["latency_samples"] == 1
+        assert endpoint["p50_latency_ms"] == endpoint["p95_latency_ms"] == 17
+        with pytest.raises(InvalidInputError):
+            await call(admin.console_actions_report, ApiRequest(query=[("limit", "0")]))
+        with pytest.raises(NotFoundError):
+            await call(foreign.inference_status, status_request)
+        for method, request in (
+            (writer.inference_status, status_request),
+            (writer.console_actions_report, audit_request),
+            (writer.inference_report, ApiRequest(query=window)),
+        ):
+            with pytest.raises(ForbiddenError):
+                await call(method, request)
+
+        if bundle:
+            typed_type = AsyncMunariumClient if asynchronous else MunariumClient
+            open_typed = typed_type.grpc if grpc_transport else typed_type.rest
+            typed = open_typed(rw)
+            try:
+                version_id = await call(typed.commands.create_version)
+                assert await call(typed.query.head, version_id) == 0
+            finally:
+                await call(typed.close)
+
+            scheme, address = rw.endpoint.split("://", 1)
+            for endpoint in (f"{scheme.upper()}://{address}", address):
+                variant = replace(rw, endpoint=endpoint)
+                typed = open_typed(variant)
+                api = client_type(variant, grpc_transport=grpc_transport)
+                try:
+                    assert await call(typed.query.head, version_id) == 0
+                    assert (await call(api.version_info)).json()["version"] == TARGET_SERVER_VERSION
+                finally:
+                    await call(typed.close)
+                    await call(api.close)
+
+            wrong_host = os.environ["MUNARIUM_TEST_WRONG_TLS_HOST"]
+            url = urlsplit(rw.endpoint)
+            wrong_endpoint = urlunsplit(url._replace(netloc=f"{wrong_host}:{url.port}"))
+            for bad_opts in (
+                replace(rw, ca_bundle_file=None),
+                replace(rw, endpoint=wrong_endpoint),
+            ):
+                bad = client_type(bad_opts, grpc_transport=grpc_transport)
+                bad_typed = open_typed(replace(bad_opts, read_retries=0))
+                try:
+                    with pytest.raises(TransportError):
+                        await call(bad_typed.query.head, version_id)
+                    with pytest.raises(TransportError):
+                        await call(bad.version_info)
+                finally:
+                    await call(bad.close)
+                    await call(bad_typed.close)
+    finally:
+        for client in (admin, writer, foreign):
+            await call(client.close)
 
 
 @pytest.mark.parametrize("grpc_transport", [False, True])

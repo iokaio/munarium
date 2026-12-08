@@ -9,7 +9,6 @@ import io.grpc.Channel;
 import io.grpc.ClientInterceptors;
 import io.grpc.Context;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.StatusRuntimeException;
@@ -20,6 +19,7 @@ import io.ioka.munarium.client.errors.InvalidInputException;
 import io.ioka.munarium.client.errors.MunariumTransportException;
 import io.ioka.munarium.client.errors.Problems;
 import io.ioka.munarium.client.grpc.GrpcTransport;
+import io.ioka.munarium.client.internal.ClientTls;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -60,28 +60,33 @@ public class ServerApiTransport implements AutoCloseable {
         public JsonNode json() { try { return JSON.readTree(body); } catch (IOException error) { throw new InvalidInputException("invalid JSON response"); } }
     }
     private final MunariumClientOptions options;
+    private final URI endpoint;
     private final ManagedChannel channel;
     private final HttpClient http;
     private final boolean ownsTransport;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     protected ServerApiTransport(MunariumClientOptions options, boolean grpc) {
         this.options = options;
+        this.endpoint = ClientTls.endpoint(options.endpoint());
         ownsTransport = true;
         if (grpc) {
-            URI uri = URI.create(options.endpoint());
-            if (uri.getHost() == null || !(uri.getScheme().equals("http") || uri.getScheme().equals("https"))) throw new InvalidInputException("gRPC endpoint must use http or https");
-            var builder = ManagedChannelBuilder.forAddress(uri.getHost(), uri.getPort() < 0 ? (uri.getScheme().equals("https") ? 443 : 50051) : uri.getPort()).maxInboundMessageSize(MAX_BYTES + 65536);
-            if (uri.getScheme().equals("https")) builder.useTransportSecurity(); else builder.usePlaintext();
-            channel = builder.build(); http = null;
-        } else { channel = null; http = HttpClient.newBuilder().connectTimeout(options.connectTimeout()).followRedirects(HttpClient.Redirect.NEVER).build(); }
+            channel = ClientTls.grpcBuilder(endpoint, options.caBundleFile())
+                    .maxInboundMessageSize(MAX_BYTES + 65536).build();
+            http = null;
+        } else {
+            channel = null;
+            http = ClientTls.restBuilder(endpoint, options).build();
+        }
     }
     /** Caller configures mTLS, hostname verification and disabled redirects; caller retains ownership. */
     protected ServerApiTransport(MunariumClientOptions options, HttpClient http) {
-        this.options = options; this.http = java.util.Objects.requireNonNull(http); channel = null; ownsTransport = false;
+        this.options = options;
+        this.endpoint = ClientTls.endpoint(options.endpoint()); this.http = java.util.Objects.requireNonNull(http); channel = null; ownsTransport = false;
     }
     /** Caller configures the authenticated gRPC channel and retains ownership. */
     protected ServerApiTransport(MunariumClientOptions options, ManagedChannel channel) {
-        this.options = options; this.channel = java.util.Objects.requireNonNull(channel); http = null; ownsTransport = false;
+        this.options = options;
+        this.endpoint = ClientTls.endpoint(options.endpoint()); this.channel = java.util.Objects.requireNonNull(channel); http = null; ownsTransport = false;
     }
     protected <T> CompletableFuture<T> async(Supplier<T> task) { return CompletableFuture.supplyAsync(task, executor); }
     @Override public void close() { if (ownsTransport) { if (channel != null) channel.shutdownNow(); if (http != null) http.shutdownNow(); } executor.shutdownNow(); }
@@ -118,7 +123,7 @@ public class ServerApiTransport implements AutoCloseable {
             .setResponseMarshaller(ProtoUtils.marshaller(ServerApi.ServerApiResponse.getDefaultInstance())).build();
     }
     private HttpResponse<InputStream> http(String method, String path, String media, ApiRequest input) throws IOException, InterruptedException {
-        var request = HttpRequest.newBuilder(URI.create(options.endpoint().replaceAll("/$", "") + uri(path, input)))
+        var request = HttpRequest.newBuilder(URI.create(endpoint.toString().replaceAll("/$", "") + uri(path, input)))
             .method(method, HttpRequest.BodyPublishers.ofByteArray(input.body)).header("content-type", input.contentType.isEmpty() ? media : input.contentType);
         if (options.token() != null) request.header("authorization", "Bearer " + options.token());
         if (options.uid() != null) request.header("x-munarium-uid", options.uid());

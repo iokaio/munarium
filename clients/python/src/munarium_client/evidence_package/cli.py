@@ -20,6 +20,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     create = command.add_parser("create", help="export fresh authorized Server results")
     create.add_argument("output", type=Path)
     create.add_argument("--endpoint", required=True)
+    create.add_argument("--ca-bundle-file", type=Path, help="PEM CA bundle for HTTPS")
     create.add_argument("--grpc", action="store_true", help="use the named gRPC Server API")
     create.add_argument("--uid", default=os.environ.get("MUNARIUM_UID"))
     create.add_argument("--query", required=True)
@@ -51,7 +52,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         path = create_package(
-            ClientOptions(args.endpoint, token=os.environ.get("MUNARIUM_TOKEN"), uid=args.uid),
+            ClientOptions(
+                args.endpoint,
+                token=os.environ.get("MUNARIUM_TOKEN"),
+                uid=args.uid,
+                ca_bundle_file=args.ca_bundle_file,
+            ),
             args.output,
             query=args.query,
             collections=args.collection,

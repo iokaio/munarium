@@ -45,6 +45,7 @@ from ._errors import (
 from ._options import ClientOptions
 from ._specs import Spec
 from ._sse import TurnEventMachine
+from ._tls import normalize_endpoint, rest_verify
 
 T = TypeVar("T")
 
@@ -221,10 +222,11 @@ class SyncRestTransport:
         # ``transport`` is the test seam (httpx.MockTransport pins the
         # retry rules offline); production always uses httpx's default.
         self._client = httpx.Client(
-            base_url=options.endpoint.rstrip("/"),
+            base_url=normalize_endpoint(options.endpoint).rstrip("/"),
             timeout=httpx.Timeout(options.request_timeout, connect=options.connect_timeout),
             headers=_client_headers(options),
             transport=transport,
+            verify=rest_verify(options),
         )
         # Deadline-exempt sends (streaming ingest, unary turns, file/bulk
         # ingest): same client (one connection pool), per-request override.
@@ -355,10 +357,11 @@ class AsyncRestTransport:
         # ``transport`` is the same test seam the sync transport has, so the
         # async twin's routes are pinned offline by the same mocks.
         self._client = httpx.AsyncClient(
-            base_url=options.endpoint.rstrip("/"),
+            base_url=normalize_endpoint(options.endpoint).rstrip("/"),
             timeout=httpx.Timeout(options.request_timeout, connect=options.connect_timeout),
             headers=_client_headers(options),
             transport=transport,
+            verify=rest_verify(options),
         )
         self._stream_timeout = httpx.Timeout(None, connect=options.connect_timeout)
         # See SyncRestTransport: 60 s idle watchdog over 15 s heartbeats.

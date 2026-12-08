@@ -26,9 +26,9 @@ munarium-proto = { path = "../../server/src/munarium-proto", version = "1.5.3" }
 # async + transports (rustls everywhere — no openssl, matching the server workspace)
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 tokio-stream = "0.1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "stream"] }
 httpdate = "1.0"
-tonic = { version = "0.12", features = ["tls", "tls-roots"] }
+tonic = { version = "0.12", features = ["tls", "tls-roots", "tls-webpki-roots"] }
 tonic-types = "0.12"
 prost = "0.13"
 # serialization + ids

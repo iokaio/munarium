@@ -44,18 +44,15 @@ from google.rpc import error_details_pb2, status_pb2
 from . import models as m
 from ._errors import InvalidInputError, MunariumError, UnexpectedError, error_from_grpc
 from ._proto.mmp.v1 import command_pb2, common_pb2, ingest_pb2, ledger_pb2
+from ._tls import normalize_endpoint
 
 _GRPC_DETAILS_KEY = "grpc-status-details-bin"
 
 
 def target_from_endpoint(endpoint: str) -> tuple[str, bool]:
-    """Return (target, use_tls). Plaintext exactly when the scheme is
-    http:// (or no scheme is given)."""
-    if endpoint.startswith("https://"):
-        return endpoint[len("https://") :].rstrip("/"), True
-    if endpoint.startswith("http://"):
-        return endpoint[len("http://") :].rstrip("/"), False
-    return endpoint.rstrip("/"), False
+    """Return the gRPC target and whether to use TLS."""
+    scheme, target = normalize_endpoint(endpoint).split("://", 1)
+    return target.rstrip("/"), scheme == "https"
 
 
 def metadata(
