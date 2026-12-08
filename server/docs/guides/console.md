@@ -74,9 +74,7 @@ documents, or apply Server definitions. [REST API](../api/rest.md)
 ## Matrix
 
 Open **Matrix** in Server’s `/admin` console. The Matrix group reads the
-signed-in tenant’s data from the Matrix control process. Set
-`MUNARIUM_MATRIX_BASE_URL`, and set `MUNARIUM_MATRIX_CONTROL_URL` if the
-control process has a separate address. The console shows which operator
+signed-in tenant’s data from Matrix. The console shows which operator
 Matrix resolved. In token sign-in mode the configured Matrix service
 credential supplies the read authorization. [Matrix management setup](evidence-hierarchy.md#matrix-management-for-the-unified-console)
 
@@ -87,7 +85,7 @@ deployment. Server logs a startup warning when it finds that setting.
 |---|---|
 | **Status** | Compare Matrix and Server versions, check readiness, and see queue depth and the oldest job in each state. Review 24-hour activity and refusals, the Matrix budget ledger, and Server’s data-plane breaker and evidence reports. |
 | **Sources** | Check the last sync and its outcome, the age of the latest checkpoint, and the last probe. Open a source for its checkpoints, sync history, jobs, registry drift flag, and applied YAML. |
-| **Document sources** | Open a source and enter a vendor item ID to see its committed item status. Page through skips and pending denials. Open a query document to see the publication status of its slices. |
+| **Document sources** | Open a source and enter a vendor item ID to see its committed item status. Page through skips and pending denials. Open a query document to see the publication status of its slices. You can also run query documents from the console. |
 | **Jobs** | Filter by queue, state, or source. Open a job for its recorded failure or refusal reason. Choose **Refresh every 10 s** to watch a job or the unfiltered jobs list without extending the console session. |
 
 Matrix 1.5.x shows an upgrade notice. A Matrix 1.6 operator uses Server's
@@ -142,6 +140,17 @@ credential activity. Compare the two identities in **Operators**.
 
 <!-- TODO(S-12): Verify the author page from seed through validation,
      diff, export and apply, including the displayed refusal states. -->
+
+### Limits
+
+In 1.6, Server and its console manage one Matrix deployment through
+`MUNARIUM_MATRIX_BASE_URL`. When that deployment splits query and control
+roles, set `MUNARIUM_MATRIX_CONTROL_URL` to its control address. One Matrix
+deployment can hold database data sources and document sources such as
+Confluence together.
+
+Support for managing several separate Matrix deployments, such as one
+for databases and another for Confluence, is planned for 1.7.
 
 ## Inference
 
