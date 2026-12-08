@@ -11,6 +11,9 @@ for registry availability, digests and public signing instructions. The detailed
   defaults, settings and database migrations, and the
   [operator console guide](docs/guides/console.md) for the unified console.
 
+- Added a local Playwright tier for the unified console, with desktop and
+  phone captures over verified HTTPS and a plaintext opt-out run.
+
 - Overview shows Server, Matrix, and inference status and previews the
   console's Needs attention page. The full list links to checks for TLS,
   identity, jobs, drift, denials, collection indexes, and inference.
