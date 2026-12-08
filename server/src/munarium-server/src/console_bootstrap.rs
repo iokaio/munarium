@@ -110,13 +110,16 @@ pub(crate) fn tenant() -> TenantCtx {
     }
 }
 
-pub(crate) async fn verify(state: &AppState, token: &str) -> Option<String> {
-    let random = token.strip_prefix(TOKEN_PREFIX)?;
+pub(crate) async fn verify(state: &AppState, token: &str) -> Result<Option<String>> {
+    let Some(random) = token.strip_prefix(TOKEN_PREFIX) else {
+        return Ok(None);
+    };
     if random.len() != 64 || !random.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
+        return Ok(None);
     }
-    let hash = active_hash(state).await.ok().flatten()?;
-    constant_time_eq(&token_hash(token), &hash).then_some(hash)
+    Ok(active_hash(state)
+        .await?
+        .filter(|hash| constant_time_eq(&token_hash(token), hash)))
 }
 
 #[cfg(test)]

@@ -156,6 +156,10 @@ fn text_after(html: &str, t: &Tag) -> String {
 /// The structural and keyboard checks every console page must pass
 /// (ClearView U14). Panics with the page path and the offending tag.
 pub(super) fn assert_operable(path: &str, html: &str) {
+    assert_operable_with_origin(path, html, None);
+}
+
+pub(super) fn assert_operable_with_origin(path: &str, html: &str, origin: Option<&str>) {
     let tags = tags(html);
     fn starts<'a>(tags: &'a [Tag], name: &'a str) -> impl Iterator<Item = &'a Tag> + 'a {
         tags.iter().filter(move |t| !t.closing && t.name == name)
@@ -245,12 +249,10 @@ pub(super) fn assert_operable(path: &str, html: &str) {
                 // two login targets on the login page.
                 let login = path.split('?').next() == Some("/admin/login")
                     && f.attr("action").is_some_and(|action| {
-                        matches!(action, "/admin/login" | "/admin/login?token=1")
-                            || reqwest::Url::parse(action).is_ok_and(|url| {
-                                url.scheme() == "https"
-                                    && url.path() == "/admin/login"
-                                    && matches!(url.query(), None | Some("token=1"))
-                            })
+                        matches!(
+                            action.strip_prefix(origin.unwrap_or_default()),
+                            Some("/admin/login" | "/admin/login?token=1")
+                        )
                     });
                 if method == "post" && !login {
                     assert!(csrf, "{path}: post form without _csrf at byte {}", f.at);
@@ -361,6 +363,32 @@ mod tests {
         assert!(classes(html).contains("stack"));
         assert!(styled(".stack{}", "stack"));
         assert!(!styled(".stacked{}", "stack"));
+    }
+
+    #[test]
+    fn login_csrf_exception_accepts_only_its_configured_target() {
+        let html = |action: &str| {
+            format!(
+                r#"<!doctype html><html lang="en"><head><title>login</title></head><body><form method="post" action="{action}"><h1>Sign in</h1><button type="submit">Sign in</button></form></body></html>"#
+            )
+        };
+        let origin = "https://console.example:8443";
+        assert_operable("/admin/login", &html("/admin/login"));
+        let own = html(&format!("{origin}/admin/login?token=1"));
+        assert_operable_with_origin("/admin/login?token=1", &own, Some(origin));
+        for action in [
+            "https://other.example:8443/admin/login",
+            "https://console.example/admin/login",
+            "https://console.example:84433/admin/login",
+            "http://console.example:8443/admin/login",
+            "/admin/login",
+        ] {
+            let rejected = std::panic::catch_unwind(|| {
+                assert_operable_with_origin("/admin/login", &html(action), Some(origin));
+            });
+            assert!(rejected.is_err(), "accepted {action} on {origin}");
+        }
+        assert!(std::panic::catch_unwind(|| assert_operable("/admin/login", &own)).is_err());
     }
 
     /// A page that passes, and one mutation of it per rule: each mutation

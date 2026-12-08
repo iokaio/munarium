@@ -155,6 +155,12 @@ While the credential is active, the login page points to the startup log
 and the overview shows **Bootstrap token still in use**. The console
 action log records the sign-in kind as `bootstrap`.
 
+With `MUNARIUM_CONSOLE_SESSIONS=legacy`, the bootstrap token travels
+in the legacy browser cookie just like a static management token. Use
+`MUNARIUM_CONSOLE_SESSIONS=enabled` and enable the console fleet so
+the browser carries an opaque, revocable session handle. See the
+[console sessions cutover](../design/console-sessions.md#cutover).
+
 To retire it before expiry, configure a static `mgmt` token for
 `tenant-default` or enable proxy sign-on, then restart Server with the
 replacement configuration. Bootstrap sessions also stop working at

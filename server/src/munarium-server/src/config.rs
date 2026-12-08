@@ -357,11 +357,14 @@ impl Config {
     }
 
     pub(crate) fn console_auth_exposed(&self) -> bool {
-        matches!(self.auth, AuthMode::Disabled)
-            && !self
-                .http_addr
-                .parse::<std::net::SocketAddr>()
-                .is_ok_and(|addr| addr.ip().is_loopback())
+        let loopback = self
+            .http_addr
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|addr| addr.ip().is_loopback())
+            || self.http_addr.rsplit_once(':').is_some_and(|(host, port)| {
+                host.eq_ignore_ascii_case("localhost") && port.parse::<u16>().is_ok()
+            });
+        matches!(self.auth, AuthMode::Disabled) && !loopback
     }
 
     pub fn from_env() -> Result<Self, String> {

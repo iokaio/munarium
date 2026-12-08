@@ -39,7 +39,7 @@ and API references when applying them to a new deployment.
 | [Indexing alignment](design/indexing-alignment.md) | Proposed AIRK/Server indexing comparison, existing ClearView work, and prioritized speed and accuracy improvements with acceptance gates |
 | [1.5.3 console review (input to the 1.6.0 plan)](design/console-ui-1.5.4/README.md) | Screenshots of every `/admin` page in the 1.5.3 image, observed defects and UX problems, operator tasks with no UI, and the candidate improvements that feed the 1.6.0 plan |
 | [Unified console 1.6.0 plan](design/unified-console-1.6.0/README.md) | Proposed plan to make the Server console the single operator UI for Server, Matrix and Lens: navigation, [page specifications](design/unified-console-1.6.0/pages.md), [settings](design/unified-console-1.6.0/settings.md), [Matrix and Lens integration, sign-in and security](design/unified-console-1.6.0/integration.md), and the [work breakdown, tests and release plan](design/unified-console-1.6.0/work-breakdown.md) |
-| [Console proxy sign-on](design/console-proxy-sign-on.md) | Proposed 1.6.0 sign-on for the unified console through an authenticating OIDC proxy, with verified tokens, explicit identity mapping, operator identity passed to Matrix, and break-glass token sign-in |
+| [Console proxy sign-on](design/console-proxy-sign-on.md) | 1.6.0 sign-on for the unified console through an authenticating OIDC proxy, with verified tokens, explicit identity mapping, operator identity passed to Matrix, and break-glass token sign-in |
 | [history/](history/README.md) | Dated pull-request history, editable diagrams, and separately labeled open follow-up work |
 
 ## API reference

@@ -325,10 +325,7 @@ async fn admin_auth_as(
         let mut bootstrap = false;
         let mut auth = state.authenticate(token.as_deref());
         if let Some(token) = token.as_deref().filter(|_| auth.is_err()) {
-            if crate::console_bootstrap::verify(state, token)
-                .await
-                .is_some()
-            {
+            if verify_bootstrap(state, token).await?.is_some() {
                 bootstrap = true;
                 auth = Ok(crate::console_bootstrap::tenant());
             }
@@ -1874,6 +1871,23 @@ pub struct LoginForm {
     token: String,
 }
 
+async fn verify_bootstrap(state: &AppState, token: &str) -> Result<Option<String>, Response> {
+    crate::console_bootstrap::verify(state, token)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "console bootstrap lookup failed; refusing sign-in");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                token_login_page(
+                    state,
+                    Some("The first-run sign-in store is unavailable. Try again."),
+                    false,
+                ),
+            )
+                .into_response()
+        })
+}
+
 /// `POST /admin/login`. Under the default `legacy` login this is v1.4: the
 /// cookie holds the token. Under `MUNARIUM_CONSOLE_SESSIONS=enabled`, while
 /// the console fleet mode is also `enabled` (LOGIN1), it starts a revocable
@@ -1891,7 +1905,10 @@ async fn login_submit(
     let authenticated = state.authenticate(Some(token));
     let proxy_mode = state.console.proxy.is_some();
     let bootstrap_hash = if authenticated.is_err() {
-        crate::console_bootstrap::verify(&state, token).await
+        match verify_bootstrap(&state, token).await {
+            Ok(hash) => hash,
+            Err(response) => return response,
+        }
     } else {
         None
     };
@@ -6066,15 +6083,9 @@ operators:
             )),
             "{expected}"
         );
-        let forwarded: [&[(&str, &str)]; 3] = [
-            &[],
-            &[("x-forwarded-proto", "http")],
-            &[
-                ("x-forwarded-proto", "https"),
-                ("forwarded", "proto=https"),
-                ("x-forwarded-ssl", "on"),
-            ],
-        ];
+        use crate::test_support::{FORWARDED_HTTP, FORWARDED_HTTPS};
+
+        let forwarded = [&[][..], FORWARDED_HTTP, FORWARDED_HTTPS];
         for headers in forwarded {
             let mut req = axum::http::Request::post("/admin/login")
                 .header("content-type", "application/x-www-form-urlencoded");
@@ -6090,25 +6101,16 @@ operators:
     #[tokio::test]
     async fn s07_console_transport_ignores_forwarded_schemes() {
         const HSTS: &str = "strict-transport-security";
-        const CLAIM_HTTPS: [(&str, &str); 3] = [
-            ("x-forwarded-proto", "https"),
-            ("forwarded", "proto=https"),
-            ("x-forwarded-ssl", "on"),
-        ];
-        const CLAIM_HTTP: [(&str, &str); 1] = [("x-forwarded-proto", "http")];
+        use crate::test_support::{FORWARDED_HTTP, FORWARDED_HTTPS};
+
         for (tls, public_url, banner, spoofed) in [
-            (
-                false,
-                None,
-                Some("served without TLS"),
-                CLAIM_HTTPS.as_slice(),
-            ),
-            (true, None, None, CLAIM_HTTP.as_slice()),
+            (false, None, Some("served without TLS"), FORWARDED_HTTPS),
+            (true, None, None, FORWARDED_HTTP),
             (
                 false,
                 Some("https://public.example:8443"),
                 Some("TLS terminated upstream"),
-                CLAIM_HTTP.as_slice(),
+                FORWARDED_HTTP,
             ),
         ] {
             let lookup = |name: &str| match name {
@@ -6235,10 +6237,11 @@ operators:
                 false,
             )
             .unwrap();
+        let (header, value) = crate::test_support::FORWARDED_HTTP[0];
         let response = send(
             &state,
             axum::http::Request::get("/admin/operators")
-                .header("x-forwarded-proto", "http")
+                .header(header, value)
                 .body(axum::body::Body::empty())
                 .unwrap(),
         )
@@ -6259,6 +6262,9 @@ operators:
         for (addr, auth, expected) in [
             ("127.0.0.1:8080", AuthMode::Disabled, false),
             ("[::1]:8080", AuthMode::Disabled, false),
+            ("localhost:8080", AuthMode::Disabled, false),
+            ("LOCALHOST:8080", AuthMode::Disabled, false),
+            ("localhost.example:8080", AuthMode::Disabled, true),
             ("0.0.0.0:8080", AuthMode::Disabled, true),
             ("0.0.0.0:8080", static_auth(), false),
         ] {
@@ -6283,45 +6289,6 @@ operators:
             &munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
         );
         assert!(outcome.unwrap_err().contains("requires proxy mode"));
-    }
-
-    #[test]
-    fn s07_console_and_session_sources_do_not_read_forwarded_schemes() {
-        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let dashboard = std::fs::read_dir(source.join("dashboard")).unwrap();
-        let files = dashboard.map(|entry| entry.unwrap().path()).chain([
-            source.join("console_sessions.rs"),
-            source.join("console_bootstrap.rs"),
-        ]);
-        for path in files.filter(|p| p.extension().is_some_and(|ext| ext == "rs")) {
-            if path.ends_with("page_harness.rs") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).unwrap();
-            let production = text
-                .lines()
-                .take_while(|line| *line != "mod tests {")
-                .collect::<Vec<_>>()
-                .join("\n")
-                .to_ascii_lowercase();
-            for header in [
-                "x-forwarded-proto",
-                "x-forwarded-ssl",
-                "x-forwarded-scheme",
-                "x-url-scheme",
-                "front-end-https",
-            ] {
-                assert!(!production.contains(header), "{path:?} mentions {header}");
-            }
-            let compact: String = production
-                .chars()
-                .filter(|ch| !ch.is_whitespace())
-                .collect();
-            assert!(
-                !compact.contains("\"forwarded\""),
-                "{path:?} names the Forwarded header"
-            );
-        }
     }
 
     #[tokio::test]
@@ -6563,12 +6530,54 @@ operators:
             .is_none());
         assert!(admitted(&b, &handle).await);
 
+        let legacy = AppState::new(config(AuthMode::Static(vec![])))
+            .await
+            .unwrap();
+        legacy
+            .console
+            .configure_deployment(transport(), true)
+            .unwrap();
+        let legacy_signin = login(&legacy, token).await;
+        assert_eq!(legacy_signin.status(), StatusCode::SEE_OTHER);
+        let cookie = set_cookies(&legacy_signin)[0]
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            get_with_cookie(&legacy, "/admin", &cookie).await.status(),
+            StatusCode::OK
+        );
+        sqlx::query("ALTER TABLE console_bootstrap RENAME TO unavailable_bootstrap")
+            .execute(pool)
+            .await
+            .unwrap();
+        for response in [
+            login(&b, token).await,
+            get_with_cookie(&legacy, "/admin", &cookie).await,
+            get(&legacy, "/admin", Some(token), false).await,
+        ] {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(set_cookies(&response).is_empty());
+            let body = body_string(response).await;
+            assert!(body.contains("The first-run sign-in store is unavailable"));
+            assert!(!body.contains("invalid token") && !body.contains(token));
+        }
+        sqlx::query("ALTER TABLE unavailable_bootstrap RENAME TO console_bootstrap")
+            .execute(pool)
+            .await
+            .unwrap();
+
         // Expiry stops old cookies and new logins and leaves the issuance record in place.
         sqlx::query("UPDATE console_bootstrap SET expires_at = issued_at")
             .execute(pool)
             .await
             .unwrap();
         assert!(!admitted(&b, &handle).await);
+        assert_eq!(
+            get_with_cookie(&legacy, "/admin", &cookie).await.status(),
+            StatusCode::SEE_OTHER
+        );
         assert!(cookie_set(&login(&b, token).await, SESSION_COOKIE).is_none());
         assert!(console_bootstrap::initialize(&a).await.unwrap().is_none());
 

@@ -7,7 +7,7 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
-- S-07 adds opt-in, one-time console bootstrap on PostgreSQL, management-token
+- The console adds opt-in, one-time bootstrap on PostgreSQL, management-token
   guidance, and operator, role and sign-in kind columns in Console sessions.
   Console HSTS, plaintext banners and public-origin sign-in links follow
   the listener and configured public URL.

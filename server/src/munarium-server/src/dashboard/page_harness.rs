@@ -695,7 +695,11 @@ pub(super) fn page_failures(case: &Case, status: u16, body: &str) -> Vec<String>
             case.status
         ));
     }
-    if let Err(e) = std::panic::catch_unwind(|| html_checks::assert_operable(case.path, body)) {
+    let transport = listener_transport(case.listener);
+    let origin = super::external_origin(Some(&transport));
+    if let Err(e) = std::panic::catch_unwind(|| {
+        html_checks::assert_operable_with_origin(case.path, body, origin)
+    }) {
         let msg = e
             .downcast_ref::<String>()
             .cloned()
