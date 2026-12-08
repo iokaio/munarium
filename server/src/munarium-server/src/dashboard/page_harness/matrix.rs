@@ -1277,7 +1277,9 @@ pub(super) fn author_fixtures(stub: &Stub, empty: bool) {
             200,
             json!({
                 "version": "1.6.0", "contract_version": "1.0.0", "role": "all", "target_server_version": "1.6.0",
-                "capabilities": ["author-seed", "conditional-decisions", "decision-id-correlation", "operator-identity"]
+                "capabilities": [
+                    "author-seed", "conditional-decisions", "decision-id-correlation", "expected-tenant", "operator-identity"
+                ]
             }),
         ),
     );
@@ -1543,16 +1545,12 @@ async fn author_validate_export_download_and_apply_review() {
     .await;
     assert_eq!(status, 409);
     assert!(String::from_utf8(bytes).unwrap().contains("stale_review"));
-    let writes = stub
-        .seen()
-        .iter()
-        .filter(|row| row.path == "/v1/assets" && row.method == "POST")
-        .count();
-    stub.set("GET", "/v1/whoami", Reply::Json(200, json!({
-        "tenant": "another-tenant", "roles": ["rw"], "operator": false, "actor": "matrix-author",
-        "via": "server-console-shared", "auth_disabled": false
+    let before = stub.seen().len();
+    stub.set("POST", "/v1/assets", Reply::Json(403, json!({
+        "type": "https://munarium.ioka.io/problems/matrix/tenant_mismatch",
+        "detail": "The credential belongs to a different tenant."
     })));
-    let (_, status, _) = author_post(
+    let (_, status, bytes) = author_post(
         &page.state,
         "/admin/matrix/author/apply",
         &apply,
@@ -1560,13 +1558,17 @@ async fn author_validate_export_download_and_apply_review() {
     )
     .await;
     assert_eq!(status, 403);
-    assert_eq!(
-        stub.seen()
-            .iter()
-            .filter(|row| row.path == "/v1/assets" && row.method == "POST")
-            .count(),
-        writes
-    );
+    assert!(String::from_utf8(bytes).unwrap().contains("tenant_mismatch"));
+    let seen = stub.seen();
+    let requests = &seen[before..];
+    let writes: Vec<_> = requests.iter().filter(|row| row.method == "POST").collect();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].path, "/v1/assets");
+    assert!(writes[0]
+        .headers
+        .iter()
+        .any(|(key, value)| key == "x-munarium-expected-tenant" && value == TENANT));
+    assert!(requests.iter().all(|row| row.path != "/v1/whoami"));
 }
 
 #[tokio::test]

@@ -415,14 +415,13 @@ async fn document_administration_requires_mgmt_for_proxy_operators() {
 
 #[tokio::test]
 async fn asset_apply_refuses_matrix_without_conditional_review_support() {
-    for capability in [CONDITIONAL_DECISIONS, DECISION_ID_CORRELATION] {
+    for missing in [CONDITIONAL_DECISIONS, DECISION_ID_CORRELATION] {
         let f = Fixture::new();
         let stub = f.matrix().await;
         let mut partial_version = version();
-        partial_version["capabilities"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(capability));
+        let capabilities = partial_version["capabilities"].as_array_mut().unwrap();
+        capabilities.push(json!(DECISION_ID_CORRELATION));
+        capabilities.retain(|capability| capability.as_str() != Some(missing));
         stub.set("GET", "/version", Reply::Json(200, partial_version));
         let client = f.client(&stub);
         let typed = Secret::new(TYPED.into());
