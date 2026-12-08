@@ -163,11 +163,6 @@ this is separate from a ledger sequence pin. See the
 
 ## Route map
 
-The operator console uses the same collection activation, inference enrollment
-and rollback, and access-token issuance operations shown below. Index activation
-requires an `rw` credential. Enrollment and rollback require `mgmt` and the
-current `expected_revision`. [Console collection and token reviews](../guides/console.md#collections)
-
 | Group | Method + path | gRPC twin |
 |---|---|---|
 | Command | `POST /v1/versions` | `CommandService/CreateVersion` |

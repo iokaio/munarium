@@ -40,10 +40,6 @@ mmctl author assist <draft-id> [--description D] [--instructions I] [--provider 
 mmctl author export <draft-id> --out <dir>
 mmctl bundle apply -f <bundle.json> [--dir <dir>]  # hash-verified prod deploy
 mmctl token issue <uid> <level> <scopes,csv> [compartments,csv]
-mmctl token issue --request <claims.json>
-mmctl inference bind <collection> <binding.json>
-mmctl inference enroll <collection> <expected-revision>
-mmctl inference rollback <collection> <expected-revision>
 mmctl bulk upload --dir <dir> [--prefix <p/>] [--label L] [--resume <bulk-id>]
 mmctl bulk status <bulk-id> [--needed]
 mmctl bulk complete <bulk-id>
@@ -78,14 +74,8 @@ a local file *before* applying it: deterministic findings always;
 **`token issue <uid> <level> <scopes,csv> [compartments,csv]`** — mints a
 short-lived capability JWT via `POST /v1/access-tokens`. Requires a
 `mgmt`-role token in `MUNARIUMCTL_TOKEN`; `level` must parse as an integer,
-scopes are comma-separated, and compartments are optional. Use
-`--request` to pass the API request as JSON, including `runbook_refs` and `ttl_secs`.
+scopes are `query`/`ingest` comma-separated, compartments optional.
 Example: `mmctl token issue alice 2 query,ingest eng,field`.
-
-**`inference bind | enroll | rollback`** uses a `mgmt` credential. Bind sends
-the JSON request from the supplied file. Enroll and rollback send the
-expected binding revision to the corresponding collection inference endpoint.
-[Inference endpoints](../guides/inference-endpoints.md)
 
 **`author ...`** (2026-08-19) — the guided authoring loop over
 `/v1/authoring/*` (rw role; drafts need the postgres store). `new` starts
@@ -149,17 +139,11 @@ mmctl datastore rebuild <index-version-id>
 mmctl datastore backfill <collection-id>                # every serving-required version; exit 3 while incomplete
 mmctl datastore bind    <index-version-id> <staged|shadow> <artifact-id> [--expect <generation>] [--reason <text>]
 mmctl datastore promote <index-version-id> --staged <generation> [--serving <generation>] [--reason <text>]
-mmctl datastore activate <collection> <index-version-id> <expected-active|--no-active>
 mmctl datastore rollout get <collection|shape> <id>
 mmctl datastore rollout set <collection|shape> <id> <postgres|datastore> [--prewarm] [--expect <generation>] [--reason <text>]
 mmctl datastore jobs enqueue <backfill|rebuild|direct> <target> [--max-chars N] [--watermark N]
 mmctl datastore jobs get <job-id> | list | cancel <job-id>
 ```
-
-**`datastore activate`** uses an `rw` credential and changes the logical
-active index only when the current index matches the supplied expectation.
-Use `--no-active` when the collection has no active index. Exit status 3 means
-the active index differed from the expectation.
 
 The generations `bind` and `promote` expect are the ones `status` printed:
 every change is a compare-and-swap against what you read. `rollout set

@@ -2,10 +2,10 @@
 //! The control-plane inventory pages (2026-08-27): providers, collections
 //! (+ bulk uploads), sessions (+ turn-by-turn detail), capability tokens
 //! (list / issue / revoke — the management-plane actions), the audit trail,
-//! and the persisted gate findings. Reads and writes share the operations
-//! used by the REST API.
+//! and the persisted gate findings. Reads come from the api modules' op_*
+//! functions; the two token actions call the same op functions the /v1
+//! twins do and are mgmt-role by construction.
 
-use super::states::{self, FormRefusal, Review};
 use super::{
     action, admin_auth, complete_result, csrf_field, csrf_ok, error_panel, html_table, json_block,
     kv, link, notice, opt, pill, pre, render, render_with_actions, severity_badge, short,
@@ -18,10 +18,7 @@ use crate::state::AppState;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use munarium_api_types as dto;
-use munarium_core::KernelError;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 fn list_or_dash(items: &[String]) -> String {
@@ -458,16 +455,14 @@ pub(super) async fn collection(
         Ok(c) => c,
         Err(e) => return error_panel(&admin, "collections", "Collection", &e),
     };
-    let collection_path = collection_path(&c.id);
     let indexes = match crate::collections_api::op_collection_indexes(&state, tenant, &c.id).await {
-        Ok(rows) => states::stacked_table(
+        Ok(rows) => html_table(
             &[
                 "index version",
                 "active",
                 "watermark seq",
                 "built",
                 "manifest",
-                "activation",
             ],
             &rows
                 .iter()
@@ -481,26 +476,14 @@ pub(super) async fn collection(
                             "—".into()
                         },
                         r.watermark_seq.to_string(),
-                        states::timestamp_text(&r.built_at),
+                        esc(&r.built_at),
                         format!(
                             "<details><summary>manifest</summary>{}</details>",
                             json_block(&r.manifest)
                         ),
-                        if r.active || admin.read_only() {
-                            "—".into()
-                        } else {
-                            link(
-                                &list_href(
-                                    &CollectionAction::ActivateIndex.path(&collection_path),
-                                    &[("version", Some(&r.id))],
-                                ),
-                                "review activation (rw credential required)",
-                            )
-                        },
                     ]
                 })
                 .collect::<Vec<_>>(),
-            "No built index versions. Run an index build to create a version.",
         ),
         Err(e) => store_note(&e),
     };
@@ -535,16 +518,10 @@ pub(super) async fn collection(
         },
         &|v: &str, a: &str| resident_here(&state, tenant, v, a),
     );
-    let inference = collection_inference_panel(&state, &admin, &c.id, &collection_path).await;
-    let activate_help = format!(
-        "<p>A built index can be activated with a same-tenant <code>rw</code> credential. Use <code>POST /v1/collections/{}/activate-index</code> or <code>mmctl datastore activate {} &lt;version&gt; &lt;expected-active|--no-active&gt;</code>.</p>",
-        super::path_segment(&c.id), esc(&c.id),
-    );
     let body = format!(
         r#"<div class="card">{}</div>
 <h2>operational state</h2><div class="card">{}</div>
-<h2>index versions</h2><div class="card">{indexes}{activate_help}</div>
-<h2>inference binding</h2>{inference}
+<h2>index versions</h2><div class="card">{indexes}</div>
 <h2>runbooks reaching this collection</h2><div class="card">{runbooks}</div>
 {}"#,
         kv(&[
@@ -586,527 +563,6 @@ pub(super) async fn collection(
         "collections",
         &format!("Collection {}", c.name),
         &body,
-    )
-}
-
-#[derive(Clone, Copy, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(super) enum CollectionAction {
-    ActivateIndex,
-    Enroll,
-    Rollback,
-}
-
-impl CollectionAction {
-    fn segment(self) -> &'static str {
-        match self {
-            Self::ActivateIndex => "activate-index",
-            Self::Enroll => "enroll",
-            Self::Rollback => "rollback",
-        }
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::ActivateIndex => "collection.index.activate",
-            Self::Enroll => "inference.enroll",
-            Self::Rollback => "inference.rollback",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::ActivateIndex => "Activate index",
-            Self::Enroll => "Enroll in inference",
-            Self::Rollback => "Roll back inference",
-        }
-    }
-
-    fn audit(self, id: &str) -> ServerAction<'_> {
-        match self {
-            Self::ActivateIndex => ServerAction::CollectionIndexActivate(id),
-            Self::Enroll => ServerAction::InferenceEnroll(id),
-            Self::Rollback => ServerAction::InferenceRollback(id),
-        }
-    }
-
-    fn path(self, collection: &str) -> String {
-        format!("{collection}/actions/{}", self.segment())
-    }
-
-    fn api(self, id: &str) -> String {
-        let namespace = if matches!(self, Self::ActivateIndex) {
-            ""
-        } else {
-            "/inference"
-        };
-        format!(
-            "POST /v1/collections/{}{namespace}/{}",
-            super::path_segment(id),
-            self.segment()
-        )
-    }
-
-    fn cli(self, id: &str, request: &CollectionRequest) -> String {
-        match request {
-            CollectionRequest::Activate(r) => format!(
-                "mmctl datastore activate {id} {} {}",
-                r.index_version_id,
-                r.expected_active.as_deref().unwrap_or("--no-active"),
-            ),
-            CollectionRequest::Inference(revision) => {
-                format!("mmctl inference {} {id} {revision}", self.segment())
-            }
-        }
-    }
-}
-
-fn collection_path(id: &str) -> String {
-    format!("/admin/collections/{}", super::path_segment(id))
-}
-
-fn binding_summary(binding: &dto::inference::CollectionInferenceDto) -> String {
-    let stages = binding
-        .stages
-        .iter()
-        .map(|stage| format!("{}: {} ({})", stage.stage, stage.model, stage.state))
-        .collect::<Vec<_>>();
-    kv(&[
-        ("binding state", esc(&binding.state)),
-        ("endpoint", opt(&binding.provider_config)),
-        ("revision", binding.revision.to_string()),
-        ("stages", list_or_dash(&stages)),
-        ("active index", opt(&binding.active_index_id)),
-        ("semantic index", opt(&binding.semantic_index_id)),
-        ("prior index", opt(&binding.prior_index_id)),
-    ])
-}
-
-async fn collection_inference_panel(
-    state: &AppState,
-    admin: &super::AdminCtx,
-    id: &str,
-    collection_path: &str,
-) -> String {
-    if state.pg_pool().is_none() {
-        return r#"<div class="card" data-state="not-configured">Inference bindings require the PostgreSQL store.</div>"#.into();
-    }
-    match crate::inference::describe(state, &admin.tenant.tenant_id, id).await {
-        Ok(binding) if binding.state == "unbound" => format!(
-            r#"<div class="card" data-state="empty">Not bound to an inference endpoint. Use <code>PUT /v1/collections/{id}/inference</code> or <code>mmctl inference bind {id} binding.json</code>.</div>"#,
-            id = super::path_segment(id),
-        ),
-        Ok(binding) => {
-            let operation = if binding.state == "enrolled" {
-                CollectionAction::Rollback
-            } else {
-                CollectionAction::Enroll
-            };
-            let review = action(
-                admin,
-                link(&operation.path(collection_path), operation.label()),
-            );
-            format!(
-                r#"<div class="card">{}{review}</div>"#,
-                binding_summary(&binding)
-            )
-        }
-        Err(e) => format!(
-            r#"<div class="card" data-state="error">Could not read the inference binding. {}</div>"#,
-            super::problem_of(&e),
-        ),
-    }
-}
-
-enum CollectionRequest {
-    Activate(dto::CollectionIndexActivateRequest),
-    Inference(u64),
-}
-
-impl CollectionRequest {
-    fn json(&self) -> serde_json::Value {
-        match self {
-            Self::Activate(r) => serde_json::json!(r),
-            Self::Inference(revision) => serde_json::json!({"expected_revision": revision}),
-        }
-    }
-}
-
-#[derive(Default, serde::Deserialize)]
-pub(super) struct CollectionReviewQuery {
-    #[serde(default)]
-    version: String,
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct CollectionConfirmForm {
-    #[serde(default)]
-    _csrf: String,
-    #[serde(default)]
-    plan: String,
-    #[serde(default)]
-    confirm: String,
-    #[serde(default)]
-    version: String,
-    // Deliberately no Debug implementation or rendered value.
-    #[serde(default)]
-    rw_token: String,
-}
-
-async fn collection_action_plan(
-    state: &AppState,
-    tenant: &str,
-    id: &str,
-    operation: CollectionAction,
-    version: &str,
-) -> munarium_core::Result<(CollectionRequest, String)> {
-    let collection = crate::collections_api::op_get_collection(state, tenant, id).await?;
-    if collection.id != id {
-        return Err(KernelError::NotFound {
-            kind: "collection",
-            id: id.into(),
-        });
-    }
-    if matches!(operation, CollectionAction::ActivateIndex) {
-        let versions = crate::collections_api::op_collection_indexes(state, tenant, id).await?;
-        let selected = versions
-            .iter()
-            .find(|row| row.id == version)
-            .ok_or_else(|| KernelError::NotFound {
-                kind: "index-version",
-                id: version.into(),
-            })?;
-        let active = state
-            .retrieval_for(tenant)?
-            .active_collection_index(id)
-            .await?;
-        if active.as_deref() == Some(version) {
-            return Err(KernelError::InvalidInput(
-                "This index is already active.".into(),
-            ));
-        }
-        let documents: i64 = sqlx::query_scalar(
-            "SELECT count(DISTINCT source_id) FROM collection_chunks
-             WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3",
-        )
-        .bind(tenant)
-        .bind(id)
-        .bind(version)
-        .fetch_one(crate::runbooks_api::pool(state)?)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-        let details = kv(&[
-            ("collection", esc(id)),
-            (
-                "current active index",
-                active
-                    .as_deref()
-                    .map_or_else(|| "no active index".into(), esc),
-            ),
-            ("index to activate", esc(version)),
-            ("built", states::timestamp_text(&selected.built_at)),
-            ("indexed documents", documents.to_string()),
-        ]);
-        return Ok((
-            CollectionRequest::Activate(dto::CollectionIndexActivateRequest {
-                index_version_id: version.into(),
-                expected_active: active,
-            }),
-            details,
-        ));
-    }
-    let binding = crate::inference::describe(state, tenant, id).await?;
-    let Some(provider) = &binding.provider_config else {
-        return Err(KernelError::InvalidInput(
-            "This collection has no inference binding.".into(),
-        ));
-    };
-    if (binding.state == "enrolled") != matches!(operation, CollectionAction::Rollback) {
-        return Err(KernelError::InvalidInput(
-            "The binding is no longer in the state required for this action.".into(),
-        ));
-    }
-    let probe = crate::inference::current_probe_summary(state, tenant, provider).await?;
-    let probe = match probe {
-        Some((at, true)) => format!("passed at {}", states::timestamp(&at)),
-        Some((at, false)) => format!("failed at {}", states::timestamp(&at)),
-        None => "no probe for the current endpoint configuration".into(),
-    };
-    Ok((
-        CollectionRequest::Inference(binding.revision),
-        format!(
-            "{}{}",
-            binding_summary(&binding),
-            kv(&[("current conformance probe", probe)])
-        ),
-    ))
-}
-
-fn collection_action_error(
-    admin: &super::AdminCtx,
-    operation: CollectionAction,
-    path: &str,
-    error: &KernelError,
-    result: &str,
-) -> Response {
-    let (status, problem) = crate::error::to_problem(error);
-    let (state, message) = if status.is_client_error() {
-        (
-            "refused",
-            problem
-                .detail
-                .as_deref()
-                .unwrap_or("The action was refused."),
-        )
-    } else if status == StatusCode::SERVICE_UNAVAILABLE {
-        (
-            "unreachable",
-            "The action service is unavailable. Check the console action log.",
-        )
-    } else {
-        (
-            "error",
-            "The server could not complete this request. Check the console action log.",
-        )
-    };
-    let body = format!(
-        r#"<div class="notice" data-state="{state}">{} {}</div><p>{}</p>{result}"#,
-        esc(message),
-        super::problem_of(error),
-        link(path, "back to collection"),
-    );
-    (
-        status,
-        render(admin, "collections", operation.label(), &body),
-    )
-        .into_response()
-}
-
-fn collection_failure(error: &KernelError) -> Completion {
-    let (status, _) = crate::error::to_problem(error);
-    let problem = crate::error::problem_slug(error);
-    if status.is_client_error() {
-        Completion::Refused(problem)
-    } else if status == StatusCode::SERVICE_UNAVAILABLE {
-        Completion::Unreachable(problem)
-    } else {
-        Completion::Failed
-    }
-}
-
-pub(super) async fn collection_action_review(
-    State(state): State<Arc<AppState>>,
-    Path((id, operation)): Path<(String, CollectionAction)>,
-    Query(query): Query<CollectionReviewQuery>,
-    headers: HeaderMap,
-) -> Response {
-    let admin = match admin_auth(&state, &headers).await {
-        Ok(admin) => admin,
-        Err(response) => return response,
-    };
-    let path = collection_path(&id);
-    let (request, details) = match collection_action_plan(
-        &state,
-        &admin.tenant.tenant_id,
-        &id,
-        operation,
-        &query.version,
-    )
-    .await
-    {
-        Ok(plan) => plan,
-        Err(e) => return collection_action_error(&admin, operation, &path, &e, ""),
-    };
-    let fields = match &request {
-        CollectionRequest::Activate(r) => format!(
-            r#"<input type="hidden" name="version" value="{}"><label>same-tenant rw credential <input type="password" name="rw_token" autocomplete="off" required></label>"#,
-            esc(&r.index_version_id),
-        ),
-        CollectionRequest::Inference(_) => String::new(),
-    };
-    let help = if matches!(operation, CollectionAction::ActivateIndex) {
-        "<p>Activation requires a separate same-tenant rw credential for this request.</p>"
-    } else {
-        ""
-    };
-    let review = states::tier_c_review(
-        &admin,
-        &Review {
-            action: operation.key(),
-            target: &id,
-            revision: &collection_review_revision(&request, &details),
-            confirm_path: &operation.path(&path),
-            button: operation.label(),
-            back: (&path, "back to collection"),
-            fields: &fields,
-        },
-        "the collection id",
-    );
-    render(
-        &admin,
-        "collections",
-        operation.label(),
-        &format!(r#"<div class="card">{details}</div>{help}{review}"#,),
-    )
-}
-
-fn collection_review_revision(request: &CollectionRequest, details: &str) -> String {
-    crate::state::request_hash(
-        serde_json::json!([request.json(), details])
-            .to_string()
-            .as_bytes(),
-    )
-}
-
-pub(super) async fn collection_action_confirm(
-    State(state): State<Arc<AppState>>,
-    Path((id, operation)): Path<(String, CollectionAction)>,
-    headers: HeaderMap,
-    form: Result<Form<CollectionConfirmForm>, axum::extract::rejection::FormRejection>,
-) -> Response {
-    let audit = operation.audit(&id);
-    let admin = match super::console_actions::action_auth(&state, &headers, audit).await {
-        Ok(admin) => admin,
-        Err(response) => return response,
-    };
-    console_audit::record_action(&state, &admin, audit, async {
-        let path = collection_path(&id);
-        let refuse = |refusal| {
-            let code = match refusal {
-                FormRefusal::ReadOnly => "view-only",
-                FormRefusal::Csrf => "csrf",
-                FormRefusal::TypedMismatch => "confirmation-mismatch",
-                FormRefusal::StalePlan => "stale-plan",
-            };
-            Completion::Refused(code).respond(states::refusal_page(
-                &admin,
-                "collections",
-                operation.label(),
-                refusal,
-                (&path, "back to collection"),
-            ))
-        };
-        let Form(form) = match form {
-            Ok(form) => form,
-            Err(_) => {
-                return Completion::Refused("invalid-form").respond(
-                    (
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "Invalid action confirmation.",
-                    )
-                        .into_response(),
-                )
-            }
-        };
-        if let Err(refusal) = states::check_tier_a(&admin, &form._csrf) {
-            return refuse(refusal);
-        }
-        if form.confirm.trim() != id {
-            return refuse(FormRefusal::TypedMismatch);
-        }
-        let tenant = &admin.tenant.tenant_id;
-        let rw = if matches!(operation, CollectionAction::ActivateIndex) {
-            if form.rw_token.trim().is_empty() {
-                return rw_activation_refusal(
-                    &admin,
-                    "A separate same-tenant rw credential is required.",
-                );
-            }
-            match super::rw_credential(&state, &admin, &form.rw_token) {
-                Ok(rw) => Some(rw),
-                Err(_) => {
-                    return rw_activation_refusal(
-                        &admin,
-                        "The credential must have the rw role and belong to this tenant.",
-                    )
-                }
-            }
-        } else {
-            None
-        };
-        let (request, details) =
-            match collection_action_plan(&state, tenant, &id, operation, &form.version).await {
-                Ok(plan) => plan,
-                Err(KernelError::InvalidInput(_)) => return refuse(FormRefusal::StalePlan),
-                Err(e) => {
-                    return collection_failure(&e)
-                        .respond(collection_action_error(&admin, operation, &path, &e, ""))
-                }
-            };
-        let payload = request.json();
-        if let Err(refusal) = states::check_tier_c(
-            &admin,
-            &form._csrf,
-            operation.key(),
-            &id,
-            &collection_review_revision(&request, &details),
-            &form.plan,
-            &form.confirm,
-        ) {
-            return refuse(refusal);
-        }
-        let actor = admin
-            .operator
-            .as_ref()
-            .map_or("admin-console", |o| o.subject.as_str());
-        let result = match (&request, rw) {
-            (CollectionRequest::Activate(req), Some(rw)) => {
-                match crate::datastore_builds::op_activate_collection_index(&state, &rw, &id, req)
-                    .await
-                {
-                    Ok(result) if !result.activated => return refuse(FormRefusal::StalePlan),
-                    result => result.map(|result| serde_json::json!(result)),
-                }
-            }
-            (CollectionRequest::Inference(revision), _) => {
-                let change = if matches!(operation, CollectionAction::Enroll) {
-                    crate::inference::op_enroll(&state, tenant, actor, &id, *revision).await
-                } else {
-                    crate::inference::op_rollback(&state, tenant, actor, &id, *revision).await
-                };
-                change.map(|result| serde_json::json!(result))
-            }
-            _ => {
-                return rw_activation_refusal(
-                    &admin,
-                    "A separate same-tenant rw credential is required.",
-                )
-            }
-        };
-        let api = format!("{} {}", operation.api(&id), payload);
-        let cli = operation.cli(&id, &request);
-        match result {
-            Ok(value) => Completion::Ok.respond(render(
-                &admin,
-                "collections",
-                operation.label(),
-                &format!(
-                    r#"<p data-state="ok">{} completed.</p><p>{}</p>{}"#,
-                    operation.label(),
-                    link(&path, "back to collection"),
-                    complete_result(&api, Some(&cli), "", Some(&value)),
-                ),
-            )),
-            Err(KernelError::HeadConflict { .. }) => refuse(FormRefusal::StalePlan),
-            Err(e) => collection_failure(&e).respond(collection_action_error(
-                &admin,
-                operation,
-                &path,
-                &e,
-                &complete_result(&api, Some(&cli), "", None),
-            )),
-        }
-    })
-    .await
-}
-
-fn rw_activation_refusal(admin: &super::AdminCtx, message: &str) -> (Completion, Response) {
-    Completion::Refused("rw-credential").respond(
-        (
-            StatusCode::FORBIDDEN,
-            notice(admin, "collections", "Activate index", message),
-        )
-            .into_response(),
     )
 }
 
@@ -1436,24 +892,21 @@ pub struct TokensParams {
 }
 
 fn issue_form(admin: &super::AdminCtx) -> String {
-    let scopes = munarium_access::KNOWN_SCOPES.iter().map(|scope| {
-        let checked = if *scope == munarium_access::SCOPE_QUERY { " checked" } else { "" };
-        format!(r#"<label class="check"><input type="checkbox" name="scope_{scope}" value="1"{checked}> {scope}</label>"#)
-    }).collect::<String>();
     action(
         admin,
         format!(
-            r#"<form class="action stack" method="get" action="/admin/tokens/issue">
-<input type="hidden" name="review" value="1">
+            r#"<form class="action stack" method="post" action="/admin/tokens/issue">{}
 <label>uid <input type="text" name="uid" required placeholder="alice"></label>
 <label>access level <input type="number" name="access_level" value="0" min="0"></label>
 <label>compartments <input type="text" name="compartments" placeholder="finance,legal"></label>
 <fieldset><legend>scopes</legend>
-{scopes}
+<label class="check"><input type="checkbox" name="scope_query" value="1" checked> query</label>
+<label class="check"><input type="checkbox" name="scope_ingest" value="1"> ingest</label>
 </fieldset>
 <label>runbooks <input type="text" name="runbook_refs" placeholder="name allowlist, comma-separated"></label>
 <label>ttl (seconds) <input type="number" name="ttl_secs" min="1" placeholder="default"></label>
-<button type="submit">review claims</button></form>"#,
+<button type="submit">issue token</button></form>"#,
+            csrf_field(admin)
         ),
     )
 }
@@ -1602,61 +1055,11 @@ pub(super) async fn tokens(
 pub(super) async fn token_issue_page(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
         Err(r) => return r,
     };
-    if query.contains_key("review") && !admin.read_only() {
-        let response = match token_review_request(&state, &query) {
-            Ok(request) => {
-                let claims = serde_json::json!(request);
-                let serialized = URL_SAFE_NO_PAD.encode(claims.to_string());
-                let fields = format!(
-                    r#"<input type="hidden" name="claims" value="{}">"#,
-                    esc(&serialized),
-                );
-                let review = states::tier_b_review(
-                    &admin,
-                    &Review {
-                        action: TOKEN_ISSUE_ACTION,
-                        target: &admin.tenant.tenant_id,
-                        revision: &token_issue_revision(&serialized),
-                        confirm_path: "/admin/tokens/issue",
-                        button: "issue token",
-                        back: ("/admin/tokens/issue", "edit claims"),
-                        fields: &fields,
-                    },
-                );
-                render(
-                    &admin,
-                    "tokens",
-                    "Review capability token",
-                    &format!(
-                        r#"<div class="card"><p>Tenant <code>{}</code>. The runbook allowlist is unrestricted when omitted. The lifetime starts at issuance.</p>{}</div>{review}"#,
-                        esc(&admin.tenant.tenant_id),
-                        json_block(&claims),
-                    ),
-                )
-            }
-            Err(message) => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                render(
-                    &admin,
-                    "tokens",
-                    "Issue a capability token",
-                    &format!(
-                        r#"<div class="notice">{}</div><div class="card">{}</div>"#,
-                        esc(message),
-                        issue_form(&admin),
-                    ),
-                ),
-            )
-                .into_response(),
-        };
-        return private_token_page(response);
-    }
     let body = format!(
         r#"<div class="card">{}</div>
 <div class="legend">Minted for the API-management layer's end user: least-privilege claims, short ttl, audited by jti — the token material shows once and is never stored.</div>
@@ -1666,78 +1069,32 @@ pub(super) async fn token_issue_page(
     render(&admin, "tokens", "Issue a capability token", &body)
 }
 
-const TOKEN_ISSUE_ACTION: &str = "token.issue";
-
-fn private_token_page(mut response: Response) -> Response {
-    response.headers_mut().insert(
-        axum::http::header::REFERRER_POLICY,
-        axum::http::HeaderValue::from_static("no-referrer"),
-    );
-    response.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store"),
-    );
-    response
-}
-
-fn token_issue_revision(claims: &str) -> String {
-    crate::state::request_hash(claims.as_bytes())
-}
-
-#[derive(Default, serde::Deserialize)]
+#[derive(Debug, Default, serde::Deserialize)]
 pub struct IssueForm {
     #[serde(default)]
     _csrf: String,
     #[serde(default)]
-    plan: String,
+    uid: String,
+    /// Numeric inputs arrive as TEXT on purpose: a cleared `<input
+    /// type=number>` posts `ttl_secs=` (empty), which `Option<u64>` rejects
+    /// as a 422 before the handler runs. Parsed leniently below.
     #[serde(default)]
-    claims: String,
+    access_level: String,
+    #[serde(default)]
+    compartments: String,
+    #[serde(default)]
+    scope_query: Option<String>,
+    #[serde(default)]
+    scope_ingest: Option<String>,
+    #[serde(default)]
+    runbook_refs: String,
+    #[serde(default)]
+    ttl_secs: String,
 }
 
-fn token_review_request(
-    state: &AppState,
-    query: &HashMap<String, String>,
-) -> Result<dto::IssueTokenRequest, &'static str> {
-    let field = |key| query.get(key).map_or("", |value| value.trim());
-    let uid = field("uid");
-    if uid.is_empty() {
-        return Err("Enter the token recipient's uid.");
-    }
-    let access_level = match field("access_level") {
-        "" => 0,
-        value => value
-            .parse()
-            .map_err(|_| "Enter a valid integer access level.")?,
-    };
-    let ttl_secs = match field("ttl_secs") {
-        "" => state.config.token_ttl_secs,
-        value => value
-            .parse()
-            .map_err(|_| "Enter a valid token lifetime in seconds.")?,
-    }
-    .clamp(1, munarium_access::MAX_TTL_SECS);
-    let scopes = munarium_access::KNOWN_SCOPES
-        .iter()
-        .filter(|scope| query.contains_key(&format!("scope_{scope}")))
-        .map(|scope| (*scope).to_string())
-        .collect::<Vec<_>>();
-    if scopes.is_empty()
-        || query.keys().any(|key| {
-            key.strip_prefix("scope_")
-                .is_some_and(|scope| !munarium_access::KNOWN_SCOPES.contains(&scope))
-        })
-    {
-        return Err("Select at least one supported scope.");
-    }
-    let runbook_refs = csv(field("runbook_refs"));
-    Ok(dto::IssueTokenRequest {
-        uid: uid.into(),
-        access_level,
-        compartments: csv(field("compartments")),
-        scopes,
-        runbook_refs: (!runbook_refs.is_empty()).then_some(runbook_refs),
-        ttl_secs: Some(ttl_secs),
-    })
+/// A blank or unparsable numeric form field is "not given".
+fn parse_num<T: std::str::FromStr>(s: &str) -> Option<T> {
+    s.trim().parse().ok()
 }
 
 fn csv(s: &str) -> Vec<String> {
@@ -1766,14 +1123,13 @@ pub(super) async fn token_issue_as(
     admin: &super::AdminCtx,
     form: Result<Form<IssueForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
-    let response = console_audit::record_action(
+    console_audit::record_action(
         state,
         admin,
         ServerAction::TokenIssue,
         issue_token(state, admin, form),
     )
-    .await;
-    private_token_page(response)
+    .await
 }
 
 async fn issue_token(
@@ -1796,40 +1152,22 @@ async fn issue_token(
     if !csrf_ok(admin, &form._csrf) {
         return Completion::Refused("csrf").respond(stale_form(admin, "tokens", "Tokens"));
     }
-    if !super::plan_ok(
-        admin,
-        TOKEN_ISSUE_ACTION,
-        &admin.tenant.tenant_id,
-        &token_issue_revision(&form.claims),
-        &form.plan,
-    ) {
-        return Completion::Refused("stale-plan").respond(states::refusal_page(
-            admin,
-            "tokens",
-            "Issue a capability token",
-            FormRefusal::StalePlan,
-            ("/admin/tokens/issue", "review claims"),
-        ));
+    let mut scopes = Vec::new();
+    if form.scope_query.is_some() {
+        scopes.push("query".to_string());
     }
-    let req: dto::IssueTokenRequest = match URL_SAFE_NO_PAD
-        .decode(&form.claims)
-        .ok()
-        .and_then(|claims| serde_json::from_slice(&claims).ok())
-    {
-        Some(req) => req,
-        None => {
-            return Completion::Refused("invalid-form").respond(
-                (StatusCode::UNPROCESSABLE_ENTITY, "Invalid token claims.").into_response(),
-            )
-        }
+    if form.scope_ingest.is_some() {
+        scopes.push("ingest".to_string());
+    }
+    let runbook_refs = csv(&form.runbook_refs);
+    let req = dto::IssueTokenRequest {
+        uid: form.uid.trim().to_string(),
+        access_level: parse_num(&form.access_level).unwrap_or(0),
+        compartments: csv(&form.compartments),
+        scopes,
+        runbook_refs: (!runbook_refs.is_empty()).then_some(runbook_refs),
+        ttl_secs: parse_num(&form.ttl_secs),
     };
-    let api = format!("POST /v1/access-tokens {}", serde_json::json!(req));
-    let result = complete_result(
-        &api,
-        Some("mmctl token issue --request claims.json"),
-        "",
-        None,
-    );
     let issued_by = admin
         .operator
         .as_ref()
@@ -1839,7 +1177,7 @@ async fn issue_token(
             let body = format!(
                 r#"<div class="notice">token minted — copy it now; it is shown once and never stored (the audit keeps only the jti and claims).</div>
 <div class="card">{}</div>
-<p><a href="/admin/tokens">← back to tokens</a></p>{result}"#,
+<p><a href="/admin/tokens">← back to tokens</a></p>"#,
                 kv(&[
                     ("jti", format!("<code>{}</code>", esc(&resp.jti))),
                     ("expires", esc(&resp.expires_at)),
@@ -1852,12 +1190,7 @@ async fn issue_token(
             Completion::Issued(resp.jti).respond(render(admin, "tokens", "Token minted", &body))
         }
         Err(e) => {
-            let (status, _) = crate::error::to_problem(&e);
-            let problem = super::problem_of(&e);
-            Completion::from_error(&e).respond((status, render(admin, "tokens", "Issue a capability token",
-                &format!(r#"<div class="notice">Could not issue the token. {problem}</div><p>{}</p>{result}"#,
-                    link("/admin/tokens/issue", "review claims")),
-            )).into_response())
+            Completion::from_error(&e).respond(notice(admin, "tokens", "Tokens", &e.to_string()))
         }
     }
 }
@@ -2166,7 +1499,7 @@ pub(super) async fn audit(
     let limit = q
         .limit
         .as_deref()
-        .and_then(|value| value.trim().parse::<i64>().ok())
+        .and_then(parse_num::<i64>)
         .unwrap_or(100)
         .clamp(1, 500);
     let filter = reports_api::AuditFilter {

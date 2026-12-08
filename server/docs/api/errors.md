@@ -51,11 +51,6 @@ The console records a probe confirmation against a changed configuration as
 `stale-plan` and returns HTTP 409. Open a fresh review to confirm the current
 configuration.
 
-The console returns 409 when a collection action's signed review no longer
-matches the current state, and 422 when the typed collection ID differs from the
-reviewed ID. Reopen the collection and review the current version or binding.
-[Console collection reviews](../guides/console.md#collections)
-
 **ClearView R11.** Some problems carry two optional members,
 identical in REST problem+json and as gRPC `ErrorInfo.metadata` keys of the
 same names (`"true"`/`"false"` and the action string):
