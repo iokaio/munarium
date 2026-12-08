@@ -90,7 +90,10 @@ A fresh dispatch rebuilds the image and may produce different bytes; a digest
 mismatch cannot resume the earlier candidate. Keep the original run artifacts
 available until promotion completes.
 
-Finally, update the Docker Hub README and immutable-tag policy manually, then
+For the Docker Hub overview, copy [`server/CONTAINER.md`](../../CONTAINER.md)
+from its title through the end of the current `Last published image` section,
+stopping before `Historical release records`. Keep that excerpt at or below
+25,000 characters. Update the overview and immutable-tag policy manually, then
 create the GitHub release and attach the human-reviewed release notes and
 relevant evidence. Verify the published digest using the identity for that
 release in the [container guide](../../CONTAINER.md#versions-and-verification).
