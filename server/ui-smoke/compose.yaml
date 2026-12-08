@@ -18,7 +18,7 @@ services:
     image: ${COMPOSE_PROJECT_NAME}-server
     depends_on:
       tls-prepare: *certs-ready
-    command: [tls-init, --out, /tls/generated, --name, server, --name, matrix, --name, lens, --name, proxy, --name, issuer, --name, postgres]
+    command: [tls-init, --out, /tls/generated, --keep-existing, --name, server, --name, matrix, --name, lens, --name, proxy, --name, issuer, --name, postgres]
     volumes: [tls:/tls]
 
   tls-distribute:
@@ -60,6 +60,7 @@ services:
       issuer: {condition: service_started}
     environment:
       MUNARIUM_STORE: postgres
+      MUNARIUM_INSTANCE_ID: harbour-server
       MUNARIUM_DATABASE_URL: postgres://smoke:${SMOKE_DB_PASSWORD}@postgres:5432/smoke?sslmode=verify-full&sslrootcert=/tls/ca.crt
       MUNARIUM_SOURCE_STORE: pg
       MUNARIUM_RETRIEVAL_MODE: postgres
@@ -82,6 +83,9 @@ services:
       MUNARIUM_CA_BUNDLE_FILE: /tls/ca.crt
       MUNARIUM_INFERENCE: enabled
       MUNARIUM_DATASTORE_BUILDER: enabled
+      MUNARIUM_DATASTORE_ARTIFACT_STORE: file
+      MUNARIUM_DATASTORE_LOCAL_ROOT: /tmp/harbour-indexes
+      MUNARIUM_SESSION_IDLE_TTL_SECS: "3600"
     volumes:
       - <<: *tls
         volume: {subpath: server}

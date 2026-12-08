@@ -169,6 +169,8 @@ spec:
   await mgmt("POST", "/v1/providers/harbour-lens/inference-probe");
   await mgmt("PUT", `/v1/collections/${collectionId}/inference`, {
     expected_revision: 0, provider_config: "harbour-lens",
+    embedding: { model: "lens-reference/embedding-v1-64d", policy: "prefer" },
+    rerank: { model: "lens-reference/rerank-v1", policy: "prefer" },
   });
 
   await matrixRw("POST", "/v1/assets", asset("DataSource", "harbour-register", `

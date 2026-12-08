@@ -22,6 +22,10 @@ to the proxy and is bound to an available loopback port. The runner creates
 a fresh Compose project and volumes, then removes them and its four local
 image tags. Base images and build caches can be reused.
 
+On a fresh database the runner starts Server in token mode, enables
+console sessions with the fleet cutover command, then recreates Server
+in proxy mode before starting the browser tests.
+
 Each case in the [capture list](captures.mjs) requires a console page to
 respond with HTTP 200, render a heading and contain zero script elements.
 Browser console and page errors fail the run. The script checks visible text

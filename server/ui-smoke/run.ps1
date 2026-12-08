@@ -30,20 +30,23 @@ foreach ($name in $testEnvironment.Keys) {
 }
 
 function Invoke-Capture($files) {
+    $bootstrap = $files + @('-f', (Join-Path $PSScriptRoot 'bootstrap.yaml'))
     try {
-        docker compose @files up --no-build -d proxy lens
+        docker compose @bootstrap up --no-build -d server
         # The PostgreSQL-backed Server starts in legacy fleet mode. Use the
         # ordinary cutover command and wait for the serving replica to register.
         $fleetEnabled = $false
         for ($attempt = 0; $attempt -lt 60; $attempt++) {
             $PSNativeCommandUseErrorActionPreference = $false
-            docker compose @files exec -T server /munarium-server console-fleet enable --expected-replicas 1 --actor harbour-fixture > $null 2>&1
+            docker compose @bootstrap exec -T server /munarium-server console-fleet enable --expected-replicas 1 --actor harbour-fixture > $null 2>&1
             $fleetEnabled = $LASTEXITCODE -eq 0
             $PSNativeCommandUseErrorActionPreference = $true
             if ($fleetEnabled) { break }
             Start-Sleep -Seconds 2
         }
         if (!$fleetEnabled) { throw 'The disposable Server fleet could not enable console sessions.' }
+        docker compose @files up --no-build -d proxy lens
+        docker compose @files run --no-deps --rm -e NODE_EXTRA_CA_CERTS=/tls/ca.crt browser node --input-type=module --eval 'import { ready, server } from "./fixtures.mjs"; await ready(server, "/version");'
         docker compose @files up --no-build -d matrix
         docker compose @files run --no-deps --rm browser
     }
