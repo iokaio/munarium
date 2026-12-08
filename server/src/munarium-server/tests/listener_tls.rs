@@ -573,7 +573,11 @@ async fn round_trip(
     // Submit the issue form's GET fields to open the confirmation form.
     // Its CSRF token also authorizes sign-out for this cookie.
     let page = with(client.get(format!("{base}/admin/tokens/issue")))
-        .query(&[("review", "1"), ("uid", "tls-fixture"), ("scope_query", "1")])
+        .query(&[
+            ("review", "1"),
+            ("uid", "tls-fixture"),
+            ("scope_query", "1"),
+        ])
         .header(reqwest::header::COOKIE, &cookie)
         .send()
         .await
