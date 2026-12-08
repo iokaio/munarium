@@ -25,11 +25,28 @@ operator. [Proxy sign-on and recovery](console-proxy-sign-on.md)
 
 ## Overview and needs attention
 
-Start at **Overview** to check the deployment. Follow a finding to the
-page where you can inspect its context.
+Open **Overview** to see Server store readiness and live replicas, Matrix
+version compatibility and job counts, and inference readiness and attempts.
+The Matrix and inference tiles each have a two-second read budget.
+Choose **All attention items** to see the full list. A check marked
+**unavailable** could not finish or return usable data.
 
-<!-- TODO(S-17): Verify the cross-product summary, complete finding list,
-     finding links, and how partial failures appear from the wave-4 head. -->
+Each alert links to the relevant page. **Settings** identifies plaintext
+listeners, optional outbound TLS, and TLS handshake failures. When Server's
+public URL uses HTTPS and its own listener serves HTTP, the alert says
+**TLS terminated upstream**. A stored HTTP inference endpoint under required
+outbound TLS has its own alert linking to the endpoint.
+
+Use **Matrix jobs** for recent failures, refusals, and long queues.
+Open a drifted asset's registry entry to compare versions. If Matrix omits
+the asset kind, the alert links to the registry. **Operators** shows
+the Matrix identity and mapping context for the current sign-in.
+On **Inference endpoints**, check endpoint readiness and configured
+models and dimensions. An enrollment with an invalid probe links to
+the endpoint so you can run a current conformance probe.
+
+Choose the overview's **Error rate** tile to open the audit trail filtered
+to requests with status 400 or higher.
 
 ## Traffic
 
@@ -57,9 +74,7 @@ documents, or apply Server definitions. [REST API](../api/rest.md)
 ## Matrix
 
 Open **Matrix** in Server’s `/admin` console. The Matrix group reads the
-signed-in tenant’s data from the Matrix control process. Set
-`MUNARIUM_MATRIX_BASE_URL`, and set `MUNARIUM_MATRIX_CONTROL_URL` if the
-control process has a separate address. The console shows which operator
+signed-in tenant’s data from Matrix. The console shows which operator
 Matrix resolved. In token sign-in mode the configured Matrix service
 credential supplies the read authorization. [Matrix management setup](evidence-hierarchy.md#matrix-management-for-the-unified-console)
 
@@ -70,7 +85,7 @@ deployment. Server logs a startup warning when it finds that setting.
 |---|---|
 | **Status** | Compare Matrix and Server versions, check readiness, and see queue depth and the oldest job in each state. Review 24-hour activity and refusals, the Matrix budget ledger, and Server’s data-plane breaker and evidence reports. |
 | **Sources** | Check the last sync and its outcome, the age of the latest checkpoint, and the last probe. Open a source for its checkpoints, sync history, jobs, registry drift flag, and applied YAML. |
-| **Document sources** | Open a source and enter a vendor item ID to see its committed item status. Page through skips and pending denials. Open a query document to see the publication status of its slices. |
+| **Document sources** | Open a source and enter a vendor item ID to see its committed item status. Page through skips and pending denials. Open a query document to see the publication status of its slices. You can also run query documents from the console. |
 | **Jobs** | Filter by queue, state, or source. Open a job for its recorded failure or refusal reason. Choose **Refresh every 10 s** to watch a job or the unfiltered jobs list without extending the console session. |
 
 Matrix 1.5.x shows an upgrade notice. A Matrix 1.6 operator uses Server's
@@ -125,6 +140,17 @@ credential activity. Compare the two identities in **Operators**.
 
 <!-- TODO(S-12): Verify the author page from seed through validation,
      diff, export and apply, including the displayed refusal states. -->
+
+### Limits
+
+In 1.6, Server and its console manage one Matrix deployment through
+`MUNARIUM_MATRIX_BASE_URL`. When that deployment splits query and control
+roles, set `MUNARIUM_MATRIX_CONTROL_URL` to its control address. One Matrix
+deployment can hold database data sources and document sources such as
+Confluence together.
+
+Support for managing several separate Matrix deployments, such as one
+for databases and another for Confluence, is planned for 1.7.
 
 ## Inference
 

@@ -228,6 +228,8 @@ pub struct AuditFilter {
     pub limit: Option<i64>,
     pub bodies: bool,
     pub before: Option<String>,
+    /// Console overview drill-down.
+    pub errors_only: bool,
 }
 
 impl From<AuditQuery> for AuditFilter {
@@ -241,6 +243,7 @@ impl From<AuditQuery> for AuditFilter {
             limit: q.limit,
             bodies: q.bodies,
             before: q.before,
+            errors_only: false,
         }
     }
 }
@@ -300,6 +303,7 @@ pub async fn op_audit(
             AND ($5::timestamptz IS NULL OR created_at >= $5)
             AND ($6::timestamptz IS NULL OR created_at <  $6)
             AND ($8::timestamptz IS NULL OR created_at <  $8)
+            AND (NOT $9 OR status >= 400)
           ORDER BY created_at DESC LIMIT $7",
     )
     .bind(tenant)
@@ -310,6 +314,7 @@ pub async fn op_audit(
     .bind(to)
     .bind(limit)
     .bind(parse_cursor(&q.before)?)
+    .bind(q.errors_only)
     .fetch_all(pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
