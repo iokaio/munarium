@@ -164,10 +164,11 @@ resuming work.
 | Matrix | 0019 | Adds an index for journal lookup by asset. |
 | Matrix | 0020 | Adds the optional asset kind to journal entries, so new entries can distinguish asset kinds sharing a name and version. |
 | Matrix | 0021 | Adds the decision ID and reason to journal entries, separately from the request ID. |
+| Matrix | 0022 | Adds `matrix.rollback_decisions` to store reviewed rollback claims and their completed results. |
 
 The Matrix consumer wire contract is unchanged. For actions taken as an
 operator, Matrix takes the journal actor from the verified identity.
-[Matrix operator identity](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/docs/security/operator-identity.md)
+[Matrix operator identity](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/docs/security/operator-identity.md)
 
 The console enables Matrix writes according to the listener's advertised
 capabilities. Use matching 1.6 builds for reviewed writes, tenant checks
@@ -180,6 +181,12 @@ resolved tenant in **Status** and **Operators** before using those controls.
 To reverse a transport cutover while staying on 1.6, restore the previous
 listener configuration and matching schemes, proxy trust, endpoint
 records, and probes together. Keep plaintext opt-outs explicit.
+
+If a pending reviewed Matrix rollback has already sent corrections to Server,
+resume it with Matrix 1.6 and the original decision ID before restoring the
+pre-upgrade Matrix database. Corrections that Server has accepted remain in
+effect after the Matrix restore.
+[Matrix upgrade and rollback guide](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/docs/ops/upgrade-1.6.md)
 
 To return to 1.5 after migrations, stop writes and restore the compatible
 pre-upgrade database and artifact/source backups before starting the

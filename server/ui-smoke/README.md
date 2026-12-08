@@ -10,7 +10,7 @@ pwsh -File server/ui-smoke/run.ps1
 ```
 
 The runner builds Server from the current Git commit, Matrix from
-`07b91ec104bb41898b67e504b332142452c57bf1`, and Lens from
+`41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba`, and Lens from
 `5f6bca8d4dda0e29eac05e18777171854ea5aa07`. Set `SMOKE_MATRIX_REV` to
 a full Matrix commit SHA to test a later integration build. Lens uses only
 its deterministic reference backend. The run uses fictional harbour records,

@@ -93,7 +93,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `sourceStore.account` | `""` | Azure storage account for document bytes. Set: `MUNARIUM_SOURCE_STORE=az` via workload identity. Empty: `MUNARIUM_SOURCE_STORE=pg` (bytes in Postgres), which is what keeps a plain `helm install` working with no Azure at all |
 | `sourceStore.container` | `"sources"` | blob container |
 | `docIntel.provider` / `docIntel.endpoint` | `""` / `""` | document-intelligence escalation; empty = OFF, the product default — it is paid and egresses ([guide](../../../docs/guides/document-intelligence.md)) |
-| `matrix.baseUrl` | `""` | Sets `MUNARIUM_MATRIX_BASE_URL` to the Matrix query Service. Install Matrix as a separate release. [Matrix chart](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/deploy/helm/munarium-matrix/README.md) |
+| `matrix.baseUrl` | `""` | Sets `MUNARIUM_MATRIX_BASE_URL` to the Matrix query Service. Install Matrix as a separate release. [Matrix chart](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/deploy/helm/munarium-matrix/README.md) |
 | `cell.instances` | `2` | CNPG cluster size (1 primary + 1 replica) |
 | `cell.storage` | `10Gi` | per-instance volume |
 | `cell.imageName` | `ghcr.io/cloudnative-pg/postgresql:16` | CNPG operand image; the official image ships pgvector (the old tensorchord pin was webhook-rejected — see Status) |
