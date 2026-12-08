@@ -261,7 +261,11 @@ async fn matrix(state: &AppState, admin: &AdminCtx) -> (String, Vec<Check>) {
         .and_then(version_mismatch);
     let failed = failed.unwrap_or_else(|_| Err(OFFLINE.into()));
     let refused = refused.unwrap_or_else(|_| Err(OFFLINE.into()));
+    let contract_mismatch = version
+        .as_ref()
+        .is_ok_and(|v| contract_major_mismatch(&v.contract_version));
     let lockstep = match mismatch {
+        _ if contract_mismatch => "contract major mismatch",
         Ok(1) => "version or contract mismatch",
         Ok(_) if version.as_ref().is_ok_and(|v| !v.server_configured) => {
             "Server not configured in Matrix"
@@ -293,8 +297,18 @@ async fn matrix(state: &AppState, admin: &AdminCtx) -> (String, Vec<Check>) {
             display(refusal_count)
         ),
     );
+    let mut identity_issue = None;
     let mapping = match identity {
-        Ok(Ok(_)) => Ok(0),
+        Ok(Ok(caller)) => {
+            if !caller.roles.iter().any(|role| role == "mgmt") {
+                identity_issue = Some("Matrix credential does not grant the mgmt role");
+            }
+            Ok(0)
+        }
+        Ok(Err(Error::Refused { code, .. })) if code == "operator_auth_not_configured" => {
+            identity_issue = Some("Matrix operator authentication is not configured");
+            Ok(0)
+        }
         Ok(Err(Error::Refused { code, .. }))
             if matches!(
                 code.as_str(),
@@ -379,6 +393,17 @@ async fn matrix(state: &AppState, admin: &AdminCtx) -> (String, Vec<Check>) {
             matrix_setting(&config, "OUTBOUND_TLS", "optional"),
         ),
     ];
+    if let Some(label) = identity_issue {
+        checks.push(Check::new(label, "/admin/operators", Tone::Bad, Ok(1)));
+    }
+    if contract_mismatch {
+        checks.push(Check::new(
+            "Matrix contract major version differs. Server refuses Matrix evidence.",
+            MATRIX,
+            Tone::Bad,
+            Ok(1),
+        ));
+    }
     if let Some(reason) = tls {
         checks.push(Check::new(
             format!("Matrix TLS handshake failed ({reason})"),
@@ -399,9 +424,17 @@ async fn matrix(state: &AppState, admin: &AdminCtx) -> (String, Vec<Check>) {
     (matrix_tile, checks)
 }
 
+fn contract_major_mismatch(version: &str) -> bool {
+    // Match the evidence manifest compatibility check.
+    version.trim().split('.').next()
+        != munarium_core::matrix_pin::CONTRACT_VERSION
+            .trim()
+            .split('.')
+            .next()
+}
+
 fn version_mismatch(version: &dto::VersionResponse) -> Result<i64, String> {
     if version.capabilities.is_none()
-        || version.contract_version.trim() != munarium_core::matrix_pin::CONTRACT_VERSION
         || matches!(
             version.server_compatibility.as_deref(),
             Some("minor_drift" | "minor_behind" | "major_mismatch")
@@ -482,7 +515,7 @@ async fn recent_jobs(
             let updated = DateTime::parse_from_rfc3339(&row.updated_at)
                 .or_else(|_| DateTime::parse_from_str(&row.updated_at, "%Y-%m-%d %H:%M:%S%.f%#z"))
                 .map_err(|_| "Matrix did not return a usable job timestamp.")?;
-            if updated >= cutoff && updated <= now {
+            if updated >= cutoff {
                 count += 1;
             }
         }
@@ -570,17 +603,16 @@ async fn inference(state: &Arc<AppState>, admin: &AdminCtx) -> (String, Vec<Chec
         state,
         tenant,
         InferenceReportQuery {
-            from: None,
-            to: Some(now),
+            from: Some(now - TimeDelta::hours(24)),
+            to: Some(now + TimeDelta::minutes(1)),
         },
     );
     let fallbacks = sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM inference_stage_events
-         WHERE tenant_id = $1 AND outcome = 'fallback' AND recorded_at >= $2 AND recorded_at < $3",
+         WHERE tenant_id = $1 AND outcome = 'fallback' AND recorded_at >= $2",
     )
     .bind(tenant)
     .bind(now - TimeDelta::hours(1))
-    .bind(now)
     .fetch_one(pool);
     let (report, fallbacks, observations, probes) = tokio::join!(
         tokio::time::timeout_at(deadline, report),

@@ -116,7 +116,7 @@ query-document slice with
 Use the appropriate tenant's Matrix token and choose the control or
 query listener for the command. Operations that seal evidence or
 update canon still need a reachable Server.
-[Matrix operator runbooks](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/docs/ops/runbooks.md#operate-matrix-when-server-is-unavailable)
+[Matrix operator runbooks](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/docs/ops/runbooks.md#operate-matrix-when-server-is-unavailable)
 
 When a panel reports **unreachable**, check the host, the last successful
 answer, and any displayed certificate reason. When Server forwards a proxy
@@ -189,11 +189,14 @@ Matrix does not advertise a required capability.
 [Matrix API capabilities and tenant check](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/docs/api/rest.md)
 
 The request ID on the result joins **Console actions** in Server to **Journal**
-in Matrix. Sync and mapping run link directly to the jobs they queue. If a
-request times out after sending, check the journal by request ID before trying
-again.
-For journaled mapping decisions, Matrix records the decision ID separately
-from the request ID. To read both fields, run
+in Matrix. Sync and mapping run link directly to the jobs they queue.
+If Server cannot reach Matrix before sending the write, the console returns
+HTTP 502 and records the outcome as unreachable. If the write may have
+reached Matrix and Server has no definitive result, the outcome is unknown.
+Check the journal by request ID before trying again.
+Server records the decision ID and any reason for mapping promote, demote,
+and rollback. Matrix records the decision ID separately from the request ID
+in its journal. To read both fields, run
 `mxctl journal --request-id <request-id> --json`.
 
 | Console action | Matrix role | Direct fallback |
@@ -232,10 +235,10 @@ connection and trust settings, see [Transport security](transport-security.md).
    `rw` token for the operation. If the latest version has changed since
    review, validate again and review the new diff.
 3. Use the result page's request ID to find the operation in the Matrix
-   journal. The result shows the decision ID, which the Server console
-   actions report records separately from the request ID. Matrix records
-   both fields when the operation reaches its journal. If the outcome is
-   unknown, check the journal before retrying.
+   journal. The Server console actions report records the decision ID and
+   reason alongside the request ID. Server sends the reason in
+   `X-Munarium-Decision-Reason` so Matrix builds that support the header
+   can journal it. If the outcome is unknown, check the journal before retrying.
    A console apply flags drift on the registry version. Applying that
    version from git clears it.
 

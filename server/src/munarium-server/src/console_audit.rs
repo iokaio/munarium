@@ -35,14 +35,18 @@ pub(crate) enum ServerAction<'a> {
     InferenceRollback(&'a str),
     InferenceCheck(Option<&'a str>),
     InferenceProbe(Option<&'a str>),
-    Matrix(&'static str, &'a str),
+    Matrix {
+        action: &'static str,
+        target: &'a str,
+        decision: Option<(&'a str, Option<&'a str>)>,
+    },
     SignIn,
     SignOut,
     SignInRefused,
     MatrixAuthor {
         action: MatrixAuthorAction,
         target: Option<&'a str>,
-        decision_id: Option<&'a str>,
+        decision: Option<(&'a str, Option<&'a str>)>,
     },
 }
 
@@ -82,7 +86,7 @@ impl ServerAction<'_> {
             Self::InferenceEnroll(id) => ("inference.enroll", public_id(id, "col-")),
             Self::InferenceRollback(id) => ("inference.rollback", public_id(id, "col-")),
             Self::InferenceProbe(target) => ("inference.probe", target.map(str::to_owned)),
-            Self::Matrix(action, target) => (action, Some(target.to_owned())),
+            Self::Matrix { action, target, .. } => (action, Some(target.to_owned())),
             Self::SignIn => ("sign-in", None),
             Self::SignOut => ("sign-out", None),
             Self::SignInRefused => ("sign-in.refused", None),
@@ -144,6 +148,8 @@ pub(crate) struct ConsoleAction {
     pub(crate) target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) decision_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
     pub(crate) outcome: String,
     pub(crate) refusal_code: Option<String>,
     detail: Option<String>,
@@ -214,6 +220,12 @@ pub(crate) async fn begin(
     let started = Instant::now();
     let now = Utc::now();
     let (action_key, target) = action.fields();
+    let decision = match action {
+        ServerAction::Matrix { decision, .. } | ServerAction::MatrixAuthor { decision, .. } => {
+            decision
+        }
+        _ => None,
+    };
     let row = ConsoleAction {
         tenant_id: tenant.tenant_id.clone(),
         id: Uuid::now_v7(),
@@ -235,16 +247,14 @@ pub(crate) async fn begin(
             | ServerAction::InferenceProbe(_)
             | ServerAction::InferenceEnroll(_)
             | ServerAction::InferenceRollback(_) => "inference",
-            ServerAction::Matrix(..) | ServerAction::MatrixAuthor { .. } => "matrix",
+            ServerAction::Matrix { .. } | ServerAction::MatrixAuthor { .. } => "matrix",
             _ => "server",
         }
         .into(),
         action: action_key.into(),
         target,
-        decision_id: match action {
-            ServerAction::MatrixAuthor { decision_id, .. } => decision_id.map(str::to_owned),
-            _ => None,
-        },
+        decision_id: decision.map(|(id, _)| id.to_owned()),
+        reason: decision.and_then(|(_, reason)| reason.map(str::to_owned)),
         outcome: "unknown".into(),
         refusal_code: None,
         detail: None,
@@ -259,8 +269,8 @@ pub(crate) async fn begin(
         };
         sqlx::query(
             "INSERT INTO console_actions (tenant_id, id, at, instance_id, session_id,
-                 auth_kind, issuer, subject, display_name, product, action, target, outcome, token_sign_in_kind, decision_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'unknown', $13, $14)",
+                 auth_kind, issuer, subject, display_name, product, action, target, outcome, token_sign_in_kind, decision_id, reason)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'unknown', $13, $14, $15)",
         )
         .bind(&row.tenant_id)
         .bind(row.id)
@@ -276,6 +286,7 @@ pub(crate) async fn begin(
         .bind(&row.target)
         .bind(token_sign_in_kind)
         .bind(&row.decision_id)
+        .bind(&row.reason)
         .execute(pool)
         .await
         .map_err(|_| audit_unavailable())?;
@@ -485,7 +496,7 @@ pub(crate) async fn list_matching(
         sqlx::query_as::<_, ConsoleAction>(
             "SELECT tenant_id, id, at, instance_id, session_id,
                     COALESCE(token_sign_in_kind, auth_kind) AS auth_kind, issuer, subject,
-                    display_name, product, action, target, decision_id, outcome, refusal_code, detail, duration_ms
+                    display_name, product, action, target, decision_id, reason, outcome, refusal_code, detail, duration_ms
                FROM console_actions WHERE tenant_id = $1
                 AND ($2::text IS NULL OR subject = $2)
                 AND ($3::text IS NULL OR product = $3)

@@ -2614,7 +2614,7 @@ mod tests {
             ServerAction::MatrixAuthor {
                 action: audit::MatrixAuthorAction::Apply,
                 target: Some("sample@2"),
-                decision_id: Some("decision-42"),
+                decision: Some(("decision-42", Some("Approved change"))),
             },
         )
         .await
@@ -2633,6 +2633,7 @@ mod tests {
         assert_eq!(report.rows[0].id, apply_id);
         assert_eq!(report.rows[0].product, "matrix");
         assert_eq!(report.rows[0].decision_id.as_deref(), Some("decision-42"));
+        assert_eq!(report.rows[0].reason.as_deref(), Some("Approved change"));
         let report = audit::list_matching(
             state,
             &other.tenant_id,
@@ -2642,6 +2643,35 @@ mod tests {
         .await
         .unwrap();
         assert!(report.rows.is_empty());
+
+        let mapping_decision = "d".repeat(256);
+        let mapping = audit::begin(
+            state,
+            &tenant,
+            None,
+            operator.sign_in,
+            Some(&operator),
+            ServerAction::Matrix {
+                action: "matrix.mapping.promote",
+                target: "sample",
+                decision: Some((&mapping_decision, None)),
+            },
+        )
+        .await
+        .unwrap();
+        let report = audit::list_matching(
+            state,
+            &tenant.tenant_id,
+            &ReportQuery::default(),
+            Some(mapping.id()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.rows[0].decision_id.as_deref(),
+            Some(mapping_decision.as_str())
+        );
+        assert!(report.rows[0].reason.is_none());
 
         audit::record_unscoped_signin_refusal(
             state,
@@ -6647,7 +6677,7 @@ operators:
                 .await
                 .unwrap();
                 let suffix = if upgraded {
-                    " - 'token_sign_in_kind' - 'decision_id'"
+                    " - 'token_sign_in_kind' - 'decision_id' - 'reason'"
                 } else {
                     ""
                 };
@@ -6673,6 +6703,7 @@ operators:
             ("console_sessions", "bootstrap"),
             ("console_actions", "token_sign_in_kind"),
             ("console_actions", "decision_id"),
+            ("console_actions", "reason"),
         ] {
             let count: i64 = sqlx::query_scalar(&format!(
                 "SELECT count(*) FROM {table} WHERE {column} IS NOT NULL"

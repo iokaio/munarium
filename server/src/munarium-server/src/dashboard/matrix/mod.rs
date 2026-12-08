@@ -150,6 +150,14 @@ impl<'a> MatrixPage<'a> {
                 capability: feature,
             },
             Error::Unreachable {
+                outcome_unknown: true,
+                request_id,
+                ..
+            } => Panel::Error {
+                message: "Matrix write outcome unknown. Check the Matrix journal before retrying.",
+                request_id,
+            },
+            Error::Unreachable {
                 host,
                 last_good,
                 tls,

@@ -279,7 +279,7 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
             403,
             "tenant_unverified",
         ),
-        (Reply::Json(503, json!({})), 502, "unreachable"),
+        (Reply::Json(503, json!({})), 502, "outcome unknown"),
     ] {
         stub.set("POST", upstream, reply);
         let (actual, body) = render_request(state, post(day)).await;
@@ -659,8 +659,8 @@ async fn s11_matrix_actions_follow_the_catalogue_and_audit_the_submitted_request
                 403,
                 "tenant_mismatch",
             ),
-            (Reply::Json(503, json!({})), 502, "unreachable"),
-            (Reply::Json(500, json!({})), 502, "could not complete"),
+            (Reply::Json(503, json!({})), 502, "outcome unknown"),
+            (Reply::Json(500, json!({})), 502, "outcome unknown"),
         ] {
             stub.set("POST", &upstream, reply);
             let (status, body) = render_request(
@@ -695,6 +695,28 @@ async fn s11_matrix_actions_follow_the_catalogue_and_audit_the_submitted_request
             assert_eq!(header("x-munarium-expected-tenant"), TENANT);
             assert!(body.contains(header("x-munarium-request-id")), "{slug}");
             last_request_id = header("x-munarium-request-id").into();
+            let report = crate::console_audit::list_matching(
+                state,
+                TENANT,
+                &Default::default(),
+                Some(last_request_id.parse().unwrap()),
+            )
+            .await
+            .unwrap();
+            let row = &report.rows[0];
+            assert_eq!(
+                row.outcome,
+                match expected {
+                    200 => "ok",
+                    403 => "refused",
+                    _ => "unknown",
+                },
+                "{slug}"
+            );
+            if matches!(slug, "promote" | "demote" | "rollback") {
+                assert_eq!(row.decision_id.as_deref(), Some("ticket"), "{slug}");
+                assert_eq!(row.reason.as_deref(), Some("reviewed"), "{slug}");
+            }
         }
         let mut sent = 4;
         if tier == 'C' {
@@ -756,6 +778,40 @@ async fn s11_matrix_actions_follow_the_catalogue_and_audit_the_submitted_request
     assert!(audit.contains("tenant_mismatch"));
     assert!(audit.contains(&last_request_id));
     assert!(!audit.contains(ACTION_TOKEN));
+}
+
+#[tokio::test]
+async fn s11_s12_tls_failure_before_send_is_unreachable() {
+    let pki = RunPki::generate();
+    for path in ["/admin/matrix/actions/probe/sample", AUTHOR] {
+        let page = run_case(
+            &Case::page(AUTHOR).matrix(Transport::UntrustedCertificate, Condition::Healthy),
+            &pki,
+        )
+        .await
+        .unwrap();
+        let csrf = action_csrf(&page.state).await;
+        let fields = [("_csrf", csrf.as_str()), ("matrix_token", ACTION_TOKEN)];
+        let (status, body) = if path == AUTHOR {
+            let form = [
+                ("_csrf", csrf.as_str()),
+                ("step", "validate"),
+                ("yaml", AUTHOR_DRAFT),
+            ];
+            let (_, status, body) = author_post(&page.state, path, &form, Role::Mgmt).await;
+            (status, String::from_utf8(body).unwrap())
+        } else {
+            render_request(&page.state, action_post(path, Role::Mgmt, &fields)).await
+        };
+        assert_eq!(status, 502, "{path} {body}");
+        assert!(body.contains("certificate not trusted"), "{path} {body}");
+        assert!(page.matrix.as_ref().unwrap().seen().is_empty());
+        let report =
+            crate::console_audit::list_matching(&page.state, TENANT, &Default::default(), None)
+                .await
+                .unwrap();
+        assert_eq!(report.rows[0].outcome, "unreachable", "{path}");
+    }
 }
 
 #[tokio::test]
@@ -1736,6 +1792,29 @@ async fn author_validate_export_download_and_apply_review() {
     assert_eq!(report.rows.len(), 1);
     assert_eq!(report.rows[0].product, "matrix");
     assert_eq!(report.rows[0].decision_id.as_deref(), Some("DEC/42"));
+    assert_eq!(
+        report.rows[0].reason.as_deref(),
+        Some("Approved test apply")
+    );
+    assert!(sent.headers.iter().any(|(key, value)| {
+        key == "x-munarium-decision-reason" && value == "Approved test apply"
+    }));
+    stub.set("POST", "/v1/assets", Reply::Json(500, json!({})));
+    let (headers, status, body) = author_post(
+        &page.state,
+        "/admin/matrix/author/apply",
+        &apply,
+        Role::Mgmt,
+    )
+    .await;
+    assert_eq!(status, 502);
+    assert!(String::from_utf8(body).unwrap().contains("outcome unknown"));
+    let id = headers["x-request-id"].to_str().unwrap().parse().unwrap();
+    let report =
+        crate::console_audit::list_matching(&page.state, TENANT, &Default::default(), Some(id))
+            .await
+            .unwrap();
+    assert_eq!(report.rows[0].outcome, "unknown");
     stub.set("POST", "/v1/assets", Reply::Json(409, json!({
         "type": "https://munarium.ioka.io/problems/matrix/stale_review", "detail": "Registry changed"
     })));

@@ -98,6 +98,7 @@ async fn s17_attention_links_matrix_reports_and_bounds_the_overview() {
                 200,
                 json!({"jobs": [
                     job("recent", now - chrono::Duration::hours(1)),
+                    job("clock-skew", now + chrono::Duration::seconds(30)),
                     job("old", now - chrono::Duration::hours(25))
                 ]}),
             ),
@@ -134,8 +135,13 @@ async fn s17_attention_links_matrix_reports_and_bounds_the_overview() {
             "Matrix asset unknown@1 drifted from git. Matrix did not report the kind",
         ),
     ] {
+        let count = if href.ends_with("state=failed") || href.ends_with("state=refused") {
+            2
+        } else {
+            1
+        };
         assert!(
-            body.contains(&format!(r#"1</span> <a href="{href}">{label}</a>"#)),
+            body.contains(&format!(r#">{count}</span> <a href="{href}">{label}</a>"#)),
             "{label}"
         );
     }
@@ -149,7 +155,7 @@ async fn s17_attention_links_matrix_reports_and_bounds_the_overview() {
         .unwrap();
     assert_eq!(preview.matches("<li>").count(), 5);
     assert!(preview.contains(r#"<a href="/admin/attention">All attention items ("#));
-    assert!(overview.contains("queued 3 · failed 1 · refusals 1"));
+    assert!(overview.contains("queued 3 · failed 2 · refusals 1"));
 }
 
 #[tokio::test]
@@ -169,6 +175,37 @@ async fn s17_attention_bounds_slow_matrix_and_distinguishes_unavailable_from_cle
     let (_, body) = fetch(&rendered.state, "/admin/attention", Role::Mgmt).await;
     assert!(body.contains("The read did not finish within 2 s."));
     assert!(!body.contains(r#"class="badge good">clear"#));
+}
+
+#[tokio::test]
+async fn s17_attention_uses_the_evidence_contract_major() {
+    let expected = munarium_core::matrix_pin::CONTRACT_VERSION;
+    let major = expected.split('.').next().unwrap().parse::<u32>().unwrap();
+    let pki = RunPki::generate();
+    for (contract_version, differs) in [
+        (format!("{major}.99.0"), false),
+        (format!("{}.0.0", major + 1), true),
+    ] {
+        let stub = stubs::matrix(&pki, Transport::Tls, Condition::Healthy).await;
+        let mut config = crate::providers_api::usage_tests::test_config(None, auth(), false);
+        let _service_file = super::matrix::configure(&mut config, &pki, &stub).unwrap();
+        super::matrix::replies(&stub, Condition::Healthy, false, true, None);
+        let mut version: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/matrix-management/version.json"
+        ))
+        .unwrap();
+        version["contract_version"] = serde_json::json!(contract_version);
+        version["server_configured"] = serde_json::json!(true);
+        version["server_compatibility"] = serde_json::json!("exact");
+        stub.set("GET", "/version", Reply::Json(200, version));
+        let state = AppState::new(config).await.unwrap();
+        let (_, body) = fetch(&state, "/admin/attention", Role::Mgmt).await;
+        assert_eq!(
+            body.contains("Matrix contract major version differs. Server refuses Matrix evidence."),
+            differs
+        );
+        assert!(!body.contains("Matrix version or contract mismatch"));
+    }
 }
 
 #[tokio::test]
@@ -212,6 +249,37 @@ async fn s17_attention_matrix_version_transport_and_tenant_failures() {
     .await
     .unwrap();
     let stub = rendered.matrix.as_ref().unwrap();
+    for (reply, expected) in [
+        (
+            Reply::Json(
+                400,
+                json!({
+                    "type":"https://munarium.ioka.io/problems/matrix/operator-auth-not-configured",
+                    "detail":"Matrix does not verify operator tokens",
+                    "refusal": {
+                        "class":"invalid",
+                        "code":"operator_auth_not_configured",
+                        "message":"Matrix does not verify operator tokens",
+                    },
+                }),
+            ),
+            "Matrix operator authentication is not configured",
+        ),
+        (
+            Reply::Json(
+                200,
+                json!({
+                    "tenant": TENANT, "roles": ["ro"], "operator": false,
+                    "actor": "fixture", "via": "server-console-shared", "auth_disabled": false,
+                }),
+            ),
+            "Matrix credential does not grant the mgmt role",
+        ),
+    ] {
+        stub.set("GET", "/v1/whoami", reply);
+        let (_, body) = fetch(&rendered.state, path, Role::Mgmt).await;
+        assert!(body.contains(&format!(r#"<a href="/admin/operators">{expected}</a>"#)));
+    }
     let before = stub.seen().len();
     stub.set(
         "GET",
@@ -246,6 +314,7 @@ async fn s17_attention_postgres_reads_only_the_signed_in_tenant() {
     let refusal = stubs::inference(&pki, Transport::Tls, Condition::Refusing).await;
     let bad_tls = stubs::inference(&pki, Transport::NameMismatch, Condition::Healthy).await;
     let plaintext = stubs::inference(&pki, Transport::Plaintext, Condition::Healthy).await;
+    let not_offered = stubs::inference(&pki, Transport::Tls, Condition::OldVersion).await;
     let private = stubs::inference(&pki, Transport::Tls, Condition::Healthy).await;
     for stub in [&tls, &plaintext] {
         stub.set("GET", "/readyz", Reply::Json(200, json!({"stages": []})));
@@ -257,6 +326,9 @@ async fn s17_attention_postgres_reads_only_the_signed_in_tenant() {
     );
     tls.set("GET", "/v1/models", Reply::Json(200, json!({
         "data":[{"id":"stub-embed","stage":"embedding","retrieval_model":true,"dimensions":384}]
+    })));
+    not_offered.set("GET", "/v1/models", Reply::Json(200, json!({
+        "data":[{"id":"stub-embed","stage":"embedding","retrieval_model":true,"dimensions":768}]
     })));
     let mut config = crate::providers_api::usage_tests::test_config(
         Some(url),
@@ -271,6 +343,7 @@ async fn s17_attention_postgres_reads_only_the_signed_in_tenant() {
     let pool = strict.pg_pool().unwrap();
     for (owner, name, stub) in [
         (&tenant, "tested-model", &tls),
+        (&tenant, "no-readiness-route", &not_offered),
         (&tenant, "refused-credential", &refusal),
         (&tenant, "wrong-certificate", &bad_tls),
         (&tenant, "stored-plaintext", &plaintext),
@@ -292,10 +365,10 @@ async fn s17_attention_postgres_reads_only_the_signed_in_tenant() {
         "INSERT INTO collections (tenant_id,id,name,shape_ref) VALUES ($1,'col-s17','Fixture','example@1')",
         "INSERT INTO collection_inference_bindings (tenant_id,collection_id,revision,state,provider_config,embedding,timeout_ms,updated_by)
          VALUES ($1,'col-s17',1,'enrolled','tested-model','{\"model\":\"stub-embed\"}',1000,'s17')",
-        "INSERT INTO inference_stage_events (tenant_id,event_id,collection_id,stage,policy,policy_revision,outcome,state,reason,caller)
-         VALUES ($1,'fallback-1','col-s17','embedding','prefer',1,'fallback','not_ready','probe_failed','s17')",
-        "INSERT INTO inference_attempts (tenant_id,attempt_id,purpose,stage,provider_config,model,caller,estimate_units,outcome)
-         VALUES ($1,'attempt-1','serving','embedding','tested-model','stub-embed','s17',1,'failed')",
+        "INSERT INTO inference_stage_events (tenant_id,event_id,collection_id,stage,policy,policy_revision,outcome,state,reason,caller,recorded_at)
+         VALUES ($1,'fallback-1','col-s17','embedding','prefer',1,'fallback','not_ready','probe_failed','s17',now() + interval '30 seconds')",
+        "INSERT INTO inference_attempts (tenant_id,attempt_id,purpose,stage,provider_config,model,caller,estimate_units,outcome,started_at)
+         VALUES ($1,'attempt-1','serving','embedding','tested-model','stub-embed','s17',1,'failed',now() + interval '30 seconds')",
         "INSERT INTO interactions (tenant_id,id,uid,plane,method,status)
          VALUES ($1,'s17-ok','s17-user','rest','GET /fixture-ok',200), ($1,'s17-err','s17-user','rest','GET /fixture-failure',500)",
     ] {
@@ -340,6 +413,9 @@ async fn s17_attention_postgres_reads_only_the_signed_in_tenant() {
         );
     }
     assert!(!body.contains("private-endpoint"));
+    assert!(!body.contains("no-readiness-route"));
+    let (_, endpoint) = fetch(&strict, "/admin/inference/no-readiness-route", Role::Mgmt).await;
+    assert!(endpoint.contains("not offered"));
     assert!(private.seen().is_empty() && plaintext.seen().is_empty() && bad_tls.seen().is_empty());
     let (_, body) = fetch(&strict, "/admin", Role::Mgmt).await;
     assert!(body.contains("attempts 1 · failures 1"));

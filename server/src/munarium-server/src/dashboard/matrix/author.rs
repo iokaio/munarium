@@ -15,7 +15,7 @@ use crate::{
 };
 use axum::{
     extract::{Form, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing, Router,
 };
@@ -139,7 +139,7 @@ async fn start(
     page: &MatrixPage<'_>,
     action: Action,
     target: Option<&str>,
-    decision_id: Option<&str>,
+    decision: Option<(&str, Option<&str>)>,
 ) -> Result<Attempt, Response> {
     let admin = &page.admin;
     match console_audit::begin(
@@ -158,7 +158,7 @@ async fn start(
         ServerAction::MatrixAuthor {
             action,
             target,
-            decision_id,
+            decision,
         },
     )
     .await
@@ -190,9 +190,9 @@ fn matrix_failure(error: &Error) -> (StatusCode, Completion) {
         Error::Unreachable {
             outcome_unknown: true,
             ..
-        } => (StatusCode::SERVICE_UNAVAILABLE, Completion::Unknown),
+        } => (StatusCode::BAD_GATEWAY, Completion::Unknown),
         Error::Unreachable { .. } => (
-            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::BAD_GATEWAY,
             Completion::Unreachable("matrix-unreachable"),
         ),
         Error::NotConfigured(_) => (StatusCode::SERVICE_UNAVAILABLE, Completion::Failed),
@@ -805,12 +805,22 @@ fn valid_decision(decision: &str) -> bool {
         && decision.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
 
+fn valid_reason(reason: &str) -> bool {
+    !reason.is_empty() && reason.len() <= 512 && HeaderValue::from_str(reason).is_ok()
+}
+
 async fn apply(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Form(mut form): Form<Apply>,
 ) -> Response {
     form.decision_id = form.decision_id.trim().to_owned();
+    // Fold line breaks so the textarea fits in a single HTTP header.
+    form.reason = form
+        .reason
+        .trim()
+        .replace("\r\n", "\n")
+        .replace(['\r', '\n'], " ");
     let page = match open(&state, &headers).await {
         Ok(page) => page,
         Err(response) => return response,
@@ -823,8 +833,12 @@ async fn apply(
     };
     let identity = draft.as_ref().ok().and_then(|yaml| Identity::read(yaml));
     let target = identity.as_ref().map(Identity::target);
-    let decision =
-        (csrf.is_ok() && valid_decision(&form.decision_id)).then_some(form.decision_id.as_str());
+    let decision = (csrf.is_ok() && valid_decision(&form.decision_id)).then(|| {
+        (
+            form.decision_id.as_str(),
+            valid_reason(&form.reason).then_some(form.reason.as_str()),
+        )
+    });
     let attempt = match start(&state, &page, Action::Apply, target.as_deref(), decision).await {
         Ok(attempt) => attempt,
         Err(response) => return response,
@@ -877,11 +891,9 @@ async fn apply_result(
     } else {
         form.latest.parse().ok().map(Some)
     };
-    let Some(latest) = latest.filter(|_| {
-        valid_decision(&form.decision_id)
-            && !form.reason.trim().is_empty()
-            && form.reason.len() <= 512
-    }) else {
+    let Some(latest) =
+        latest.filter(|_| valid_decision(&form.decision_id) && valid_reason(&form.reason))
+    else {
         return (Completion::Refused("invalid-decision"), page.render(StatusCode::UNPROCESSABLE_ENTITY,
             "<p>Enter a decision ID of up to 128 printable ASCII characters and a reason up to 512 bytes.</p>".into()).await);
     };
@@ -894,6 +906,7 @@ async fn apply_result(
                 yaml.clone(),
                 AssetApplyReview {
                     decision_id: &form.decision_id,
+                    reason: &form.reason,
                     latest,
                 },
                 token.as_ref(),
@@ -914,9 +927,6 @@ async fn apply_result(
         Err(error) => {
             let (status, completion) = matrix_failure(&error);
             let mut body = page.error(&error);
-            if matches!(completion, Completion::Unknown) {
-                body.push_str("<p>Outcome unknown. Check the Matrix journal before retrying.</p>");
-            }
             if status == StatusCode::CONFLICT {
                 body.push_str(&editor(
                     page,
