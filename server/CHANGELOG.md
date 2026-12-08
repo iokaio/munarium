@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- See the [1.6 upgrade guide](docs/guides/server-1.6.md) for HTTPS
+  defaults, settings and database migrations, and the
+  [operator console guide](docs/guides/console.md) for the unified console.
+
 - Collection reviews can activate a built index with a same-tenant `rw`
   credential and enroll or roll back inference against the reviewed binding
   revision. Capability token issuance supports all seven API scopes and

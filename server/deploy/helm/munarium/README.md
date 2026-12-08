@@ -112,6 +112,12 @@ direct LoadBalancer with `directGrpc.enabled=false` if it is not needed.
 
 ## Proxy sign-on
 
+For 1.6, provision the Gateway certificate and upstream CA before
+switching the image. Verify the backend hostname against Server's
+certificate and use HTTPS probes on the TLS application ports.
+[Transport security](../../../docs/guides/transport-security.md#proxy-ingress-and-probes)
+· [Upgrade from 1.5](../../../docs/guides/server-1.6.md)
+
 Deploy oauth2-proxy separately and route the public console host through
 it. Keep HTTPS on the upstream and trust Server's issuing CA from the
 proxy. The explicit plaintext-upstream exception uses `tls.enabled: false`
