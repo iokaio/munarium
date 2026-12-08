@@ -50,6 +50,9 @@ baseline.
 
 ## Pages of this plan
 
+The [console screenshot index](../server-ui-1.6/screenshots/README.md) lists
+the browser captures.
+
 | Page | Contents |
 |---|---|
 | This page | Goals, sources, navigation, the page map, the main decisions in brief |

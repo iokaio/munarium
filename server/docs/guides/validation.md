@@ -252,6 +252,14 @@ kill can bypass cleanup: the incomplete receipt retains acquired resource IDs
 for inspection, not permission to stop matching unrelated resources. Caller
 environment values and working directory are restored during normal unwinding.
 
+## Console browser tier
+
+Run the [console browser tier](../../ui-smoke/README.md) on Docker Desktop to
+exercise proxy sign-in and capture the rendered pages at desktop and phone
+widths. The tier uses Server, Matrix and the Lens reference backend with a
+generated CA. See the [screenshot index](../design/server-ui-1.6/screenshots/README.md)
+for the capture list and interim coverage.
+
 ## Console page harness
 
 The console page harness renders every console page in each state it can
