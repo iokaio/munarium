@@ -15,10 +15,10 @@ Switching the fleet mode back to `legacy` increments a recorded fleet epoch. A r
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MUNARIUM_CONSOLE_SESSIONS` | `legacy` | `legacy` (v1.4 cookie, always) or `enabled` (revocable sessions **when the console fleet mode is also `enabled`**; the v1.4 login until then). Any other value is a startup error. Under `legacy` the three settings below are not read, and neither is the fleet mode. |
+| `MUNARIUM_CONSOLE_SESSIONS` | `legacy` | `legacy` (v1.4 cookie, always) or `enabled` (revocable sessions **when the console fleet mode is also `enabled`**; the v1.4 login until then). Any other value is a startup error. Under `legacy` the two session timing settings below are not read, and neither is the fleet mode. The cookie posture (`MUNARIUM_CONSOLE_COOKIE_SECURE` and the transport) is read under every login. |
 | `MUNARIUM_CONSOLE_SESSION_IDLE_SECS` | `1800` | Idle expiry: a session with no console request for this long is refused. 60 to 86400. |
 | `MUNARIUM_CONSOLE_SESSION_MAX_SECS` | `28800` | Absolute expiry, counted from sign-in, whatever the activity. 300 to 604800, and at least the idle value. |
-| `MUNARIUM_CONSOLE_COOKIE_SECURE` | `false` | `true` names the cookie `__Host-munarium_console` and sets `Secure` and `Path=/`, as the `__Host-` prefix requires. Use it whenever browsers reach the console over HTTPS, including through a trusted TLS-terminating gateway. Leave it off only for plain HTTP on loopback. |
+| `MUNARIUM_CONSOLE_COOKIE_SECURE` | `false` | `true` gives every console cookie the `__Host-` name with `Secure` and `Path=/`, as the prefix requires: `__Host-munarium_console` for a session, `__Host-munarium_admin` for the v1.4 login. Since 1.6.0 it applies under every login and decides only on a plaintext path: when the console is served over HTTPS (a TLS listener, the default, or an `https://` `MUNARIUM_CONSOLE_PUBLIC_URL`) every console cookie is always `Secure` with the `__Host-` name, and `false` is overridden with a startup warning. No forwarded request header is read. |
 
 Every replica that serves console traffic must use the same values. The store records the idle value and the absolute expiry at sign-in. Each request is checked against the stricter of those recorded values and the replica's own settings, so a replica with looser settings never extends a session.
 

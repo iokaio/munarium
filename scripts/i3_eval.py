@@ -622,6 +622,9 @@ class I3Rig:
             "MUNARIUM_STORE": "postgres",
             "MUNARIUM_SOURCE_STORE": "pg",
             "MUNARIUM_GRPC_ADDR": "disabled",
+            # A loopback evaluation harness: the explicit plaintext opt-out,
+            # since Server serves TLS by default from 1.6.0.
+            "MUNARIUM_TLS": "disabled",
             "MUNARIUM_AUTH_MODE": "static",
             "MUNARIUM_REQUIRE_UID": "true",
             "MUNARIUM_LOG": "warn",

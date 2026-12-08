@@ -162,8 +162,13 @@ jobs:
         # holds the build-dir lock while compiling, so a fixed sleep races the
         # server's port bind (seen live: conformance failed 60ms before the
         # listener came up). Run compiled binaries directly and poll /healthz.
+        # Server serves TLS by default from 1.6.0; these conformance steps
+        # test the API over loopback, so each one sets the explicit plaintext
+        # opt-out MUNARIUM_TLS=disabled. Listener TLS has its own tests
+        # (munarium-server's tests/listener_tls.rs, in the workspace run).
         run: |
           cargo build -p munarium-server -p mmp-conformance
+          MUNARIUM_TLS=disabled \
           MUNARIUM_HTTP_ADDR=127.0.0.1:18080 MUNARIUM_GRPC_ADDR=127.0.0.1:15051 \
           MUNARIUM_OPS_ADDR=127.0.0.1:19090 MUNARIUM_STORE=postgres MUNARIUM_SOURCE_STORE=pg \
           MUNARIUM_DATABASE_URL="$MUNARIUM_TEST_DATABASE_URL" \
@@ -184,6 +189,7 @@ jobs:
         # sessions/ingest/removal/reports). Binaries were built by the
         # black-box step above.
         run: |
+          MUNARIUM_TLS=disabled \
           MUNARIUM_HTTP_ADDR=127.0.0.1:18081 MUNARIUM_GRPC_ADDR=disabled \
           MUNARIUM_OPS_ADDR=127.0.0.1:19091 MUNARIUM_STORE=postgres MUNARIUM_SOURCE_STORE=pg \
           MUNARIUM_DATABASE_URL="$MUNARIUM_TEST_DATABASE_URL" \
@@ -206,7 +212,7 @@ jobs:
         # database, one fresh tenant. Mirrored in test.ps1 -Cluster — change
         # both in the same commit. Binaries were built by the black-box step above.
         run: |
-          COMMON="MUNARIUM_GRPC_ADDR=disabled MUNARIUM_STORE=postgres MUNARIUM_SOURCE_STORE=pg \
+          COMMON="MUNARIUM_TLS=disabled MUNARIUM_GRPC_ADDR=disabled MUNARIUM_STORE=postgres MUNARIUM_SOURCE_STORE=pg \
             MUNARIUM_AUTH_MODE=static MUNARIUM_REGISTRY_TTL_SECS=1 MUNARIUM_REPLICA_COUNT=2"
           env $COMMON MUNARIUM_HTTP_ADDR=127.0.0.1:18082 MUNARIUM_OPS_ADDR=127.0.0.1:19092 \
             MUNARIUM_DATABASE_URL="$MUNARIUM_TEST_DATABASE_URL" \

@@ -11,11 +11,13 @@
 //! - `Authorization: Bearer <mgmt token>` (curl, scripts, the demo BFF), or
 //! - a cookie set by POST /admin/login (browsers). Which cookie depends on
 //!   `MUNARIUM_CONSOLE_SESSIONS` (ClearView U10, crate::console_sessions):
-//!   - `legacy` (the v1.4 default): `__munarium_admin` holds the static mgmt
-//!     token itself — acceptable for the demo posture and documented in
-//!     docs/security-posture.md; HttpOnly + SameSite=Strict. No Secure
-//!     attribute because the demo serves plain http on loopback; deployed
-//!     environments front this with TLS at the gateway/ingress.
+//!   - `legacy` (the v1.4 default): the cookie holds the static mgmt token
+//!     itself, documented in docs/security-posture.md; HttpOnly +
+//!     SameSite=Strict. Its name and attributes come from the console
+//!     cookie posture (crate::console_sessions): `__Host-munarium_admin`
+//!     with Secure and Path=/ whenever the console is served over HTTPS (a
+//!     TLS listener or an https:// MUNARIUM_CONSOLE_PUBLIC_URL), and
+//!     `__munarium_admin` with Path=/admin only on a plaintext path.
 //!   - `enabled`: the cookie carries only an opaque, revocable session
 //!     handle; the v1.4 cookie is ignored. POST /admin/logout signs out.
 //!
@@ -64,7 +66,6 @@ use axum::Router;
 use munarium_core::KernelError;
 use std::sync::Arc;
 
-const COOKIE: &str = crate::console_sessions::LEGACY_COOKIE;
 use crate::console_sessions::Use as SessionUse;
 
 /// Sent by a trusted view-only proxy (the demo BFF's GET-only passthrough):
@@ -103,8 +104,9 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         })
 }
 
-fn cookie_token(headers: &HeaderMap) -> Option<String> {
-    cookie_value(headers, COOKIE)
+/// The v1.4 cookie's token, under the name the cookie posture gives it.
+fn cookie_token(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    cookie_value(headers, state.console.settings.legacy_cookie_name())
 }
 
 /// `X-Munarium-Admin-View-Only` is on for any value except an explicit
@@ -121,10 +123,10 @@ fn view_only_requested(headers: &HeaderMap) -> bool {
 
 /// The credential this request authenticated with (bearer wins, cookie is
 /// the browser path) — the CSRF token is bound to it.
-fn admin_credential(headers: &HeaderMap) -> String {
+fn admin_credential(state: &AppState, headers: &HeaderMap) -> String {
     crate::rest::bearer(headers)
         .map(String::from)
-        .or_else(|| cookie_token(headers))
+        .or_else(|| cookie_token(state, headers))
         .unwrap_or_default()
 }
 
@@ -195,7 +197,9 @@ async fn admin_auth_as(
             }
         };
     if !sessions {
-        let token = bearer.map(String::from).or_else(|| cookie_token(headers));
+        let token = bearer
+            .map(String::from)
+            .or_else(|| cookie_token(state, headers));
         return match state.authenticate(token.as_deref()) {
             Ok(ctx) if ctx.role == "mgmt" || ctx.disabled_mode => Ok(AdminCtx {
                 csrf: csrf_token(state, headers),
@@ -921,7 +925,7 @@ pub(crate) fn action(admin: &AdminCtx, form: String) -> String {
 /// dependency; the per-boot secret means a restart invalidates in-flight
 /// forms (they re-render — accepted caveat).
 fn csrf_token(state: &AppState, headers: &HeaderMap) -> String {
-    derive_token(&state.boot_secret, &admin_credential(headers))
+    derive_token(&state.boot_secret, &admin_credential(state, headers))
 }
 
 /// `hex(sha256(secret || sha256(secret || ":" || material)))`: the CSRF token
@@ -1098,7 +1102,7 @@ async fn login_submit(
                 Ok(Some(handle)) => {
                     let mut resp = Redirect::to("/admin").into_response();
                     append_cookie(&mut resp, &state.console.settings.set_cookie(&handle));
-                    append_cookie(&mut resp, &crate::console_sessions::clear_legacy_cookie());
+                    append_cookie(&mut resp, &state.console.settings.clear_legacy_cookie());
                     resp
                 }
                 Err(e) => {
@@ -1114,10 +1118,7 @@ async fn login_submit(
             }
         }
         Ok(ctx) if ctx.role == "mgmt" || ctx.disabled_mode => {
-            let cookie = format!(
-                "{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/admin",
-                form.token.trim()
-            );
+            let cookie = state.console.settings.set_legacy_cookie(form.token.trim());
             let mut resp = Redirect::to("/admin").into_response();
             resp.headers_mut().insert(
                 axum::http::header::SET_COOKIE,
@@ -1165,7 +1166,7 @@ async fn logout(
         }
         append_cookie(&mut resp, &settings.clear_cookie());
     } else if crate::rest::bearer(&headers).is_none() {
-        append_cookie(&mut resp, &crate::console_sessions::clear_legacy_cookie());
+        append_cookie(&mut resp, &state.console.settings.clear_legacy_cookie());
     }
     resp
 }
@@ -3693,8 +3694,10 @@ mod tests {
     /// sessions page says the replica uses the v1.4 login.
     #[tokio::test]
     async fn the_v1_4_login_stays_the_default() {
-        let state = state(static_auth()).await;
-        assert_eq!(state.console.settings, ConsoleSessionSettings::default());
+        // On a plaintext path (MUNARIUM_TLS=disabled, no public URL); over
+        // HTTPS the same cookie is __Host- and Secure (tests/listener_tls.rs).
+        let state = sessions_state(static_auth(), ConsoleSessionSettings::default()).await;
+        assert!(!state.console.settings.sessions());
         let resp = login(&state, "m").await;
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
         assert_eq!(

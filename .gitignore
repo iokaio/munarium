@@ -34,6 +34,11 @@ clients/*/tests/*/obj/
 
 # ----------------------------------------------------------- server/ ---
 server/target/
+# TLS certificate sets (1.6.0). `munarium-server tls-init --out munarium-tls`
+# and the Compose stacks write generated certificates and private keys here;
+# a corporate set copied in for a local run lands here too. No certificate or
+# key is ever tracked: tests generate their own per run in a temp directory.
+**/munarium-tls/
 server/.env
 server/*.local.toml
 server/deploy/terraform/**/.terraform/

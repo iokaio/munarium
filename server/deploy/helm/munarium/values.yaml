@@ -60,6 +60,32 @@ builder:
   staging:
     sizeLimit: ""
 
+# HTTPS on Server's REST listener (API, MCP, console) and direct gRPC
+# listener: MUNARIUM_TLS, 1.6.0. Enabled is the default and the recommended
+# deployment. `secretName` names a kubernetes.io/tls Secret: `tls.crt` holds
+# the leaf and then any intermediates, `tls.key` its private key. The
+# certificate must list the host name each caller uses, such as the Service
+# name munarium-server. `munarium-server tls-init --out <dir> --name
+# munarium-server` generates a set; a corporate certificate replaces it by
+# replacing the Secret. Rotation is replacing the Secret and restarting.
+# The probes switch to HTTPS; the ops port (9090) stays plain HTTP.
+#
+# `enabled: false` is the explicit plaintext opt-out (MUNARIUM_TLS=disabled),
+# for HTTPS at a load balancer with plain HTTP behind it. Set `publicUrl` to
+# the https:// origin browsers use, so the console keeps Secure cookies.
+#
+# With the gateway enabled, it re-encrypts to Server and verifies Server's
+# certificate (a Gateway API BackendTLSPolicy): `backend.caConfigMap` names
+# a ConfigMap whose `ca.crt` is the CA that signed Server's certificate, and
+# `backend.hostname` is a name the certificate lists.
+tls:
+  enabled: true
+  secretName: munarium-server-tls
+  publicUrl: ""
+  backend:
+    caConfigMap: munarium-server-ca
+    hostname: munarium-server
+
 # static demo auth; production swaps MUNARIUM_AUTH_MODE=oidc via values
 staticTokens: "demo-rw-token:demo:rw,demo-ro-token:demo:ro"
 
@@ -115,7 +141,18 @@ cell:
 
 gateway:
   enabled: true
-  # Envoy Gateway (Gateway API) terminates 443; direct gRPC is a LB on 50051
+  # Envoy Gateway (Gateway API) terminates 443; direct gRPC is a LB on 50051.
+  #
+  # 1.6.0: the Gateway's listener serves HTTPS on 443 by default, with the
+  # certificate in `tls.secretName`: a kubernetes.io/tls Secret in the
+  # release namespace that you create BEFORE installing, for example
+  #   kubectl create secret tls munarium-gateway-tls --cert=gw.crt --key=gw.key
+  # `tls.enabled: false` is the explicit plaintext opt-out, the same rule as
+  # Server's own listener: an HTTP listener on 80, only for TLS that ends at
+  # a load balancer in front of the gateway.
+  tls:
+    enabled: true
+    secretName: munarium-gateway-tls
 
 directGrpc:
   enabled: true

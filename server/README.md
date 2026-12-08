@@ -103,14 +103,17 @@ Run the following from the repository root:
 
 ```powershell
 cd server
-docker compose up --build          # postgres+pgvector, munarium-server
+docker compose up --build          # postgres+pgvector, a generated TLS set, munarium-server
 # optional profiles:
 docker compose --profile gateway up      # + Envoy gateway plane on :8443
 docker compose --profile s3 up -d minio  # + MinIO, the s3 source-store smoke target
 
+# Server serves HTTPS by default (1.6.0). Trust the generated CA from the host:
+docker compose cp tls-init:/home/nonroot/set/ca.crt munarium-tls/ca.crt
+
 # first requests (the full /v1 surface is live — see docs/api/)
-curl http://localhost:8080/healthz
-curl http://localhost:8080/version
+curl --cacert munarium-tls/ca.crt https://localhost:8080/healthz
+curl --cacert munarium-tls/ca.crt https://localhost:8080/version
 ```
 
 > Port clash note: if another local service owns `127.0.0.1:8080`, run the server on an
@@ -126,8 +129,24 @@ $env:MUNARIUM_STORE = 'memory'
 $env:MUNARIUM_SOURCE_STORE = 'mem'
 $env:MUNARIUM_AUTH_MODE = 'static'
 $env:MUNARIUM_STATIC_TOKENS = 'devtoken:demo:rw'
-cargo run -p munarium-server                 # temporary ledger API on :8080
+# HTTPS by default: generate a set once (munarium-tls/ is git-ignored)
+cargo run -p munarium-server -- tls-init --out munarium-tls --name server
+$env:MUNARIUM_TLS_CERT_FILE = 'munarium-tls/server.crt'
+$env:MUNARIUM_TLS_KEY_FILE = 'munarium-tls/server.key'
+cargo run -p munarium-server                 # temporary ledger API on https://localhost:8080
 ```
+
+`curl --cacert munarium-tls/ca.crt https://localhost:8080/healthz` checks it.
+On Windows, `curl.exe` uses Schannel, which also asks for revocation status that
+a generated CA cannot provide; add `--ssl-no-revoke` to skip only that lookup.
+The chain and the host name are still verified against `ca.crt`.
+For a throwaway loopback run without certificates, set the explicit opt-out
+`MUNARIUM_TLS=disabled` instead of the two file settings; the server then logs
+a warning and serves plain HTTP. The one-shot subcommands (`console-fleet`,
+`artifact-damage`, `platform-enroll`) bind no listener, so they need neither
+a certificate nor the opt-out. On Windows, `tls-init` cannot restrict a key
+file's permissions (it has no mode bits); keep `munarium-tls/` in a folder
+only you can read.
 
 The native example loses data on exit. PostgreSQL is required for persistent
 storage and the full retrieval/runbook workflow. Compilation and offline tests
@@ -171,9 +190,13 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 
 | Var | Default | Purpose |
 |---|---|---|
-| `MUNARIUM_HTTP_ADDR` | `0.0.0.0:8080` | REST + /docs + health |
-| `MUNARIUM_GRPC_ADDR` | `0.0.0.0:50051` | direct gRPC listener; literal `disabled` turns it off (ACA fallback) |
-| `MUNARIUM_OPS_ADDR` | `0.0.0.0:9090` | ops plane: `/healthz`, `/readyz` (real store probe), `/metrics` (Prometheus text). Never exposed via ingress |
+| `MUNARIUM_HTTP_ADDR` | `0.0.0.0:8080` | REST + `/mcp` + /docs + the console + health; HTTPS unless `MUNARIUM_TLS=disabled` |
+| `MUNARIUM_GRPC_ADDR` | `0.0.0.0:50051` | direct gRPC listener, TLS like REST; literal `disabled` turns it off (ACA fallback) |
+| `MUNARIUM_OPS_ADDR` | `0.0.0.0:9090` | ops plane: `/healthz`, `/readyz` (real store probe), `/metrics` (Prometheus text). Always plain HTTP: it carries no credential and no tenant data, so probes and scrapers need no trust configuration. Never exposed via ingress |
+| `MUNARIUM_TLS` | `enabled` | 1.6.0: TLS on the REST and direct gRPC listeners, TLS 1.2 and 1.3 (rustls, ring), ALPN `h2` and `http/1.1`. `disabled` is the explicit plaintext opt-out and logs a warning at startup; any other value stops startup. A TLS port never answers plain HTTP and never redirects it. With `MUNARIUM_AUTHORITY_PROFILE=platform-v1` the profile's own mutual TLS applies and `disabled` is a startup error |
+| `MUNARIUM_TLS_CERT_FILE` | — | **required** while TLS is enabled (outside the platform profile): PEM, the leaf certificate first and then any intermediates. Its names must include the host name each caller uses. Unset, missing, unreadable or not PEM stops startup (exit 2) before anything binds; so does setting it with `MUNARIUM_TLS=disabled`. Read once at startup: rotate by replacing the file and restarting |
+| `MUNARIUM_TLS_KEY_FILE` | — | **required** with the certificate file: PEM, one private key that matches the certificate (a mismatch stops startup). On Unix it must not be readable by other users: a key owned by any user but root allows its owner only (`0600` or stricter), and a root-owned key may also be group-readable (`0640`, as a Kubernetes Secret volume with `fsGroup` mounts it); anything wider stops startup. Windows has no mode bits to check, so protect the key with the folder's access control list. Its contents are never logged or displayed |
+| `MUNARIUM_CONSOLE_PUBLIC_URL` | unset | the origin browsers use for the console, such as `https://console.example`: a scheme, a host and an optional port, nothing else. Set it when a load balancer, ingress or proxy terminates TLS in front of a plaintext Server (`MUNARIUM_TLS=disabled`): an `https://` origin keeps the session cookie `Secure`. An `http://` origin with a TLS listener stops startup. Server reads no `X-Forwarded-Proto` or similar header for this |
 | `MUNARIUM_STORE` | `postgres` | `postgres` \| `memory` |
 | `MUNARIUM_DATABASE_URL` | — | Postgres connection string |
 | `MUNARIUM_DB_MAX_CONNS` | `10` | sqlx pool size per instance (floor 2). Cluster math: N × this + in-flight runbook locks < postgres max_connections |
@@ -212,7 +235,7 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_PDF_EXTRACTION_DEFERRED` | `skip` | `isolated` only. `skip` builds without deferred documents and logs the count. `fail` stops the build with the `extraction-deferred` problem. A queued build records the C2 code `extraction_deferred`. [Error registry](docs/api/errors.md#problem-extraction-deferred) |
 | `MUNARIUM_CONSOLE_SESSIONS` | `legacy` | console login: `legacy` (v1.4: the `/admin` cookie holds the mgmt token) \| `enabled` (allows revocable sessions: the cookie holds an opaque handle; sign-out and revocation apply on every replica sharing the database). `enabled` takes effect only while the console fleet mode, switched once with `munarium-server console-fleet enable`, is `enabled`; until then the replica serves the v1.4 login. See [console sessions](docs/design/console-sessions.md#cutover) for the cutover and rollback |
 | `MUNARIUM_CONSOLE_SESSION_IDLE_SECS` / `_MAX_SECS` | `1800` / `28800` | `enabled` only: idle expiry (60–86400) and absolute expiry from sign-in (300–604800, at least the idle value). Use the same values on every replica |
-| `MUNARIUM_CONSOLE_COOKIE_SECURE` | `false` | `enabled` only: `true` sets `Secure` and the `__Host-munarium_console` cookie name (`Path=/`). Use it whenever browsers reach the console over HTTPS, including through a TLS-terminating gateway |
+| `MUNARIUM_CONSOLE_COOKIE_SECURE` | `false` | `true` sets `Secure`, `Path=/` and the `__Host-` cookie name (`__Host-munarium_console`, or `__Host-munarium_admin` for the default v1.4 login). Since 1.6.0 it applies to every console login, the default included, and decides only on a plaintext listener with no `https://` `MUNARIUM_CONSOLE_PUBLIC_URL`: with a TLS listener or an `https://` public URL every console cookie is always `Secure` with the `__Host-` name, and `false` is overridden with a startup warning. Operators sign in again after the upgrade, because the cookie's name changes |
 | `MUNARIUM_MCP` | `disabled` | the opt-in MCP endpoint (ClearView): `enabled` registers `POST /mcp` on the REST listener for agents holding a capability token with the `mcp` scope. Unset, there is no route, task or MCP table access. Requires authentication and `MUNARIUM_TOKEN_SECRET`, and is refused under `platform-v1`. See [operating the MCP endpoint](docs/ops/mcp.md) |
 | `MUNARIUM_MCP_ALLOWED_ORIGINS` | empty | exact origins accepted on MCP requests that carry an `Origin` header (others get 403); requests without one are unaffected |
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | `0` (= half the REST ordinary pool) | MCP requests in flight per replica, inside the REST ceiling (each also takes one ordinary R7 slot). **Provisional** |
