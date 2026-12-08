@@ -107,6 +107,8 @@ mod source_retention_api;
 mod state;
 mod storage_api;
 mod supervision;
+#[cfg(test)]
+mod test_support;
 mod tls_init;
 mod tokens_api;
 #[cfg(test)]
