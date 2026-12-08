@@ -519,11 +519,15 @@ pub(super) fn replies(
     if !operations {
         return;
     }
-    operation_rows(stub, empty, operator.map_or(TENANT, |(_, tenant)| tenant));
+    operation_rows(
+        |path, reply| stub.set("GET", path, reply),
+        empty,
+        operator.map_or(TENANT, |(_, tenant)| tenant),
+    );
 }
 
-fn operation_rows(stub: &Stub, empty: bool, tenant: &str) {
-    let set = |path: &str, value| stub.set("GET", path, Reply::Json(200, value));
+fn operation_rows(reply_on: impl Fn(&str, Reply), empty: bool, tenant: &str) {
+    let set = |path: &str, value| reply_on(path, Reply::Json(200, value));
     let put_row = |path: &str, field: &str, row, mut data: Value| {
         data[field] = json!(if empty { vec![] } else { vec![row] });
         set(path, data);
@@ -575,7 +579,7 @@ fn operation_rows(stub: &Stub, empty: bool, tenant: &str) {
     put_row(
         "/v1/reports/drift",
         "assets",
-        json!({"asset_ref":"orders@1","applied_at":observed}),
+        json!({"asset_ref":"orders@1","kind":"DataSource","applied_at":observed}),
         json!({}),
     );
     put_row(
@@ -599,8 +603,7 @@ fn operation_rows(stub: &Stub, empty: bool, tenant: &str) {
             }),
             json!({}),
         );
-        stub.set(
-            "GET",
+        reply_on(
             &format!("/v1/{resource}/{name}"),
             Reply::Yaml(format!(
                 "kind: {kind}\nmetadata:\n  name: {name}\n  version: 1\n# <escaped>"
@@ -674,6 +677,7 @@ mod tests {
         let healthy = |path| Case::page(path).matrix(Transport::Tls, Condition::Healthy);
 
         let status = run_case(&healthy("/admin/matrix"), &pki).await.unwrap();
+        assert!(status.body.contains("Signed in with a shared token. Matrix records these actions against a credential, not a person. Configure proxy sign-on for per-person audit."));
         assert!(status.body.contains("Matrix has no Server configured"));
         assert!(!status.body.contains("drifted"));
         assert!(status.body.contains("last answered <time"));
@@ -769,6 +773,147 @@ mod tests {
         assert!(!legacy.body.contains("matrix pages"));
         let legacy_requests = legacy.matrix.unwrap().seen();
         assert!(legacy_requests.iter().all(|r| r.path == "/version"));
+    }
+
+    #[tokio::test]
+    async fn an_operator_gets_not_found_for_another_tenants_matrix_details() {
+        let issuer = Issuer::start().await;
+        let mapping = mapping_file();
+        let alice = issuer.sign(&issuer.claims("alice"), "issuer-key");
+        let mut bob_claims = issuer.claims("bob");
+        bob_claims["oid"] = json!("other-oid");
+        let bob = issuer.sign(&bob_claims, "issuer-key");
+        let pki = RunPki::generate();
+        let stub = stubs::matrix(&pki, Transport::Tls, Condition::Healthy).await;
+        let mut config = crate::providers_api::usage_tests::test_config(None, auth(), false);
+        let _token_file = configure(&mut config, &pki, &stub).unwrap();
+        replies(
+            &stub,
+            Condition::Healthy,
+            false,
+            false,
+            Some((&issuer.url, "s06-a")),
+        );
+        stub.set_for_operator(
+            &bob,
+            "GET",
+            "/v1/whoami",
+            Reply::Json(
+                200,
+                json!({
+                    "tenant":"s06-b", "roles":["mgmt"], "operator":true, "issuer":issuer.url,
+                    "subject":"bob", "actor":"bob", "via":"server-console"
+                }),
+            ),
+        );
+        operation_rows(
+            |path, reply| stub.set_for_operator(&bob, "GET", path, reply),
+            false,
+            "s06-b",
+        );
+        let state = proxy_test_state(&issuer, config, mapping.path(), false).await;
+
+        for (path, upstream, owner_content) in [
+            (
+                "/admin/matrix/sources/orders",
+                "/v1/datasources/orders",
+                "kind: DataSource",
+            ),
+            (
+                "/admin/matrix/document-sources/invoices?item=sample-1",
+                "/v1/document-sources/invoices",
+                "docs/sample-1",
+            ),
+            (
+                "/admin/matrix/jobs/job-queued",
+                "/v1/jobs/job-queued",
+                "Failure or refusal",
+            ),
+        ] {
+            stub.set(
+                "GET",
+                upstream,
+                Reply::Json(
+                    404,
+                    json!({
+                        "type":"https://munarium.ioka.io/problems/matrix/not-found",
+                        "detail":"fixture not found"
+                    }),
+                ),
+            );
+            let (status, body) = proxy_page(&state, path, &bob).await;
+            assert_eq!(status, 200, "owner of {path}");
+            assert!(body.contains(owner_content), "owner of {path}");
+
+            let start = stub.seen().len();
+            let (status, body) = proxy_page(&state, path, &alice).await;
+            assert_eq!(status, 404, "other tenant requesting {path}");
+            assert_eq!(
+                state_markers(&body),
+                BTreeSet::from(["error".into()]),
+                "{path}"
+            );
+            assert!(body.contains("Matrix resource not found."), "{path}");
+            assert!(!body.contains(owner_content), "{path}");
+            let requests = stub.seen();
+            assert!(requests[start..]
+                .iter()
+                .any(|request| request.path == upstream));
+            assert!(
+                requests[start..].iter().all(|request| matches!(
+                    request.path.as_str(),
+                    "/version" | "/v1/whoami"
+                ) || request.path == upstream),
+                "secondary reads for {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn source_drift_uses_the_applied_assets_kind_and_version() {
+        let pki = RunPki::generate();
+        let path = "/admin/matrix/sources/orders";
+        let case = Case::page(path).matrix(Transport::Tls, Condition::Healthy);
+        let rendered = run_case(&case, &pki).await.unwrap();
+        let stub = rendered.matrix.unwrap();
+
+        stub.set("GET", "/v1/reports/drift", Reply::Json(200, json!({"assets":[
+            {"asset_ref":"orders@1","kind":"DocumentSource","applied_at":"2026-12-07T12:00:00Z"},
+            {"asset_ref":"orders@2","kind":"DataSource","applied_at":"2026-12-07T12:00:00Z"}
+        ]})));
+        let (_, body) = fetch(&rendered.state, path, Role::Mgmt).await;
+        assert!(body.contains("No in-place drift recorded."));
+        assert!(!body.contains("Matrix did not report the kind"));
+        assert!(!body.contains("Drifted: applied in place."));
+
+        stub.set(
+            "GET",
+            "/v1/reports/drift",
+            Reply::Json(
+                200,
+                json!({"assets":[
+                    {"asset_ref":"orders@1","applied_at":"2026-12-07T12:00:00Z"}
+                ]}),
+            ),
+        );
+        let (_, body) = fetch(&rendered.state, path, Role::Mgmt).await;
+        assert!(body.contains("drift reported for orders@1; Matrix did not report the kind"));
+
+        stub.set(
+            "GET",
+            "/v1/datasources/orders",
+            Reply::Json(
+                403,
+                json!({
+                    "type":"https://munarium.ioka.io/problems/matrix/forbidden",
+                    "detail":"fixture source read refused"
+                }),
+            ),
+        );
+        let (_, body) = fetch(&rendered.state, path, Role::Mgmt).await;
+        assert_eq!(state_markers(&body), BTreeSet::from(["refused".into()]));
+        assert!(body.contains("fixture source read refused"));
+        assert!(!body.contains("Matrix did not supply the applied source version"));
     }
 
     #[tokio::test]
@@ -886,7 +1031,7 @@ mod tests {
                     "{path}"
                 );
                 assert!(!body.contains(&token), "{path}");
-                assert!(!body.contains("Shared credential mode"), "{path}");
+                assert!(!body.contains("Signed in with a shared token."), "{path}");
             }
             assert!(stub.saw_value(&token));
 

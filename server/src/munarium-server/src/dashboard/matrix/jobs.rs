@@ -123,13 +123,17 @@ pub(super) async fn detail(
         .client
         .job(&page.admin, &page.request_id, &job_id, &[])
         .await;
+    let job = match page.detail(job) {
+        Ok(job) => job,
+        Err(response) => return response,
+    };
     let path = job_path(&job_id);
     let refreshing = uri.query() == Some("refresh=1");
     let body = format!(
         "<p>{}</p>{}{}",
         link(PATH, "All Matrix jobs"),
         refresh_link(&path, refreshing, false),
-        section("Job", page.result(job, job_detail))
+        section("Job", job_detail(job))
     );
     page.render(&body, refreshing.then_some(&path))
 }

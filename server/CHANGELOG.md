@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- See the [1.6 upgrade guide](docs/guides/server-1.6.md) for HTTPS
+  defaults, settings and database migrations, and the
+  [operator console guide](docs/guides/console.md) for the unified console.
+
 - The Matrix console can probe and introspect sources, queue sync and reconcile
   jobs, run verification, reset document passes, acknowledge denials, and make
   mapping decisions. Results link the Server audit record and Matrix journal

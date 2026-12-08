@@ -1,6 +1,59 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Operator console
 
+Open Server's `/admin` to operate Server, Matrix, and enrolled inference
+endpoints from one console. The page header identifies the tenant, instance,
+store, and read time. Check the tenant before reviewing or submitting an
+action. When a read fails, use the reason shown on the affected panel.
+An empty result means the read succeeded and returned no rows.
+
+## Sign in
+
+In token mode, enter your Server management token at `/admin/login`.
+For example, in a deployment entry of the form `token:tenant:mgmt`,
+enter only the token. On a new PostgreSQL deployment with bootstrap
+enabled, use the first-run token from the Server startup log within 24
+hours. [First-run token sign-in](console-proxy-sign-on.md#first-run-token-sign-in)
+
+In proxy mode, enter through your organization's sign-in page. The
+operator map assigns your tenant and grants either `view` for reads or
+`mgmt` for management. Each operation still checks its own authority.
+If the console shows **stale sign-in**, use **Sign in again** and review
+the action before submitting it again. Break-glass access uses
+`/admin/login?token=1` on the protected route set up by your deployment
+operator. [Proxy sign-on and recovery](console-proxy-sign-on.md)
+
+## Overview and needs attention
+
+Start at **Overview** to check the deployment. Follow a finding to the
+page where you can inspect its context.
+
+<!-- TODO(S-17): Verify the cross-product summary, complete finding list,
+     finding links, and how partial failures appear from the wave-4 head. -->
+
+## Traffic
+
+Use **Traffic** for request activity, **Endpoints** to find busy or failing
+routes, and **Usage** for consumption. Endpoint totals group new REST
+requests by route template, so individual collection or session IDs do
+not each get their own row. Older records, gRPC, and MCP keep their
+original grouping.
+
+## Retrieval and runbooks
+
+Open **Collections** to inspect indexes and their active versions. **Tiered
+storage** describes storage use, and **Build jobs** shows queued builds.
+An in-process build does not create a build-job row. Use **Sessions** to
+inspect a turn and its skipped collections. A turn written before 1.6
+may have no recorded skip list.
+
+Open **Runbooks** to inspect applied versions and their runs, shapes, and
+chronology rules. Use the API or `mmctl` to create collections, ingest
+documents, or apply Server definitions. [REST API](../api/rest.md)
+
+<!-- TODO(S-15): Verify collection actions, index activation, enrollment,
+     rollback, and the token form's scope choices from the wave-4 head. -->
+
 ## Matrix
 
 Open **Matrix** in Server’s `/admin` console. The Matrix group reads the
@@ -20,9 +73,14 @@ deployment. Server logs a startup warning when it finds that setting.
 | **Document sources** | Open a source and enter a vendor item ID to see its committed item status. Page through skips and pending denials. Open a query document to see the publication status of its slices. |
 | **Jobs** | Filter by queue, state, or source. Open a job for its recorded failure or refusal reason. Choose **Refresh every 10 s** to watch a job or the unfiltered jobs list without extending the console session. |
 
-Matrix 1.5.x shows an upgrade notice. During a Server outage, use `mxctl`.
-For example, enqueue a query-document slice with
+Matrix 1.5.x shows an upgrade notice. A Matrix 1.6 operator uses Server's
+console or `mxctl`. During a Server outage, for example, enqueue a
+query-document slice with
 `mxctl query-documents run <name> --slice <YYYY-MM-DD>`.
+Use the appropriate tenant's Matrix token and choose the control or
+query listener for the command. Operations that seal evidence or
+update canon still need a reachable Server.
+[Matrix operator runbooks](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/docs/ops/runbooks.md#operate-matrix-when-server-is-unavailable)
 
 When a panel reports **unreachable**, check the host, the last successful
 answer, and any displayed certificate reason. When Server forwards a proxy
@@ -63,10 +121,12 @@ rollback also ask you to type the reviewed target. Enter a decision ID and
 optionally a reason for mapping decisions. If Matrix returns **stale review**,
 reopen the review and check the current state before confirming again.
 
-Proxy sign-in uses your Matrix role. In shared-credential mode, enter the role’s
-Matrix token for each action. Matrix checks the token’s tenant and role on
-submission and reports the acting credential. The review shows when the token
-will travel to Matrix over plain HTTP.
+With proxy sign-on, Matrix verifies your ID token and applies its own tenant
+and role mapping. Compare the two identities in **Operators**. In
+shared-credential mode, enter the role’s Matrix token for each action. Matrix
+checks the token’s tenant and role on submission and reports the acting
+credential. The review shows when the token will travel to Matrix over plain
+HTTP.
 
 The request ID on the result joins **Console actions** in Server to **Journal**
 in Matrix. Sync and mapping run link directly to the jobs they queue. If a
@@ -85,3 +145,48 @@ again.
 | Run a mapping | `rw` | `mxctl reconcile <mapping>` |
 | Promote a mapping | `rw` | `mxctl mappings promote <mapping> --decision <id> --reason <text>` |
 | Demote or roll back a mapping | `rw` | `mxctl mappings demote <mapping> --decision <id>` or `mxctl mappings rollback <mapping> --decision <id>` |
+
+<!-- TODO(S-12): Verify the author page from seed through validation,
+     diff, export and apply, including the displayed refusal states. -->
+
+## Inference
+
+Open **Inference → Endpoints** to see configured OpenAI-compatible
+endpoints, including Lens. Check credential presence, recent attempts
+and failures, the last probe, and enrolled collections. Open an endpoint
+to see live readiness and use the check and probe controls. The readiness
+check reports stage details when the endpoint exposes them. Lens 1.5
+appears as **version not reported**.
+
+Use **Bindings** to find the endpoint, model, and dimension assigned to
+each collection and open its collection page. **Providers** lists provider
+configurations and their costs. Lens configuration changes are made in
+its deployment. [Inference setup](inference-endpoints.md)
+
+## Access and audit
+
+- **Tokens** lists issued access tokens and provides management-token
+  operators with issue and revoke controls.
+- **Audit trail** records API interactions. **Console actions** records
+  console operations and sign-in activity with the outcome and request
+  ID. Use the request ID to find a corresponding Matrix journal entry
+  when Matrix provides one.
+- **Gate findings** and **MCP** show recorded gate and MCP activity.
+- **Console sessions** shows revocable sessions when the fleet uses
+  them. **Operators** compares the Server and Matrix identity and
+  tenant resolution. [Console actions report](../api/rest.md#console-actions-report)
+
+## Platform
+
+Use **Health** to inspect Server dependencies and readiness. Open
+**Settings** and select Server, Matrix, or inference. Server shows
+effective configuration and its source alongside tenant records. Matrix
+settings depend on the configured Matrix control endpoint and its
+management capabilities. Inference shows Server's stored configuration
+and the information the endpoint reports during readiness checks.
+
+Change environment-backed settings in the deployment and restart the
+service. Settings shows credential presence and file paths without
+displaying secret values or certificate and key contents. For a
+transport warning, check the listener, outbound policy, and endpoint
+scheme. [Transport security](transport-security.md)
