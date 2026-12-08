@@ -396,6 +396,18 @@ fn console_url(path: &str) -> String {
         .unwrap_or_else(|_| path.to_owned())
 }
 
+fn console_url_at_public_origin(path: &str) -> String {
+    CONSOLE_TRANSPORT
+        .try_with(|transport| {
+            let origin = transport
+                .as_ref()
+                .and_then(|transport| transport.public_url.as_ref())
+                .map_or("", |url| url.origin.as_str());
+            format!("{origin}{path}")
+        })
+        .unwrap_or_else(|_| path.to_owned())
+}
+
 fn console_banner() -> String {
     CONSOLE_TRANSPORT
         .try_with(|transport| {
@@ -484,13 +496,18 @@ async fn console_response(
     response
 }
 
+fn proxy_sign_in_document(status: StatusCode, body: &str) -> Response {
+    let banner = console_banner();
+    (
+        status,
+        Html(format!(
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>munarium admin login</title>{}</head><body><main class="login">{banner}<h1>munarium admin</h1>{body}</main></body></html>"#,
+            charts::STYLE,
+        )),
+    ).into_response()
+}
+
 fn proxy_login_page(status: StatusCode, message: &str, page: &str, break_glass: bool) -> Response {
-    let rd = reqwest::Url::parse("https://console.invalid")
-        .map(|mut url| {
-            url.query_pairs_mut().append_pair("rd", page);
-            url.query().unwrap_or_default().to_owned()
-        })
-        .unwrap_or_else(|_| "rd=%2Fadmin".into());
     let recovery = if break_glass {
         format!(
             r#"<p><a href="{}">break-glass token sign-in</a></p>"#,
@@ -499,15 +516,14 @@ fn proxy_login_page(status: StatusCode, message: &str, page: &str, break_glass: 
     } else {
         String::new()
     };
-    let banner = console_banner();
-    let start = charts::esc(&console_url(&format!("/oauth2/start?{rd}")));
-    (
+    let start = charts::esc(&console_url(&states::proxy_sign_in_path(page)));
+    proxy_sign_in_document(
         status,
-        Html(format!(
-            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>munarium admin login</title>{}</head><body><main class="login">{banner}<h1>munarium admin</h1><p>{}</p><p>Sign-in happens at your organization's identity provider. If you are signed in and have no access rule, ask your console administrator to map your identity.</p><p><a href="{start}">sign in through your organization</a></p>{recovery}</main></body></html>"#,
-            charts::STYLE, charts::esc(message),
-        )),
-    ).into_response()
+        &format!(
+            r#"<p>{}</p><p>Sign-in happens at your organization's identity provider. If you are signed in and have no access rule, ask your console administrator to map your identity.</p><p><a href="{start}">sign in through your organization</a></p>{recovery}"#,
+            charts::esc(message),
+        ),
+    )
 }
 
 fn proxy_refusal(
@@ -590,15 +606,16 @@ async fn authenticate_console_request(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
     );
+    let requested_page = request
+        .uri()
+        .path_and_query()
+        .map_or("/admin", |page| page.as_str());
     let page = if is_login || path == "/admin/logout" {
         "/admin"
     } else if posting {
         path.strip_suffix("/confirm").unwrap_or(path)
     } else {
-        request
-            .uri()
-            .path_and_query()
-            .map_or("/admin", |p| p.as_str())
+        requested_page
     };
     let refuse =
         |reason, status, message| proxy_refusal(reason, status, message, page, proxy.token_sign_in);
@@ -657,12 +674,18 @@ async fn authenticate_console_request(
         let claims = match proxy.verifier.verify(token).await {
             Ok(claims) => claims,
             Err(Refusal::Expired) => {
-                return refuse_unscoped(
+                console_audit::record_unscoped_signin_refusal(
+                    state,
                     SignInRefusal::InvalidToken,
                     "token_expired",
+                );
+                // Return a POST to the review page. A new sign-in must not
+                // replay the request that the guard refused.
+                let page = if posting { page } else { requested_page };
+                return proxy_sign_in_document(
                     StatusCode::UNAUTHORIZED,
-                    "Your sign-in needs refreshing.",
-                )
+                    &states::Panel::StaleSignIn { page }.render(),
+                );
             }
             Err(reason) => {
                 return refuse_unscoped(
@@ -5524,7 +5547,8 @@ operators:
         .await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         let body = body_string(response).await;
-        assert!(body.contains("Your sign-in needs refreshing"));
+        assert!(body.contains(r#"data-state="stale-sign-in""#));
+        assert!(body.contains("Your sign-in has expired"));
         assert!(body.contains("/oauth2/start?rd=%2Fadmin%2Ftokens%2Fissue"));
         assert!(!body.contains(&expired));
 
@@ -6255,6 +6279,91 @@ operators:
         assert!(body.contains("TLS terminated upstream"));
         assert!(body.contains("https://console.example/oauth2/start?rd=%2Fadmin%2Foperators"));
         assert!(body.contains("https://console.example/admin/login?token=1"));
+    }
+
+    #[tokio::test]
+    async fn s07_expired_proxy_token_renders_the_shared_state() {
+        let issuer = Issuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mapping = dir.path().join("operators.yaml");
+        std::fs::write(&mapping, PROXY_TEST_MAPPING).unwrap();
+        let mut claims = issuer.claims("alice");
+        claims["exp"] = serde_json::json!(1);
+        let expired = issuer.sign(&claims, "issuer-key");
+
+        for public_url in [
+            None,
+            Some("https://console.example:8443"),
+            Some("http://console.example:8080"),
+        ] {
+            let state = proxy_test_state(&issuer, test_config(static_auth()), &mapping, true).await;
+            state
+                .console
+                .configure_deployment(
+                    crate::listener_tls::Transport::from_lookup(|key| match key {
+                        "MUNARIUM_TLS" => Some("disabled".into()),
+                        "MUNARIUM_CONSOLE_PUBLIC_URL" => public_url.map(str::to_owned),
+                        _ => None,
+                    })
+                    .unwrap(),
+                    false,
+                )
+                .unwrap();
+
+            let cases = NAV
+                .iter()
+                .flat_map(|group| group.pages.iter())
+                .map(|page| (page.href, page.href))
+                .chain([
+                    ("/admin/login", "/admin/login"),
+                    ("/admin?range=24h", "/admin?range=24h"),
+                    (
+                        "/admin/shapes/example%401?tab=rules",
+                        "/admin/shapes/example%401?tab=rules",
+                    ),
+                    ("/admin/shapes/%2E%2E", "/admin"),
+                    ("/admin/shapes/%2F%2Funtrusted.example", "/admin"),
+                    ("/admin/matrix?next=//untrusted.example", "/admin"),
+                ]);
+            for (request_page, return_page) in cases {
+                let (header, value) = crate::test_support::FORWARDED_HTTPS[0];
+                let response = send(
+                    &state,
+                    axum::http::Request::get(request_page)
+                        .header("authorization", format!("Bearer {expired}"))
+                        .header("host", "untrusted.example")
+                        .header("x-forwarded-host", "untrusted.example")
+                        .header(header, value)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await;
+
+                assert_eq!(
+                    response.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{request_page}"
+                );
+                assert_eq!(response.headers()["cache-control"], "no-store");
+                assert!(set_cookies(&response).is_empty());
+                let body = body_string(response).await;
+                assert_eq!(
+                    page_harness::state_markers(&body),
+                    ["stale-sign-in".to_owned()].into()
+                );
+                assert!(
+                    body.contains(r#"class="badge warn">stale sign-in"#),
+                    "{request_page}"
+                );
+                let link = format!(
+                    r#"href="{}/oauth2/start?rd={}">Sign in again</a>"#,
+                    public_url.unwrap_or_default(),
+                    path_segment(return_page)
+                );
+                assert!(body.contains(&link), "{request_page}: expected {link}");
+                assert!(!body.contains("untrusted.example") && !body.contains(&expired));
+            }
+        }
     }
 
     #[tokio::test]

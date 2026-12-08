@@ -180,9 +180,10 @@ Open `/admin/operators` to confirm the Server tenant, role and identity.
 Use the console action report to review sign-ins, sign-outs and refusals
 once Server has verified a tenant. For refusals before tenant verification,
 use the redacted log and `munarium_console_signin_refused_total` counter.
-If a token expires before the proxy refreshes it, follow the sign-in
-link through `/oauth2/start` and review the page before submitting an
-action again.
+If a token expires before the proxy refreshes it, the console shows an
+amber **stale sign-in** notice. Follow **Sign in again** through
+`/oauth2/start` to reopen the console page. Review any action before
+submitting it again.
 
 For break-glass access, open `/admin/login?token=1` on a protected
 direct route to Server, or configure the proxy to let that specific login

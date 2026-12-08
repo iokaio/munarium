@@ -373,21 +373,31 @@ impl Panel<'_> {
 /// not follow links under it. Fixed for now; S-07 may make it configurable.
 pub(crate) const PROXY_PREFIX: &str = "/oauth2/";
 
-/// The proxy's sign-in start, returning to `page`. Only a console path is
-/// accepted as the return target, so the link can never send an operator
-/// to another site; anything else returns to `/admin`. A query is kept,
-/// on `/admin` itself as on any page below it.
-pub(crate) fn stale_sign_in_href(page: &str) -> String {
+/// The proxy's sign-in start, returning to a console page. Retain the
+/// query for valid paths and fall back to the overview for ambiguous ones.
+pub(super) fn proxy_sign_in_path(page: &str) -> String {
     let path = page.split('?').next().unwrap_or(page);
     let local = (path == "/admin" || path.starts_with("/admin/"))
+        && !page.contains(['#', '\\'])
         && !page.contains("//")
-        && !page.contains('\\')
-        && !page.chars().any(char::is_control);
+        && !page.chars().any(char::is_control)
+        // A proxy or browser may normalize dot segments. Reject a changed
+        // path and encoded separators or escapes that could change it later.
+        && reqwest::Url::parse(&format!("https://console.invalid{path}"))
+            .is_ok_and(|url| url.path() == path)
+        && path.match_indices('%').all(|(at, _)| {
+            path.get(at + 1..at + 3)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                .is_some_and(|byte| {
+                    !byte.is_ascii_control() && !b"/\\%?#".contains(&byte)
+                })
+        });
     let target = if local { page } else { "/admin" };
-    super::console_url(&format!(
-        "{PROXY_PREFIX}start?rd={}",
-        super::path_segment(target)
-    ))
+    format!("{PROXY_PREFIX}start?rd={}", super::path_segment(target))
+}
+
+pub(crate) fn stale_sign_in_href(page: &str) -> String {
+    super::console_url_at_public_origin(&proxy_sign_in_path(page))
 }
 
 /// The panel a planned page shows until the unit that owns it lands.
@@ -963,6 +973,10 @@ mod tests {
             stale_sign_in_href("/admin/matrix?x=1"),
             "/oauth2/start?rd=%2Fadmin%2Fmatrix%3Fx%3D1"
         );
+        assert_eq!(
+            stale_sign_in_href("/admin/runbooks/example%401?tab=steps"),
+            "/oauth2/start?rd=%2Fadmin%2Frunbooks%2Fexample%25401%3Ftab%3Dsteps"
+        );
         // The overview keeps its query too.
         assert_eq!(
             stale_sign_in_href("/admin?range=24h"),
@@ -973,6 +987,15 @@ mod tests {
             "//evil.example/admin",
             "/admin//evil.example",
             "/admin?next=//evil.example",
+            "/admin/../healthz",
+            "/admin/%2e%2E/healthz",
+            "/admin/one/./two",
+            "/admin/%2f%2fevil.example",
+            "/admin/%5cevil.example",
+            "/admin/%252e%252e/healthz",
+            "/admin/%00",
+            "/admin/%ZZ",
+            "/admin#outside",
             "/admin?x=\\evil",
             "/admin?x=\r\nSet-Cookie:a",
             "/administrator?x=1",

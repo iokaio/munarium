@@ -157,7 +157,7 @@ impl LoginCase {
             Self::NonManagement => "not a management (mgmt) token",
             Self::ProxySignedOut => "sign in through your organization",
             Self::ProxyInvalid => "could not be verified",
-            Self::ProxyExpired => "Your sign-in needs refreshing",
+            Self::ProxyExpired => "Your sign-in has expired",
             Self::ProxyUnmapped => "has no applicable access rule",
             Self::BreakGlass => "break-glass token sign-in",
         }
@@ -341,7 +341,8 @@ pub(super) fn cases() -> Vec<Case> {
             .status(401),
         Case::page("/admin/login")
             .login(LoginCase::ProxyExpired)
-            .status(401),
+            .status(401)
+            .expect(&["stale-sign-in"]),
         Case::page("/admin/login")
             .login(LoginCase::ProxyUnmapped)
             .status(403),
