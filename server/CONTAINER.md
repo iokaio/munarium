@@ -128,6 +128,9 @@ The published 1.5 images above serve plain HTTP. From 1.6.0, built from
 source today, Server serves HTTPS on ports 8080 and 50051 by default, and a
 1.5 configuration with no certificate does not start: it exits with status 2
 and a message naming `MUNARIUM_TLS_CERT_FILE`. Port 9090 stays plain HTTP.
+For a coordinated Server, Matrix, and Lens upgrade, see
+[Upgrade Munarium from 1.5 to 1.6](docs/guides/server-1.6.md) and
+[Transport security](docs/guides/transport-security.md).
 
 Generate a set with the image itself. It needs no other setting, writes
 `ca.crt` and a certificate and key per service, never writes the CA's key,

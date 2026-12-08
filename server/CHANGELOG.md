@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- See the [1.6 upgrade guide](docs/guides/server-1.6.md) for HTTPS
+  defaults, settings and database migrations, and the
+  [operator console guide](docs/guides/console.md) for the unified console.
+
 - The console adds opt-in, one-time bootstrap on PostgreSQL, management-token
   guidance, and operator, role and sign-in kind columns in Console sessions.
   Console HSTS, plaintext banners and public-origin sign-in links follow
