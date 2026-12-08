@@ -2056,7 +2056,7 @@ async fn list_runbooks(
 /// `get_session`: the session header and one turn or a short page of turns,
 /// with the native field values of `GET /v1/sessions/{id}`, read with a
 /// bounded store query. Authority was checked before dispatch.
-async fn session_projection(
+pub(crate) async fn session_projection(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     args: &Args,

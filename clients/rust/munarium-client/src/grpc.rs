@@ -1889,9 +1889,22 @@ fn session_dto(resp: pb::GetSessionResponse) -> dto::SessionResponse {
                 envelope: json_opt(&t.envelope_json).unwrap_or(serde_json::Value::Null),
                 completion: json_opt(&t.completion_json),
                 created_at: t.created_at,
+                skipped: skipped_opt(&t.skipped_json),
             })
             .collect(),
     }
+}
+
+/// A turn's skipped collections from `SessionTurn.skipped_json`. Empty means
+/// the server did not record them (a turn from before Server 1.6.0, or an
+/// older server), which is `None`, as REST omits the member. A row that does
+/// not parse is also `None` rather than failing the whole session read, like
+/// the other transcript fields.
+fn skipped_opt(s: &str) -> Option<Vec<dto::SkippedCollectionDto>> {
+    if s.is_empty() {
+        return None;
+    }
+    serde_json::from_str(s).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -2194,6 +2207,53 @@ mod ingest_tests {
             ingest_file_pb(empty_list).is_err(),
             "explicit [] diverges from REST on the wire — must be rejected"
         );
+    }
+}
+
+/// Server 1.6.0's `SessionTurn.skipped_json` maps to the same `skipped`
+/// the REST twin decodes: the list when recorded, `None` when empty.
+#[cfg(test)]
+mod session_skipped_tests {
+    use super::*;
+
+    fn turn(skipped_json: &str) -> pb::SessionTurn {
+        pb::SessionTurn {
+            ordinal: 1,
+            query: "q".into(),
+            skipped_json: skipped_json.into(),
+            ..Default::default()
+        }
+    }
+
+    fn mapped(turns: Vec<pb::SessionTurn>) -> Vec<Option<Vec<dto::SkippedCollectionDto>>> {
+        session_dto(pb::GetSessionResponse {
+            turns,
+            ..Default::default()
+        })
+        .turns
+        .into_iter()
+        .map(|t| t.skipped)
+        .collect()
+    }
+
+    #[test]
+    fn skipped_collections_map_like_the_rest_member() {
+        let got = mapped(vec![
+            turn(r#"[{"collection":"pending","reason":"no_active_index"}]"#),
+            turn("[]"),
+            turn(""),
+            turn("not json"),
+        ]);
+        assert_eq!(
+            got[0],
+            Some(vec![dto::SkippedCollectionDto {
+                collection: "pending".into(),
+                reason: "no_active_index".into(),
+            }])
+        );
+        assert_eq!(got[1], Some(vec![]));
+        assert_eq!(got[2], None, "empty = not recorded, as REST omits it");
+        assert_eq!(got[3], None);
     }
 }
 

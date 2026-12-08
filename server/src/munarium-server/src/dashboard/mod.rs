@@ -2983,7 +2983,8 @@ spec:
     }
 
     /// A PostgreSQL-backed console state for one fresh tenant, with a mgmt
-    /// token `m`; `None` when no test database is configured.
+    /// token `m`, and a mgmt token `mx` for a second tenant (`<tenant>-other`)
+    /// for isolation checks; `None` when no test database is configured.
     async fn s04_pg_state(prefix: &str) -> Option<(Arc<AppState>, String)> {
         let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
             eprintln!(
@@ -2992,11 +2993,10 @@ spec:
             return None;
         };
         let tenant = format!("console-{prefix}-{}", uuid::Uuid::new_v4().simple());
-        let mut cfg = test_config(AuthMode::Static(vec![(
-            "m".into(),
-            tenant.clone(),
-            "mgmt".into(),
-        )]));
+        let mut cfg = test_config(AuthMode::Static(vec![
+            ("m".into(), tenant.clone(), "mgmt".into()),
+            ("mx".into(), format!("{tenant}-other"), "mgmt".into()),
+        ]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
         Some((AppState::new(cfg).await.expect("state"), tenant))
@@ -3110,6 +3110,119 @@ spec:
         );
         assert_classes_styled("/admin/sessions/{id}", &body);
         assert_status_cues_have_text("/admin/sessions/{id}", &body);
+    }
+
+    /// F3 tenant isolation: a turn's skipped record stays in its tenant on
+    /// every read path. Another tenant cannot open the session by id (op,
+    /// MCP `get_session`, console page). And when that tenant holds a session
+    /// with the SAME id — the key is `(tenant_id, id)` — every read returns
+    /// that tenant's own empty transcript, so the turns queries' own tenant
+    /// filter is what keeps the record out, not only the session lookup.
+    #[tokio::test]
+    async fn a_turns_skipped_collections_stay_in_their_tenant_on_postgres() {
+        let Some((state, tenant)) = s04_pg_state("f3x").await else {
+            return;
+        };
+        let other = format!("{tenant}-other");
+        let pool = state.pg_pool().unwrap();
+        let session = format!("ses-{}", uuid::Uuid::new_v4().simple());
+        let add_session = |t: String| {
+            sqlx::query(
+                "INSERT INTO sessions (tenant_id, id, uid, runbook_ref, access_level)
+                 VALUES ($1, $2, 'analyst', 'f3x@1', 0)",
+            )
+            .bind(t)
+            .bind(session.clone())
+            .execute(pool)
+        };
+        add_session(tenant.clone()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO session_turns
+               (tenant_id, session_id, ordinal, uid, query, collections_searched,
+                hits, envelope, skipped)
+             VALUES ($1, $2, 1, 'analyst', 'q', '{indexed}', '[]', '[]',
+                     '[{\"collection\": \"pending\", \"reason\": \"no_active_index\"}]')",
+        )
+        .bind(&tenant)
+        .bind(&session)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mcp_args = |id: &str| {
+            let mut args = serde_json::Map::new();
+            args.insert("session_id".into(), serde_json::json!(id));
+            args
+        };
+        let owner = munarium_access::AccessCtx::unrestricted("analyst", &tenant);
+        let outsider = munarium_access::AccessCtx::unrestricted("analyst", &other);
+
+        // Positive control: the owning tenant reads the record on each path.
+        let own = crate::sessions_api::op_get_session(&state, &tenant, &session)
+            .await
+            .unwrap();
+        assert_eq!(
+            own.turns[0].skipped.as_ref().unwrap()[0].collection,
+            "pending"
+        );
+        let own_mcp = crate::mcp_tools::session_projection(&state, &owner, &mcp_args(&session))
+            .await
+            .unwrap();
+        assert!(own_mcp.to_string().contains("no_active_index"), "{own_mcp}");
+        let resp = get(
+            &state,
+            &format!("/admin/sessions/{session}"),
+            Some("m"),
+            false,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(body_string(resp).await.contains("no_active_index"));
+
+        // Another tenant cannot open the session at all.
+        assert!(matches!(
+            crate::sessions_api::op_get_session(&state, &other, &session).await,
+            Err(KernelError::NotFound { .. })
+        ));
+        assert!(
+            crate::mcp_tools::session_projection(&state, &outsider, &mcp_args(&session))
+                .await
+                .is_err()
+        );
+        let resp = get(
+            &state,
+            &format!("/admin/sessions/{session}"),
+            Some("mx"),
+            false,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let body = body_string(resp).await;
+        assert!(!body.contains("pending"), "{body}");
+        assert!(!body.contains("no_active_index"), "{body}");
+
+        // Same session id in the other tenant: its own, empty transcript.
+        add_session(other.clone()).await.unwrap();
+        let theirs = crate::sessions_api::op_get_session(&state, &other, &session)
+            .await
+            .unwrap();
+        assert!(theirs.turns.is_empty(), "{:?}", theirs.turns);
+        assert!(crate::grpc_platform::session_to_pb(theirs).turns.is_empty());
+        let their_mcp =
+            crate::mcp_tools::session_projection(&state, &outsider, &mcp_args(&session))
+                .await
+                .unwrap();
+        assert!(!their_mcp.to_string().contains("pending"), "{their_mcp}");
+        let resp = get(
+            &state,
+            &format!("/admin/sessions/{session}"),
+            Some("mx"),
+            false,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_string(resp).await;
+        assert!(!body.contains("pending"), "{body}");
+        assert!(!body.contains("no_active_index"), "{body}");
     }
 
     /// F6, F9, F12 and F13 at page level, against PostgreSQL: the audit
