@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+services:
+  server:
+    environment:
+      MUNARIUM_TLS: disabled
+      MUNARIUM_TLS_CERT_FILE: ""
+      MUNARIUM_TLS_KEY_FILE: ""
+      MUNARIUM_CONSOLE_PUBLIC_URL: ${Q01_ORIGIN}
+  proxy:
+    environment:
+      OAUTH2_PROXY_UPSTREAMS: http://server:8080
+  matrix:
+    environment:
+      # The short pass exercises only browser sign-on and transport chrome.
+      MUNARIUM_MATRIX_SERVER_URL: http://server:8080
+      MUNARIUM_MATRIX_OUTBOUND_TLS: optional

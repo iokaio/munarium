@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: Apache-2.0
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { chromium } from "playwright";
+
+const upstream = process.env.Q01_PASS === "upstream";
+const dry = process.env.Q01_MODE === "dry";
+const server = upstream ? "http://server:8080" : "https://server:8080";
+const matrix = "https://matrix:8180";
+const proxy = process.env.Q01_ORIGIN;
+const review = "/admin/matrix/actions/sync/harbour-register";
+const banner = /TLS terminated upstream/;
+const transport = /(?:Server|Matrix) (?:listener serves|accepts) plain HTTP/i;
+const cookie = "__Host-munarium_console";
+const proxyCookie = /^_oauth2_proxy(?:_\d+)?$/;
+const management = process.env.SMOKE_MGMT;
+const forwarded = {
+  "X-Forwarded-User": "fictional",
+  "X-Forwarded-Email": "fictional@example.test",
+  "X-Forwarded-Groups": "management",
+  "X-Forwarded-Access-Token": "fictional",
+  "X-Auth-Request-User": "fictional",
+  "X-Auth-Request-Email": "fictional@example.test",
+  "X-Auth-Request-Groups": "management",
+  "Remote-User": "fictional",
+};
+
+async function request(origin, path, options = {}) {
+  return fetch(origin + path, {
+    redirect: "manual", signal: AbortSignal.timeout(5000), ...options,
+  });
+}
+
+async function ready(origin, path) {
+  const deadline = Date.now() + 75_000;
+  while (Date.now() < deadline) {
+    const response = await request(origin, path).catch((error) => {
+      if (/CERT|SELF_SIGNED|VERIFY_LEAF|SSL/i.test(error.cause?.code ?? "")) {
+        throw new Error(`Readiness TLS verification failed at ${origin}`);
+      }
+      return null;
+    });
+    if (response?.ok) return response;
+    await delay(1000);
+  }
+  throw new Error(`Readiness timed out at ${origin}`);
+}
+
+async function seed() {
+  await Promise.all([ready(server, "/version"), ready(matrix, "/version"),
+    ready("https://proxy:4180", "/ping"), ready("https://lens:8787", "/readyz")]);
+  async function write(origin, path, token, body) {
+    const response = await request(origin, path, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-munarium-uid": "q01-fixture",
+        "content-type": body ? "text/yaml" : "application/json",
+      },
+      body,
+    });
+    if (!response.ok) throw new Error(`Fixture request failed at ${path} (${response.status})`);
+    return response;
+  }
+  await write(server, "/v1/providers", process.env.SMOKE_RW, `apiVersion: munarium.ioka.io/v1
+kind: ProviderConfig
+metadata: {name: harbour-lens, version: 1}
+spec:
+  provider: openai-compatible
+  endpoint: https://lens:8787/v1
+  models:
+    embed: [lens-reference/embedding-v1-64d]
+    rerank: [lens-reference/rerank-v1]
+  inference:
+    embedDimensions: 64
+    allowTestBackend: true
+  budgets: {dailyTotalTokens: 10000}
+`);
+  const probe = await write(server, "/v1/providers/harbour-lens/inference-probe", management);
+  if (!(await probe.json()).passed) throw new Error("Fixture request failed: Server could not qualify Lens over HTTPS");
+  await write(matrix, "/v1/assets", process.env.SMOKE_MATRIX_RW, `apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata: {name: harbour-register, version: 1}
+spec:
+  adapter: postgres
+  connection: {host: postgres, database: source, schema: public, sslmode: require}
+  credentialRef: source-reader
+  egress: {allowHosts: [postgres]}
+  role:
+    mustBe: {readOnly: true, subjectToRowSecurity: true, notOwner: true}
+  authorization: {strategy: source_native}
+  limits: {maxRows: 100, maxBytes: 65536, statementTimeoutMs: 3000, budgetPerHour: 500}
+  snapshot: {kind: pg_snapshot, replayLevel: sealed_result}
+  schemaFingerprint: {onDrift: refuse}
+  sync:
+    mode: cdc
+    entity: {table: piers, key: [id]}
+    projection: [id, name, opened]
+`);
+}
+
+let failed = false;
+async function check(label, test) {
+  try {
+    await test();
+    console.log(`PASS ${label}`);
+  } catch (error) {
+    failed = true;
+    // Only assertions with fixed messages and status codes may reach output.
+    const detail = Number.isInteger(error.actual) ? ` (status/count ${error.actual})` : "";
+    console.log(`FAIL ${label}${detail}`);
+  }
+}
+
+async function signIn(browser, identity, path = "/admin") {
+  const page = await browser.newPage();
+  await page.goto(`${proxy}/oauth2/start?rd=${encodeURIComponent(path)}`);
+  const [response] = await Promise.all([
+    page.waitForResponse((res) => new URL(res.url()).pathname === path &&
+      res.url().startsWith(proxy) && res.status() >= 200 && res.status() < 500),
+    page.getByRole("link", { name: identity, exact: true }).click(),
+  ]);
+  await page.waitForLoadState();
+  return { page, response };
+}
+
+async function breakGlass(browser) {
+  const page = await browser.newPage();
+  await page.goto(server + "/admin/login?token=1");
+  await page.locator('input[name="token"]').fill(management);
+  await page.locator('form button[type="submit"]').click();
+  await page.goto(server + "/admin/operators");
+  assert.match(await page.locator("body").innerText(), /break-glass management token/i);
+}
+
+async function directChecks(browser) {
+  await check("Matrix verified Server HTTPS at startup", async () => {
+    const serverVersion = await (await request(server, "/version")).json();
+    const matrixVersion = await (await request(matrix, "/version")).json();
+    assert.ok(serverVersion.version && matrixVersion.server_version === serverVersion.version);
+  });
+  await check("Direct forwarded headers refused by Server", async () => {
+    const response = await request(server, "/admin", { headers: forwarded });
+    assert.ok([302, 303, 401, 403].includes(response.status));
+    if (response.status < 400) assert.match(response.headers.get("location") ?? "", /login|oauth2/);
+  });
+  await check("Direct forwarded headers refused by Matrix", async () => {
+    const response = await request(matrix, "/v1/journal", { headers: forwarded });
+    assert.ok([401, 403].includes(response.status));
+  });
+  await check("Break-glass sign-in works and is labelled", () => breakGlass(browser));
+}
+
+async function transportChecks(page, response) {
+  const prefix = upstream ? "Upstream" : "Main";
+  await check(`${prefix} console session cookie is Secure`, async () => {
+    const cookies = await page.context().cookies(proxy);
+    assert.ok(cookies.some((item) => item.name === cookie && item.secure));
+    assert.ok(cookies.some((item) => proxyCookie.test(item.name) && item.secure));
+  });
+  await check(`${prefix} console sends HSTS`, async () => {
+    assert.match(await response.headerValue("strict-transport-security") ?? "", /max-age=[1-9]/);
+  });
+  await check(upstream ? "Upstream transport item present" : "Main transport item absent", async () => {
+    const overview = await page.locator("main").innerText();
+    if (upstream) assert.match(overview, /Server listener serves plain HTTP \(TLS terminated upstream\)/i);
+    else assert.doesNotMatch(overview, transport);
+  });
+  await check(upstream ? "Upstream banner on console pages" : "Main plaintext banner absent", async () => {
+    for (const path of ["/admin", "/admin/operators", "/admin/settings", "/admin/console-sessions"]) {
+      assert.equal((await page.goto(proxy + path)).status(), 200);
+      const content = await page.locator("body").innerText();
+      assert.equal(banner.test(content), upstream);
+      assert.doesNotMatch(content, /This console is served without TLS/);
+    }
+  });
+}
+
+async function exercise(browser) {
+  let mgmt;
+  await check(upstream ? "Upstream sign-in" : "Mapped management sign-in", async () => {
+    mgmt = await signIn(browser, "management");
+    assert.equal(mgmt.response.status(), 200);
+    assert.match(await mgmt.page.locator("body").innerText(), /\bmgmt\b/i);
+  });
+  await transportChecks(mgmt?.page, mgmt?.response);
+  if (upstream) return;
+
+  let viewer;
+  await check("Mapped viewer can read and sees no actions", async () => {
+    viewer = await signIn(browser, "viewer", "/admin/matrix/sources/harbour-register");
+    assert.equal(viewer.response.status(), 200);
+    assert.match(await viewer.page.locator("body").innerText(), /harbour-register/);
+    assert.equal(await viewer.page.locator('form[method="post"]:not([action="/admin/logout"]), a[href*="/actions/sync/"]').count(), 0);
+    assert.equal((await viewer.page.request.post(proxy + review, { maxRedirects: 0 })).status(), 403);
+  });
+  for (const [identity, label] of [["unmapped", "Unmapped sign-in refused by Server"], ["overage", "Group overage refused"]]) {
+    await check(label, async () => {
+      const { page, response } = await signIn(browser, identity);
+      assert.equal(response.status(), 403);
+      const body = await page.locator("body").innerText();
+      assert.match(body, /no applicable access rule/);
+      assert.ok(!body.includes(identity));
+    });
+  }
+  await check("Group overage gets its own refusal reason", async () => {
+    const response = await request("http://server:9090", "/metrics");
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /munarium_console_signin_refused_total\{reason="group-overage"\} [1-9]/);
+  });
+  await check("Management submits Matrix source sync through console", async () => {
+    const { page } = mgmt;
+    await page.goto(proxy + review);
+    await page.locator('form[method="post"].confirm button[type="submit"]').click();
+    assert.match(await page.locator("body").innerText(), /Matrix answered successfully/);
+    assert.equal(await page.getByRole("link", { name: "Matrix journal", exact: true }).count(), 1);
+  });
+  await check("Session revocation refuses the old session", async () => {
+    const { page } = mgmt;
+    await page.goto(proxy + "/admin/console-sessions");
+    const row = page.getByRole("row").filter({ hasText: /viewer/ });
+    const action = row.locator('form[action$="/revoke"]');
+    const path = await action.getAttribute("action");
+    const id = path.split("/").at(-2);
+    await action.locator("button").click();
+    await page.locator('input[name="confirm"]').fill(id);
+    await page.getByRole("button", { name: "revoke this session" }).click();
+    assert.equal((await viewer.page.goto(proxy + "/admin")).status(), 401);
+  });
+  await check("Sign-out clears console and proxy sessions", async () => {
+    const { page } = mgmt;
+    await page.goto(proxy + "/admin");
+    await page.locator('form[action="/admin/logout"] button').click();
+    await page.waitForLoadState();
+    const cookies = await page.context().cookies(proxy);
+    assert.equal(cookies.filter((item) => item.name === cookie || proxyCookie.test(item.name)).length, 0);
+    const response = await page.request.get(proxy + "/admin", { maxRedirects: 0 });
+    assert.ok([302, 303, 401, 403].includes(response.status()));
+  });
+}
+
+try {
+  if (process.argv.includes("seed")) {
+    await seed();
+  } else if (process.argv.includes("server-ready")) {
+    await ready(server, "/version");
+  } else if (process.argv.includes("ready")) {
+    await Promise.all([ready(server, "/version"), ready(matrix, "/version"),
+      ready("https://proxy:4180", "/ping")]);
+  } else {
+    const browser = await chromium.launch({
+      executablePath: process.env.SMOKE_CHROMIUM,
+      args: ["--no-sandbox"],
+    });
+    try {
+      if (!upstream) await directChecks(browser);
+      if (dry) await exercise(browser);
+    } finally {
+      await browser.close();
+    }
+  }
+} catch (error) {
+  const detail = /^(Fixture request failed|Readiness )/.test(error.message) ? error.message : "see readiness and fixture configuration";
+  console.log(`FAIL Qualification setup or browser (${detail})`);
+  failed = true;
+}
+process.exitCode = failed ? 1 : 0;

@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+# Apply after ui-smoke/compose.yaml. Relative mounts resolve from ui-smoke.
+x-no-logs: &no-logs {driver: none}
+services:
+  tls-init:
+    command: [tls-init, --out, /tls/generated, --keep-existing, --name, server, --name, matrix, --name, lens, --name, proxy, --name, issuer, --name, postgres, --san, q01-console.localhost]
+  tls-distribute:
+    # Use both public roots and the disposable CA so oauth2-proxy verifies
+    # the provider and the Server upstream.
+    image: node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        bash /fixtures/distribute-tls.sh
+        node -p 'require("node:tls").rootCertificates.join("\n")' >/tls/proxy/roots.pem
+        cat /tls/proxy/ca.crt >>/tls/proxy/roots.pem
+  server:
+    logging: *no-logs
+    depends_on:
+      issuer: !reset null
+    environment:
+      MUNARIUM_CONSOLE_OIDC_ISSUER: ${Q01_ISSUER}
+      MUNARIUM_CONSOLE_OIDC_AUDIENCE: ${Q01_CLIENT_ID}
+    volumes:
+      - ../scratch/q01/${COMPOSE_PROJECT_NAME}/identity.yaml:/fixtures/identity.yaml:ro
+  matrix:
+    logging: *no-logs
+    environment:
+      MUNARIUM_MATRIX_OPERATOR_ISSUER: ${Q01_ISSUER}
+      MUNARIUM_MATRIX_OPERATOR_AUDIENCE: ${Q01_CLIENT_ID}
+    volumes:
+      - ../scratch/q01/${COMPOSE_PROJECT_NAME}/identity.yaml:/fixtures/identity.yaml:ro
+  issuer:
+    profiles: [dry]
+    environment:
+      Q01_CLIENT_ID: ${Q01_CLIENT_ID}
+      Q01_CALLBACK: ${Q01_ORIGIN}/oauth2/callback
+      Q01_GROUPS: ${Q01_MGMT_GROUP},${Q01_VIEW_GROUP}
+  proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.12.0@sha256:786bed0f000c0f8a7b31619244ebab02406a8856a4faf3f5fb1df61fbd6c30ed
+    logging: *no-logs
+    depends_on:
+      issuer: !reset null
+    environment:
+      SSL_CERT_FILE: /tls/roots.pem
+      OAUTH2_PROXY_OIDC_ISSUER_URL: ${Q01_ISSUER}
+      OAUTH2_PROXY_CLIENT_ID: ${Q01_CLIENT_ID}
+      OAUTH2_PROXY_CLIENT_SECRET: ${Q01_CLIENT_SECRET}
+      OAUTH2_PROXY_COOKIE_SECRET: ${Q01_COOKIE_SECRET}
+      OAUTH2_PROXY_REDIRECT_URL: ${Q01_ORIGIN}/oauth2/callback
+      OAUTH2_PROXY_SCOPE: openid email profile offline_access
+      OAUTH2_PROXY_OIDC_EMAIL_CLAIM: preferred_username
+      OAUTH2_PROXY_INSECURE_OIDC_ALLOW_UNVERIFIED_EMAIL: "true"
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      OAUTH2_PROXY_COOKIE_REFRESH: 30m
+      OAUTH2_PROXY_PASS_ACCESS_TOKEN: "false"
+      OAUTH2_PROXY_PASS_HOST_HEADER: "true"
+    ports: !override ["127.0.0.1:${Q01_HOST_PORT}:4180"]
+  browser:
+    profiles: [checks]
+    volumes: !override
+      - type: volume
+        source: tls
+        target: /tls
+        read_only: true
+        volume: {subpath: browser}
+      - ../q01/check.mjs:/smoke/q01.mjs:ro
+    environment:
+      Q01_ORIGIN: ${Q01_ORIGIN}
+      Q01_PASS: ${Q01_PASS}
+      Q01_MODE: ${Q01_MODE}
+
+networks:
+  default:
+    internal: false # Entra discovery, code exchange and JWKS require egress.

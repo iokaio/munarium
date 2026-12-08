@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// Disposable OIDC fixture. Its only identity is a fictional operator, and its
+// Disposable OIDC fixture. All identities are fictional, and its
 // signing key and single-use authorization codes exist only in this process.
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
 
 const issuer = "https://issuer:8443";
-const clientId = "smoke-console";
-const callback = "https://proxy:4180/oauth2/callback";
+const clientId = process.env.Q01_CLIENT_ID ?? "smoke-console";
+const callback = process.env.Q01_CALLBACK ?? "https://proxy:4180/oauth2/callback";
 const privateClientSecret = process.env.SMOKE_OIDC_SECRET;
 if (!privateClientSecret) throw new Error("Missing disposable OIDC client secret");
 
@@ -24,10 +24,22 @@ const user = {
 };
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 
-function idToken(nonce) {
+const groups = process.env.Q01_GROUPS?.split(",");
+const choices = groups && {
+  management: { groups: [groups[0]] },
+  viewer: { groups: [groups[1]] },
+  unmapped: { groups: [] },
+  overage: { hasgroups: true },
+};
+
+function idToken(nonce, choice) {
   const now = Math.floor(Date.now() / 1000);
   const header = encode({ alg: "RS256", typ: "JWT", kid });
-  const claims = encode({ ...user, iss: issuer, aud: clientId, iat: now, exp: now + 3600, nonce });
+  const identity = choice ? {
+    ...user, ...choices[choice], sub: choice, name: choice,
+    preferred_username: choice, email: `${choice}@example.test`,
+  } : user;
+  const claims = encode({ ...identity, iss: issuer, aud: clientId, iat: now, exp: now + 3600, nonce });
   const input = `${header}.${claims}`;
   return `${input}.${sign("RSA-SHA256", Buffer.from(input), privateKey).toString("base64url")}`;
 }
@@ -65,8 +77,19 @@ const server = createServer({
         !query.get("code_challenge") || !query.get("state")) {
       return json(response, { error: "invalid_request" }, 400);
     }
+    const choice = query.get("fixture_user");
+    if (choices && !Object.hasOwn(choices, choice)) {
+      const links = Object.keys(choices).map((name) => {
+        const next = new URL(pathname, issuer);
+        next.search = query.toString();
+        next.searchParams.set("fixture_user", name);
+        return `<li><a href="${next.href.replaceAll("&", "&amp;")}">${name}</a></li>`;
+      });
+      response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+      return response.end(`<!doctype html><title>Disposable sign-in</title><ul>${links.join("")}</ul>`);
+    }
     const code = randomUUID();
-    codes.set(code, { challenge: query.get("code_challenge"), nonce: query.get("nonce") });
+    codes.set(code, { challenge: query.get("code_challenge"), nonce: query.get("nonce"), choice: choices && choice });
     setTimeout(() => codes.delete(code), 60_000).unref();
     const redirect = new URL(callback);
     redirect.searchParams.set("code", code);
@@ -95,7 +118,7 @@ const server = createServer({
       return json(response, { error: "invalid_grant" }, 400);
     }
     return json(response, {
-      id_token: idToken(grant.nonce),
+      id_token: idToken(grant.nonce, grant.choice),
       access_token: randomUUID(),
       token_type: "Bearer",
       expires_in: 3600,

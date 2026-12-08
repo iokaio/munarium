@@ -60,6 +60,7 @@ the browser captures.
 | [Settings and configuration](settings.md) | Every Server, Matrix and Lens setting, and which are viewable, editable or deploy-time |
 | [Integration, sign-in and security](integration.md) | The Matrix management client, identity pass-through, Matrix-side changes, Lens integration, sign-in, transport security, threat model and audit |
 | [Work breakdown](work-breakdown.md) | Defects, the 39 work units, the seven waves, the test and qualification plan, compatibility and the upgrade steps, the release plan, the settled decisions and the open questions |
+| [Q-01 runbook](q01-runbook.md) and [receipt](q01-receipt.md) | Live Entra sign-on qualification and the local rehearsal |
 
 ## Sources
 
