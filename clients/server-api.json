@@ -778,6 +778,14 @@
       "streaming": false
     },
     {
+      "name": "console_actions_report",
+      "rpc": "ConsoleActionsReport",
+      "method": "GET",
+      "path": "/v1/reports/console-actions",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "cost",
       "rpc": "Cost",
       "method": "GET",

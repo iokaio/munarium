@@ -48,6 +48,7 @@ and API references when applying them to a new deployment.
 |---|---|
 | [api/rest.md](api/rest.md) | The human REST guide: auth, uid, idempotency, route map |
 | [api/grpc.md](api/grpc.md) | gRPC connections, metadata, plane parity, and honest transport gaps |
+| [Console actions report](api/rest.md#console-actions-report) | Tenant-scoped operator action history, filters and pagination |
 | [api/errors.md](api/errors.md) | The problem-slug registry: slug ↔ HTTP status ↔ gRPC code |
 | [api/openapi.json](api/openapi.json) | **Generated** (`cargo run -p munarium-server -- openapi`), CI drift-checked — never hand-edit |
 | [route-index.py](route-index.py) | **Generator** (2026-09-02) for the developers guide's Appendix F route index from `api/openapi.json`; the server crate's `docs_coverage` tests fail `cargo test` when that appendix, `api/rest.md` or `api/errors.md` fall behind the served routes and slugs |

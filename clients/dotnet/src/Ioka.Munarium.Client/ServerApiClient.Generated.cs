@@ -197,6 +197,8 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> BudgetUsageReportAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BudgetUsageReport", "GET", "/v1/reports/budget-usage", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/budgets</summary>
     public Task<ApiResponse> BudgetsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("Budgets", "GET", "/v1/reports/budgets", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/reports/console-actions</summary>
+    public Task<ApiResponse> ConsoleActionsReportAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ConsoleActionsReport", "GET", "/v1/reports/console-actions", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/cost</summary>
     public Task<ApiResponse> CostAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("Cost", "GET", "/v1/reports/cost", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/endpoints</summary>

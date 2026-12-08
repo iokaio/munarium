@@ -218,6 +218,8 @@ service ServerApiService {
   rpc BudgetUsageReport(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/budgets
   rpc Budgets(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/reports/console-actions
+  rpc ConsoleActionsReport(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/cost
   rpc Cost(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/endpoints
