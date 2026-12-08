@@ -44,6 +44,8 @@ mod collections_api;
 mod command_recovery;
 mod config;
 mod console_audit;
+mod console_identity;
+mod console_oidc;
 mod console_sessions;
 #[cfg(test)]
 mod crash_recovery;

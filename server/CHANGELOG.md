@@ -7,6 +7,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- The operator console supports opt-in [proxy sign-on](docs/guides/console-proxy-sign-on.md).
+  Server verifies the proxy's ID token on each console request and binds a
+  revocable session to the mapped operator, tenant and role. Migration 0093
+  adds the session identity fields. The console action report includes
+  sign-ins, sign-outs and sign-in refusals with a verified tenant.
+
 - The inference console shows tenant endpoints, collection bindings, the
   latest probe, and attempt and latency reports. Management operators can run a
   free live check or review and launch a budgeted conformance probe. The

@@ -184,7 +184,7 @@ async fn attention_checks(
     } else {
         readiness.blocking().len().max(1) as i64
     };
-    vec![
+    let mut checks = vec![
         Check::new(
             "runs awaiting gate approval",
             "/admin/runbooks",
@@ -237,7 +237,16 @@ async fn attention_checks(
             Tone::Warn,
             table(|a| a.commands_unresolved),
         ),
-    ]
+    ];
+    if let Some(proxy) = &state.console.proxy {
+        checks.push(Check::new(
+            "operator identity mapping reload failed on this replica",
+            "/admin/operators",
+            Tone::Warn,
+            Ok(i64::from(proxy.mapping.reload_failed().await)),
+        ));
+    }
+    checks
 }
 
 /// A stat tile that links to the page holding the detail.

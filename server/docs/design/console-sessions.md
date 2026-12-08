@@ -60,6 +60,18 @@ A request with an `Authorization: Bearer` header is unaffected in both modes. Sc
 
 ## CSRF binding
 
+With [proxy sign-on](../guides/console-proxy-sign-on.md), the browser still
+receives the same opaque console handle. Migration 0093 adds the sign-in
+kind, issuer, subject and display name to the session row. Each request
+must present a freshly verified or still-valid ID token for that issuer
+and subject. The current mapping must still grant the session's tenant
+and role. The ID token stays in request memory. The session's binding
+secret still binds CSRF and action confirmations to that session.
+
+Revoking the handle ends that session across replicas. Remove the identity
+mapping to prevent a new session while the operator can still sign in
+through the identity provider.
+
 Under `legacy`, and for every bearer request, the CSRF token and U4 plans are unchanged. They derive from the per-boot secret and the presented credential, so they are valid only on the replica that rendered the form and only until it restarts.
 
 For a console session they derive from the session's `binding_secret`: the CSRF token is `hex(sha256(s || sha256(s || ":session:" || session_id)))`, and plans use the same construction over their fields. Every replica that reads the row computes the same values, so a form rendered on one replica can be submitted to another (LOGIN1-T2). The values become useless when the session ends. `SameSite=Strict` on the cookie remains the first layer.
