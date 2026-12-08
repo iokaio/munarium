@@ -157,6 +157,7 @@ resuming work.
 | Server | 0096 | Adds optional latency to inference attempts. Earlier and unfinished attempts have no measured duration. |
 | Server | 0097 | Records collections skipped during a turn. Earlier turns have no recorded skip list. |
 | Server | 0098 | Adds bootstrap issuance state and bootstrap and break-glass session or audit metadata. |
+| Server | 0099 | Stores the Matrix apply decision ID separately from the console action request UUID. Existing actions have no decision ID. |
 | Matrix | 0017 | Adds operator display to the journal. |
 | Matrix | 0018 | Adds job error fields and moves legacy failure text out of run IDs. Legacy error codes remain unknown. |
 | Matrix | 0019 | Adds an index for journal lookup by asset. |

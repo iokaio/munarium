@@ -588,7 +588,11 @@ mod tests {
         claims["exp"] = json!(chrono::Utc::now().timestamp() - 300);
         let expired = issuer.sign(&claims, "issuer-key");
         let mut failures = Vec::new();
-        for &path in MATRIX_PAGES {
+        for path in MATRIX_PAGES
+            .iter()
+            .copied()
+            .chain([super::AUTHOR, "/admin/matrix/author/apply"])
+        {
             let (status, body) = proxy_page(&state, path, &expired).await;
             let expected = super::super::super::states::stale_sign_in_href(path);
             if status != 401
@@ -616,4 +620,382 @@ mod tests {
             .unwrap();
         (status, String::from_utf8(body.to_vec()).unwrap())
     }
+}
+
+const AUTHOR: &str = "/admin/matrix/author";
+const AUTHOR_DRAFT: &str = "kind: QueryContract\r\nmetadata: { name: sample, version: 2 }\r\n";
+const AUTHOR_OLD: &str = "kind: QueryContract\nmetadata: { name: sample, version: 1 }\n";
+
+pub(super) fn author_fixtures(stub: &Stub, empty: bool) {
+    stub.set(
+        "GET",
+        "/version",
+        Reply::Json(
+            200,
+            json!({
+                "version": "1.6.0", "contract_version": "1.0.0", "role": "all", "target_server_version": "1.6.0",
+                "capabilities": ["author-seed", "conditional-decisions", "decision-id-correlation", "operator-identity"]
+            }),
+        ),
+    );
+    stub.set("GET", "/v1/whoami", Reply::Json(200, json!({
+        "tenant": TENANT, "roles": ["mgmt", "rw"], "operator": false, "actor": "matrix-author", "via": "server-console-shared", "auth_disabled": false
+    })));
+    let sources = if empty {
+        vec![]
+    } else {
+        vec![
+            json!({"asset_ref":"orders@1", "name":"orders", "version":1, "kind":"DataSource", "created_at":MATRIX_TIME}),
+        ]
+    };
+    stub.set(
+        "GET",
+        "/v1/datasources",
+        Reply::Json(200, json!({"assets": sources})),
+    );
+    stub.set("GET", "/v1/contracts", Reply::Json(200, json!({
+        "assets": [{"asset_ref":"sample@1", "name":"sample", "version":1, "kind":"QueryContract", "created_at":MATRIX_TIME}]
+    })));
+    stub.set(
+        "GET",
+        "/v1/contracts/sample@1",
+        Reply::Yaml(AUTHOR_OLD.to_owned()),
+    );
+    stub.set(
+        "POST",
+        "/v1/assets/validate",
+        Reply::Json(200, json!({"valid": true, "findings": []})),
+    );
+    stub.set(
+        "POST",
+        "/v1/assets",
+        Reply::Json(
+            200,
+            json!({
+                "asset_ref": "sample@2", "kind": "QueryContract", "unchanged": false
+            }),
+        ),
+    );
+}
+
+fn author_input(html: &str, name: &str) -> String {
+    html.split_once(&format!(r#"name="{name}" value=""#))
+        .unwrap_or_else(|| panic!("missing input {name}: {html}"))
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+async fn author_post(
+    state: &Arc<AppState>,
+    path: &str,
+    fields: &[(&str, &str)],
+    role: Role,
+) -> (axum::http::HeaderMap, u16, Vec<u8>) {
+    let form = fields
+        .iter()
+        .map(|(key, value)| format!("{key}={}", crate::dashboard::inventory::urlencode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let mut request = Request::post(path)
+        .header("authorization", format!("Bearer {MGMT_TOKEN}"))
+        .header("content-type", "application/x-www-form-urlencoded");
+    if role == Role::View {
+        request = request.header(VIEW_ONLY_HEADER, "1");
+    }
+    let response = crate::rest::router(state.clone())
+        .oneshot(request.body(Body::from(form)).unwrap())
+        .await
+        .unwrap();
+    let headers = response.headers().clone();
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (headers, status, bytes.to_vec())
+}
+
+#[tokio::test]
+async fn author_validate_export_download_and_apply_review() {
+    use sha2::{Digest, Sha256};
+
+    let pki = RunPki::generate();
+    let case = Case::page(AUTHOR).matrix(Transport::Tls, Condition::Healthy);
+    let page = run_case(&case, &pki).await.unwrap();
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("Seed contract"));
+    let (status, loaded) = fetch(
+        &page.state,
+        "/admin/matrix/author?kind=QueryContract&name=sample%401",
+        Role::Mgmt,
+    )
+    .await;
+    assert_eq!(status, 200, "{loaded}");
+    assert!(loaded.contains("name: sample, version: 1"));
+    let csrf = author_input(&page.body, "_csrf");
+    let fields = [
+        ("_csrf", csrf.as_str()),
+        ("step", "validate"),
+        ("yaml", AUTHOR_DRAFT),
+    ];
+    let (_, status, bytes) = author_post(&page.state, AUTHOR, &fields, Role::Mgmt).await;
+    let validation = String::from_utf8(bytes).unwrap();
+    assert_eq!(status, 200, "{validation}");
+    for expected in [
+        "Draft is valid",
+        "Applied version 1",
+        "Export for git",
+        "Apply in place",
+        "@@",
+    ] {
+        assert!(validation.contains(expected), "{expected}: {validation}");
+    }
+    assert!(!validation.contains("<script"));
+
+    let reads_before_export = page.matrix.as_ref().unwrap().seen().len();
+    let draft = author_input(&validation, "draft");
+    let plan = author_input(&validation, "plan");
+    let export = [
+        ("_csrf", csrf.as_str()),
+        ("draft", draft.as_str()),
+        ("plan", plan.as_str()),
+    ];
+    let (_, status, bytes) = author_post(
+        &page.state,
+        "/admin/matrix/author/export",
+        &export,
+        Role::Mgmt,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(String::from_utf8(bytes).unwrap().contains("sample@2.yaml"));
+    let download = |format| [export[0], export[1], export[2], ("download", format)];
+    let (headers, status, yaml) = author_post(
+        &page.state,
+        "/admin/matrix/author/export",
+        &download("yaml"),
+        Role::Mgmt,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        headers["content-disposition"],
+        "attachment; filename=\"sample@2.yaml\""
+    );
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(yaml, AUTHOR_DRAFT.as_bytes());
+    let (headers, status, manifest) = author_post(
+        &page.state,
+        "/admin/matrix/author/export",
+        &download("manifest"),
+        Role::Mgmt,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        headers["content-disposition"],
+        "attachment; filename=\"sample@2.yaml.sha256\""
+    );
+    assert_eq!(
+        manifest,
+        format!("{:x}  sample@2.yaml\n", Sha256::digest(&yaml)).as_bytes()
+    );
+
+    assert_eq!(
+        page.matrix.as_ref().unwrap().seen().len(),
+        reads_before_export
+    );
+    let (_, fresh) = fetch(&page.state, AUTHOR, Role::Mgmt).await;
+    assert!(!fresh.contains("name: sample, version: 2"));
+    let review = validation
+        .split_once("<summary>Review apply in place</summary>")
+        .unwrap()
+        .1;
+    let apply_plan = author_input(review, "plan");
+    let latest = author_input(review, "latest");
+    let mut apply = [
+        ("_csrf", csrf.as_str()),
+        ("draft", draft.as_str()),
+        ("plan", apply_plan.as_str()),
+        ("latest", latest.as_str()),
+        ("typed", "wrong"),
+        ("decision_id", " DEC/42 "),
+        ("reason", "Approved test apply"),
+        ("token", "disposable-author-rw"),
+    ];
+    let stub = page.matrix.as_ref().unwrap();
+    let count = stub.seen().len();
+    let (_, status, _) = author_post(
+        &page.state,
+        "/admin/matrix/author/apply",
+        &apply,
+        Role::Mgmt,
+    )
+    .await;
+    assert_eq!(status, 422);
+    apply[4].1 = "sample@2";
+    apply[3].1 = "2";
+    let (_, status, _) = author_post(
+        &page.state,
+        "/admin/matrix/author/apply",
+        &apply,
+        Role::Mgmt,
+    )
+    .await;
+    assert_eq!(status, 409);
+    assert_eq!(count, stub.seen().len());
+    apply[3].1 = latest.as_str();
+
+    let (headers, status, bytes) = author_post(
+        &page.state,
+        "/admin/matrix/author/apply",
+        &apply,
+        Role::Mgmt,
+    )
+    .await;
+    let result = String::from_utf8(bytes).unwrap();
+    assert_eq!(status, 200, "{result}");
+    let id = headers["x-request-id"].to_str().unwrap();
+    assert!(result.contains(id) && result.contains("DEC/42"));
+    assert!(!result.contains("disposable-author-rw"));
+    let sent = stub
+        .seen()
+        .into_iter()
+        .find(|row| row.method == "POST" && row.path == "/v1/assets")
+        .unwrap();
+    assert!(sent
+        .headers
+        .iter()
+        .any(|(key, value)| key == "x-munarium-request-id" && value == id));
+    assert!(sent
+        .headers
+        .iter()
+        .any(|(key, value)| key == "x-munarium-decision-id" && value == "DEC/42"));
+    assert!(sent
+        .headers
+        .iter()
+        .any(|(key, value)| key == "x-munarium-expected-asset-version" && value == "1"));
+    let report = crate::console_audit::list_matching(
+        &page.state,
+        TENANT,
+        &Default::default(),
+        Some(id.parse().unwrap()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.rows.len(), 1);
+    assert_eq!(report.rows[0].product, "matrix");
+    assert_eq!(report.rows[0].decision_id.as_deref(), Some("DEC/42"));
+    stub.set("POST", "/v1/assets", Reply::Json(409, json!({
+        "type": "https://munarium.ioka.io/problems/matrix/stale_review", "detail": "Registry changed"
+    })));
+    let (_, status, bytes) = author_post(
+        &page.state,
+        "/admin/matrix/author/apply",
+        &apply,
+        Role::Mgmt,
+    )
+    .await;
+    assert_eq!(status, 409);
+    assert!(String::from_utf8(bytes).unwrap().contains("stale_review"));
+    let writes = stub
+        .seen()
+        .iter()
+        .filter(|row| row.path == "/v1/assets" && row.method == "POST")
+        .count();
+    stub.set("GET", "/v1/whoami", Reply::Json(200, json!({
+        "tenant": "another-tenant", "roles": ["rw"], "operator": false, "actor": "matrix-author",
+        "via": "server-console-shared", "auth_disabled": false
+    })));
+    let (_, status, _) = author_post(
+        &page.state,
+        "/admin/matrix/author/apply",
+        &apply,
+        Role::Mgmt,
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(
+        stub.seen()
+            .iter()
+            .filter(|row| row.path == "/v1/assets" && row.method == "POST")
+            .count(),
+        writes
+    );
+}
+
+#[tokio::test]
+async fn author_refuses_without_matrix_calls_for_oversize_csrf_and_view() {
+    let pki = RunPki::generate();
+    let case = Case::page(AUTHOR).matrix(Transport::Tls, Condition::Healthy);
+    let page = run_case(&case, &pki).await.unwrap();
+    let csrf = author_input(&page.body, "_csrf");
+    let stub = page.matrix.as_ref().unwrap();
+    let count = stub.seen().len();
+    let oversized = "x".repeat(256 * 1024 + 1);
+    for (role, csrf, yaml, expected) in [
+        (Role::Mgmt, csrf.as_str(), oversized.as_str(), 413),
+        (Role::Mgmt, "invalid", AUTHOR_DRAFT, 403),
+        (Role::View, csrf.as_str(), AUTHOR_DRAFT, 403),
+    ] {
+        let (_, status, _) = author_post(
+            &page.state,
+            AUTHOR,
+            &[("_csrf", csrf), ("step", "validate"), ("yaml", yaml)],
+            role,
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+    assert_eq!(count, stub.seen().len());
+    let (_, body) = fetch(&page.state, AUTHOR, Role::View).await;
+    assert!(!body.contains("name=\"yaml\""));
+}
+
+#[tokio::test]
+async fn author_seed_success_and_refusal_keep_the_editor_usable() {
+    let pki = RunPki::generate();
+    let case = Case::page(AUTHOR).matrix(Transport::Tls, Condition::Healthy);
+    let page = run_case(&case, &pki).await.unwrap();
+    let csrf = author_input(&page.body, "_csrf");
+    let stub = page.matrix.as_ref().unwrap();
+    stub.set("POST", "/v1/datasources/orders/introspect", Reply::Json(403, json!({
+        "type": "https://munarium.ioka.io/problems/matrix/forbidden", "detail": "Source unavailable"
+    })));
+    let seed = [
+        ("_csrf", csrf.as_str()),
+        ("step", "seed"),
+        ("source", "orders"),
+        ("token", "disposable-author-rw"),
+    ];
+    let (_, status, bytes) = author_post(&page.state, AUTHOR, &seed, Role::Mgmt).await;
+    let html = String::from_utf8(bytes).unwrap();
+    assert_eq!(status, 403);
+    assert!(html.contains("Source unavailable"));
+    assert!(html.contains("></textarea>"));
+    assert!(!html.contains("disposable-author-rw"));
+    stub.set(
+        "POST",
+        "/v1/datasources/orders/introspect",
+        Reply::Json(
+            200,
+            json!({
+                "source": "orders",
+                "posture": {"ok":true,"principal":"fixture"},
+                "draft_contract_yaml": AUTHOR_DRAFT
+            }),
+        ),
+    );
+    let (_, status, bytes) = author_post(&page.state, AUTHOR, &seed, Role::Mgmt).await;
+    let html = String::from_utf8(bytes).unwrap();
+    assert_eq!(status, 200, "{html}");
+    assert!(html.contains("Contract draft seeded."));
+    assert!(html.contains("name: sample, version: 2"));
+    assert!(stub
+        .seen()
+        .iter()
+        .any(|row| row.path == "/v1/datasources/orders/introspect"
+            && row.query.as_deref() == Some("draft=contract")));
 }
