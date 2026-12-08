@@ -2889,9 +2889,13 @@ mod tests {
         assert!(body.contains(r#"href="/admin/tokens/issue""#), "{body}");
         let body = body_string(get(&state, "/admin/tokens/issue", Some("m"), false).await).await;
         assert!(body.contains(r#"action="/admin/tokens/issue""#), "{body}");
-        assert!(body.contains(r#"name="_csrf""#));
-        // With it: the note, the badge, and no form or button on either.
-        for path in ["/admin/tokens", "/admin/tokens/issue"] {
+        assert!(body.contains(r#"method="get""#));
+        assert!(!body.contains(r#"name="_csrf""#));
+        let review = body_string(get(&state, TOKEN_REVIEW, Some("m"), false).await).await;
+        assert!(review.contains(r#"name="_csrf""#));
+        assert!(plan_in(&review).is_some());
+        // View-only readers see the notice and the badge.
+        for path in ["/admin/tokens", "/admin/tokens/issue", TOKEN_REVIEW] {
             let body = body_string(get(&state, path, Some("m"), true).await).await;
             assert!(body.contains("view-only passthrough"), "{body}");
             assert!(body.contains(r#"<span class="badge">view-only</span>"#));
@@ -6938,7 +6942,7 @@ operators:
             &state,
             "/admin/tokens/issue",
             &session_cookie(&handle),
-            &format!("_csrf={csrf}&{form}"),
+            &token_confirmation(&body, &csrf),
         )
         .await;
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);

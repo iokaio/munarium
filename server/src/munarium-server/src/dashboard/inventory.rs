@@ -460,7 +460,7 @@ pub(super) async fn collection(
     };
     let collection_path = collection_path(&c.id);
     let indexes = match crate::collections_api::op_collection_indexes(&state, tenant, &c.id).await {
-        Ok(rows) => html_table(
+        Ok(rows) => states::stacked_table(
             &[
                 "index version",
                 "active",
@@ -500,6 +500,7 @@ pub(super) async fn collection(
                     ]
                 })
                 .collect::<Vec<_>>(),
+            "No built index versions. Run an index build to create a version.",
         ),
         Err(e) => store_note(&e),
     };
