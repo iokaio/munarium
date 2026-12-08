@@ -29,6 +29,433 @@ pub(super) fn configure(
     Ok(token)
 }
 
+const ACTION_TOKEN: &str = "s11secretmarker-typed-action";
+
+fn action_post(path: &str, role: Role, fields: &[(&str, &str)]) -> Request<Body> {
+    let form = fields
+        .iter()
+        .map(|(name, value)| format!("{name}={}", crate::dashboard::path_segment(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let mut request = Request::post(path)
+        .header("authorization", format!("Bearer {MGMT_TOKEN}"))
+        .header("content-type", "application/x-www-form-urlencoded");
+    if role == Role::View {
+        request = request.header(VIEW_ONLY_HEADER, "1");
+    }
+    request.body(Body::from(form)).unwrap()
+}
+
+fn input_value<'a>(html: &'a str, name: &str) -> &'a str {
+    html.split_once(&format!(r#"name="{name}" value=""#))
+        .unwrap_or_else(|| panic!("missing {name} on review"))
+        .1
+        .split_once('"')
+        .unwrap()
+        .0
+}
+
+async fn action_csrf(state: &AppState) -> String {
+    let path = "/admin/matrix";
+    let req = request(path, Role::Mgmt);
+    match crate::dashboard::admin_auth(state, req.headers()).await {
+        Ok(admin) => admin.csrf,
+        Err(response) => panic!("action fixture sign-in returned {}", response.status()),
+    }
+}
+
+#[tokio::test]
+async fn s11_matrix_actions_follow_the_catalogue_and_audit_the_submitted_request() {
+    let pki = RunPki::generate();
+    let rendered = run_case(
+        &Case::page("/admin/matrix")
+            .matrix(Transport::Plaintext, Condition::Healthy)
+            .matrix_registry_data(),
+        &pki,
+    )
+    .await
+    .unwrap();
+    let state = &rendered.state;
+    let stub = rendered.matrix.as_ref().unwrap();
+    let old = run_case(
+        &Case::page("/admin/matrix").matrix(Transport::Tls, Condition::OldVersion),
+        &pki,
+    )
+    .await
+    .unwrap();
+    let old_csrf = action_csrf(&old.state).await;
+    for kind in [
+        "datasources",
+        "document-sources",
+        "contracts",
+        "metricviews",
+        "dataviews",
+        "mappings",
+    ] {
+        stub.set(
+            "GET",
+            &format!("/v1/{kind}/sample"),
+            Reply::Yaml("metadata: {name: sample, version: 2}\n".into()),
+        );
+    }
+    stub.set(
+        "GET",
+        "/v1/document-sources/sample/pass",
+        Reply::Json(
+            200,
+            json!({"assetRef":"sample@2", "enumerationId":"pass-1"}),
+        ),
+    );
+    stub.set(
+        "GET",
+        "/v1/mappings/sample/promotion",
+        Reply::Json(
+            200,
+            json!({
+                "mapping":"sample@2", "mode":"authoritative", "promoted":true,
+                "promoted_version":2, "promoted_at":MATRIX_TIME, "authority_scopes":1,
+                "latest_run":{"run_id":"reconcile-1","state":"ok","observations":2,
+                              "discrepancies":0,"ambiguous":0,"findings_filed":0,"proposals":0},
+                "gates":{"identity_precision":1.0,"value_conformance":1.0,
+                         "min_identity_precision":0.9,"min_value_conformance":0.9,
+                         "observations":2,"run_id":"reconcile-1"}
+            }),
+        ),
+    );
+    let principal = json!({
+        "tenant":TENANT, "roles":["rw"], "operator":false,
+        "actor":"shared-fixture", "via":"server-console-shared", "auth_disabled":false
+    });
+    let accepted =
+        json!({"accepted":1,"jobs":["job-1"],"detail":ACTION_TOKEN,"principal":principal});
+    let mut cases = vec![
+        (
+            "probe",
+            "datasources/sample/probe",
+            'A',
+            json!({"source":"sample","reachable":true,"breaker":"closed","principal":principal}),
+        ),
+        (
+            "introspect",
+            "datasources/sample/introspect",
+            'A',
+            json!({"source":"sample","posture":{"ok":true,"principal":"database-reader"},"principal":principal}),
+        ),
+        ("sync", "datasources/sample/sync", 'B', accepted.clone()),
+        (
+            "document-sync",
+            "document-sources/sample/sync",
+            'B',
+            accepted.clone(),
+        ),
+        ("mapping-run", "mappings/sample/run", 'B', accepted),
+        (
+            "reset-pass",
+            "document-sources/sample/reset-pass",
+            'C',
+            json!({"assetRef":"sample@2","reset":true,"principal":principal}),
+        ),
+        (
+            "acknowledge",
+            "document-denials/ddn-00000000-0000-0000-0000-000000000001/acknowledge",
+            'C',
+            json!({"id":"ddn-00000000-0000-0000-0000-000000000001","acknowledged":true,"principal":principal}),
+        ),
+        (
+            "promote",
+            "mappings/sample/promote",
+            'C',
+            json!({"mapping":"sample@2","mode":"authoritative","promoted":true,"authority_scopes":1,"principal":principal}),
+        ),
+        (
+            "demote",
+            "mappings/sample/demote",
+            'C',
+            json!({"mapping":"sample@2","mode":"authoritative","promoted":false,"authority_scopes":1,"principal":principal}),
+        ),
+        (
+            "rollback",
+            "mappings/sample/rollback",
+            'C',
+            json!({"mapping":"sample@2","decision_id":"ticket","superseded":1,"skipped_no_prior":0,
+                   "already_rolled_back":0,"disputed":0,"principal":principal}),
+        ),
+    ];
+    for (slug, upstream) in [
+        ("verify-contract", "contracts/sample/verify"),
+        ("verify-metric-view", "metricviews/sample/verify"),
+        ("verify-data-view", "dataviews/sample/verify"),
+    ] {
+        cases.push((
+            slug,
+            upstream,
+            'B',
+            json!({"contract":"sample","passed":2,"failed":0,"principal":principal}),
+        ));
+    }
+    let (_, source) = fetch(state, "/admin/matrix/sources/sample", Role::Mgmt).await;
+    let csrf = input_value(&source, "_csrf");
+    let mut last_request_id = String::new();
+    for (slug, upstream, tier, success) in cases {
+        let upstream = format!("/v1/{upstream}");
+        let target = if slug == "acknowledge" {
+            "ddn-00000000-0000-0000-0000-000000000001"
+        } else {
+            "sample"
+        };
+        let path = format!("/admin/matrix/actions/{slug}/{target}");
+        let (status, review) = fetch(state, &path, Role::Mgmt).await;
+        let plan = if tier == 'A' {
+            assert_eq!(status, 405, "{slug}");
+            ""
+        } else {
+            assert_eq!(status, 200, "{slug}");
+            assert!(review.contains(&upstream), "{slug}");
+            assert!(review.contains("when you submit"), "{slug}");
+            let role = if matches!(slug, "reset-pass" | "acknowledge") {
+                "mgmt"
+            } else {
+                "rw"
+            };
+            assert!(review.contains(&format!("Matrix {role} token")), "{slug}");
+            assert!(review.contains("without TLS.</p>"), "{slug}");
+            assert!(!review.contains(ACTION_TOKEN), "{slug}");
+            assert_eq!(review.contains(r#"name="confirm""#), tier == 'C', "{slug}");
+            input_value(&review, "plan")
+        };
+        let fields = |csrf, plan, confirmation| {
+            [
+                ("_csrf", csrf),
+                ("plan", plan),
+                ("confirm", confirmation),
+                ("decision_id", "ticket"),
+                ("reason", "reviewed"),
+                ("matrix_token", ACTION_TOKEN),
+            ]
+        };
+        let (status, unavailable) = render_request(
+            &old.state,
+            action_post(
+                &path,
+                Role::Mgmt,
+                &fields(&old_csrf, "previous-review", target),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409, "{slug}");
+        assert!(unavailable.contains("upgrade Matrix"), "{slug}");
+        let count = stub
+            .seen()
+            .iter()
+            .filter(|req| req.method == "POST")
+            .count();
+        for (role, form, expected) in [
+            (Role::Mgmt, fields("", plan, target), 403),
+            (Role::Mgmt, fields(&old_csrf, plan, target), 403),
+            (Role::View, fields(csrf, plan, target), 403),
+        ] {
+            let (status, _) = render_request(state, action_post(&path, role, &form)).await;
+            assert_eq!(status, expected, "{slug}");
+        }
+        if tier != 'A' {
+            let (status, _) = render_request(
+                state,
+                action_post(&path, Role::Mgmt, &fields(csrf, "stale", target)),
+            )
+            .await;
+            assert_eq!(status, 409, "{slug}");
+        }
+        if tier == 'C' {
+            let (status, _) = render_request(
+                state,
+                action_post(&path, Role::Mgmt, &fields(csrf, plan, "wrong")),
+            )
+            .await;
+            assert_eq!(status, 422, "{slug}");
+        }
+        assert_eq!(
+            stub.seen()
+                .iter()
+                .filter(|req| req.method == "POST")
+                .count(),
+            count,
+            "{slug}"
+        );
+        for (reply, expected, marker) in [
+            (Reply::Json(200, success), 200, "shared-fixture"),
+            (
+                Reply::Json(
+                    403,
+                    json!({"type":"https://munarium.ioka.io/problems/matrix/tenant_mismatch",
+                "detail":"The credential belongs to a different tenant."}),
+                ),
+                403,
+                "tenant_mismatch",
+            ),
+            (Reply::Json(503, json!({})), 502, "unreachable"),
+            (Reply::Json(500, json!({})), 502, "could not complete"),
+        ] {
+            stub.set("POST", &upstream, reply);
+            let (status, body) = render_request(
+                state,
+                action_post(&path, Role::Mgmt, &fields(csrf, plan, target)),
+            )
+            .await;
+            assert_eq!(status, expected, "{slug} {body}");
+            assert!(body.contains(marker), "{slug} {marker}");
+            assert!(body.contains(&upstream), "{slug}");
+            assert!(!body.contains(ACTION_TOKEN), "{slug}");
+            let requests = stub.seen();
+            let matches = requests
+                .iter()
+                .rev()
+                .find(|req| req.method == "POST")
+                .unwrap();
+            assert_eq!(matches.path, upstream, "{slug}");
+            if slug == "reset-pass" {
+                let query = matches.query.as_deref().unwrap();
+                assert!(query.contains("expectedAssetRef=sample%402"), "{query}");
+                assert!(query.contains("expectedEnumerationId=pass-1"), "{query}");
+            }
+            let header = |name| {
+                matches
+                    .headers
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.as_str())
+                    .unwrap()
+            };
+            assert_eq!(header("x-munarium-expected-tenant"), TENANT);
+            assert!(body.contains(header("x-munarium-request-id")), "{slug}");
+            last_request_id = header("x-munarium-request-id").into();
+        }
+        let mut sent = 4;
+        if tier == 'C' {
+            stub.set(
+                "POST",
+                &upstream,
+                Reply::Json(
+                    409,
+                    json!({
+                        "type":"https://munarium.ioka.io/problems/matrix/stale_review",
+                        "detail":"The reviewed revision changed.",
+                        "refusal":{
+                            "class":"invalid",
+                            "code":"stale_review",
+                            "message":"The reviewed revision changed."
+                        }
+                    }),
+                ),
+            );
+            let (status, body) = render_request(
+                state,
+                action_post(&path, Role::Mgmt, &fields(csrf, plan, target)),
+            )
+            .await;
+            assert_eq!(status, 409, "{slug}");
+            assert!(body.contains("stale_review"), "{slug}");
+            sent += 1;
+        }
+        assert_eq!(
+            stub.seen()
+                .iter()
+                .filter(|req| req.method == "POST")
+                .count(),
+            count + sent
+        );
+    }
+    assert!(stub.seen().iter().all(|req| req.method == "POST"
+        || !req
+            .headers
+            .iter()
+            .any(|(_, value)| value.contains(ACTION_TOKEN))));
+    assert!(old
+        .matrix
+        .as_ref()
+        .unwrap()
+        .seen()
+        .iter()
+        .all(|req| req.method != "POST"));
+    let (status, audit) = render_request(
+        state,
+        request(
+            "/v1/reports/console-actions?product=matrix&limit=200",
+            Role::Mgmt,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(audit.contains("matrix.mapping.rollback"));
+    assert!(audit.contains("tenant_mismatch"));
+    assert!(audit.contains(&last_request_id));
+    assert!(!audit.contains(ACTION_TOKEN));
+}
+
+#[tokio::test]
+async fn s11_postgres_keeps_the_matrix_action_request_and_outcome() {
+    let Ok(database_url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("S-11 PostgreSQL case requires MUNARIUM_TEST_DATABASE_URL");
+        return;
+    };
+    let pki = RunPki::generate();
+    let stub = stubs::matrix(&pki, Transport::Tls, Condition::Healthy).await;
+    let mut config =
+        crate::providers_api::usage_tests::test_config(Some(database_url), auth(), false);
+    let _service_file = configure(&mut config, &pki, &stub).unwrap();
+    replies(&stub, Condition::Healthy, false, true, None);
+    let path = "/admin/matrix/actions/probe/pg-fixture";
+    stub.set(
+        "POST",
+        "/v1/datasources/pg-fixture/probe",
+        Reply::Json(
+            200,
+            json!({
+                "source":"pg-fixture", "reachable":true, "breaker":"closed"
+            }),
+        ),
+    );
+    let state = AppState::new(config).await.unwrap();
+    let csrf = action_csrf(&state).await;
+    let (status, body) = render_request(
+        &state,
+        action_post(
+            path,
+            Role::Mgmt,
+            &[("_csrf", &csrf), ("matrix_token", ACTION_TOKEN)],
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let id = stub
+        .seen()
+        .into_iter()
+        .find(|req| req.method == "POST")
+        .and_then(|req| {
+            req.headers
+                .into_iter()
+                .find(|(name, _)| name == "x-munarium-request-id")
+        })
+        .unwrap()
+        .1;
+    let row: (String, String, String, String) = sqlx::query_as(
+        "SELECT product, action, target, outcome FROM console_actions WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(TENANT)
+    .bind(uuid::Uuid::parse_str(&id).unwrap())
+    .fetch_one(state.pg_pool().unwrap()).await.unwrap();
+    assert_eq!(
+        row,
+        (
+            "matrix".into(),
+            "matrix.source.probe".into(),
+            "pg-fixture".into(),
+            "ok".into()
+        )
+    );
+    assert!(body.contains(&id));
+    assert!(!body.contains(ACTION_TOKEN));
+}
+
 pub(super) fn replies(
     stub: &Stub,
     condition: Condition,
@@ -41,10 +468,11 @@ pub(super) fn replies(
         "../../../../../tests/fixtures/matrix-management/version.json"
     ))
     .unwrap();
-    version["capabilities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("journal-filters"));
+    version["capabilities"].as_array_mut().unwrap().extend([
+        json!("journal-filters"),
+        json!("expected-tenant"),
+        json!("conditional-decisions"),
+    ]);
     version["server_configured"] = json!(false);
     version["server_compatibility"] = json!("unknown");
     match condition {
@@ -380,6 +808,55 @@ mod tests {
             );
             assert!(!rendered.matrix.unwrap().saw_value(MATRIX_TOKEN), "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn s11_proxy_review_uses_the_matrix_grant_and_never_prompts_for_a_token() {
+        let issuer = Issuer::start().await;
+        let mapping = mapping_file();
+        let token = issuer.sign(&issuer.claims("alice"), "issuer-key");
+        let pki = RunPki::generate();
+        let stub = stubs::matrix(&pki, Transport::Plaintext, Condition::Healthy).await;
+        let mut config = crate::providers_api::usage_tests::test_config(None, auth(), false);
+        let _token_file = configure(&mut config, &pki, &stub).unwrap();
+        let path = "/admin/matrix/actions/sync/sample";
+        stub.set(
+            "GET",
+            "/v1/datasources/sample",
+            Reply::Yaml("metadata: {name: sample, version: 2}\n".into()),
+        );
+        for roles in [json!(["mgmt"]), json!(["mgmt", "rw"])] {
+            replies(
+                &stub,
+                Condition::Healthy,
+                false,
+                true,
+                Some((&issuer.url, "s06-a")),
+            );
+            stub.set("GET", "/v1/whoami", Reply::Json(200, json!({
+                "tenant":"s06-a", "roles":roles, "operator":true, "issuer":issuer.url,
+                "subject":"alice", "actor":"alice", "via":"server-console", "auth_disabled":false
+            })));
+            let state = proxy_test_state(&issuer, config.clone(), mapping.path(), false).await;
+            let (status, body) = proxy_page(&state, path, &token).await;
+            assert_eq!(status, 200, "{body}");
+            assert!(!body.contains(r#"type="password""#), "{body}");
+            assert!(!body.contains(&token), "{body}");
+            if roles.as_array().unwrap().len() == 1 {
+                assert!(body.contains("Your Matrix role does not include rw."));
+                assert!(!body.contains(r#"name="plan""#));
+            } else {
+                let warning = body
+                    .rfind("Your sign-in token is forwarded to Matrix without TLS.")
+                    .unwrap();
+                let button = body
+                    .find(r#"<button type="submit">Sync now</button>"#)
+                    .unwrap();
+                assert!(warning < button);
+                assert!(body.contains(r#"name="plan""#));
+            }
+        }
+        assert!(stub.seen().iter().all(|request| request.method != "POST"));
     }
 
     #[tokio::test]

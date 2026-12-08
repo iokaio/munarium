@@ -6,6 +6,7 @@ use super::super::{
     states::{timestamp, Panel},
 };
 use super::{
+    operate::{self, Action},
     sources::yaml_panel,
     status::{link, pairs, query_url, section, table, Page},
 };
@@ -65,12 +66,44 @@ pub(super) async fn list(
     let slices = slices.map_or_else(String::new, |result| {
         section("Query document slices", page.result(result, slice_table))
     });
+    let denial_actions = match &denials {
+        Ok(report) if !report.events.is_empty() => {
+            operate::controls(
+                client,
+                admin,
+                id,
+                &[Action::Acknowledge],
+                false,
+                |available| {
+                    denial_table(report, query.query_document.as_deref(), |id| {
+                        available.target(id)
+                    })
+                },
+                |error| {
+                    format!(
+                        "{}{}",
+                        page.failure(error),
+                        denial_table(report, query.query_document.as_deref(), |_| String::new())
+                    )
+                },
+            )
+            .await
+        }
+        _ => String::new(),
+    };
+    let denial_panel = if denial_actions.is_empty() || admin.read_only() {
+        page.result(denials, |report| {
+            denial_table(&report, query.query_document.as_deref(), |_| String::new())
+        })
+    } else {
+        denial_actions
+    };
     let body = [
         section("Document sources", page.result(assets, |report| catalog(report, false))),
         section("Query documents", format!("{}<p>Queue a slice with <code>mxctl query-documents run &lt;name&gt; --slice &lt;YYYY-MM-DD&gt;</code>.</p>",
             page.result(documents, |report| catalog(report, true)))),
         slices,
-        section("Pending document denials", page.result(denials, |report| denial_table(report, query.query_document.as_deref()))),
+        section("Pending document denials", denial_panel),
     ].concat();
     page.render(&body, None)
 }
@@ -112,7 +145,11 @@ fn catalog(report: AssetListResponse, query_document: bool) -> String {
     )
 }
 
-fn denial_table(report: PendingDocumentDenials, selected: Option<&str>) -> String {
+fn denial_table(
+    report: &PendingDocumentDenials,
+    selected: Option<&str>,
+    action: impl Fn(&str) -> String,
+) -> String {
     let next = report.next.as_deref().map_or_else(String::new, |after| {
         let mut query = vec![("after", after)];
         query.extend(selected.map(|name| ("query_document", name)));
@@ -120,7 +157,7 @@ fn denial_table(report: PendingDocumentDenials, selected: Option<&str>) -> Strin
     });
     let rows = report
         .events
-        .into_iter()
+        .iter()
         .map(|row| {
             vec![
                 esc(&row.id),
@@ -130,6 +167,7 @@ fn denial_table(report: PendingDocumentDenials, selected: Option<&str>) -> Strin
                 esc(row.mapped_class.as_deref().unwrap_or("—")),
                 esc(row.server_path.as_deref().unwrap_or("—")),
                 timestamp(&row.observed_at),
+                action(&row.id),
             ]
         })
         .collect();
@@ -143,7 +181,8 @@ fn denial_table(report: PendingDocumentDenials, selected: Option<&str>) -> Strin
                 "Reason",
                 "Mapped class",
                 "Server path",
-                "Observed"
+                "Observed",
+                "Action"
             ],
             rows,
             "Pending denials appear here.",
@@ -258,6 +297,21 @@ pub(super) async fn detail(
             .render()
         })
     });
+    let actions = if asset.is_ok() {
+        let controls = operate::controls(
+            client,
+            admin,
+            id,
+            &[Action::DocumentSync, Action::ResetPass],
+            false,
+            |available| available.target(&name),
+            |error| page.failure(error),
+        )
+        .await;
+        section("Document source actions", controls)
+    } else {
+        String::new()
+    };
     let body = [
         format!(
             "<p>{}</p><p>Document source <code>{}</code></p>",
@@ -265,6 +319,7 @@ pub(super) async fn detail(
             esc(&name)
         ),
         section("Committed item status", format!("{lookup}{status}")),
+        actions,
         section(
             "Document skips",
             page.result(skips, |report| skip_table(report, &path, item)),

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Current verifiable assets and their latest recorded outcomes.
 
-use super::{section, MatrixPage, Panel};
+use super::{
+    operate::{self, Action},
+    section, MatrixPage, Panel,
+};
 use crate::charts::esc;
 use crate::dashboard::states::{stacked_table, timestamp_text};
 use crate::matrix_mgmt::{
@@ -45,20 +48,50 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
     if let Err(error) = &report {
         body.push_str(&section("Verification results", &page.error(error)));
     }
-    for (title, kind, assets) in [
-        ("Contracts", "QueryContract", contracts),
-        ("Metric views", "MetricView", metrics),
-        ("Data views", "DataView", views),
+    for (title, kind, assets, action) in [
+        (
+            "Contracts",
+            "QueryContract",
+            contracts,
+            Action::VerifyContract,
+        ),
+        ("Metric views", "MetricView", metrics, Action::VerifyMetric),
+        ("Data views", "DataView", views, Action::VerifyData),
     ] {
-        body.push_str(&section(
-            title,
-            &page.panel(assets, |assets| rows(assets, kind, &report)),
-        ));
+        let content = match assets {
+            Ok(assets) if !assets.assets.is_empty() && !page.admin.read_only() => {
+                operate::controls(
+                    client,
+                    &page.admin,
+                    &page.request_id,
+                    &[action],
+                    true,
+                    |available| rows(&assets, kind, &report, |name| available.target(name)),
+                    |error| {
+                        format!(
+                            "{}{}",
+                            page.error(error),
+                            rows(&assets, kind, &report, |_| String::new())
+                        )
+                    },
+                )
+                .await
+            }
+            other => page.panel(other, |assets| {
+                rows(&assets, kind, &report, |_| String::new())
+            }),
+        };
+        body.push_str(&section(title, &content));
     }
     page.render(StatusCode::OK, body).await
 }
 
-fn rows(assets: AssetListResponse, kind: &str, report: &ResultOf<VerificationsReport>) -> String {
+fn rows(
+    assets: &AssetListResponse,
+    kind: &str,
+    report: &ResultOf<VerificationsReport>,
+    action: impl Fn(&str) -> String,
+) -> String {
     if assets.assets.is_empty() {
         return Panel::Empty {
             appears: "No assets of this kind are registered.",
@@ -89,11 +122,11 @@ fn rows(assets: AssetListResponse, kind: &str, report: &ResultOf<VerificationsRe
                     ),
                 Err(_) => "Verification history unavailable".into(),
             };
-            vec![esc(&asset.asset_ref), result]
+            vec![esc(&asset.asset_ref), result, action(&asset.name)]
         })
         .collect::<Vec<_>>();
     Panel::Ok(stacked_table(
-        &["Asset", "Latest recorded verification"],
+        &["Asset", "Latest recorded verification", "Action"],
         &rows,
         "",
     ))

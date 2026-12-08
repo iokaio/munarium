@@ -63,7 +63,7 @@ and API references when applying them to a new deployment.
 | [guides/server-1.4.md](guides/server-1.4.md) | Published 1.4.0 (2026-10-09): Haiku 5.5, Governance Platform changes, upgrade, testing, CI and release/deployment checklist |
 | [guides/collection-vocabularies.md](guides/collection-vocabularies.md) | Versioned vocabulary generation, scoped search, collection queries, publication governance, checked answers, original-file authorization and upgrade/rollback |
 | [guides/getting-started.md](guides/getting-started.md) | From the published Docker image to a persistent corpus application: authenticated writes, shapes, runbooks, ingestion, index approval and evidence retrieval, with optional model completion |
-| [guides/console.md](guides/console.md) | Monitor Matrix status, sources and jobs, and inspect journal entries, verification results, mappings and registry history in the Server console |
+| [guides/console.md](guides/console.md) | Monitor Matrix, review and run actions, and trace their outcomes in the Server console |
 | [guides/console-proxy-sign-on.md](guides/console-proxy-sign-on.md) | Deploy browser proxy sign-on, map operators, and configure upstream TLS, break-glass access or first-run token sign-in |
 | [guides/managing-key-and-secrets.md](guides/managing-key-and-secrets.md) | Supported AI providers, environment and Docker file secrets, provider verification, rotation and revocation, PostgreSQL passwords, API tokens and capability signing keys |
 | [guides/datastore.md](guides/datastore.md) | Complete Datastore configuration, Docker storage setup, artifact builds and verification, promotion, serving rollout, fleet gates, testing, rollback and links to the existing references |

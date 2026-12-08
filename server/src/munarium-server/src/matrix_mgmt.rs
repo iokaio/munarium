@@ -24,6 +24,9 @@ const SHARED: &str = "MUNARIUM_CONSOLE_MATRIX_SHARED";
 const REQUEST_ID: &str = "x-munarium-request-id";
 const OPERATOR_TOKEN: &str = "x-munarium-operator-token";
 const CONSOLE_SESSION: &str = "x-munarium-console-session";
+const EXPECTED_TENANT: &str = "x-munarium-expected-tenant";
+const TENANT_GUARD: &str = "expected-tenant";
+const CONDITIONAL_DECISIONS: &str = "conditional-decisions";
 const READ: Duration = Duration::from_secs(5);
 const WRITE: Duration = Duration::from_secs(30);
 const LONG_ACTION: Duration = Duration::from_secs(60);
@@ -162,6 +165,7 @@ struct Credentials<'a> {
     bearer: Secret,
     operator: Option<&'a Secret>,
     session_label: Option<&'a str>,
+    expected_tenant: Option<&'a str>,
 }
 
 #[derive(Clone, Copy)]
@@ -187,13 +191,13 @@ enum MethodKind {
 }
 
 #[derive(Clone, Copy)]
-enum ActionRole {
+pub(crate) enum ActionRole {
     Rw,
     Mgmt,
 }
 
 impl ActionRole {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Rw => "rw",
             Self::Mgmt => "mgmt",
@@ -407,6 +411,7 @@ impl Client {
                 bearer: service()?,
                 operator: Some(operator),
                 session_label: None,
+                expected_tenant: None,
             });
         }
         let bearer = if let Some(role) = role {
@@ -434,12 +439,53 @@ impl Client {
             bearer,
             operator: None,
             session_label: Some(admin.session.as_deref().unwrap_or("legacy")),
+            expected_tenant: role.map(|_| admin.tenant.tenant_id.as_str()),
         })
     }
 
     /// Whether this client's management reads use the plaintext opt-out.
     pub(crate) fn control_uses_plaintext(&self) -> bool {
         self.control.url.scheme() == "http"
+    }
+
+    pub(crate) fn action_uses_plaintext(&self, verify: bool) -> bool {
+        let plane = if verify { Plane::Query } else { Plane::Control };
+        self.endpoint(plane).url.scheme() == "http"
+    }
+
+    pub(crate) async fn action_availability(
+        &self,
+        admin: &AdminCtx,
+        id: &str,
+        verify: bool,
+    ) -> ResultOf<Option<WhoAmIResponse>> {
+        Self::check_local(admin, true, id)?;
+        let plane = if verify { Plane::Query } else { Plane::Control };
+        let endpoint = self.endpoint(plane);
+        let version = self.discover(endpoint, id).await?;
+        Operation::post("", None, plane, WRITE).check(&version)?;
+        WHOAMI.check(&version)?;
+        if admin.operator_token.is_some() {
+            let creds = self.credentials(admin, None, None, id)?;
+            return self
+                .identity(endpoint, admin, &creds, id, true)
+                .await
+                .map(Some);
+        }
+        if self.settings.shared_disabled {
+            return Err(refused(
+                id,
+                "matrix-shared-disabled",
+                "Shared Matrix actions are disabled.",
+            ));
+        }
+        Operation::post("", Some(TENANT_GUARD), plane, WRITE).check(&version)?;
+        Ok(None)
+    }
+
+    pub(crate) async fn conditional_decisions(&self, id: &str) -> ResultOf<()> {
+        let version = self.discover(&self.control, id).await?;
+        Operation::post("", Some(CONDITIONAL_DECISIONS), Plane::Control, WRITE).check(&version)
     }
 
     /// Discovery is public. A 1.5.x response is useful to callers of this
@@ -592,7 +638,7 @@ impl Client {
         id: &str,
         role: Option<ActionRole>,
         typed: Option<&Secret>,
-    ) -> ResultOf<(Received, WhoAmIResponse)> {
+    ) -> ResultOf<(Received, Option<WhoAmIResponse>)> {
         let write = role.is_some();
         Self::check_local(admin, write, id)?;
         let endpoint = self.endpoint(call.operation.plane);
@@ -612,15 +658,19 @@ impl Client {
             return Err(error);
         }
         let creds = self.credentials(admin, role, typed, id)?;
-        let identity = self
-            .identity(
-                endpoint,
-                admin,
-                &creds,
-                id,
-                !(write && creds.operator.is_none()),
-            )
-            .await?;
+        // Matrix checks the page tenant and action role on the only request
+        // carrying the typed bearer. Proxy identity still uses whoami.
+        if creds.expected_tenant.is_some() {
+            Operation::post("", Some(TENANT_GUARD), call.operation.plane, WRITE)
+                .check(&version)
+                .map_err(|_| {
+                    refused(id, "matrix_capability_missing",
+                    "This Matrix does not advertise the tenant check required for shared actions.")
+                })?;
+            let response = self.send(endpoint, call, id, Some(&creds), true).await?;
+            return Ok((response, None));
+        }
+        let identity = self.identity(endpoint, admin, &creds, id, true).await?;
         if let Some(role) = role
             .map(ActionRole::as_str)
             .filter(|role| !identity.roles.iter().any(|granted| granted == role))
@@ -632,7 +682,7 @@ impl Client {
             ));
         }
         let response = self.send(endpoint, call, id, Some(&creds), write).await?;
-        Ok((response, identity))
+        Ok((response, Some(identity)))
     }
 
     fn unreachable(
@@ -688,6 +738,9 @@ impl Client {
             }
             if let Some(session) = credentials.session_label {
                 request = request.header(CONSOLE_SESSION, session);
+            }
+            if let Some(tenant) = credentials.expected_tenant {
+                request = request.header(EXPECTED_TENANT, tenant);
             }
         }
         request = match call.body {
@@ -796,7 +849,7 @@ impl Client {
         id: &str,
     ) -> ResultOf<T> {
         let (response, identity) = self.perform(call, admin, id, None, None).await?;
-        self.json(response, id, Some(&identity))
+        self.json(response, id, identity.as_ref())
     }
 
     async fn action<T: DeserializeOwned>(
@@ -807,8 +860,32 @@ impl Client {
         role: ActionRole,
         token: Option<&Secret>,
     ) -> ResultOf<T> {
-        let (response, identity) = self.perform(call, admin, id, Some(role), token).await?;
-        self.json(response, id, Some(&identity))
+        let (mut response, identity) = self.perform(call, admin, id, Some(role), token).await?;
+        if let Some(token) = token.filter(|_| identity.is_none()) {
+            // A remote diagnostic can contain input text. Keep the typed
+            // bearer out of both decoded results and refusal fields.
+            if let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(&response.body) {
+                redact_echo(&mut body, token.expose());
+                response.body = serde_json::to_vec(&body).map_err(|_| failure(id))?;
+            }
+        }
+        self.json(response, id, identity.as_ref())
+    }
+}
+
+fn redact_echo(value: &mut serde_json::Value, token: &str) {
+    use serde_json::Value;
+    match value {
+        Value::String(text) if text.contains(token) => {
+            *text = text.replace(token, "[redacted]");
+        }
+        Value::Array(values) => values
+            .iter_mut()
+            .for_each(|value| redact_echo(value, token)),
+        Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|value| redact_echo(value, token)),
+        _ => {}
     }
 }
 
@@ -904,6 +981,7 @@ impl Client {
         job: "/v1/jobs/{id}" => JobRow, Some("jobs"), named;
         effective_config: "/v1/config/effective" => EffectiveConfigResponse, Some("config-effective"), list;
         document_status: "/v1/document-sources/{name}/status" => DocumentSourceItemStatus, None, named;
+        document_pass: "/v1/document-sources/{name}/pass" => DocumentPassStatus, Some(CONDITIONAL_DECISIONS), named;
         document_skips: "/v1/document-sources/{name}/skips" => DocumentSkipPage, None, named;
         document_denials: "/v1/document-denials" => PendingDocumentDenials, None, list;
         query_document_slices: "/v1/query-documents/{name}/slices" => QueryDocumentSlices, None, named;
@@ -915,9 +993,42 @@ impl Client {
         probe: "/v1/datasources/{name}/probe" => ProbeResponse, None, LONG_ACTION, Rw;
         sync: "/v1/datasources/{name}/sync" => JobAccepted, None, WRITE, Rw;
         document_sync: "/v1/document-sources/{name}/sync" => JobAccepted, None, WRITE, Rw;
-        reset_pass: "/v1/document-sources/{name}/reset-pass" => ResetPassResponse, None, WRITE, Mgmt;
         acknowledge_denial: "/v1/document-denials/{id}/acknowledge" => AcknowledgeResponse, None, WRITE, Mgmt;
         mapping_run: "/v1/mappings/{name}/run" => JobAccepted, None, WRITE, Rw;
+    }
+
+    pub(crate) async fn reset_pass(
+        &self,
+        admin: &AdminCtx,
+        id: &str,
+        name: &str,
+        expected: Option<&DocumentPassStatus>,
+        token: Option<&Secret>,
+    ) -> ResultOf<ResetPassResponse> {
+        let mut query = Vec::new();
+        if let Some(pass) = expected {
+            query.push(("expectedAssetRef", pass.asset_ref.as_str()));
+            if let Some(enumeration) = &pass.enumeration_id {
+                query.push(("expectedEnumerationId", enumeration.as_str()));
+            }
+        }
+        self.action(
+            Call {
+                name: Some(name),
+                query: &query,
+                ..Call::new(Operation::post(
+                    "/v1/document-sources/{name}/reset-pass",
+                    expected.map(|_| CONDITIONAL_DECISIONS),
+                    Plane::Control,
+                    WRITE,
+                ))
+            },
+            admin,
+            id,
+            ActionRole::Mgmt,
+            token,
+        )
+        .await
     }
 
     pub(crate) async fn journal(
@@ -1013,7 +1124,7 @@ impl Client {
             ..Call::new(Operation::get(detail, None, Plane::Control))
         };
         let (response, identity) = self.perform(call, admin, id, None, None).await?;
-        String::from_utf8(Self::success(response, id, Some(&identity))?).map_err(|_| failure(id))
+        String::from_utf8(Self::success(response, id, identity.as_ref())?).map_err(|_| failure(id))
     }
 
     pub(crate) async fn verify(

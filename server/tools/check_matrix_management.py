@@ -19,6 +19,7 @@ METHODS = {
     ("post", "/v1/assets"): "ApplyResponse",
     ("post", "/v1/assets/validate"): "ValidateResponse",
     ("post", "/v1/datasources/{name}/introspect"): "IntrospectResponse",
+    ("post", "/v1/document-sources/{name}/reset-pass"): "ResetPassResponse",
     ("post", "/v1/mappings/{name}/promote"): "PromotionStatus",
     ("post", "/v1/mappings/{name}/demote"): "PromotionStatus",
     ("post", "/v1/mappings/{name}/rollback"): "RollbackResponse",
@@ -159,11 +160,26 @@ def errors(doc, source, dto_source):
         if op is None:
             yield f"{label}: operation missing"
             continue
-        if route == "/v1/journal":
+        query_fields = {
+            "/v1/journal": {"kind", "source", "asset", "refusals", "from", "to", "request_id", "cursor"},
+            "/v1/document-sources/{name}/reset-pass": {"expectedAssetRef", "expectedEnumerationId"},
+        }.get(route)
+        if query_fields:
             params = {p["name"] for p in op.get("parameters", []) if p.get("in") == "query"}
-            missing = {"kind", "source", "asset", "refusals", "from", "to", "request_id", "cursor"} - params
+            missing = query_fields - params
             if missing:
                 yield f"{label}: missing query parameters {', '.join(sorted(missing))}"
+        request_dto = {
+            ("post", "/v1/mappings/{name}/promote"): "PromoteRequest",
+            ("post", "/v1/mappings/{name}/demote"): "DecisionRequest",
+            ("post", "/v1/mappings/{name}/rollback"): "DecisionRequest",
+        }.get((method, route))
+        if request_dto:
+            request_schema = op.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema")
+            if request_schema is None:
+                yield f"{label}: request schema missing ({request_dto})"
+            else:
+                yield from schema_errors(doc, structs, request_schema, request_dto, label + " request")
         response = next((value for status, value in op["responses"].items() if status.startswith("2")), {})
         if dto == "text/yaml":
             if "text/yaml" not in response.get("content", {}):

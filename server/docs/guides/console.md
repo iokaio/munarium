@@ -53,3 +53,35 @@ to that kind and version. Older Matrix versions and legacy journal records
 can report drift with only a `name@version` reference. Every matching registry
 asset then shows “drift reported for name@version; Matrix did not report the
 kind.”
+
+### Run a Matrix action
+
+Open the source, document source, verification, or mapping page. Probe and
+introspect run when you submit their form. Sync, verification, and mapping run
+open a review before you confirm. Reset, acknowledge, promote, demote, and
+rollback also ask you to type the reviewed target. Enter a decision ID and
+optionally a reason for mapping decisions. If Matrix returns **stale review**,
+reopen the review and check the current state before confirming again.
+
+Proxy sign-in uses your Matrix role. In shared-credential mode, enter the role’s
+Matrix token for each action. Matrix checks the token’s tenant and role on
+submission and reports the acting credential. The review shows when the token
+will travel to Matrix over plain HTTP.
+
+The request ID on the result joins **Console actions** in Server to **Journal**
+in Matrix. Sync and mapping run link directly to the jobs they queue. If a
+request times out after sending, check the journal by request ID before trying
+again.
+
+| Console action | Matrix role | Direct fallback |
+|---|---|---|
+| Probe or introspect a source | `rw` | `mxctl probe <source>` or `mxctl introspect <source>` |
+| Sync a source | `rw` | `mxctl sync <source>` |
+| Sync a document source | `rw` | `mxctl sync-documents <source>` |
+| Reset document enumeration | `mgmt` | `mxctl reset-document-pass <source>` |
+| Acknowledge a document denial | `mgmt` | `mxctl document-denials acknowledge <id>` |
+| Verify a contract | `rw` | `mxctl verify <contract>` |
+| Verify a metric view or data view | `rw` | `mxctl verify-view <view> --kind metricviews` or `--kind dataviews` |
+| Run a mapping | `rw` | `mxctl reconcile <mapping>` |
+| Promote a mapping | `rw` | `mxctl mappings promote <mapping> --decision <id> --reason <text>` |
+| Demote or roll back a mapping | `rw` | `mxctl mappings demote <mapping> --decision <id>` or `mxctl mappings rollback <mapping> --decision <id>` |
