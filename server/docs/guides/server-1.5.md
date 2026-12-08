@@ -32,11 +32,9 @@ v1.4 response. The new wire fields are release ready by maintainer decision of
 ## API and SDK compatibility
 
 MMP remains major 1; existing paths, protobuf tags and defaults are unchanged.
-SDK packages and their version-handshake targets are published at **1.5.2**,
-declaring the N/N-1 range **1.5/1.4**: `munarium-client` on crates.io and PyPI,
-`Ioka.Munarium.Client` on NuGet, `io.ioka.munarium:munarium-client` on Maven
-Central, and the `munarium-proto` and `munarium-api-types` wire crates on
-crates.io. Published 1.4.0 packages keep their 1.4/1.3 range. See
+SDK packages and their version-handshake targets are at **1.5.3**,
+declaring the N/N-1 range **1.5/1.4**. Published 1.4.0 packages keep their
+1.4/1.3 range. See
 [compatibility](../../../clients/compatibility.json) and the
 [client publication record](../../../clients/README.md#installation-and-publication).
 
@@ -156,6 +154,8 @@ and signature verification.
 
 ## Server 1.5.3
 
+Published 7 December 2026 UTC. See the [signed image and client registry record](../../CONTAINER.md#last-published-image-153).
+
 Upgrade all Server readers, writers and workers before rebuilding an affected
 collection. Server applies additive migration 0092 to record the origin of
 source bindings. Rerun the runbook and complete its normal cutover to restore
@@ -174,12 +174,12 @@ the retention journal before serving.
 
 Matrix 1.5.3 replaces declaration-order selection for interactive Mode B with
 a refusal when two or more permitted authorization classes tie at the highest
-access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/CHANGELOG.md#153--unreleased)
+access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/9d41986c6b69e88879a93896c2b8513cf1737983/CHANGELOG.md#153--released-2026-12-07)
 with Server 1.5.3.
 
 ## Server 1.5.2
 
-[Munarium Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/main/README.md)
+[Munarium Lens](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md)
 is the recommended companion for semantic search; see the [Lens guide](lens.md).
 
 To switch a collection to gte, configure and probe the 768-dimension endpoint,
