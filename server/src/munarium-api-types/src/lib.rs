@@ -1611,8 +1611,10 @@ pub struct TimeseriesResponse {
 }
 
 /// Per-endpoint traffic row (GET /v1/reports/endpoints). `method` is the
-/// recorded interaction method string ("GET /v1/versions/{id}/facts" style
-/// raw paths — the audit trail stores what was called, not the template).
+/// REST route template ("GET /v1/versions/{version_id}/facts"), so calls to
+/// different ids share one row. Interactions without a template keep their
+/// recorded method: REST calls recorded before Server 1.6.0 or matching no
+/// route (the literal path), gRPC calls (the RPC path) and MCP calls.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct EndpointRow {
     pub method: String,

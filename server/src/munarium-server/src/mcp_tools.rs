@@ -814,6 +814,7 @@ impl Record<'_> {
                 request_id: self.request_id.to_string(),
                 plane: "mcp",
                 method: format!("tools/call {}", self.tool),
+                route_template: None,
                 runbook_ref: None,
                 collection_ids: None,
                 token_jti: Some(self.caller.access.jti.clone()).filter(|j| !j.is_empty()),

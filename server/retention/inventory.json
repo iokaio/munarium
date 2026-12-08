@@ -1387,9 +1387,10 @@
         "status": "integer",
         "latency_ms": "integer",
         "created_at": "timestamptz",
-        "instance_id": "text"
+        "instance_id": "text",
+        "route_template": "text"
       },
-      "content": "Capped request/response or hash/length summaries plus uid/session/token/collection/instance ids/status/latency.",
+      "content": "Capped request/response or hash/length summaries plus uid/session/token/collection/instance ids/status/latency and the matched REST route template.",
       "json_content": {
         "request": "Inbound DTO/body including queries and source text; oversized capture becomes sha256/bytes_len.",
         "response": "Outbound DTO/body including quotes/answers/evidence; oversized capture becomes sha256/bytes_len."
@@ -1398,7 +1399,8 @@
       "policy": "interactions",
       "origins": [
         "src/munarium-store-pg/migrations/0010_identity_interactions.sql",
-        "src/munarium-store-pg/migrations/0016_interactions_instance.sql"
+        "src/munarium-store-pg/migrations/0016_interactions_instance.sql",
+        "src/munarium-store-pg/migrations/0095_interactions_route_template.sql"
       ]
     },
     "collections": {
