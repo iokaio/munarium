@@ -39,3 +39,22 @@ For 1.6, use a database login with only the grants the source needs and
 supply its connection string through a Matrix credential reference.
 For Cosmos DB or Azure Blob document sources, use managed identity or
 workload identity.
+
+## SAP connectors
+
+SAP OData is the only SAP connector planned for Matrix in 1.7.
+SAP HANA and legacy SAP ECC are follow-on options.
+
+| Connector | Stage | Scope |
+|---|---|---|
+| SAP OData | First proof-of-concept deliverable | One approved endpoint and an entity-set allowlist. Read-only extraction, bounded paging, schema checks, and controlled evidence publication. Add interactive query support only when explicitly implemented and tested. |
+| SAP HANA | Follow-on option | A separate connector for approved reporting or calculation views where the customer permits database access. Qualify database privileges and business authorization separately. |
+| Legacy SAP ECC | Follow-on option | Use approved Gateway/OData services where available. Scope an RFC/BAPI connector only for a demonstrated requirement and operations verified as read-only. |
+
+**1.6 today.** Matrix has no SAP connector at `iokaio/munarium-matrix`
+revision `8034d4d`. The `msgraph` connector uses OData for Microsoft Graph.
+[Matrix adapter coverage](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/docs/adapters/build-matrix.md) ·
+[Microsoft Graph connector](https://github.com/iokaio/munarium-matrix/blob/8034d4d8882e298d723802c6f30237a3aa35b0e6/docs/adapters/msgraph.md)
+
+**Workaround.** Where an existing adapter applies, use the landing
+adapter for extracts or a supported database adapter to read from a replica.
