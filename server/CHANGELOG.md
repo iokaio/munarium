@@ -94,6 +94,12 @@ for registry availability, digests and public signing instructions. The detailed
   `SessionService.GetSession` as `skipped_json`; both are absent or empty on
   turns recorded earlier. The console's session page shows them. Additive
   migration `0097_session_turn_skipped.sql` adds the nullable column.
+- The operator console's navigation has the eight 1.6.0 groups: `matrix` and
+  `inference` are new, providers move to `inference`, and `platform` gains
+  settings. Pages that later 1.6.0 changes implement (needs attention, the
+  Matrix pages after status, inference endpoints and bindings, console
+  actions, operators and settings) are already routed and show "not yet
+  available". Every existing console URL still serves.
 
 ## 1.5.3 — 2026-12-07
 

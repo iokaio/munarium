@@ -138,6 +138,8 @@ details.table summary { color: var(--muted); font-size: 12px; cursor: pointer; }
 .empty { color: var(--muted); padding: 18px 0; }
 .notice { background: var(--surface); border: 1px solid var(--ring); border-left: 3px solid var(--warning);
           border-radius: 6px; padding: 12px 14px; margin: 12px 0; }
+.card.refused { border-color: var(--critical); }
+.card.error { border-color: var(--critical); border-left: 3px solid var(--critical); }
 form.login { max-width: 340px; margin: 60px auto; background: var(--surface);
              border: 1px solid var(--ring); border-radius: 8px; padding: 20px; }
 form.login input[type=password] { width: 100%; padding: 8px; margin: 8px 0 12px;

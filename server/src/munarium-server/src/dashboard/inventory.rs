@@ -921,6 +921,8 @@ pub(super) fn issue_form_for_test() -> String {
         session: None,
         instance: "i".into(),
         store: "memory",
+        operator: None,
+        operator_token: None,
     };
     issue_form(&admin)
 }
