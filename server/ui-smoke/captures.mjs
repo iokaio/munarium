@@ -71,7 +71,7 @@ export function reviews(ids) {
     ["query-document-run-review", path("matrix/document-sources"), /review slice run/i, "S-11"],
     ["document-reset-pass-review", path("matrix/document-sources/harbour-notices"), /reset/i, "S-11"],
     ["denial-acknowledge-review", path("matrix/document-sources"), /acknowledge/i, "S-11"],
-    ["contract-verification-review", path("matrix/verification"), 'a[href*="/actions/verify-contract/"]', "S-11"],
+    ["contract-verification-review", path("matrix/verification"), 'a[href$="/actions/verify-contract/pier-register"]', "S-11"],
     ["metric-view-verification-review", path("matrix/verification"), 'a[href*="/actions/verify-metric-view/"]', "S-11"],
     ["data-view-verification-review", path("matrix/verification"), 'a[href*="/actions/verify-data-view/"]', "S-11"],
     ["mapping-run-review", path("matrix/mappings/pier-state"), /run mapping/i, "S-11"],

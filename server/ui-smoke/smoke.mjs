@@ -98,7 +98,7 @@ async function captureForms(page, suffix, errors) {
     await check(`token-issue-review-${suffix}`, async () => {
       await visit(page, `${proxy}/admin/tokens/issue`, errors);
       await page.locator('input[name="uid"]').fill("harbour-reviewer");
-      await page.getByRole("checkbox", { name: /query/i }).check();
+      await page.getByRole("checkbox", { name: "query", exact: true }).check();
       const reviewing = page.waitForURL((url) => url.searchParams.get("review") === "1");
       await page.getByRole("button", { name: /review claims/i }).click();
       await reviewing;

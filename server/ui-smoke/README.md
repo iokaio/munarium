@@ -31,11 +31,11 @@ respond with HTTP 200, render a heading and contain zero script elements.
 Browser console and page errors fail the run. The script checks visible text
 and control values for fixture credentials before writing each PNG.
 
-Run with `-Interim` while wave 4 is still in progress. That run prints the
-pending cases. The standard command requires all cases, then runs the
-plaintext variant to capture the transport notices. The full run seeds an
-enrolled collection, an open document enumeration pass and a prior denial
-for the corresponding reviews.
+The standard command requires all cases, then runs the plaintext variant
+to capture the transport notices. The full run seeds an enrolled collection,
+a query document, an open document enumeration pass, a prior denial and a
+promoted mapping for the corresponding reviews. Use `-Interim` for older
+Server revisions without the wave 4 routes. That run prints the skipped cases.
 
 Review the [screenshots](../docs/design/server-ui-1.6/screenshots/README.md)
 before committing them.
