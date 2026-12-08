@@ -22,8 +22,10 @@
 //!   contains [`SECRET_MARKER`];
 //! - every table with more than four columns has a `data-label` on every
 //!   cell, so it can stack at phone width;
-//! - every same-origin link is a served route;
-//! - a `view` page renders no action form;
+//! - every same-origin link is a served route, except links under the
+//!   sign-in proxy's prefix ([`PROXY_PREFIX`]), which the proxy serves;
+//! - a `view` page renders no action form, except the sign-out form
+//!   ([`SIGN_OUT`]): signing out is allowed for `view`;
 //! - the plaintext banner (`data-banner="plaintext"`) is present exactly
 //!   when the listener is plaintext (`MUNARIUM_TLS=disabled`).
 //!
@@ -40,6 +42,7 @@
 //! state; until then a plaintext case is refused by [`configure_listener`]
 //! rather than silently run as TLS.
 
+use super::states::PROXY_PREFIX;
 use super::{html_checks, NAV, VIEW_ONLY_HEADER};
 use crate::charts;
 use crate::config::AuthMode;
@@ -76,6 +79,13 @@ const TENANT: &str = "t";
 
 /// The attribute and value that mark the plaintext-listener banner.
 pub(super) const BANNER: (&str, &str) = ("data-banner", "plaintext");
+
+/// The sign-out route. A `view` session may sign out, so its POST form is
+/// the one form a `view` page may carry.
+const SIGN_OUT: &str = "/admin/logout";
+
+/// The `data-state` marker of a page whose unit has not landed (S-01 stubs).
+const NOT_YET: &[&str] = &["not-yet-available"];
 
 /// Who views the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +223,7 @@ pub(super) fn cases() -> Vec<Case> {
     let cases = vec![
         // overview
         Case::page("/admin"),
+        Case::page("/admin/attention").expect(NOT_YET),
         // traffic
         Case::page("/admin/traffic"),
         Case::page("/admin/endpoints"),
@@ -234,10 +245,25 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/findings"),
         Case::page("/admin/mcp"),
         Case::page("/admin/console-sessions"),
+        Case::page("/admin/console-actions").expect(NOT_YET),
+        Case::page("/admin/operators").expect(NOT_YET),
         // platform
         Case::page("/admin/providers").waive(PROVIDERS_TABLES),
         Case::page("/admin/health").waive(HEALTH_TABLES),
+        Case::page("/admin/settings").expect(NOT_YET),
+        // inference
+        Case::page("/admin/inference").expect(NOT_YET),
+        Case::page("/admin/inference/bindings").expect(NOT_YET),
+        // matrix
         Case::page("/admin/matrix"),
+        Case::page("/admin/matrix/sources").expect(NOT_YET),
+        Case::page("/admin/matrix/document-sources").expect(NOT_YET),
+        Case::page("/admin/matrix/jobs").expect(NOT_YET),
+        Case::page("/admin/matrix/journal").expect(NOT_YET),
+        Case::page("/admin/matrix/verification").expect(NOT_YET),
+        Case::page("/admin/matrix/mappings").expect(NOT_YET),
+        Case::page("/admin/matrix/registry").expect(NOT_YET),
+        Case::page("/admin/matrix/author").expect(NOT_YET),
         // Matrix over each transport and in each condition. The 1.5.3
         // Matrix page reads only Server's own store, so these pin that it
         // renders whatever the peer does; S-09 replaces them with the
@@ -416,7 +442,8 @@ pub(super) fn wide_tables_without_labels(body: &str) -> Vec<usize> {
 
 /// Forms a `view` page must not have: any POST form, and any GET form that
 /// leads somewhere other than the page itself (an action's review page).
-/// A filter form that reloads the same page is reading, not acting.
+/// A filter form that reloads the same page is reading, not acting. The
+/// sign-out POST to exactly [`SIGN_OUT`] is allowed: `view` may sign out.
 fn action_forms(path: &str, body: &str) -> Vec<String> {
     let own = path.split('?').next().unwrap_or(path);
     html_checks::tags(body)
@@ -424,7 +451,9 @@ fn action_forms(path: &str, body: &str) -> Vec<String> {
         .filter(|t| !t.closing && t.name == "form")
         .filter(|t| {
             let method = t.attr("method").unwrap_or("get").to_ascii_lowercase();
-            method != "get" || t.attr("action").is_some_and(|a| a != own)
+            let action = t.attr("action");
+            let sign_out = method == "post" && action == Some(SIGN_OUT);
+            !sign_out && (method != "get" || action.is_some_and(|a| a != own))
         })
         .map(|t| t.attr("action").unwrap_or("").to_string())
         .collect()
@@ -447,6 +476,16 @@ pub(super) fn local_links(body: &str) -> BTreeSet<String> {
         .filter(|h| h.starts_with('/') && !h.starts_with("//"))
         .map(|h| charts_unescape(h.split('#').next().unwrap_or(h)))
         .filter(|h| !h.is_empty())
+        .collect()
+}
+
+/// The same-origin links the harness follows: every local link except
+/// those under [`PROXY_PREFIX`], which the sign-in proxy in front of
+/// Server serves and Server's router never does.
+pub(super) fn followed_links(body: &str) -> BTreeSet<String> {
+    local_links(body)
+        .into_iter()
+        .filter(|l| !l.starts_with(PROXY_PREFIX))
         .collect()
 }
 
@@ -566,7 +605,7 @@ pub(super) async fn link_failures(case: &Case, rendered: &Rendered) -> Vec<Strin
         r => r,
     };
     let mut out = Vec::new();
-    for link in local_links(&rendered.body) {
+    for link in followed_links(&rendered.body) {
         let (status, body) = fetch(&rendered.state, &link, role).await;
         if !is_served(status, &body) {
             out.push(format!(
@@ -817,6 +856,66 @@ mod tests {
             !page_failures(&view, 200, &review).is_empty(),
             "a review form is acting"
         );
+    }
+
+    /// Only links under the proxy prefix are exempt from the served-route
+    /// check; a look-alike path is still followed.
+    #[tokio::test]
+    async fn only_proxy_links_skip_the_served_route_check() {
+        let body = format!(
+            r##"<html><body><a href="{PROXY_PREFIX}start?rd=%2Fadmin">s</a><a href="/oauth2x/start">x</a><a href="/oauth2">y</a><a href="/admin/oauth2/start">z</a></body></html>"##
+        );
+        let followed: Vec<String> = followed_links(&body).into_iter().collect();
+        assert_eq!(
+            followed,
+            ["/admin/oauth2/start", "/oauth2", "/oauth2x/start"]
+        );
+        // The stale sign-in link the state panel renders is under the prefix.
+        assert!(super::super::states::stale_sign_in_href("/admin").starts_with(PROXY_PREFIX));
+        // And end to end: the proxy link passes, the look-alikes fail.
+        let pki = RunPki::generate();
+        let case = Case::page("/admin");
+        let mut r = run_case(&case, &pki).await.unwrap();
+        r.body = body;
+        let failures = link_failures(&case, &r).await;
+        assert_eq!(failures.len(), 3, "{failures:?}");
+        for link in ["/admin/oauth2/start", "/oauth2", "/oauth2x/start"] {
+            let named = format!("link {link} is not a served route");
+            assert!(failures.iter().any(|f| f.contains(&named)), "{failures:?}");
+        }
+        assert!(
+            !failures
+                .iter()
+                .any(|f| f.contains(&format!("link {PROXY_PREFIX}"))),
+            "{failures:?}"
+        );
+    }
+
+    /// A `view` page may carry the sign-out form, and only that one.
+    #[test]
+    fn view_may_sign_out_and_nothing_else() {
+        let view = good_case().view();
+        let logout = |action: &str, method: &str| {
+            GOOD.replace(
+                r#"<form class="action" method="post" action="/x">"#,
+                &format!(r#"<form class="action" method="{method}" action="{action}">"#),
+            )
+        };
+        assert!(
+            page_failures(&view, 200, &logout(SIGN_OUT, "post")).is_empty(),
+            "signing out is allowed for view"
+        );
+        for (action, method) in [
+            ("/admin/logout/x", "post"),
+            ("/admin/logoutx", "post"),
+            ("/admin/logout?next=/admin/tokens", "post"),
+            ("/admin/tokens/issue", "post"),
+        ] {
+            assert!(
+                !page_failures(&view, 200, &logout(action, method)).is_empty(),
+                "{method} {action} is an action form"
+            );
+        }
     }
 
     #[test]

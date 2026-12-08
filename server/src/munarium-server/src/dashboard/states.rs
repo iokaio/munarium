@@ -368,6 +368,11 @@ impl Panel<'_> {
     }
 }
 
+/// The path prefix the sign-in proxy (oauth2-proxy) serves in front of
+/// Server in proxy mode. Server never routes it, so the page harness does
+/// not follow links under it. Fixed for now; S-07 may make it configurable.
+pub(crate) const PROXY_PREFIX: &str = "/oauth2/";
+
 /// The proxy's sign-in start, returning to `page`. Only a console path is
 /// accepted as the return target, so the link can never send an operator
 /// to another site; anything else returns to `/admin`. A query is kept,
@@ -379,7 +384,7 @@ pub(crate) fn stale_sign_in_href(page: &str) -> String {
         && !page.contains('\\')
         && !page.chars().any(char::is_control);
     let target = if local { page } else { "/admin" };
-    format!("/oauth2/start?rd={}", super::path_segment(target))
+    format!("{PROXY_PREFIX}start?rd={}", super::path_segment(target))
 }
 
 /// The panel a planned page shows until the unit that owns it lands.
