@@ -1,0 +1,11 @@
+{
+  "type": "https://munarium.ioka.io/problems/matrix/source_unavailable",
+  "status": 422,
+  "title": "source unavailable",
+  "detail": "Matrix could not reach the source.",
+  "refusal": {
+    "class": "unavailable",
+    "code": "source_unavailable",
+    "message": "Matrix could not reach the source."
+  }
+}

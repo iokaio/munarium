@@ -237,6 +237,10 @@
           "{python}",
           "tools/matrix_pin.py",
           "--check"
+        ],
+        [
+          "{python}",
+          "tools/check_matrix_management.py"
         ]
       ],
       "features": "default",

@@ -1,0 +1,11 @@
+{
+  "tenant": "tenant-a",
+  "roles": ["mgmt", "rw"],
+  "operator": true,
+  "issuer": "https://issuer.example.invalid",
+  "subject": "operator-a",
+  "display_name": "Operator A",
+  "actor": "https://issuer.example.invalid#operator-a",
+  "via": "server-console",
+  "auth_disabled": false
+}

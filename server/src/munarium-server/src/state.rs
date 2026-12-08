@@ -196,6 +196,7 @@ pub struct AppState {
     /// useless: a fresh client discards the connection pool, and a fresh
     /// breaker never sees a second failure so it never trips.
     pub matrix_http: reqwest::Client,
+    pub(crate) matrix_management: Option<crate::matrix_mgmt::Client>,
     pub matrix_breaker: Arc<crate::evidence_providers::CircuitBreaker>,
     /// Load-shed ceilings (MUNARIUM_MAX_CONCURRENCY, one per plane): the
     /// capture middleware try-acquires a permit per /v1 (REST) or /mmp.v1.
@@ -805,6 +806,8 @@ impl AppState {
             std::time::Duration::from_secs(5),
             &config.outbound,
         )?;
+        let matrix_management =
+            crate::matrix_mgmt::Client::from_config(&config).map_err(KernelError::InvalidInput)?;
         let matrix_breaker = Arc::new(crate::evidence_providers::CircuitBreaker::default());
 
         // Resolved once, here, rather than read per request: a mode that could
@@ -829,6 +832,7 @@ impl AppState {
         let state = Arc::new(Self {
             platform,
             matrix_http,
+            matrix_management,
             matrix_breaker,
             config,
             stores,

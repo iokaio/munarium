@@ -220,6 +220,32 @@ where one host serves both, as a single-host compose deployment does. Nothing is
 between the two consoles, and no crate crosses the tree boundary in either
 direction.
 
+### Matrix management for the unified console
+
+Set `MUNARIUM_MATRIX_CONTROL_URL` when Matrix runs a separate control
+process. It defaults to `MUNARIUM_MATRIX_BASE_URL`. Verification actions
+use the base URL when the query plane has a separate address. Both URLs
+use HTTPS by default and can trust an extra CA through
+`MUNARIUM_CA_BUNDLE_FILE`. The management client has its own deadlines
+and can read Matrix when the evidence circuit breaker is open.
+
+Set `MUNARIUM_MATRIX_CONSOLE_TOKEN_REF` to an environment variable name
+or `file:<path>`. In proxy sign-on, Server sends that bearer alongside
+the current verified ID token. Matrix resolves its own tenant and roles.
+In token sign-in, reads use the configured bearer with Matrix `mgmt`
+authority. For each write, enter a token with the role shown on the action.
+Resetting a document-source pass and acknowledging a document denial require
+`mgmt`. Other writes require `rw`. `MUNARIUM_CONSOLE_MATRIX_SHARED=disabled` makes
+token sign-in read-only for Matrix. Server verifies that Matrix resolves
+the same tenant before it reads data or submits an action.
+
+The Operators page shows the resolved identity from each service. It accepts
+an identity from a Matrix with authentication disabled only when Server also
+runs with authentication disabled. A
+Matrix release without capability discovery can report its version only.
+A timed-out Matrix write may have landed. Use the action's request ID to
+look it up when Matrix advertises `journal-filters`.
+
 ### The circuit breaker
 
 Per instance, per provider, shared by every tenant. It trips after consecutive

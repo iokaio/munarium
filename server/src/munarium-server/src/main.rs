@@ -78,6 +78,7 @@ mod interactions;
 #[cfg(test)]
 mod json_persistence_tests;
 mod listener_tls;
+mod matrix_mgmt;
 mod max_tokens_api;
 mod mcp;
 mod mcp_generation;

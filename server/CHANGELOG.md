@@ -12,6 +12,12 @@ for registry availability, digests and public signing instructions. The detailed
   Console HSTS, plaintext banners and public-origin sign-in links follow
   the listener and configured public URL.
 
+- The unified console discovers Matrix capabilities over verified HTTPS and
+  compares the current operator with Matrix on the Operators page. Split-role
+  deployments can set a separate Matrix control address. Document-source pass
+  resets and denial acknowledgements require Matrix `mgmt`. Mapping decisions
+  carry the console action ID so they can be found in the Matrix journal.
+
 - The operator console supports opt-in [proxy sign-on](docs/guides/console-proxy-sign-on.md).
   Server verifies the proxy's ID token on each console request and binds a
   revocable session to the mapped operator, tenant and role. Migration 0093
