@@ -27,15 +27,16 @@ const CONSOLE_SESSION: &str = "x-munarium-console-session";
 const EXPECTED_TENANT: &str = "x-munarium-expected-tenant";
 const TENANT_GUARD: &str = "expected-tenant";
 const CONDITIONAL_DECISIONS: &str = "conditional-decisions";
-const QUERY_DOCUMENT_RUN: Operation = Operation::post(
-    "/v1/query-documents/{name}/runs",
-    Some("query-document-runs"),
-    Plane::Control,
-    WRITE,
-);
 const DECISION_ID: &str = "x-munarium-decision-id";
 const EXPECTED_ASSET_VERSION: &str = "x-munarium-expected-asset-version";
 const DECISION_ID_CORRELATION: &str = "decision-id-correlation";
+pub(crate) const QUERY_DOCUMENT_RUNS: &str = "query-document-runs";
+const QUERY_DOCUMENT_RUN: Operation = Operation::post(
+    "/v1/query-documents/{name}/runs",
+    Some(QUERY_DOCUMENT_RUNS),
+    Plane::Control,
+    WRITE,
+);
 const READ: Duration = Duration::from_secs(5);
 const WRITE: Duration = Duration::from_secs(30);
 const LONG_ACTION: Duration = Duration::from_secs(60);
@@ -497,6 +498,11 @@ impl Client {
     pub(crate) async fn conditional_decisions(&self, id: &str) -> ResultOf<()> {
         let version = self.discover(&self.control, id).await?;
         Operation::post("", Some(CONDITIONAL_DECISIONS), Plane::Control, WRITE).check(&version)
+    }
+
+    pub(crate) async fn decision_id_correlation(&self, id: &str) -> ResultOf<()> {
+        let version = self.discover(&self.control, id).await?;
+        Operation::post("", Some(DECISION_ID_CORRELATION), Plane::Control, WRITE).check(&version)
     }
 
     pub(crate) async fn query_document_run_available(&self, id: &str) -> ResultOf<()> {

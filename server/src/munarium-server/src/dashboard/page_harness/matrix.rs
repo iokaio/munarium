@@ -65,6 +65,138 @@ async fn action_csrf(state: &AppState) -> String {
 }
 
 #[tokio::test]
+#[ignore = "requires the disposable HTTPS Matrix S-11 fixtures"]
+async fn s11_live_query_document_principal_and_tenant_guard() {
+    use crate::matrix_mgmt::{Error, JournalFilters};
+    use munarium_providers::outbound::OutboundPolicy;
+
+    let url = std::env::var("S11_MATRIX_LIVE_URL").unwrap();
+    let disabled = std::env::var("S11_MATRIX_LIVE_DISABLED_URL").unwrap();
+    for address in [&url, &disabled] {
+        let parsed = reqwest::Url::parse(address).unwrap();
+        assert_eq!(parsed.scheme(), "https");
+        assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+    }
+    let settings =
+        |key: &str| (key == crate::matrix_mgmt::TOKEN_REF).then(|| "S11_MATRIX_MGMT".into());
+    let mut config = crate::providers_api::usage_tests::test_config(None, auth(), false);
+    config.outbound = OutboundPolicy::from_env().unwrap();
+    config.matrix_management =
+        crate::matrix_mgmt::Settings::from_lookup(&config.outbound, settings).unwrap();
+    config.matrix_base_url = Some(url);
+    let mut disabled_config = config.clone();
+    disabled_config.matrix_base_url = Some(disabled);
+    let disabled_client = crate::matrix_mgmt::Client::from_config(&disabled_config)
+        .unwrap()
+        .unwrap();
+    let state = AppState::new(config).await.unwrap();
+    let path = "/admin/matrix/actions/query-document-run/fictional-pipeline";
+    let day = "2026-09-30";
+    let (_, list) = fetch(&state, "/admin/matrix/document-sources", Role::Mgmt).await;
+    assert!(list.contains(path), "{list}");
+    let (status, review) = fetch(&state, &format!("{path}?slice={day}"), Role::Mgmt).await;
+    assert_eq!(status, 200, "{review}");
+    let csrf = input_value(&review, "_csrf");
+    let plan = input_value(&review, "plan");
+    let post = |token| {
+        action_post(
+            path,
+            Role::Mgmt,
+            &[
+                ("_csrf", csrf),
+                ("plan", plan),
+                ("slice", day),
+                ("matrix_token", token),
+            ],
+        )
+    };
+    let other = crate::config::resolve_secret("S11_MATRIX_OTHER_RW").unwrap();
+    let (status, refused) = render_request(&state, post(&other)).await;
+    assert_eq!(status, 403, "{refused}");
+    assert!(refused.contains("tenant_mismatch"));
+    let mgmt = crate::config::resolve_secret("S11_MATRIX_MGMT").unwrap();
+    assert_eq!(render_request(&state, post(&mgmt)).await.0, 403);
+    let rw = crate::config::resolve_secret("S11_MATRIX_RW").unwrap();
+    let (status, result) = render_request(&state, post(&rw)).await;
+    assert_eq!(status, 200, "{result}");
+    assert!(result.contains("shared:t:rw") && result.contains("/admin/matrix/jobs/"));
+    assert!(result.contains("query_document=fictional-pipeline"));
+    assert!(!result.contains(&rw));
+
+    let (_, audit) = render_request(
+        &state,
+        request("/v1/reports/console-actions?product=matrix", Role::Mgmt),
+    )
+    .await;
+    let audit: Value = serde_json::from_str(&audit).unwrap();
+    let action_id = audit["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["action"] == "matrix.querydoc.run" && row["outcome"] == "ok")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let auth = request("/admin/matrix", Role::Mgmt);
+    let admin = crate::dashboard::admin_auth(&state, auth.headers())
+        .await
+        .unwrap();
+    let client = state.matrix_management.as_ref().unwrap();
+    let journal = client
+        .journal(
+            &admin,
+            action_id,
+            &JournalFilters {
+                request_id: Some(action_id),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(journal
+        .entries
+        .iter()
+        .any(|entry| entry.request_id.as_deref() == Some(action_id)
+            && entry.actor.as_deref() == Some("shared:t:rw")
+            && entry.outcome == "ok"));
+
+    client.conditional_decisions(action_id).await.unwrap();
+    client.decision_id_correlation(action_id).await.unwrap();
+    let stale = crate::matrix_mgmt::dto::DecisionRequest {
+        decision_id: "s11-live-stale-review".into(),
+        reason: None,
+        expected_promotion: Some(crate::matrix_mgmt::dto::ExpectedPromotion {
+            mapping_version: 1,
+            promoted_at: "2026-09-30 00:00:00+00".into(),
+        }),
+    };
+    let typed = crate::dashboard::Secret::new(rw);
+    let error = client
+        .demote(
+            &admin,
+            &uuid::Uuid::new_v4().to_string(),
+            "s11-unregistered",
+            &stale,
+            Some(&typed),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Refused { code, from_matrix: true, .. } if code == "stale_review")
+    );
+
+    let mut default_tenant = admin;
+    default_tenant.tenant.tenant_id = "tenant-default".into();
+    let error = disabled_client
+        .sync(&default_tenant, action_id, "unregistered", Some(&typed))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Refused { code, from_matrix: true, .. } if code == "tenant_unverified")
+    );
+}
+
+#[tokio::test]
 async fn s11_query_document_run_reviews_and_submits_a_slice() {
     let pki = RunPki::generate();
     let rendered = run_case(
@@ -138,6 +270,15 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
             403,
             "Matrix rw is required.",
         ),
+        (
+            Reply::Json(
+                403,
+                json!({"type":"https://munarium.ioka.io/problems/matrix/tenant_unverified",
+                       "detail":"Matrix authentication is disabled."}),
+            ),
+            403,
+            "tenant_unverified",
+        ),
         (Reply::Json(503, json!({})), 502, "unreachable"),
     ] {
         stub.set("POST", upstream, reply);
@@ -154,7 +295,7 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
         .iter()
         .filter(|request| request.method == "POST")
         .collect();
-    assert_eq!(writes.len(), 3);
+    assert_eq!(writes.len(), 4);
     assert!(writes.iter().all(|request| {
         request.path == upstream
             && request.headers.iter().any(|(name, value)| {
@@ -168,7 +309,7 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
                 .iter()
                 .any(|(_, value)| value.contains(ACTION_TOKEN)))
             .count(),
-        3
+        writes.len()
     );
     let (_, audit) = render_request(
         state,
@@ -185,6 +326,7 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
         .1;
     assert!(audit.contains(request_id));
     assert!(audit.contains("invalid-slice-date"));
+    assert!(audit.contains("tenant_unverified"));
     assert!(!audit.contains(ACTION_TOKEN));
 
     let stub = stubs::matrix(&pki, Transport::Tls, Condition::Healthy).await;
@@ -198,15 +340,75 @@ async fn s11_query_document_run_reviews_and_submits_a_slice() {
     assert!(!version["capabilities"]
         .as_array()
         .unwrap()
-        .contains(&json!("query-document-runs")));
+        .contains(&json!(crate::matrix_mgmt::QUERY_DOCUMENT_RUNS)));
     stub.set("GET", "/version", Reply::Json(200, version));
     stub.set("GET", "/v1/query-documents", listing);
     let unsupported = AppState::new(config).await.unwrap();
     let (_, catalogue) = fetch(&unsupported, "/admin/matrix/document-sources", Role::Mgmt).await;
     assert!(catalogue.contains("sample"));
     assert!(!catalogue.contains(path));
-    assert!(catalogue.contains("query-document-runs"));
+    assert!(catalogue.contains(crate::matrix_mgmt::QUERY_DOCUMENT_RUNS));
     assert!(stub.seen().iter().all(|request| request.method != "POST"));
+}
+
+#[tokio::test]
+async fn s11_mapping_decisions_require_both_advertised_capabilities() {
+    let pki = RunPki::generate();
+    for (present, missing) in [
+        ("conditional-decisions", "decision-id-correlation"),
+        ("decision-id-correlation", "conditional-decisions"),
+    ] {
+        let stub = stubs::matrix(&pki, Transport::Tls, Condition::Healthy).await;
+        let mut config = crate::providers_api::usage_tests::test_config(None, auth(), false);
+        let _token_file = configure(&mut config, &pki, &stub).unwrap();
+        replies(&stub, Condition::Healthy, false, true, None);
+        let mut version: Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/matrix-management/version.json"
+        ))
+        .unwrap();
+        version["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("expected-tenant"), json!(present)]);
+        stub.set("GET", "/version", Reply::Json(200, version));
+        stub.set(
+            "GET",
+            "/v1/mappings/sample",
+            Reply::Yaml("metadata: {name: sample, version: 2}\n".into()),
+        );
+        let state = AppState::new(config).await.unwrap();
+        let (status, page) = fetch(&state, "/admin/matrix/mappings/sample", Role::Mgmt).await;
+        assert_eq!(status, 200);
+        assert!(page.contains("/admin/matrix/actions/mapping-run/sample"));
+        assert!(page.contains(missing));
+        let csrf = action_csrf(&state).await;
+        for action in ["promote", "demote", "rollback"] {
+            let path = format!("/admin/matrix/actions/{action}/sample");
+            assert!(!page.contains(&path));
+            let (status, review) = fetch(&state, &path, Role::Mgmt).await;
+            assert_eq!(status, 200);
+            assert!(review.contains(missing));
+            assert!(!review.contains(r#"name="plan""#));
+            let (status, result) = render_request(
+                &state,
+                action_post(
+                    &path,
+                    Role::Mgmt,
+                    &[
+                        ("_csrf", &csrf),
+                        ("plan", "previous-review"),
+                        ("confirm", "sample"),
+                        ("decision_id", "ticket"),
+                        ("matrix_token", ACTION_TOKEN),
+                    ],
+                ),
+            )
+            .await;
+            assert_eq!(status, 409, "{action} without {missing}");
+            assert!(result.contains(missing));
+        }
+        assert!(stub.seen().iter().all(|request| request.method != "POST"));
+    }
 }
 
 #[tokio::test]
@@ -637,7 +839,8 @@ pub(super) fn replies(
         json!("journal-filters"),
         json!("expected-tenant"),
         json!("conditional-decisions"),
-        json!("query-document-runs"),
+        json!("decision-id-correlation"),
+        json!(crate::matrix_mgmt::QUERY_DOCUMENT_RUNS),
     ]);
     version["server_configured"] = json!(false);
     version["server_compatibility"] = json!("unknown");
