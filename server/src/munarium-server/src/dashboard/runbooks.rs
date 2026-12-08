@@ -12,6 +12,7 @@ use super::{
     stale_form, state_badge, store_note, window_picker, CsrfOnlyForm, Tone, WindowParam,
 };
 use crate::charts::{self, esc};
+use crate::console_audit::{self, Completion, ServerAction};
 use crate::reports_api;
 use crate::runbooks_api;
 use crate::state::AppState;
@@ -1029,26 +1030,32 @@ pub(super) async fn approve_confirm(
     State(state): State<Arc<AppState>>,
     Path((run_id, ordinal)): Path<(String, usize)>,
     headers: HeaderMap,
-    Form(form): Form<ApproveConfirmForm>,
+    form: Result<Form<ApproveConfirmForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
-    let admin = match admin_auth(&state, &headers).await {
+    let action = ServerAction::StepApprove(&run_id, ordinal);
+    let admin = match super::console_actions::action_auth(&state, &headers, action).await {
         Ok(c) => c,
         Err(r) => return r,
     };
-    if admin.view_only {
-        return notice(
+    console_audit::record_action(&state, &admin, action, async {
+    if admin.read_only() {
+        return super::console_actions::view_refusal(
             &admin,
             "runbooks",
             "Run",
             "view-only passthrough — approve on the server's own /admin",
         );
     }
+    let Form(form) = match form {
+        Ok(form) => form,
+        Err(error) => return Completion::Refused("invalid-form").respond(error.into_response()),
+    };
     if !csrf_ok(&admin, &form._csrf) {
-        return stale_form(&admin, "runbooks", "Run");
+        return Completion::Refused("csrf").respond(stale_form(&admin, "runbooks", "Run"));
     }
     let title = approve_title(&run_id, ordinal);
     if form.confirm.trim() != run_id {
-        return render_approve_review(
+        return Completion::Refused("confirmation-mismatch").respond(render_approve_review(
             &state,
             &admin,
             &run_id,
@@ -1056,21 +1063,21 @@ pub(super) async fn approve_confirm(
             StatusCode::UNPROCESSABLE_ENTITY,
             Some("The identifier you typed does not match this run's id. Nothing was approved."),
         )
-        .await;
+        .await);
     }
     let rw = match rw_credential(&state, &admin, &form.rw_token) {
         Ok(ctx) => ctx,
-        Err(msg) => return notice(&admin, "runbooks", &title, &msg),
+        Err(msg) => return Completion::Refused("rw-credential").respond(notice(&admin, "runbooks", &title, &msg)),
     };
     // R7: the same heavy admission the REST approval gets, held until the
     // inline resume finishes.
     let Some(_permit) = crate::admission::admit_console(&state, "POST", APPROVE_CONFIRM_ROUTE)
     else {
-        return overloaded(&admin, &title, &run_id, ordinal);
+        return Completion::Refused("overloaded").respond(overloaded(&admin, &title, &run_id, ordinal));
     };
     let run = match runbooks_api::op_get_run(&state, &admin.tenant.tenant_id, &run_id).await {
         Ok(r) => r,
-        Err(e) => return error_panel(&admin, "runbooks", &title, &e),
+        Err(e) => return Completion::from_error(&e).respond(error_panel(&admin, "runbooks", &title, &e)),
     };
     let conflict = |msg: &str| {
         (
@@ -1092,12 +1099,12 @@ pub(super) async fn approve_confirm(
     match run.steps.iter().find(|s| s.ordinal as usize == ordinal) {
         Some(s) if s.state == "awaiting_approval" => {}
         Some(s) => {
-            return conflict(&format!(
+            return Completion::Refused("step-not-awaiting-approval").respond(conflict(&format!(
                 "This step is {}, not awaiting approval. Nothing changed.",
                 s.state
-            ))
+            )))
         }
-        None => return conflict("This run has no such step. Nothing changed."),
+        None => return Completion::Refused("not-found").respond(conflict("This run has no such step. Nothing changed.")),
     }
     if !super::plan_ok(
         &admin,
@@ -1106,21 +1113,22 @@ pub(super) async fn approve_confirm(
         &step_revision(&run, ordinal),
         &form.plan,
     ) {
-        return conflict(
+        return Completion::Refused("stale-plan").respond(conflict(
             "This confirmation no longer matches the run, operator or server it was reviewed against (the run changed, another credential is submitting it, or the server restarted). Nothing was approved; review it again.",
-        );
+        ));
     }
     match runbooks_api::op_approve_step(&state, &rw.tenant_id, &run_id, ordinal).await {
-        Ok(_) => Redirect::to(&format!("/admin/runs/{}", path_segment(&run_id))).into_response(),
+        Ok(_) => Completion::Ok.respond(Redirect::to(&format!("/admin/runs/{}", path_segment(&run_id))).into_response()),
         // The locked recheck found the step no longer awaiting approval:
         // another confirmation (or `/v1`) approved it first.
         Err(munarium_core::KernelError::InvalidInput(msg))
             if msg.contains("not awaiting_approval") =>
         {
-            conflict("This step was approved by another request first. Nothing changed.")
+            Completion::Refused("step-not-awaiting-approval").respond(conflict("This step was approved by another request first. Nothing changed."))
         }
-        Err(e) => notice(&admin, "runbooks", &title, &e.to_string()),
+        Err(e) => Completion::from_error(&e).respond(notice(&admin, "runbooks", &title, &e.to_string())),
     }
+    }).await
 }
 
 #[cfg(test)]

@@ -1605,6 +1605,305 @@ mod tests {
             .unwrap()
     }
 
+    async fn audit_rows(
+        state: &AppState,
+        tenant: &str,
+        action: &str,
+    ) -> Vec<crate::console_audit::ConsoleAction> {
+        crate::console_audit::list(
+            state,
+            tenant,
+            &crate::console_audit::ReportQuery {
+                action: Some(action.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .rows
+    }
+
+    #[tokio::test]
+    async fn s05_console_action_report_is_tenant_scoped_and_matches_grpc() {
+        use munarium_proto::mmp::v1::{self as pb, server_api_service_server::ServerApiService};
+        let AuthMode::Static(mut tokens) = static_auth() else {
+            unreachable!()
+        };
+        tokens.push(("other-mgmt".into(), "t2".into(), "mgmt".into()));
+        let state = state(AuthMode::Static(tokens)).await;
+        let path = "/admin/runs/run-secret-marker/steps/3/approve/confirm";
+        let form = "_csrf=csrf-secret-marker&plan=plan-secret-marker&confirm=confirm-secret-marker&rw_token=credential-secret-marker";
+        let response = post_form(&state, path, "m", form).await;
+        let id = response.headers()["x-request-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        // A refused authenticated attempt is one row. A bad credential
+        // cannot assign its attempt to any tenant.
+        post_form(&state, path, "invalid-credential", form).await;
+        let rows = audit_rows(&state, "t", "run.step.approve").await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].outcome, "refused");
+        assert_eq!(rows[0].refusal_code.as_deref(), Some("csrf"));
+        assert_eq!(rows[0].id.to_string(), id);
+
+        let mutation = "/admin/tokens/issue";
+        let response = post_form(&state, mutation, "m", "_csrf=csrf-secret-marker").await;
+        assert!(response.headers().contains_key("x-request-id"));
+        let rows = audit_rows(&state, "t", "token.issue").await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].refusal_code.as_deref(), Some("csrf"));
+        let page = get(
+            &state,
+            "/admin/console-actions?operator=&product=&action=&outcome=&from=&to=",
+            Some("m"),
+            false,
+        )
+        .await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let page = body_string(page).await;
+        assert!(page.contains("run.step.approve"));
+        assert!(!page.contains("secret-marker"));
+
+        let query = "/v1/reports/console-actions?action=run.step.approve&limit=1";
+        let rest = send(
+            &state,
+            axum::http::Request::get(query)
+                .header("authorization", "Bearer m")
+                .header("x-munarium-uid", "operator")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(rest.status(), StatusCode::OK);
+        let rest = body_string(rest).await;
+        assert!(!rest.contains("secret-marker"));
+        let rpc = crate::grpc_api::ServerApiSvc::new(state.clone());
+        let request = |token: &str| {
+            let mut r = tonic::Request::new(pb::ServerApiRequest {
+                query_parameters: vec![
+                    pb::ServerApiParameter {
+                        name: "action".into(),
+                        value: "run.step.approve".into(),
+                    },
+                    pb::ServerApiParameter {
+                        name: "limit".into(),
+                        value: "1".into(),
+                    },
+                ],
+                ..Default::default()
+            });
+            r.metadata_mut()
+                .insert("authorization", format!("Bearer {token}").parse().unwrap());
+            r.metadata_mut()
+                .insert("munarium-uid", "operator".parse().unwrap());
+            r
+        };
+        let grpc = rpc
+            .console_actions_report(request("m"))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(grpc.status, 200);
+        assert_eq!(grpc.body, rest.into_bytes());
+        assert_eq!(
+            rpc.console_actions_report(request("w"))
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::PermissionDenied
+        );
+        let other = rpc
+            .console_actions_report(request("other-mgmt"))
+            .await
+            .unwrap()
+            .into_inner();
+        let other: serde_json::Value = serde_json::from_slice(&other.body).unwrap();
+        assert_eq!(other["rows"], serde_json::json!([]));
+        let empty =
+            body_string(get(&state, "/admin/console-actions", Some("other-mgmt"), false).await)
+                .await;
+        assert!(!empty.contains("run.step.approve"));
+    }
+
+    async fn s05_writer_contract(state: &AppState) {
+        use crate::console_audit::{self as audit, Completion, ReportQuery, ServerAction};
+        let tenant = TenantCtx {
+            tenant_id: format!("s05-audit-{}", uuid::Uuid::new_v4().simple()),
+            role: "mgmt".into(),
+            disabled_mode: false,
+        };
+        let other = TenantCtx {
+            tenant_id: format!("{}-other", tenant.tenant_id),
+            ..tenant.clone()
+        };
+        let operator = Operator {
+            issuer: "issuer".into(),
+            subject: "operator-subject".into(),
+            display: "Operator".into(),
+            role: ConsoleRole::Mgmt,
+            sign_in: SignInKind::Proxy,
+        };
+        let first = audit::begin(
+            state,
+            &tenant,
+            None,
+            operator.sign_in,
+            Some(&operator),
+            ServerAction::SignIn,
+        )
+        .await
+        .unwrap();
+        let second = audit::begin(
+            state,
+            &tenant,
+            None,
+            operator.sign_in,
+            Some(&operator),
+            ServerAction::SignOut,
+        )
+        .await
+        .unwrap();
+        audit::begin(
+            state,
+            &other,
+            None,
+            operator.sign_in,
+            Some(&operator),
+            ServerAction::SignInRefused,
+        )
+        .await
+        .unwrap()
+        .finish(state, Completion::Refused("forbidden"))
+        .await
+        .unwrap();
+        first.finish(state, Completion::Ok).await.unwrap();
+        let q = ReportQuery {
+            operator: Some("operator-subject".into()),
+            product: Some("server".into()),
+            limit: Some(1),
+            ..Default::default()
+        };
+        let page = audit::list(state, &tenant.tenant_id, &q).await.unwrap();
+        assert_eq!(page.rows[0].outcome, "unknown");
+        assert_eq!(page.rows[0].action, "sign-out");
+        assert_eq!(page.rows[0].subject.as_deref(), Some("operator-subject"));
+        let q = ReportQuery {
+            cursor: page.next_cursor,
+            ..q
+        };
+        let page = audit::list(state, &tenant.tenant_id, &q).await.unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].action, "sign-in");
+        assert_eq!(page.rows[0].outcome, "ok");
+        assert!(page.next_cursor.is_none());
+        let refused = audit_rows(state, &other.tenant_id, "sign-in.refused").await;
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].outcome, "refused");
+        second.finish(state, Completion::Failed).await.unwrap();
+        let rows = audit_rows(state, &tenant.tenant_id, "sign-out").await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].outcome, "failed");
+
+        audit::record_unscoped_signin_refusal(state, audit::SignInRefusal::InvalidToken);
+        assert_eq!(
+            state
+                .metrics
+                .counter_sum("munarium_console_signin_refused_total", "invalid-token"),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn s05_console_action_store_on_memory() {
+        let state = state(static_auth()).await;
+        s05_writer_contract(&state).await;
+    }
+
+    async fn s05_postgres_state() -> Option<(Arc<AppState>, String)> {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("S-05 PostgreSQL test requires MUNARIUM_TEST_DATABASE_URL");
+            return None;
+        };
+        let tenant = format!("s05-{}", uuid::Uuid::new_v4().simple());
+        let mut config = test_config(AuthMode::Static(vec![(
+            "m".into(),
+            tenant.clone(),
+            "mgmt".into(),
+        )]));
+        config.store = StoreKind::Postgres;
+        config.database_url = Some(url);
+        let state = AppState::new(config).await.unwrap();
+        Some((state, tenant))
+    }
+
+    #[tokio::test]
+    async fn s05_console_action_store_and_issue_on_postgres() {
+        let Some((state, tenant)) = s05_postgres_state().await else {
+            return;
+        };
+        s05_writer_contract(&state).await;
+
+        let path = "/admin/tokens/issue";
+        let form = |csrf: &str| {
+            format!("_csrf={csrf}&uid=fixture-uid&access_level=1&scope_query=on&compartments=&runbook_refs=&ttl_secs=60")
+        };
+        post_form(&state, path, "m", &form("invalid-csrf-marker")).await;
+        let response = post_form(&state, path, "m", &form(&csrf_for(&state, "m"))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_string(response).await;
+        assert!(body.contains("token minted"), "{body}");
+        let rows = audit_rows(&state, &tenant, "token.issue").await;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].outcome, "ok");
+        let jti = rows[0].target.as_deref().unwrap();
+        assert!(jti.starts_with("tok-"));
+        let token = crate::reports_api::op_get_token(&state, &tenant, jti)
+            .await
+            .unwrap();
+        assert_eq!(token.issued_by, "admin-console");
+        assert_eq!(rows[1].refusal_code.as_deref(), Some("csrf"));
+    }
+
+    #[tokio::test]
+    async fn s05_console_issue_records_operator_subject_on_postgres() {
+        use axum::extract::FromRequest;
+
+        let Some((state, tenant)) = s05_postgres_state().await else {
+            return;
+        };
+        let request = axum::http::Request::post("/admin/tokens/issue")
+            .header("authorization", "Bearer m")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(axum::body::Body::from(format!(
+                "_csrf={}&uid=fixture-recipient&access_level=1&scope_query=on&ttl_secs=60",
+                csrf_for(&state, "m")
+            )))
+            .unwrap();
+        // S-06 resolves the operator during authentication. Supply that
+        // context directly and call the same issuance path as the handler.
+        let mut admin = admin_auth(&state, request.headers()).await.unwrap();
+        admin.operator = Some(Operator {
+            issuer: "fixture-issuer".into(),
+            subject: "fixture-operator-subject".into(),
+            display: "Fixture Operator".into(),
+            role: ConsoleRole::Mgmt,
+            sign_in: SignInKind::Proxy,
+        });
+        let form = axum::Form::<inventory::IssueForm>::from_request(request, &state).await;
+        let response = inventory::token_issue_as(&state, &admin, form).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let rows = audit_rows(&state, &tenant, "token.issue").await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].outcome, "ok");
+        let jti = rows[0].target.as_deref().unwrap();
+        let token = crate::reports_api::op_get_token(&state, &tenant, jti)
+            .await
+            .unwrap();
+        assert_eq!(token.issued_by, "fixture-operator-subject");
+    }
+
     fn csrf_for(state: &AppState, bearer: &str) -> String {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -1662,8 +1961,13 @@ mod tests {
         "/admin/health",
     ];
 
-    /// Navigation pages added after v1.4 (ClearView U10 and U12).
-    const NEW_PAGES: &[&str] = &["/admin/console-sessions", "/admin/build-jobs", "/admin/mcp"];
+    /// Implemented navigation pages added after v1.4.
+    const NEW_PAGES: &[&str] = &[
+        "/admin/console-sessions",
+        "/admin/build-jobs",
+        "/admin/mcp",
+        "/admin/console-actions",
+    ];
 
     /// Navigation pages planned for 1.6.0 (unit S-01 registers them; each
     /// serves the "not yet available" panel until its own unit lands).
@@ -1679,7 +1983,6 @@ mod tests {
         "/admin/matrix/author",
         "/admin/inference",
         "/admin/inference/bindings",
-        "/admin/console-actions",
         "/admin/operators",
         "/admin/settings",
     ];
@@ -2406,6 +2709,23 @@ mod tests {
         .await;
         assert_eq!(resp.status(), StatusCode::CONFLICT);
         assert_eq!(revoked_at(&state, &tenant, &changed).await, Some(v1_time));
+
+        let rows = audit_rows(&state, &tenant, "token.revoke").await;
+        assert_eq!(rows.iter().filter(|r| r.outcome == "ok").count(), 1);
+        for code in [
+            "confirmation-mismatch",
+            "csrf",
+            "forbidden",
+            "view-only",
+            "stale-plan",
+            "already-revoked",
+        ] {
+            assert!(
+                rows.iter()
+                    .any(|row| row.refusal_code.as_deref() == Some(code)),
+                "missing refusal {code}"
+            );
+        }
     }
 
     const APPROVAL_SHAPE: &str = "apiVersion: munarium.ioka.io/v1\nkind: Shape\nmetadata: {name: approval, version: 1}\nspec:\n  fact:\n    schema: {type: object}\n";
@@ -2655,6 +2975,23 @@ mod tests {
         .await;
         assert_eq!(resp.status(), StatusCode::CONFLICT);
         assert_eq!(step_state(&state, &tenant, &changed, 3).await, "done");
+
+        let rows = audit_rows(&state, &tenant, "run.step.approve").await;
+        assert_eq!(rows.iter().filter(|r| r.outcome == "ok").count(), 1);
+        for code in [
+            "confirmation-mismatch",
+            "rw-credential",
+            "forbidden",
+            "view-only",
+            "stale-plan",
+            "overloaded",
+        ] {
+            assert!(
+                rows.iter()
+                    .any(|row| row.refusal_code.as_deref() == Some(code)),
+                "missing refusal {code}"
+            );
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -4893,6 +5230,22 @@ spec:
         let body =
             body_string(get_with_cookie(&state, "/admin/console-sessions", &cookie).await).await;
         assert!(body.contains(">revoked</span>"), "{body}");
+
+        let rows = audit_rows(&state, "t", "console-session.revoke").await;
+        assert_eq!(rows.iter().filter(|r| r.outcome == "ok").count(), 1);
+        for code in [
+            "confirmation-mismatch",
+            "csrf",
+            "view-only",
+            "stale-plan",
+            "already-revoked",
+        ] {
+            assert!(
+                rows.iter()
+                    .any(|row| row.refusal_code.as_deref() == Some(code)),
+                "missing refusal {code}"
+            );
+        }
     }
 
     // -- PostgreSQL: two replicas over one database -------------------------

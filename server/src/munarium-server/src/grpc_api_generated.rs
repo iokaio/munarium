@@ -294,6 +294,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn budgets(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/reports/budgets", "application/json").await
     }
+    async fn console_actions_report(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reports/console-actions", "application/json").await
+    }
     async fn cost(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/reports/cost", "application/json").await
     }

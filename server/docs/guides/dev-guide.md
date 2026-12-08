@@ -14371,6 +14371,7 @@ route family needs one rule there.
 | `/v1/monetary/prices` | GET, POST | reports | [Immutable monetary tariffs](monetary-accounting.md) |
 | `/v1/monetary/observations` | POST | reports | [Append-only reconciliation](monetary-accounting.md) |
 | `/v1/reports/endpoints` | GET | reports | §20; rest.md Reports rows |
+| `/v1/reports/console-actions` | GET | reports | [console actions report](../api/rest.md#console-actions-report) |
 | `/v1/reports/inference` | GET | reports | [inference reporting](inference-endpoints.md#live-status-and-reporting) |
 | `/v1/reports/evidence` | GET | reports | §20; rest.md Reports rows |
 | `/v1/reports/matrix` | GET | reports | §20; rest.md Reports rows |

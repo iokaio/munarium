@@ -170,8 +170,9 @@ Every row also writes the Server console action record.
   management (mgmt) token", the clearer wording from the Matrix console.
   Sessions unavailable or fleet mode unreadable: the existing fail-closed
   message.
-- **Audit.** Sign-in and refused sign-in are console action rows. No token
-  content is recorded.
+- **Audit.** Sign-in and refusals with a verified tenant are console action
+  rows. Earlier refusals go to a redacted log and counter. See
+  [audit](integration.md#audit).
 - **Phone.** One column.
 
 ## Overview group

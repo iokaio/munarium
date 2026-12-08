@@ -230,6 +230,7 @@ pub struct AppState {
     /// `MUNARIUM_CONSOLE_SESSIONS=enabled`, revocable sessions in the shared
     /// `console_sessions` table (in process on the memory store).
     pub console: crate::console_sessions::ConsoleSessions,
+    pub(crate) console_audit: crate::console_audit::MemoryStore,
     /// This process's replica identity and deployment environment: the scope
     /// of its heartbeat and of the console fleet mode (ClearView SCALE-3 and
     /// LOGIN1, `replica_fleet.rs`).
@@ -808,6 +809,7 @@ impl AppState {
             draining: std::sync::atomic::AtomicBool::new(false),
             builder_task: std::sync::Mutex::new(None),
             console: crate::console_sessions::ConsoleSessions::new(console),
+            console_audit: crate::console_audit::MemoryStore::default(),
             fleet: crate::replica_fleet::FleetIdentity::from_env(),
             mcp,
             chrono_rules_mem: Mutex::new(HashMap::new()),

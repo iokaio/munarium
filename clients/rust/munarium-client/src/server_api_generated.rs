@@ -390,6 +390,10 @@ impl ServerApiClient {
     pub async fn budgets(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("Budgets", "GET", "/v1/reports/budgets", "application/json", request).await
     }
+    /// GET /v1/reports/console-actions
+    pub async fn console_actions_report(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ConsoleActionsReport", "GET", "/v1/reports/console-actions", "application/json", request).await
+    }
     /// GET /v1/reports/cost
     pub async fn cost(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("Cost", "GET", "/v1/reports/cost", "application/json", request).await

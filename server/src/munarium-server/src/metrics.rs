@@ -41,6 +41,11 @@ pub const BUCKETS: [f64; 12] = [
 /// the polled gauges, which always exist).
 const METRICS_META: &[(&str, &str, &str)] = &[
     (
+        "munarium_console_signin_refused_total",
+        "counter",
+        "Console sign-ins refused before tenant verification, by reason.",
+    ),
+    (
         "munarium_mcp_requests_total",
         "counter",
         "MCP endpoint requests by JSON-RPC method (bounded set) and outcome.",
