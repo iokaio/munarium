@@ -1215,22 +1215,22 @@ pub(crate) const NAV: &[NavGroup] = &[
                 "/admin/matrix/journal",
                 "matrix journal",
                 "journal",
-                "Every Matrix operation and refusal, with who caused it and its request id.", &["guides/evidence-hierarchy.md"]),
+                "Every Matrix operation and refusal, with who caused it and its request id.", &["guides/matrix-console.md"]),
             nav_tab(
                 "/admin/matrix/verification",
                 "matrix verification",
                 "verification",
-                "Contracts, metric views and data views, and when each was last verified.", &["guides/evidence-hierarchy.md"]),
+                "Contracts, metric views and data views, and when each was last verified.", &["guides/matrix-console.md"]),
             nav_tab(
                 "/admin/matrix/mappings",
                 "matrix mappings",
                 "mappings",
-                "Matrix mappings, their promotion state and gate history.", &["guides/evidence-hierarchy.md"]),
+                "Matrix mappings, their promotion state and gate history.", &["guides/matrix-console.md"]),
             nav_tab(
                 "/admin/matrix/registry",
                 "matrix registry",
                 "registry",
-                "Every applied Matrix asset by kind, its versions and drift from git.", &["guides/evidence-hierarchy.md"]),
+                "Every applied Matrix asset by kind, its versions and drift from git.", &["guides/matrix-console.md"]),
             nav_tab(
                 "/admin/matrix/author",
                 "matrix author",
@@ -2728,6 +2728,10 @@ mod tests {
         "/admin/build-jobs",
         "/admin/mcp",
         "/admin/console-actions",
+        "/admin/matrix/journal",
+        "/admin/matrix/verification",
+        "/admin/matrix/mappings",
+        "/admin/matrix/registry",
     ];
 
     /// Navigation pages planned for 1.6.0 (unit S-01 registers them; each
@@ -2737,10 +2741,6 @@ mod tests {
         "/admin/matrix/sources",
         "/admin/matrix/document-sources",
         "/admin/matrix/jobs",
-        "/admin/matrix/journal",
-        "/admin/matrix/verification",
-        "/admin/matrix/mappings",
-        "/admin/matrix/registry",
         "/admin/matrix/author",
         "/admin/inference",
         "/admin/inference/bindings",

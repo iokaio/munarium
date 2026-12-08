@@ -114,6 +114,7 @@ mod storage_api;
 mod supervision;
 #[cfg(test)]
 mod test_support;
+mod textdiff;
 mod tls_init;
 mod tokens_api;
 #[cfg(test)]

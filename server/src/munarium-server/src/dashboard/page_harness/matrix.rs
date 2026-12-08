@@ -41,6 +41,10 @@ pub(super) fn replies(
         "../../../../../tests/fixtures/matrix-management/version.json"
     ))
     .unwrap();
+    version["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("journal-filters"));
     version["server_configured"] = json!(false);
     version["server_compatibility"] = json!("unknown");
     match condition {

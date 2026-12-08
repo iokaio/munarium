@@ -443,6 +443,24 @@ impl Client {
         self.discover(&self.control, id).await
     }
 
+    pub(crate) async fn control_page_context(
+        &self,
+    ) -> (Option<String>, Option<DateTime<Utc>>, bool) {
+        let version = self
+            .control
+            .version
+            .lock()
+            .await
+            .as_ref()
+            .map(|(_, v)| v.version.clone());
+        let last_good = *self
+            .control
+            .last_good
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (version, last_good, self.control.url.scheme() == "http")
+    }
+
     async fn discover(&self, endpoint: &Endpoint, id: &str) -> ResultOf<VersionResponse> {
         let mut cache = endpoint.version.lock().await;
         if let Some((_, version)) = cache.as_ref().filter(|(at, _)| at.elapsed() < TTL) {
