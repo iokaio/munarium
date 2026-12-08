@@ -681,7 +681,9 @@ impl Client {
         if let Some(review) = call.asset_review {
             request = request.header(DECISION_ID, review.decision_id).header(
                 EXPECTED_ASSET_VERSION,
-                review.latest.unwrap_or(0).to_string(),
+                review
+                    .latest
+                    .map_or_else(|| "absent".to_owned(), |version| version.to_string()),
             );
         }
         if let Some(credentials) = credentials {

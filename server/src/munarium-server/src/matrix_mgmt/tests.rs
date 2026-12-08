@@ -501,7 +501,7 @@ async fn other_actions_enforce_the_catalogue_and_decisions_use_the_console_reque
             let apply = posts.iter().find(|r| r.path == "/v1/assets").unwrap();
             assert_eq!(header(apply, REQUEST_ID), Some(ID));
             assert_eq!(header(apply, DECISION_ID), Some("fixture-decision"));
-            assert_eq!(header(apply, EXPECTED_ASSET_VERSION), Some("0"));
+            assert_eq!(header(apply, EXPECTED_ASSET_VERSION), Some("absent"));
 
             for action in ["promote", "demote", "rollback"] {
                 let path = format!("/v1/mappings/mapping/{action}");

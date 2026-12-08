@@ -146,6 +146,9 @@ shows Matrix findings and compares the draft with the latest applied
 version. The editor accepts up to 256 KiB. Drafts travel with the form
 between steps, so save a local copy before leaving the page.
 
+Seeding requires Matrix to have its Server URL configured. For the
+connection and trust settings, see [Transport security](transport-security.md).
+
 1. Select **Export for git** to download the YAML and its SHA-256 manifest.
    Save both files together if you want to verify the YAML with
    `sha256sum -c <file.yaml.sha256>`. Commit the YAML and apply it through

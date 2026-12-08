@@ -87,7 +87,6 @@ pub(super) const BANNER: (&str, &str) = ("data-banner", "plaintext");
 const SIGN_OUT: &str = "/admin/logout";
 
 /// The `data-state` marker of a page whose unit has not landed (S-01 stubs).
-const NOT_YET: &[&str] = &["not-yet-available"];
 
 /// Who views the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
