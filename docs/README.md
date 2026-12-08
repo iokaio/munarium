@@ -29,6 +29,7 @@ product, its APIs, its configuration and how to run the Docker image inside anot
 | Document | What it is |
 |---|---|
 | [roadmap.md](roadmap.md) | Planned 1.7 changes and workarounds in 1.6 |
+| [marketplaces.md](marketplaces.md) | Analysis for 1.7 of listing Server, Matrix and Lens on the AWS, Azure and Google Cloud marketplaces: listing types, pricing, onboarding, technical gaps and work units |
 | [HISTORY.md](HISTORY.md) | The current state of the repository and a dated history of its releases and significant efforts |
 | [reorg-map.md](reorg-map.md) | The move map for the reorganization of 6 December 2026: what moved, what stayed and why |
 | [ai/README.md](ai/README.md) | Documentation written for AI agents |

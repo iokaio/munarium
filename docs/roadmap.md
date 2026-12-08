@@ -59,6 +59,21 @@ revision `41b9aa9`. The `msgraph` connector uses OData for Microsoft Graph.
 **Workaround.** Where an existing adapter applies, use the landing
 adapter for extracts or a supported database adapter to read from a replica.
 
+## Cloud marketplace listings
+
+Listing Munarium on the AWS Marketplace, the Microsoft commercial marketplace
+(Azure) and Google Cloud Marketplace is under analysis for 1.7. The proposal
+is one free listing per cloud: Server always installed, with Matrix and Lens
+CPU as optional components. It would use an Azure Kubernetes application, an
+AWS container product with Helm delivery and a Google Terraform Kubernetes app.
+The charts need an external database mode, install-time TLS and secrets, a
+Lens chart and an umbrella bundle first. Seller onboarding and cloud
+qualification need separate maintainer decisions and approval of paid
+resources. See [Cloud marketplace listings](marketplaces.md).
+
+**1.6 today.** No listing exists. Install from the Docker Hub images and the
+Server and Matrix Helm charts in their repositories.
+
 ## Built-in console help
 
 Built-in console help is planned for 1.7. Server would bundle the guides
