@@ -395,8 +395,11 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
     config.instance_id = "s18-harness".into();
     config.matrix_base_url = matrix.as_ref().map(Stub::url);
     let mut matrix_token_file = None;
-    if let ("/admin/operators", Some(stub), Peer::Stub(_, condition)) =
-        (case.path, &matrix, case.matrix)
+    if let (
+        "/admin/operators",
+        Some(stub),
+        Peer::Stub(_, condition @ (Condition::Healthy | Condition::Refusing)),
+    ) = (case.path, &matrix, case.matrix)
     {
         config.outbound = config.outbound.with_bundle_pem(pki.ca_pem().as_bytes())?;
         let mut token = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
@@ -409,6 +412,12 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
                     .then(|| format!("file:{}", token.path().display()))
             })?;
         matrix_token_file = Some(token);
+        let version = include_str!("../../../../tests/fixtures/matrix-management/version.json");
+        stub.set(
+            "GET",
+            "/version",
+            Reply::Json(200, serde_json::from_str(version).unwrap()),
+        );
         let reply = if condition == Condition::Healthy {
             Reply::Json(
                 200,
@@ -701,12 +710,17 @@ mod tests {
         let operators = Case::page("/admin/operators");
         let healthy = operators.matrix(Transport::Tls, Condition::Healthy);
         let page = run_case(&healthy, &pki).await.unwrap();
+        assert_eq!(state_markers(&page.body), BTreeSet::from(["ok".into()]));
         assert!(page.body.contains("matrix-harness-operator"));
         assert!(page.body.contains("<h2>Token sign-in</h2>"));
         assert!(page.matrix.unwrap().saw_value(MATRIX_TOKEN));
 
         let refused = operators.matrix(Transport::Tls, Condition::Refusing);
         let page = run_case(&refused, &pki).await.unwrap();
+        assert_eq!(
+            state_markers(&page.body),
+            BTreeSet::from(["refused".into()])
+        );
         let revision = munarium_core::matrix_pin::PUBLISHER_REVISION;
         assert!(page.body.contains(&format!(
             "https://github.com/iokaio/munarium-matrix/blob/{revision}/docs/errors.md"

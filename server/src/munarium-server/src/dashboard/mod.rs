@@ -5270,7 +5270,8 @@ operators:
             states::timestamp(&modified.into())
         )));
         assert!(body.contains("https://github.com/iokaio/munarium/blob/main/server/docs/guides/console-proxy-sign-on.md"));
-        assert!(body.contains("Matrix identity comparison is pending"));
+        assert!(body.contains("<h2>Your identity in Matrix</h2>"));
+        assert!(body.contains(r#"data-state="not-configured""#));
         assert!(body.contains("Test operator"));
         assert!(!body.contains("Other tenant private rule"));
         assert!(!body.contains(&alice));
