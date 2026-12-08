@@ -65,18 +65,34 @@ public class ServerApiTests
         if (bundle != null)
         {
             var writerOptions = options with { Token = Environment.GetEnvironmentVariable("MUNARIUM_TOKEN") ?? "devtoken" };
-            await using var typed = grpc ? MunariumClient.Grpc(writerOptions) : MunariumClient.Rest(writerOptions);
+            MunariumClient OpenTyped(MunariumClientOptions settings) =>
+                grpc ? MunariumClient.Grpc(settings) : MunariumClient.Rest(settings);
+            await using var typed = OpenTyped(writerOptions);
             var versionId = await typed.Commands.CreateVersionAsync();
             Assert.Equal(0UL, await typed.Query.HeadAsync(versionId));
+
+            var authority = new Uri(endpoint!).Authority;
+            foreach (var variant in new[] { "HTTPS://" + authority, authority })
+            {
+                var settings = writerOptions with { Endpoint = variant };
+                await using var otherTyped = OpenTyped(settings);
+                await using var otherApi = Open(settings);
+                Assert.Equal(0UL, await otherTyped.Query.HeadAsync(versionId));
+                Assert.Equal(MunariumClient.TargetServerVersion, (await otherApi.VersionInfoAsync()).Json().GetProperty("version").GetString());
+            }
 
             var wrong = new UriBuilder(endpoint!)
             {
                 Host = Environment.GetEnvironmentVariable("MUNARIUM_TEST_WRONG_TLS_HOST")!,
             };
-            await using var untrusted = Open(options with { CaBundleFile = null });
-            await using var wrongName = Open(options with { Endpoint = wrong.Uri.ToString() });
-            await Assert.ThrowsAsync<MunariumTransportException>(() => untrusted.VersionInfoAsync());
-            await Assert.ThrowsAsync<MunariumTransportException>(() => wrongName.VersionInfoAsync());
+            foreach (var bad in new[] { writerOptions with { CaBundleFile = null },
+                         writerOptions with { Endpoint = wrong.Uri.ToString() } })
+            {
+                await using var badApi = Open(bad);
+                await using var badTyped = OpenTyped(bad with { ReadRetries = 0 });
+                await Assert.ThrowsAsync<MunariumTransportException>(() => badApi.VersionInfoAsync());
+                await Assert.ThrowsAsync<MunariumTransportException>(() => badTyped.Query.HeadAsync(versionId));
+            }
         }
     }
 

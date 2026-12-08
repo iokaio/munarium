@@ -100,6 +100,17 @@ async fn open(
     }
 }
 
+async fn open_typed(
+    options: munarium_client::ClientConnectionOptions,
+    grpc: bool,
+) -> Result<munarium_client::MunariumClient> {
+    if grpc {
+        munarium_client::MunariumClient::grpc(options).await
+    } else {
+        munarium_client::MunariumClient::rest(options)
+    }
+}
+
 fn query(parameters: &[(&str, &str)]) -> ApiRequest {
     ApiRequest {
         query: parameters
@@ -192,27 +203,47 @@ async fn operator_scenario(endpoint: &str, token: &str, grpc: bool) -> Result<()
 
     if let Some(bundle) = bundle {
         let writer_options = options.clone().token(token).with_ca_bundle_file(&bundle);
-        let typed = if grpc {
-            munarium_client::MunariumClient::grpc(writer_options).await?
-        } else {
-            munarium_client::MunariumClient::rest(writer_options)?
-        };
+        let typed = open_typed(writer_options, grpc).await?;
         let version = typed
             .commands
             .create_version(Default::default(), None)
             .await?;
         assert_eq!(typed.query.head(&version.version_id).await?, 0);
 
+        let (_, authority) = endpoint.split_once("://").expect("TLS fixture URL");
+        for endpoint in [format!("HTTPS://{authority}"), authority.to_owned()] {
+            let variant = MunariumClientOptions::new(endpoint)
+                .with_ca_bundle_file(&bundle)
+                .token(token)
+                .uid("c01-rust");
+            let typed = open_typed(variant.clone(), grpc).await?;
+            assert_eq!(typed.query.head(&version.version_id).await?, 0);
+            let api = open(variant, grpc).await?;
+            let info: Value = api.version_info(ApiRequest::default()).await?.json()?;
+            assert_eq!(info["version"], munarium_client::TARGET_SERVER_VERSION);
+        }
+
         let host = std::env::var("MUNARIUM_TEST_WRONG_TLS_HOST").expect("wrong-name TLS fixture");
         let (_, port) = endpoint
             .rsplit_once(':')
             .expect("test endpoint has an explicit port");
         let wrong = MunariumClientOptions::new(format!("https://{host}:{port}"))
-            .with_ca_bundle_file(bundle);
-        let untrusted = options.into();
+            .with_ca_bundle_file(bundle)
+            .token(token)
+            .uid("c01-rust")
+            .read_retries(0);
+        let untrusted = options.token(token).read_retries(0).into();
         for (label, bad) in [("missing CA", untrusted), ("wrong name", wrong)] {
-            let result = match open(bad, grpc).await {
+            let result = match open(bad.clone(), grpc).await {
                 Ok(client) => client.version_info(ApiRequest::default()).await,
+                Err(error) => Err(error),
+            };
+            assert!(
+                matches!(result, Err(MunariumError::Transport { .. })),
+                "{label}: {result:?}"
+            );
+            let result = match open_typed(bad, grpc).await {
+                Ok(client) => client.query.head(&version.version_id).await,
                 Err(error) => Err(error),
             };
             assert!(

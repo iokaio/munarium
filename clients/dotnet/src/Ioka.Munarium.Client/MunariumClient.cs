@@ -17,7 +17,7 @@ namespace Ioka.Munarium.Client;
 public sealed record MunariumClientOptions
 {
     /// <summary>REST base URL (http://host:8080) or gRPC endpoint
-    /// (http://host:50051; https enables TLS).</summary>
+    /// (host:50051). A bare host and port use TLS. Use http:// for plaintext.</summary>
     public required string Endpoint { get; init; }
 
     /// <summary>Bearer token — a static token, or a capability JWT for the

@@ -129,7 +129,7 @@ fn pin_query(as_of_seq: Option<u64>) -> Vec<(&'static str, String)> {
 
 impl RestTransport {
     pub fn new(connection: impl Into<crate::ClientConnectionOptions>) -> Result<Self> {
-        let connection = connection.into();
+        let connection = connection.into().normalize()?;
         let options = &connection.options;
         // Auth + uid are default headers: parsed and validated once, free per
         // call, and cloned into both the unary and streaming clients so the
@@ -1912,6 +1912,37 @@ mod max_tokens_tests {
                 .read_retries(0),
         )
         .expect("transport builds")
+    }
+
+    #[tokio::test]
+    async fn typed_rest_does_not_follow_a_307_to_http() {
+        let (destination, mut captured) =
+            canned_responder(200, "application/json", "{}".into()).await;
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", origin.local_addr().unwrap());
+        let response = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {destination}/version\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let client = crate::MunariumClient::rest(
+            MunariumClientOptions::new(url).request_timeout(std::time::Duration::from_secs(2)),
+        )
+        .unwrap();
+        assert!(client.meta.server_version().await.is_err());
+        server.await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut captured)
+                .await
+                .is_err()
+        );
+        captured.abort();
     }
 
     fn budgets() -> dto::MaxTokensBudgets {

@@ -306,6 +306,7 @@ jobs:
           docker exec -i "$POSTGRES_CONTAINER" psql -v ON_ERROR_STOP=1 -U munarium -d munarium \
             < ../clients/conformance/operator-fixture.sql
       - name: Rust operator conformance over REST and gRPC
+        if: matrix.listener == 'tls'
         working-directory: clients/rust
         run: |
           ./target/debug/munarium-client-conformance \

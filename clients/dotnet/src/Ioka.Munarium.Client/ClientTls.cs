@@ -7,13 +7,24 @@ namespace Ioka.Munarium.Client;
 
 internal static class ClientTls
 {
-    internal static SocketsHttpHandler CreateHandler(
-        MunariumClientOptions options, bool allowAutoRedirect = true, bool grpc = false)
+    internal static MunariumClientOptions Normalize(MunariumClientOptions options)
+    {
+        var input = options.Endpoint;
+        var endpoint = input.Contains("://", StringComparison.Ordinal) ? input : "https://" + input;
+        if (input.StartsWith('/') || !Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) ||
+            uri.Host.Length == 0 || uri.Scheme is not ("http" or "https"))
+        {
+            throw new InvalidInputException("Endpoint must use http or https and include a host.");
+        }
+        return options with { Endpoint = uri.AbsoluteUri };
+    }
+
+    internal static SocketsHttpHandler CreateHandler(MunariumClientOptions options, bool grpc = false)
     {
         var handler = new SocketsHttpHandler
         {
             ConnectTimeout = options.ConnectTimeout,
-            AllowAutoRedirect = allowAutoRedirect,
+            AllowAutoRedirect = false,
             EnableMultipleHttp2Connections = grpc,
         };
         if (options.CaBundleFile is not { } path ||
@@ -23,10 +34,23 @@ internal static class ClientTls
         }
 
         var roots = new X509Certificate2Collection();
-        roots.ImportFromPemFile(path);
-        if (roots.Count == 0)
+        try
         {
-            throw new CryptographicException("CA bundle contains no certificates.");
+            var pem = File.ReadAllText(path);
+            var lines = pem.Split('\n');
+            roots.ImportFromPem(pem);
+            if (roots.Count == 0 ||
+                lines.Count(line => line.TrimEnd('\r') == "-----BEGIN CERTIFICATE-----") != roots.Count ||
+                lines.Count(line => line.TrimEnd('\r') == "-----END CERTIFICATE-----") != roots.Count)
+            {
+                throw new CryptographicException("Incomplete or empty CA bundle.");
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException)
+        {
+            foreach (var root in roots) root.Dispose();
+            handler.Dispose();
+            throw new InvalidInputException("Unreadable or invalid PEM CA bundle.");
         }
 
         handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, platformChain, errors) =>

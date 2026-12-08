@@ -8,9 +8,9 @@ import java.time.Duration;
  * Connection + behavior options, shared by both transports.
  *
  * <p>{@code endpoint}: REST base URL ({@code http://host:8080}) or gRPC
- * target ({@code host:50051}, plaintext exactly when the scheme is
- * {@code http://} or absent-with-loopback intent — pass {@code https://}
- * for TLS). {@code token}: bearer — a static token or a capability JWT;
+ * target ({@code host:50051}). A bare host and port use TLS, and an explicit
+ * {@code http://} URL uses plaintext.
+ * {@code token}: bearer — a static token or a capability JWT;
  * {@code null} only works against {@code MUNARIUM_AUTH_MODE=disabled}.
  * {@code uid}: the acting end-user id (uid contract), sent as
  * {@code X-Munarium-Uid} (REST) / {@code munarium-uid} metadata (gRPC) on every

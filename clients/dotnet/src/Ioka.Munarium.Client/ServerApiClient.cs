@@ -36,9 +36,10 @@ public sealed partial class ServerApiClient : IAsyncDisposable
     private readonly bool _ownsTransport;
     private ServerApiClient(MunariumClientOptions options, bool grpc)
     {
+        options = ClientTls.Normalize(options);
         _options = options;
         _ownsTransport = true;
-        var handler = ClientTls.CreateHandler(options, allowAutoRedirect: false, grpc: grpc);
+        var handler = ClientTls.CreateHandler(options, grpc: grpc);
         if (grpc)
         {
             _channel = GrpcChannel.ForAddress(options.Endpoint, new GrpcChannelOptions
@@ -58,7 +59,7 @@ public sealed partial class ServerApiClient : IAsyncDisposable
     public static ServerApiClient Grpc(MunariumClientOptions options) => new(options, true);
     private ServerApiClient(MunariumClientOptions options, HttpClient? http, GrpcChannel? channel)
     {
-        _options = options;
+        _options = ClientTls.Normalize(options);
         _http = http;
         _channel = channel;
         _ownsTransport = false;

@@ -101,12 +101,25 @@ async def test_operator_conformance(grpc_transport, asynchronous):
 
         if bundle:
             typed_type = AsyncMunariumClient if asynchronous else MunariumClient
-            typed = typed_type.grpc(rw) if grpc_transport else typed_type.rest(rw)
+            open_typed = typed_type.grpc if grpc_transport else typed_type.rest
+            typed = open_typed(rw)
             try:
                 version_id = await call(typed.commands.create_version)
                 assert await call(typed.query.head, version_id) == 0
             finally:
                 await call(typed.close)
+
+            scheme, address = rw.endpoint.split("://", 1)
+            for endpoint in (f"{scheme.upper()}://{address}", address):
+                variant = replace(rw, endpoint=endpoint)
+                typed = open_typed(variant)
+                api = client_type(variant, grpc_transport=grpc_transport)
+                try:
+                    assert await call(typed.query.head, version_id) == 0
+                    assert (await call(api.version_info)).json()["version"] == TARGET_SERVER_VERSION
+                finally:
+                    await call(typed.close)
+                    await call(api.close)
 
             wrong_host = os.environ["MUNARIUM_TEST_WRONG_TLS_HOST"]
             url = urlsplit(rw.endpoint)
@@ -116,11 +129,15 @@ async def test_operator_conformance(grpc_transport, asynchronous):
                 replace(rw, endpoint=wrong_endpoint),
             ):
                 bad = client_type(bad_opts, grpc_transport=grpc_transport)
+                bad_typed = open_typed(replace(bad_opts, read_retries=0))
                 try:
+                    with pytest.raises(TransportError):
+                        await call(bad_typed.query.head, version_id)
                     with pytest.raises(TransportError):
                         await call(bad.version_info)
                 finally:
                     await call(bad.close)
+                    await call(bad_typed.close)
     finally:
         for client in (admin, writer, foreign):
             await call(client.close)

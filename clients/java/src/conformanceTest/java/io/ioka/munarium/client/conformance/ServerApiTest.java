@@ -75,18 +75,33 @@ class ServerApiTest {
         }
         if (bundle != null) {
             var writerOptions = options.withToken(Env.TOKEN == null ? "devtoken" : Env.TOKEN);
+            String versionId;
             try (var typed = grpc ? MunariumClient.grpc(writerOptions) : MunariumClient.rest(writerOptions)) {
-                assertEquals(0L, typed.query.head(typed.commands.createVersion()));
+                versionId = typed.commands.createVersion();
+                assertEquals(0L, typed.query.head(versionId));
             }
 
             var url = URI.create(endpoint);
+            for (String variant : List.of("HTTPS://" + url.getAuthority(), url.getAuthority())) {
+                var settings = MunariumClientOptions.of(variant).withToken(writerOptions.token())
+                        .withUid(writerOptions.uid()).withCaBundleFile(Path.of(bundle));
+                try (var typed = grpc ? MunariumClient.grpc(settings) : MunariumClient.rest(settings);
+                     var api = new ServerApiClient(settings, grpc)) {
+                    assertEquals(0L, typed.query.head(versionId));
+                    assertEquals(Munarium.TARGET_SERVER_VERSION, api.versionInfo(null).json().get("version").asText());
+                }
+            }
+
             var wrong = new URI(url.getScheme(), null, System.getenv("MUNARIUM_TEST_WRONG_TLS_HOST"),
                     url.getPort(), null, null, null);
-            var wrongOptions = MunariumClientOptions.of(wrong.toString()).withCaBundleFile(Path.of(bundle));
-            try (var untrusted = new ServerApiClient(options.withCaBundleFile(null), grpc);
-                 var wrongName = new ServerApiClient(wrongOptions, grpc)) {
-                assertThrows(MunariumTransportException.class, () -> untrusted.versionInfo(null));
-                assertThrows(MunariumTransportException.class, () -> wrongName.versionInfo(null));
+            var wrongOptions = MunariumClientOptions.of(wrong.toString()).withToken(writerOptions.token())
+                    .withUid(writerOptions.uid()).withCaBundleFile(Path.of(bundle)).withReadRetries(0);
+            for (var bad : List.of(writerOptions.withCaBundleFile(null).withReadRetries(0), wrongOptions)) {
+                try (var api = new ServerApiClient(bad, grpc);
+                     var typed = grpc ? MunariumClient.grpc(bad) : MunariumClient.rest(bad)) {
+                    assertThrows(MunariumTransportException.class, () -> api.versionInfo(null));
+                    assertThrows(MunariumTransportException.class, () -> typed.query.head(versionId));
+                }
             }
         }
     }
@@ -100,7 +115,6 @@ class ServerApiTest {
     void vocabularyAcrossTransports(boolean grpc) throws Exception {
         var endpoint = grpc ? Env.GRPC_URL : Env.REST_URL;
         Assumptions.assumeTrue(endpoint != null, "live Server endpoint unset");
-        if (!endpoint.contains("://")) endpoint = "http://" + endpoint;
         var options = MunariumClientOptions.of(endpoint).withToken(Env.TOKEN == null ? "devtoken" : Env.TOKEN).withUid("api-java-conformance");
         var json = new ObjectMapper();
         try (var api = new ServerApiClient(options, grpc)) {

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A Server endpoint given as `host:port` now uses TLS in all four SDKs,
+  including for gRPC. Change local plaintext targets to `http://host:port`
+  and start Server with `MUNARIUM_TLS=disabled`. Scheme matching is
+  case-insensitive. SDK-owned REST connections refuse redirects, and a
+  configured TLS CA bundle that cannot be read or parsed raises the SDK's
+  invalid-input error.
+- Pass `--ca-bundle-file` to `munarium-evidence create` for a private CA
+  on REST or with `--grpc`.
+
 - Connect over HTTPS to Server's REST and gRPC listeners with a private PEM
   CA bundle in Rust, Python, .NET and Java. The bundle extends default trust
   and the clients verify the certificate chain and host name. Server 1.6

@@ -274,7 +274,8 @@ error, so treat `uid` as part of connecting, not an extra.
 
 Server 1.6 starts its REST and gRPC listeners with TLS by default. Use an
 `https://` URL whose host appears on the Server certificate. If the Server
-uses a private CA, pass its PEM CA bundle to the SDK. For a certificate set
+uses a private CA, pass its PEM CA bundle to the SDK. A bare host and port
+use TLS, and the SDK accepts the URL scheme in any case. For a certificate set
 from `munarium-server tls-init`, pass the generated `ca.crt`.
 
 | SDK | Connection option |
@@ -455,13 +456,13 @@ REST on 18080, gRPC on 15051, and static tokens `devtoken` (rw) and `devmgmt`
   --rest http://127.0.0.1:18080 --grpc http://127.0.0.1:15051 \
   --token devtoken --mgmt-token devmgmt --smoke)
 (cd clients/python && MUNARIUM_REST_URL=http://127.0.0.1:18080 \
-  MUNARIUM_GRPC_URL=127.0.0.1:15051 MUNARIUM_TOKEN=devtoken \
+  MUNARIUM_GRPC_URL=http://127.0.0.1:15051 MUNARIUM_TOKEN=devtoken \
   MUNARIUM_MGMT_TOKEN=devmgmt pytest conformance)
 (cd clients/dotnet && MUNARIUM_REST_URL=http://127.0.0.1:18080 \
   MUNARIUM_GRPC_URL=http://127.0.0.1:15051 MUNARIUM_TOKEN=devtoken \
   MUNARIUM_MGMT_TOKEN=devmgmt dotnet test tests/Ioka.Munarium.Client.Conformance)
 (cd clients/java && MUNARIUM_REST_URL=http://127.0.0.1:18080 \
-  MUNARIUM_GRPC_URL=127.0.0.1:15051 MUNARIUM_TOKEN=devtoken \
+  MUNARIUM_GRPC_URL=http://127.0.0.1:15051 MUNARIUM_TOKEN=devtoken \
   MUNARIUM_MGMT_TOKEN=devmgmt ./gradlew conformanceTest)
 ```
 

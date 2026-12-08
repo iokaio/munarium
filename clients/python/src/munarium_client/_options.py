@@ -16,7 +16,8 @@ class ClientOptions:
     :class:`munarium_client.AsyncMunariumClient`.
 
     ``endpoint``: REST base URL (``http://host:8080``) or gRPC target
-    (``host:50051`` or ``http[s]://host:50051``).
+    (``host:50051`` or ``http[s]://host:50051``). A bare host and port use TLS.
+    Use an explicit ``http://`` URL for plaintext.
     ``token``: bearer token — a static token, or a capability JWT for the
     data plane; ``None`` only works against ``MUNARIUM_AUTH_MODE=disabled``.
     ``uid``: the acting end-user id (uid contract). Sent as

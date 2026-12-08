@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-package io.ioka.munarium.client;
+package io.ioka.munarium.client.internal;
 
 import io.grpc.Grpc;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.TlsChannelCredentials;
+import io.ioka.munarium.client.MunariumClientOptions;
 import io.ioka.munarium.client.errors.InvalidInputException;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.net.URI;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
+import java.util.Locale;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
@@ -21,9 +26,28 @@ import javax.net.ssl.X509TrustManager;
 public final class ClientTls {
     private ClientTls() {}
 
-    public static HttpClient.Builder restBuilder(MunariumClientOptions options) {
-        var builder = HttpClient.newBuilder().connectTimeout(options.connectTimeout());
-        if (options.caBundleFile() != null && options.endpoint().startsWith("https://")) {
+    public static URI endpoint(String input) {
+        int delimiter = input.indexOf("://");
+        String scheme = delimiter < 0 ? "https" : input.substring(0, delimiter).toLowerCase(Locale.ROOT);
+        String address = delimiter < 0 ? input : input.substring(delimiter + 3);
+        if ((!scheme.equals("https") && !scheme.equals("http")) || address.startsWith("/")) {
+            throw new InvalidInputException("Endpoint must use http or https and include a host.");
+        }
+        try {
+            URI uri = URI.create(scheme + "://" + address);
+            if (uri.getHost() != null) {
+                return uri;
+            }
+        } catch (IllegalArgumentException e) {
+            throw new InvalidInputException("Invalid endpoint.");
+        }
+        throw new InvalidInputException("Endpoint must include a host.");
+    }
+
+    public static HttpClient.Builder restBuilder(URI endpoint, MunariumClientOptions options) {
+        var builder = HttpClient.newBuilder().connectTimeout(options.connectTimeout())
+                .followRedirects(HttpClient.Redirect.NEVER);
+        if (options.caBundleFile() != null && endpoint.getScheme().equals("https")) {
             try {
                 var context = SSLContext.getInstance("TLS");
                 context.init(null, trustManagers(options.caBundleFile()), null);
@@ -35,7 +59,10 @@ public final class ClientTls {
         return builder;
     }
 
-    public static ManagedChannelBuilder<?> grpcBuilder(String target, boolean tls, Path bundle) {
+    public static ManagedChannelBuilder<?> grpcBuilder(URI endpoint, Path bundle) {
+        boolean tls = endpoint.getScheme().equals("https");
+        int port = endpoint.getPort() >= 0 ? endpoint.getPort() : (tls ? 443 : 50051);
+        String target = endpoint.getHost() + ":" + port;
         if (!tls) {
             return ManagedChannelBuilder.forTarget(target).usePlaintext();
         }
@@ -47,10 +74,14 @@ public final class ClientTls {
     }
 
     private static TrustManager[] trustManagers(Path bundle) {
-        try (var in = Files.newInputStream(bundle)) {
+        try {
+            var pem = Files.readString(bundle);
+            var in = new ByteArrayInputStream(pem.getBytes(StandardCharsets.UTF_8));
             var added = CertificateFactory.getInstance("X.509").generateCertificates(in);
-            if (added.isEmpty()) {
-                throw new InvalidInputException("CA bundle contains no certificates");
+            if (added.isEmpty()
+                    || pem.lines().filter("-----BEGIN CERTIFICATE-----"::equals).count() != added.size()
+                    || pem.lines().filter("-----END CERTIFICATE-----"::equals).count() != added.size()) {
+                throw new InvalidInputException("Incomplete or empty PEM CA bundle");
             }
             var factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
             factory.init((KeyStore) null);

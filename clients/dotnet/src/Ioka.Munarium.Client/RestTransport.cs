@@ -50,6 +50,7 @@ internal sealed partial class RestTransport : ITransport
 
     internal RestTransport(MunariumClientOptions options, HttpClient? httpClient)
     {
+        options = ClientTls.Normalize(options);
         _ownsHttp = httpClient is null;
         if (httpClient is null)
         {

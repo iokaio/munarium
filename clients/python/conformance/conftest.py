@@ -3,7 +3,7 @@
 variants (rest/grpc x sync/async). Scenarios are written async-style; sync
 clients ride a passthrough adapter. Requires a running server:
 
-    MUNARIUM_REST_URL=http://127.0.0.1:18080 MUNARIUM_GRPC_URL=127.0.0.1:15051 \
+    MUNARIUM_REST_URL=http://127.0.0.1:18080 MUNARIUM_GRPC_URL=http://127.0.0.1:15051 \
     MUNARIUM_TOKEN=devtoken pytest conformance/
 """
 

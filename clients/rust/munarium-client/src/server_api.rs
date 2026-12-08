@@ -121,10 +121,9 @@ impl ServerApiClient {
     }
     #[cfg(feature = "rest")]
     pub fn rest(connection: impl Into<crate::ClientConnectionOptions>) -> Result<Self> {
-        let connection = connection.into();
+        let connection = connection.into().normalize()?;
         let client = connection
             .rest_builder(&connection.rest_roots()?)
-            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(transport)?;
         Ok(Self {
@@ -134,7 +133,7 @@ impl ServerApiClient {
     }
     #[cfg(feature = "grpc")]
     pub async fn grpc(connection: impl Into<crate::ClientConnectionOptions>) -> Result<Self> {
-        let connection = connection.into();
+        let connection = connection.into().normalize()?;
         let channel = connection
             .grpc_endpoint()?
             .connect()

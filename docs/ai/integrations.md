@@ -21,7 +21,7 @@ Python, from [clients/python/README.md](../../clients/python/README.md):
 from munarium_client import ClientOptions, MunariumClient
 
 client = MunariumClient.rest(ClientOptions("http://127.0.0.1:8080", token="devtoken", uid="user-1"))
-# or: MunariumClient.grpc(ClientOptions("127.0.0.1:50051", token="devtoken", uid="user-1"))
+# or: MunariumClient.grpc(ClientOptions("http://127.0.0.1:50051", token="devtoken", uid="user-1"))
 
 v = client.commands.create_version()
 outcome = client.commands.propose_claim(v, subject="hero", key="eyes", value="blue")

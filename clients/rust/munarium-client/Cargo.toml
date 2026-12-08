@@ -14,10 +14,12 @@ description = "Official Rust client for munarium-server: one plane interface, tw
 
 [features]
 default = ["rest", "grpc"]
-rest = ["dep:reqwest", "dep:httpdate", "dep:bytes"]
+rest = ["dep:reqwest", "dep:httpdate", "dep:bytes", "dep:rustls", "dep:rustls-pemfile"]
 grpc = [
     "dep:tonic",
     "dep:tonic-types",
+    "dep:rustls",
+    "dep:rustls-pemfile",
     "dep:prost",
     "dep:munarium-proto",
     "dep:tokio-stream",
@@ -30,6 +32,8 @@ grpc = [
 munarium-api-types = { workspace = true }
 munarium-proto = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
+rustls-pemfile = { version = "2", optional = true }
 httpdate = { workspace = true, optional = true }
 tonic = { workspace = true, optional = true }
 tonic-types = { workspace = true, optional = true }

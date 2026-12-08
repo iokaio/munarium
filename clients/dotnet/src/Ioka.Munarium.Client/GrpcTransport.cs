@@ -66,10 +66,11 @@ internal sealed partial class GrpcTransport : ITransport
 
     internal GrpcTransport(MunariumClientOptions options)
     {
+        options = ClientTls.Normalize(options);
         _channel = GrpcChannel.ForAddress(options.Endpoint, new GrpcChannelOptions
         {
             DisposeHttpClient = true,
-            HttpHandler = ClientTls.CreateHandler(options, allowAutoRedirect: false, grpc: true),
+            HttpHandler = ClientTls.CreateHandler(options, grpc: true),
         });
         _token = options.Token;
         _uid = options.Uid;

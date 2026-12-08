@@ -63,7 +63,7 @@ fn reject_zero(name: &str, v: Option<u64>) -> Result<()> {
 
 impl GrpcTransport {
     pub async fn connect(connection: impl Into<crate::ClientConnectionOptions>) -> Result<Self> {
-        let connection = connection.into();
+        let connection = connection.into().normalize()?;
         let endpoint = connection.grpc_endpoint()?;
         let options = connection.options;
         let url = options.endpoint.clone();

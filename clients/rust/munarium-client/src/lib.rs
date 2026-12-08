@@ -46,6 +46,9 @@ pub(crate) mod retry;
 #[cfg(test)]
 mod wire_compat;
 
+#[cfg(all(test, feature = "rest", feature = "grpc"))]
+mod tls_tests;
+
 pub use error::{MunariumError, Result};
 pub use planes::{
     chunks_from_bytes, chunks_from_vec, put_source_bytes, AuditQuery, AuthoringPlane, ChunkSource,
@@ -132,6 +135,7 @@ impl MunariumClientOptions {
     }
 
     /// Add PEM trust anchors for HTTPS on REST and gRPC.
+    #[cfg(any(feature = "rest", feature = "grpc"))]
     pub fn with_ca_bundle_file(
         self,
         path: impl Into<std::path::PathBuf>,
@@ -144,12 +148,14 @@ impl MunariumClientOptions {
 }
 
 /// Connection options with an optional PEM CA bundle for SDK-owned transports.
+#[cfg(any(feature = "rest", feature = "grpc"))]
 #[derive(Debug, Clone)]
 pub struct ClientConnectionOptions {
     options: MunariumClientOptions,
     ca_bundle_file: Option<std::path::PathBuf>,
 }
 
+#[cfg(any(feature = "rest", feature = "grpc"))]
 impl From<MunariumClientOptions> for ClientConnectionOptions {
     fn from(options: MunariumClientOptions) -> Self {
         Self {
@@ -159,18 +165,77 @@ impl From<MunariumClientOptions> for ClientConnectionOptions {
     }
 }
 
+#[cfg(any(feature = "rest", feature = "grpc"))]
 impl ClientConnectionOptions {
-    #[cfg(any(feature = "rest", feature = "grpc"))]
+    pub fn token(mut self, token: impl Into<String>) -> Self {
+        self.options = self.options.token(token);
+        self
+    }
+
+    pub fn uid(mut self, uid: impl Into<String>) -> Self {
+        self.options = self.options.uid(uid);
+        self
+    }
+
+    pub fn request_timeout(mut self, timeout: Duration) -> Self {
+        self.options = self.options.request_timeout(timeout);
+        self
+    }
+
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.options = self.options.connect_timeout(timeout);
+        self
+    }
+
+    pub fn read_retries(mut self, retries: u32) -> Self {
+        self.options = self.options.read_retries(retries);
+        self
+    }
+
+    fn normalize(mut self) -> Result<Self> {
+        let raw = &self.options.endpoint;
+        let (scheme, address) = raw.split_once("://").unwrap_or(("https", raw));
+        let scheme = scheme.to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "https" | "http")
+            || address.is_empty()
+            || address.starts_with('/')
+        {
+            return Err(MunariumError::InvalidInput {
+                detail: "endpoint must use http or https and include a host".into(),
+            });
+        }
+        self.options.endpoint = format!("{scheme}://{address}");
+        Ok(self)
+    }
+
     fn read_ca_bundle(&self) -> Result<Option<Vec<u8>>> {
-        self.ca_bundle_file
+        let Some(path) = self
+            .ca_bundle_file
             .as_ref()
             .filter(|_| self.options.endpoint.starts_with("https://"))
-            .map(|path| {
-                std::fs::read(path).map_err(|error| MunariumError::InvalidInput {
-                    detail: format!("could not read CA bundle: {error}"),
-                })
-            })
-            .transpose()
+        else {
+            return Ok(None);
+        };
+        let pem = std::fs::read(path).map_err(|error| MunariumError::InvalidInput {
+            detail: format!("could not read CA bundle: {error}"),
+        })?;
+        let mut roots = rustls::RootCertStore::empty();
+        for certificate in rustls_pemfile::certs(&mut pem.as_slice()) {
+            let certificate = certificate.map_err(|error| MunariumError::InvalidInput {
+                detail: format!("invalid CA bundle: {error}"),
+            })?;
+            roots
+                .add(certificate)
+                .map_err(|error| MunariumError::InvalidInput {
+                    detail: format!("invalid CA bundle: {error}"),
+                })?;
+        }
+        if roots.is_empty() {
+            return Err(MunariumError::InvalidInput {
+                detail: "CA bundle contains no certificates".into(),
+            });
+        }
+        Ok(Some(pem))
     }
 
     #[cfg(feature = "rest")]
@@ -178,22 +243,16 @@ impl ClientConnectionOptions {
         let Some(pem) = self.read_ca_bundle()? else {
             return Ok(Vec::new());
         };
-        let roots = reqwest::Certificate::from_pem_bundle(&pem).map_err(|error| {
-            MunariumError::InvalidInput {
-                detail: format!("invalid CA bundle: {error}"),
-            }
-        })?;
-        if roots.is_empty() {
-            return Err(MunariumError::InvalidInput {
-                detail: "CA bundle contains no certificates".into(),
-            });
-        }
-        Ok(roots)
+        reqwest::Certificate::from_pem_bundle(&pem).map_err(|error| MunariumError::InvalidInput {
+            detail: format!("invalid CA bundle: {error}"),
+        })
     }
 
     #[cfg(feature = "rest")]
     fn rest_builder(&self, roots: &[reqwest::Certificate]) -> reqwest::ClientBuilder {
-        let builder = reqwest::Client::builder().connect_timeout(self.options.connect_timeout);
+        let builder = reqwest::Client::builder()
+            .connect_timeout(self.options.connect_timeout)
+            .redirect(reqwest::redirect::Policy::none());
         roots
             .iter()
             .cloned()
@@ -214,7 +273,9 @@ impl ClientConnectionOptions {
         if !self.options.endpoint.starts_with("https://") {
             return Ok(endpoint);
         }
-        let mut tls = tonic::transport::ClientTlsConfig::new().with_native_roots();
+        let mut tls = tonic::transport::ClientTlsConfig::new()
+            .with_native_roots()
+            .with_webpki_roots();
         if let Some(pem) = self.read_ca_bundle()? {
             tls = tls.ca_certificate(tonic::transport::Certificate::from_pem(pem));
         }
@@ -371,6 +432,7 @@ impl MunariumClient {
     }
 }
 
+#[cfg(any(feature = "rest", feature = "grpc"))]
 pub(crate) fn new_idem_key() -> String {
     uuid::Uuid::new_v4().to_string()
 }
