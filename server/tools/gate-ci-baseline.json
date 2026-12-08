@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source_commit": "5fbc92958552c21612f60b6236e6dbc8b8a81ef4",
-  "preserved_sha256": "92733d19ed1c45329560afc72a318761ed2edc21fd4737a6bc8b2c95f842e816",
+  "preserved_sha256": "c3da7a26b37f2f2b04a579e650bda4d506ce103cf318ff246d0ae036382986bc",
   "steps": {
     "fmt": {
       "ids": [
@@ -608,5 +608,6 @@
   "matrix_management_repin_audit": "S-08 repin: the sole orchestration edit advances the consumer publisher checkout from merged Matrix #29 to merged #32 at ae562bb, which contains #33. Triggers, path filters, permissions, prerequisites, features, services, all jobs, the audited extraction checkout and all catalog commands and regression assertions retain their existing coverage.",
   "matrix_drift_repin_audit": "S-10 integration repin: the sole workflow edit advances the Matrix consumer publisher checkout from ae562bb to merged M-04e at 853b11a for the drift asset kind. Triggers, path filters, permissions, commands, features, prerequisites, services, all jobs and the audited extraction checkout retain their existing coverage.",
   "matrix_readability_repin_audit": "M-04d integration repin: the sole workflow edit advances the Matrix consumer publisher checkout from 853b11a to merged M-04d at 8034d4d, which includes M-04e. Triggers, path filters, permissions, commands, features, prerequisites, services, all jobs and the audited extraction checkout retain their existing coverage.",
-  "matrix_conditional_decisions_repin_audit": "M-04f integration candidate: the sole workflow edit advances the Matrix consumer publisher checkout from 8034d4d to f0211e8 for conditional decisions. Replace the branch commit with the merged Matrix commit before merging the Server integration PR. Triggers, path filters, permissions, commands, features, prerequisites, services, all jobs and the audited extraction checkout retain their existing coverage."
+  "matrix_conditional_decisions_repin_audit": "M-04f integration candidate: the sole workflow edit advances the Matrix consumer publisher checkout from 8034d4d to f0211e8 for conditional decisions. Replace the branch commit with the merged Matrix commit before merging the Server integration PR. Triggers, path filters, permissions, commands, features, prerequisites, services, all jobs and the audited extraction checkout retain their existing coverage.",
+  "matrix_principal_repin_audit": "M-04f principal response repin: the sole workflow edit advances the Matrix consumer publisher checkout from f0211e8 to 07b91ec for management principal responses and the query-document job schema. Replace the branch commit with the merged Matrix commit before merging the Server integration PR. Triggers, path filters, permissions, commands, features, prerequisites, services, all jobs and the audited extraction checkout retain their existing coverage."
 }
