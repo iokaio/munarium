@@ -875,9 +875,7 @@ fn render_status_check<T>(
         StatusState::Ready => {
             Panel::Ok(check.data.as_ref().map(render_data).unwrap_or_default()).render()
         }
-        StatusState::NotReady => {
-            Panel::Ok("<p>The endpoint is not ready (backend_not_ready).</p>".into()).render()
-        }
+        StatusState::NotReady => error_panel("The endpoint is not ready (backend_not_ready)."),
         StatusState::NotOffered => Panel::NotSupported {
             service: "This endpoint",
             version,
@@ -1153,9 +1151,6 @@ async fn review_probe(
         Err(response) => return response,
     };
     let path = endpoint_path(&name);
-    if admin.read_only() {
-        return form_error(&admin, &path, FormRefusal::ReadOnly).1;
-    }
     let config = match find(&state, &admin.tenant.tenant_id, &name).await {
         Ok(config) => config,
         Err(error) => return operation_error(&admin, &error),
@@ -1569,7 +1564,7 @@ mod tests {
         for (transport, http_status, marker, text) in [
             (Transport::Tls, 200, "ok", "stub-version"),
             (Transport::Tls, 401, "refused", "service_auth_required"),
-            (Transport::Tls, 503, "ok", "backend_not_ready"),
+            (Transport::Tls, 503, "error", "backend_not_ready"),
             (Transport::Tls, 500, "error", "unsuccessful reply"),
             (
                 Transport::UntrustedCertificate,
@@ -1595,6 +1590,12 @@ mod tests {
                 "unreachable",
                 "certificate not yet valid",
             ),
+            (
+                Transport::PlaintextBehindHttps,
+                200,
+                "unreachable",
+                "TLS handshake failed",
+            ),
         ] {
             let stub = stubs::inference(&pki, transport, Condition::Healthy).await;
             let reply = match http_status {
@@ -1618,6 +1619,22 @@ mod tests {
                 assert!(stub.seen().is_empty());
             }
         }
+
+        let plaintext = stubs::inference(&pki, Transport::Plaintext, Condition::Healthy).await;
+        apply(&state, &tenant, "fixture", &plaintext, None).await;
+        // Model a saved endpoint after the replica changes its outbound policy.
+        let mut config = state.config.clone();
+        config.outbound = OutboundPolicy::required();
+        let required = AppState::new(config).await.unwrap();
+        required.inference.set_enabled(true);
+        let detail = request(&required, DETAIL, TOKEN, false, None).await;
+        validate(
+            &Case::page(DETAIL).expect(&["empty", "ok", "unreachable"]),
+            &detail,
+        );
+        assert!(detail.1.contains("plaintext refused"));
+        assert_eq!(plaintext.connections(), 0);
+        assert!(plaintext.seen().is_empty());
     }
 
     fn field<'a>(html: &'a str, name: &str) -> &'a str {
@@ -1638,7 +1655,11 @@ mod tests {
         state.inference.set_enabled(true);
         let stub = stubs::inference(&pki, Transport::Plaintext, Condition::OldVersion).await;
         apply(&state, &tenant, "fixture", &stub, None).await;
-        assert_eq!(request(&state, PROBE_PATH, TOKEN, true, None).await.0, 403);
+        let view = request(&state, PROBE_PATH, TOKEN, true, None).await;
+        validate(&Case::page(PROBE_PATH).view().expect(&["ok"]), &view);
+        assert!(view.1.contains("Review probe: fixture"));
+        assert!(view.1.contains("Requests sent to the endpoint"));
+        assert!(!view.1.contains("<form") && !view.1.contains("name=\"_csrf\""));
         let review = request(&state, PROBE_PATH, TOKEN, false, None).await;
         validate(&Case::page(PROBE_PATH).expect(&["ok"]), &review);
         assert!(stub.seen().is_empty());
@@ -1763,6 +1784,68 @@ mod tests {
                 ),
                 ("inference.check".into(), "ok".into(), None),
                 ("inference.probe".into(), "ok".into(), None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn pg_endpoint_named_bindings_has_its_own_detail_page() {
+        let pki = RunPki::generate();
+        let Some((state, tenant, _)) = pg_state(&pki).await else {
+            return;
+        };
+        let stub = stubs::inference(&pki, Transport::Plaintext, Condition::OldVersion).await;
+        apply(&state, &tenant, "bindings", &stub, None).await;
+        let list = request(&state, ENDPOINTS, TOKEN, true, None).await;
+        assert!(list
+            .1
+            .contains(r#"href="/admin/inference/%62indings">bindings</a>"#));
+        let detail = request(&state, "/admin/inference/%62indings", TOKEN, true, None).await;
+        assert_eq!(detail.0, 200);
+        assert!(detail.1.contains("<h1>Inference endpoint: bindings</h1>"));
+        let tab = request(&state, BINDINGS, TOKEN, true, None).await;
+        assert_eq!(tab.0, 200);
+        assert!(tab.1.contains("<h1>Inference bindings</h1>"));
+    }
+
+    #[tokio::test]
+    async fn pg_check_and_probe_refuse_another_tenants_endpoint() {
+        let pki = RunPki::generate();
+        let Some((state, tenant, other)) = pg_state(&pki).await else {
+            return;
+        };
+        state.inference.set_enabled(true);
+        let stub = stubs::inference(&pki, Transport::Plaintext, Condition::OldVersion).await;
+        apply(&state, &tenant, "fixture", &stub, None).await;
+        apply(&state, &other, "other-endpoint", &stub, None).await;
+        let review = request(&state, PROBE_PATH, TOKEN, false, None).await;
+        let form = format!(
+            "_csrf={}&plan={}",
+            field(&review.1, "_csrf"),
+            field(&review.1, "plan")
+        );
+        for action in ["check", "probe"] {
+            let path = format!("/admin/inference/other-endpoint/{action}");
+            let (status, body) = request(&state, &path, TOKEN, false, Some(&form)).await;
+            assert_eq!(status, 404, "{action}");
+            assert!(!body.contains("other-endpoint"));
+        }
+        assert_eq!(stub.connections(), 0);
+        assert!(stub.seen().is_empty());
+        let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT action, target, refusal_code FROM console_actions
+              WHERE tenant_id = $1 OR tenant_id = $2 ORDER BY action",
+        )
+        .bind(&tenant)
+        .bind(&other)
+        .fetch_all(state.pg_pool().unwrap())
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("inference.check".into(), None, Some("not-found".into())),
+                ("inference.probe".into(), None, Some("not-found".into())),
             ]
         );
     }
