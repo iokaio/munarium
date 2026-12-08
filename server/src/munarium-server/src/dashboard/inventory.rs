@@ -924,6 +924,7 @@ pub(super) fn issue_form_for_test() -> String {
         csrf: "c".into(),
         binding: "b".into(),
         session: None,
+        bootstrap: false,
         instance: "i".into(),
         store: "memory",
         operator: None,

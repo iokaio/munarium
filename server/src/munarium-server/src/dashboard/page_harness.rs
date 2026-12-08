@@ -37,10 +37,7 @@
 //! wide tables predate the `data-label` helper carries a
 //! [`Waiver::WideTablesWithoutDataLabel`] naming the unit that removes it.
 //! A waiver is a ratchet: once the page passes the rule, the waiver itself
-//! is reported as a failure, so it cannot outlive its reason. The listener
-//! transport is configurable once `MUNARIUM_TLS` reaches the application
-//! state; until then a plaintext case is refused by [`configure_listener`]
-//! rather than silently run as TLS.
+//! is reported as a failure, so it cannot outlive its reason.
 
 use super::states::PROXY_PREFIX;
 use super::{html_checks, NAV, VIEW_ONLY_HEADER};
@@ -138,6 +135,33 @@ pub(super) enum Waiver {
     WideTablesWithoutDataLabel { removed_by: &'static str },
 }
 
+#[derive(Clone, Copy, Debug)]
+enum LoginCase {
+    Token,
+    WrongToken,
+    NonManagement,
+    ProxySignedOut,
+    ProxyInvalid,
+    ProxyExpired,
+    ProxyUnmapped,
+    BreakGlass,
+}
+
+impl LoginCase {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Token => "token:tenant:mgmt",
+            Self::WrongToken => "invalid token",
+            Self::NonManagement => "not a management (mgmt) token",
+            Self::ProxySignedOut => "sign in through your organization",
+            Self::ProxyInvalid => "could not be verified",
+            Self::ProxyExpired => "Your sign-in needs refreshing",
+            Self::ProxyUnmapped => "has no applicable access rule",
+            Self::BreakGlass => "break-glass token sign-in",
+        }
+    }
+}
+
 /// One page, viewed one way, in one condition.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Case {
@@ -149,6 +173,7 @@ pub(super) struct Case {
     pub status: u16,
     pub expect: Expect,
     pub waivers: &'static [Waiver],
+    login: Option<LoginCase>,
 }
 
 impl Case {
@@ -164,8 +189,14 @@ impl Case {
             status: 200,
             expect: Expect::Unmarked,
             waivers: &[],
+            login: None,
         }
     }
+    const fn login(mut self, login: LoginCase) -> Self {
+        self.login = Some(login);
+        self.role(Role::SignedOut)
+    }
+
     pub(super) const fn role(mut self, role: Role) -> Self {
         self.role = role;
         self
@@ -202,8 +233,8 @@ impl Case {
     }
     fn label(&self) -> String {
         format!(
-            "{} [{:?}, listener {:?}, matrix {:?}, inference {:?}]",
-            self.path, self.role, self.listener, self.matrix, self.inference
+            "{} [{:?}, listener {:?}, matrix {:?}, inference {:?}, login {:?}]",
+            self.path, self.role, self.listener, self.matrix, self.inference, self.login
         )
     }
 }
@@ -285,7 +316,30 @@ pub(super) fn cases() -> Vec<Case> {
             .inference(Tls, Healthy)
             .waive(PROVIDERS_TABLES),
         // sign-in
-        Case::page("/admin/login").role(Role::SignedOut),
+        Case::page("/admin/login").login(LoginCase::Token),
+        Case::page("/admin/login")
+            .login(LoginCase::Token)
+            .listener(Listener::Plaintext),
+        Case::page("/admin/login")
+            .login(LoginCase::Token)
+            .listener(Listener::PlaintextBehindHttps),
+        Case::page("/admin/login").login(LoginCase::WrongToken),
+        Case::page("/admin/login").login(LoginCase::NonManagement),
+        Case::page("/admin/login")
+            .login(LoginCase::ProxySignedOut)
+            .status(401),
+        Case::page("/admin/login")
+            .login(LoginCase::ProxyInvalid)
+            .status(401),
+        Case::page("/admin/login")
+            .login(LoginCase::ProxyExpired)
+            .status(401),
+        Case::page("/admin/login")
+            .login(LoginCase::ProxyUnmapped)
+            .status(403),
+        Case::page("/admin/login?token=1").login(LoginCase::BreakGlass),
+        Case::page("/admin").listener(Listener::Plaintext),
+        Case::page("/admin").listener(Listener::PlaintextBehindHttps),
     ];
     let mut cases = with_view_cases(cases);
     cases.extend([
@@ -312,19 +366,21 @@ fn with_view_cases(mut cases: Vec<Case>) -> Vec<Case> {
     cases
 }
 
-/// Applies the case's listener configuration. S-23 reads `MUNARIUM_TLS`
-/// and `MUNARIUM_CONSOLE_PUBLIC_URL` in `main` only; S-07 carries that
-/// posture into the application state and renders the banner. Until then
-/// only the TLS default can be configured, and a plaintext case fails
-/// loudly instead of running as TLS.
-fn configure_listener(case: &Case) -> Result<(), String> {
-    match case.listener {
-        Listener::Tls => Ok(()),
-        Listener::Plaintext | Listener::PlaintextBehindHttps => Err(format!(
-            "{}: the listener transport cannot be configured yet (MUNARIUM_TLS reaches the application state in S-07)",
-            case.label()
-        )),
-    }
+/// Build the same validated configuration used by the real listener.
+fn listener_transport(listener: Listener) -> crate::listener_tls::Transport {
+    crate::listener_tls::Transport::from_lookup(|name| match (listener, name) {
+        (Listener::Tls, "MUNARIUM_TLS_CERT_FILE" | "MUNARIUM_TLS_KEY_FILE") => {
+            Some("unused.pem".into())
+        }
+        (Listener::Plaintext | Listener::PlaintextBehindHttps, "MUNARIUM_TLS") => {
+            Some("disabled".into())
+        }
+        (Listener::PlaintextBehindHttps, "MUNARIUM_CONSOLE_PUBLIC_URL") => {
+            Some("https://console.example".into())
+        }
+        _ => None,
+    })
+    .unwrap()
 }
 
 fn auth() -> AuthMode {
@@ -363,8 +419,12 @@ fn request(path: &str, role: Role) -> Request<Body> {
 }
 
 async fn fetch(state: &Arc<AppState>, path: &str, role: Role) -> (u16, String) {
+    render_request(state, request(path, role)).await
+}
+
+async fn render_request(state: &Arc<AppState>, request: Request<Body>) -> (u16, String) {
     let resp = crate::rest::router(state.clone())
-        .oneshot(request(path, role))
+        .oneshot(request)
         .await
         .unwrap();
     let status = resp.status().as_u16();
@@ -376,7 +436,6 @@ async fn fetch(state: &Arc<AppState>, path: &str, role: Role) -> (u16, String) {
 
 /// Start the stubs and the router for `case`, and render its page.
 pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, String> {
-    configure_listener(case)?;
     let matrix = start(pki, case.matrix, true).await;
     // The inference stub runs for the case; the pages that read inference
     // endpoints (S-13, S-14) register it as a provider in their cases.
@@ -385,10 +444,70 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
     config.token_secret = Some(TOKEN_SECRET.into());
     config.instance_id = "s18-harness".into();
     config.matrix_base_url = matrix.as_ref().map(Stub::url);
-    let state = AppState::new(config)
-        .await
-        .map_err(|e| format!("{}: state: {e}", case.label()))?;
-    let (status, body) = fetch(&state, case.path, case.role).await;
+    let proxy_case = matches!(
+        case.login,
+        Some(
+            LoginCase::ProxySignedOut
+                | LoginCase::ProxyInvalid
+                | LoginCase::ProxyExpired
+                | LoginCase::ProxyUnmapped
+                | LoginCase::BreakGlass
+        )
+    );
+    let issuer = if proxy_case {
+        Some(crate::console_oidc::tests::Issuer::start().await)
+    } else {
+        None
+    };
+    let mapping = tempfile::tempdir().unwrap();
+    let state = if let Some(issuer) = &issuer {
+        let path = mapping.path().join("operators.yaml");
+        std::fs::write(&path, super::tests::PROXY_TEST_MAPPING).unwrap();
+        super::tests::proxy_test_state(issuer, config, &path, true).await
+    } else {
+        AppState::new(config)
+            .await
+            .map_err(|e| format!("{}: state: {e}", case.label()))?
+    };
+    state
+        .console
+        .configure_deployment(listener_transport(case.listener), false)
+        .unwrap();
+    let request = match case.login {
+        Some(kind @ (LoginCase::WrongToken | LoginCase::NonManagement)) => {
+            let token = match kind {
+                LoginCase::NonManagement => RW_TOKEN,
+                _ => "invalid-token",
+            };
+            Request::post(case.path)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!("token={token}")))
+                .unwrap()
+        }
+        Some(
+            kind @ (LoginCase::ProxyInvalid | LoginCase::ProxyExpired | LoginCase::ProxyUnmapped),
+        ) => {
+            let issuer = issuer.as_ref().unwrap();
+            let mut claims = issuer.claims("unmapped");
+            if matches!(kind, LoginCase::ProxyExpired) {
+                claims["exp"] = serde_json::json!(1);
+            }
+            let token = issuer.sign(
+                &claims,
+                if matches!(kind, LoginCase::ProxyInvalid) {
+                    "missing-key"
+                } else {
+                    "issuer-key"
+                },
+            );
+            Request::get(case.path)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap()
+        }
+        _ => request(case.path, case.role),
+    };
+    let (status, body) = render_request(&state, request).await;
     Ok(Rendered {
         state,
         status,
@@ -577,6 +696,21 @@ pub(super) fn page_failures(case: &Case, status: u16, body: &str) -> Vec<String>
             out.push(format!("{label}: view renders action forms {forms:?}"));
         }
     }
+    if let Some(login) = case.login {
+        if !body.contains(login.message()) {
+            out.push(format!("{label}: missing login copy {:?}", login.message()));
+        }
+    }
+    let banner_copy = match case.listener {
+        Listener::Tls => None,
+        Listener::Plaintext => Some("This console is served without TLS"),
+        Listener::PlaintextBehindHttps => Some("TLS terminated upstream"),
+    };
+    if let Some(copy) = banner_copy {
+        if !body.contains(copy) {
+            out.push(format!("{label}: missing banner copy {copy:?}"));
+        }
+    }
     let want_banner = usize::from(case.listener != Listener::Tls);
     let got_banner = banners(body);
     if got_banner != want_banner {
@@ -719,22 +853,16 @@ mod tests {
         assert!(link_failures(&login, &r).await.is_empty());
     }
 
-    /// The listener transport is refused, not ignored, until it can be
-    /// configured.
     #[tokio::test]
-    async fn a_plaintext_case_is_not_run_as_tls() {
+    async fn plaintext_cases_render_the_configured_banner() {
         let pki = RunPki::generate();
-        for l in [Listener::Plaintext, Listener::PlaintextBehindHttps] {
-            let err = run_case(&Case::page("/admin").listener(l), &pki)
-                .await
-                .err()
-                .expect("refused");
-            assert!(err.contains("MUNARIUM_TLS"), "{err}");
+        for listener in [Listener::Plaintext, Listener::PlaintextBehindHttps] {
+            let case = Case::page("/admin").listener(listener);
+            let rendered = run_case(&case, &pki).await.unwrap();
+            assert!(page_failures(&case, rendered.status, &rendered.body).is_empty());
         }
     }
 
-    /// The stubs the harness starts are the ones the case asked for, and
-    /// Server is pointed at the Matrix stub.
     #[tokio::test]
     async fn cases_start_the_stubs_they_name() {
         let pki = RunPki::generate();
@@ -769,7 +897,7 @@ mod tests {
         let plaintext = good_case().listener(Listener::Plaintext);
         let banner = GOOD.replace(
             "<main id=\"main\">",
-            r#"<main id="main"><div class="notice" data-banner="plaintext">served without TLS</div>"#,
+            r#"<main id="main"><div class="notice" data-banner="plaintext">This console is served without TLS</div>"#,
         );
         let waived = good_case().waive(HEALTH_TABLES);
         let cases: Vec<(&str, Case, u16, String)> = vec![

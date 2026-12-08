@@ -129,9 +129,36 @@ to carry the ID token and session cookie in cleartext. Set
 `MUNARIUM_TLS=disabled` and
 `MUNARIUM_CONSOLE_PUBLIC_URL=https://<console-host>` on Server and point
 the proxy upstream to `http://<server-host>:8080/`. Keep HTTPS and
-secure cookies on the public side. The public URL keeps Server's console
-cookies secure. This listener choice is independent of outbound issuer
-TLS.
+secure cookies on the public side. Server uses the configured HTTPS origin for console redirects and sign-in
+links, keeps cookies secure, and sends HSTS. Every console page shows that
+TLS ends upstream and the hop to Server is plain HTTP. Forwarded scheme
+headers have no effect on those decisions. HSTS is omitted for
+`localhost` and IP literals. The listener choice is independent of outbound
+issuer TLS.
+
+## First-run token sign-in
+
+Set `MUNARIUM_CONSOLE_BOOTSTRAP=enabled` to issue a temporary management
+token for `tenant-default`. This requires `MUNARIUM_STORE=postgres`,
+`MUNARIUM_AUTH_MODE=static` and token sign-in mode. Bootstrap is off by
+default. Any static `mgmt` token from the effective `MUNARIUM_STATIC_TOKENS`
+or `MUNARIUM_STATIC_TOKEN_FILE` configuration prevents issuance, regardless
+of tenant. `MUNARIUM_TOKEN_SECRET` and its file form issue data-plane
+capability tokens and do not provide a management credential.
+
+Start all replicas with the same console and authentication configuration.
+One replica prints the token to its startup log. Restrict access to that
+log and use the token at `/admin/login` within 24 hours. PostgreSQL stores
+the hash, tenant, issue time and expiry. Expiry or retirement leaves the
+database record in place and the database never issues another token.
+While the credential is active, the login page points to the startup log
+and the overview shows **Bootstrap token still in use**. The console
+action log records the sign-in kind as `bootstrap`.
+
+To retire it before expiry, configure a static `mgmt` token for
+`tenant-default` or enable proxy sign-on, then restart Server with the
+replacement configuration. Bootstrap sessions also stop working at
+expiry or retirement.
 
 ## Managed proxies and recovery
 

@@ -384,7 +384,10 @@ pub(crate) fn stale_sign_in_href(page: &str) -> String {
         && !page.contains('\\')
         && !page.chars().any(char::is_control);
     let target = if local { page } else { "/admin" };
-    format!("{PROXY_PREFIX}start?rd={}", super::path_segment(target))
+    super::console_url(&format!(
+        "{PROXY_PREFIX}start?rd={}",
+        super::path_segment(target)
+    ))
 }
 
 /// The panel a planned page shows until the unit that owns it lands.
@@ -736,6 +739,7 @@ mod tests {
             csrf: "c".repeat(64),
             binding: "b".into(),
             session: None,
+            bootstrap: false,
             instance: "i".into(),
             store: "memory",
             operator: None,

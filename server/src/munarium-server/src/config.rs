@@ -347,6 +347,22 @@ fn env_or(key: &str, default: &str) -> String {
 }
 
 impl Config {
+    pub(crate) fn console_bootstrap_enabled(&self) -> Result<bool, &'static str> {
+        crate::console_bootstrap::enabled(
+            std::env::var("MUNARIUM_CONSOLE_BOOTSTRAP").ok().as_deref(),
+            &self.store,
+            &self.auth,
+        )
+    }
+
+    pub(crate) fn console_auth_exposed(&self) -> bool {
+        matches!(self.auth, AuthMode::Disabled)
+            && !self
+                .http_addr
+                .parse::<std::net::SocketAddr>()
+                .is_ok_and(|addr| addr.ip().is_loopback())
+    }
+
     pub fn from_env() -> Result<Self, String> {
         let store = match env_or("MUNARIUM_STORE", "memory").as_str() {
             "postgres" => StoreKind::Postgres,
@@ -373,6 +389,7 @@ impl Config {
                     Err(_) => match std::env::var("MUNARIUM_STATIC_TOKEN_FILE") {
                         Ok(path) => std::fs::read_to_string(&path)
                             .map_err(|e| format!("MUNARIUM_STATIC_TOKEN_FILE {path}: {e}"))?,
+                        Err(_) if std::env::var("MUNARIUM_CONSOLE_BOOTSTRAP").as_deref() == Ok("enabled") => String::new(),
                         Err(_) => {
                             return Err(
                                 "MUNARIUM_AUTH_MODE=static requires MUNARIUM_STATIC_TOKENS or _FILE \

@@ -238,6 +238,25 @@ async fn attention_checks(
             table(|a| a.commands_unresolved),
         ),
     ];
+    if state.config.console_auth_exposed() {
+        checks.push(Check::new(
+            "Authentication disabled on a non-loopback listener",
+            &format!("{}guides/getting-started.md", super::DOCS_BASE),
+            Tone::Warn,
+            Ok(1),
+        ));
+    }
+    if tenant == munarium_store_pg::DEFAULT_TENANT && state.console.bootstrap_enabled() {
+        checks.push(Check::new(
+            "Bootstrap token still in use",
+            &format!("{}guides/console-proxy-sign-on.md", super::DOCS_BASE),
+            Tone::Warn,
+            crate::console_bootstrap::active_hash(state)
+                .await
+                .map(|hash| i64::from(hash.is_some()))
+                .map_err(|e| err(&e)),
+        ));
+    }
     if let Some(proxy) = &state.console.proxy {
         checks.push(Check::new(
             "operator identity mapping reload failed on this replica",

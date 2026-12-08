@@ -217,6 +217,11 @@ Restart does not resume a run automatically, and posting a new run does not
 resume an older run. See [run recovery](../ops/clustering.md#diagnosing-a-crash-orphaned-run)
 for effect/checkpoint ambiguity and rollout limits.
 
+The browser console supports proxy sign-on, management-token sign-in and
+an opt-in first-run token for the default tenant. Console browser sessions
+and the bootstrap token are scoped to `/admin`. For the sign-in and
+transport settings, see the [sign-on guide](../guides/console-proxy-sign-on.md).
+
 ## Console actions report
 
 `GET /v1/reports/console-actions` requires a management credential. It lists

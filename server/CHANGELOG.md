@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- S-07 adds opt-in, one-time console bootstrap on PostgreSQL, management-token
+  guidance, and operator, role and sign-in kind columns in Console sessions.
+  Console HSTS, plaintext banners and public-origin sign-in links follow
+  the listener and configured public URL.
+
 - The operator console supports opt-in [proxy sign-on](docs/guides/console-proxy-sign-on.md).
   Server verifies the proxy's ID token on each console request and binds a
   revocable session to the mapped operator, tenant and role. Migration 0093

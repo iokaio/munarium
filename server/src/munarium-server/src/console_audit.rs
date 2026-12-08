@@ -182,7 +182,12 @@ pub(crate) async fn begin(
         at: DateTime::from_timestamp_micros(now.timestamp_micros()).unwrap_or(now),
         instance_id: state.config.instance_id.clone(),
         session_id: session_id.and_then(|id| public_id(id, "cs-")),
-        auth_kind: sign_in.as_str().into(),
+        auth_kind: if sign_in == SignInKind::Token && state.console.proxy.is_some() {
+            "break-glass"
+        } else {
+            sign_in.as_str()
+        }
+        .into(),
         issuer: operator.map(|o| o.issuer.clone()),
         subject: operator.map(|o| o.subject.clone()),
         display_name: operator.map(|o| o.display.clone()),
@@ -315,10 +320,14 @@ pub(crate) async fn record_action(
         state,
         &admin.tenant,
         admin.session.as_deref(),
-        admin
-            .operator
-            .as_ref()
-            .map_or(SignInKind::Token, |o| o.sign_in),
+        admin.operator.as_ref().map_or(
+            if admin.bootstrap {
+                SignInKind::Bootstrap
+            } else {
+                SignInKind::Token
+            },
+            |o| o.sign_in,
+        ),
         admin.operator.as_ref(),
         action,
     )

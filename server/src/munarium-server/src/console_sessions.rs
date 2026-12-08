@@ -341,6 +341,7 @@ pub struct LiveSession {
     pub tenant: TenantCtx,
     /// The per-session secret the CSRF token and review plans derive from.
     pub binding_secret: String,
+    pub(crate) bootstrap: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -356,6 +357,7 @@ struct MemSession {
 pub struct ConsoleSessions {
     pub settings: ConsoleSessionSettings,
     pub(crate) proxy: Option<ProxySignIn>,
+    deployment: std::sync::OnceLock<(crate::listener_tls::Transport, bool)>,
     mem: Mutex<HashMap<String, MemSession>>,
     /// Seconds added to the process clock (memory store only). Always zero
     /// outside tests; PostgreSQL uses the database clock.
@@ -375,7 +377,7 @@ fn sha256_hex(s: &str) -> String {
     hex::encode(sha2::Sha256::digest(s.as_bytes()))
 }
 
-fn random_hex64() -> String {
+pub(crate) fn random_hex64() -> String {
     // Two v4 UUIDs: 244 bits from the OS CSPRNG, like the boot secret.
     format!(
         "{}{}",
@@ -416,7 +418,7 @@ fn credential_digest(session_id: &str, credential: &str) -> String {
     ))
 }
 
-fn constant_time_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
@@ -508,6 +510,24 @@ fn storage(e: sqlx::Error) -> KernelError {
 }
 
 impl ConsoleSessions {
+    pub(crate) fn configure_deployment(
+        &self,
+        transport: crate::listener_tls::Transport,
+        bootstrap: bool,
+    ) -> std::result::Result<(), &'static str> {
+        self.deployment
+            .set((transport, bootstrap))
+            .map_err(|_| "console deployment was already configured")
+    }
+
+    pub(crate) fn transport(&self) -> Option<&crate::listener_tls::Transport> {
+        self.deployment.get().map(|(transport, _)| transport)
+    }
+
+    pub(crate) fn bootstrap_enabled(&self) -> bool {
+        self.deployment.get().is_some_and(|(_, enabled)| *enabled)
+    }
+
     pub fn new(settings: ConsoleSessionSettings) -> Self {
         Self {
             settings,
@@ -550,7 +570,31 @@ impl ConsoleSessions {
 /// environment and fleet epoch it is issued under. Also prunes rows a week
 /// past their absolute expiry.
 pub async fn create(state: &AppState, ctx: &TenantCtx, credential: &str) -> Result<Option<String>> {
-    create_bound(state, ctx, credential, None, new_session_id()).await
+    create_bound(
+        state,
+        ctx,
+        credential,
+        SignInKind::Token,
+        None,
+        new_session_id(),
+    )
+    .await
+}
+
+pub(crate) async fn create_bootstrap(
+    state: &AppState,
+    ctx: &TenantCtx,
+    hash: &str,
+) -> Result<Option<String>> {
+    create_bound(
+        state,
+        ctx,
+        hash,
+        SignInKind::Bootstrap,
+        None,
+        new_session_id(),
+    )
+    .await
 }
 
 pub(crate) fn new_session_id() -> String {
@@ -563,13 +607,22 @@ pub(crate) async fn create_proxy(
     operator: &Operator,
     session_id: String,
 ) -> Result<Option<String>> {
-    create_bound(state, ctx, "", Some(operator), session_id).await
+    create_bound(
+        state,
+        ctx,
+        "",
+        SignInKind::Proxy,
+        Some(operator),
+        session_id,
+    )
+    .await
 }
 
 async fn create_bound(
     state: &AppState,
     ctx: &TenantCtx,
     credential: &str,
+    kind: SignInKind,
     operator: Option<&Operator>,
     session_id: String,
 ) -> Result<Option<String>> {
@@ -585,7 +638,7 @@ async fn create_bound(
     } else {
         credential_digest(&session_id, bound)
     };
-    let auth_kind = operator.map_or(SignInKind::Token, |o| o.sign_in).as_str();
+    let auth_kind = kind.as_str();
     let issuer = operator.map(|o| o.issuer.as_str());
     let subject = operator.map(|o| o.subject.as_str());
     let display_name = operator.map(|o| o.display.as_str());
@@ -739,20 +792,23 @@ async fn resolve_bound(
         )
     });
     let predicate = format!(
-        "handle_digest = $1 AND {PG_LIVE} AND {} AND auth_kind = $5
-         AND ($5 = 'token' OR (tenant_id = $6 AND role = $7 AND issuer = $8 AND subject = $9))",
+        "handle_digest = $1 AND {PG_LIVE} AND {} AND (
+              ($5 = 'token' AND auth_kind IN ('token', 'bootstrap'))
+              OR ($5 = 'proxy' AND auth_kind = 'proxy'
+                  AND tenant_id = $6 AND role = $7 AND issuer = $8 AND subject = $9)
+         )",
         pg_current_epoch(4, true)
     );
-    let found: Option<(String, String, String, String, String)> = match state.pg_pool() {
+    let found: Option<(String, String, String, String, String, bool)> = match state.pg_pool() {
         Some(pool) => sqlx::query_as(&if touch {
             format!(
                 "UPDATE console_sessions SET last_seen_at = now()
                   WHERE {predicate}
-              RETURNING session_id, tenant_id, role, credential_digest, binding_secret"
+              RETURNING session_id, tenant_id, role, credential_digest, binding_secret, auth_kind = 'bootstrap'"
             )
         } else {
             format!(
-                "SELECT session_id, tenant_id, role, credential_digest, binding_secret
+                "SELECT session_id, tenant_id, role, credential_digest, binding_secret, auth_kind = 'bootstrap'
                    FROM console_sessions WHERE {predicate}"
             )
         })
@@ -791,13 +847,14 @@ async fn resolve_bound(
                         s.record.role.clone(),
                         s.credential_digest.clone(),
                         s.binding_secret.clone(),
+                        false,
                     ))
                 }
                 _ => None,
             }
         }
     };
-    let Some((session_id, tenant_id, role, credential, binding_secret)) = found else {
+    let Some((session_id, tenant_id, role, credential, binding_secret, bootstrap)) = found else {
         return Ok(None);
     };
     if let Some((tenant, _)) = proxy {
@@ -805,9 +862,18 @@ async fn resolve_bound(
             session_id,
             tenant: tenant.clone(),
             binding_secret,
+            bootstrap: false,
         }));
     }
-    let Some(tenant) = current_authority(state, &session_id, &credential) else {
+    let current = if bootstrap {
+        crate::console_bootstrap::active_hash(state)
+            .await?
+            .filter(|hash| constant_time_eq(&credential_digest(&session_id, hash), &credential))
+            .map(|_| crate::console_bootstrap::tenant())
+    } else {
+        current_authority(state, &session_id, &credential)
+    };
+    let Some(tenant) = current else {
         return Ok(None);
     };
     let authorized = tenant.tenant_id == tenant_id
@@ -817,6 +883,7 @@ async fn resolve_bound(
         session_id,
         tenant,
         binding_secret,
+        bootstrap,
     }))
 }
 
@@ -872,7 +939,19 @@ pub async fn list(state: &AppState, tenant: &str) -> Result<Vec<SessionRecord>> 
             .fetch_all(pool)
             .await
             .map_err(storage)?;
-            Ok(rows.into_iter().map(from_pg).collect())
+            let mut rows: Vec<_> = rows.into_iter().map(from_pg).collect();
+            if rows
+                .iter()
+                .any(|row| row.live && row.auth_kind == "bootstrap")
+                && crate::console_bootstrap::active_hash(state)
+                    .await?
+                    .is_none()
+            {
+                for row in rows.iter_mut().filter(|row| row.auth_kind == "bootstrap") {
+                    row.live = false;
+                }
+            }
+            Ok(rows)
         }
         None => {
             let now = sessions.now();

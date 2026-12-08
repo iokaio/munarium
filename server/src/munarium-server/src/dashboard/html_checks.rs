@@ -240,7 +240,18 @@ pub(super) fn assert_operable(path: &str, html: &str) {
                     method == "get" || method == "post",
                     "{path}: form method {method}"
                 );
-                let login = f.attr("action") == Some("/admin/login");
+                // The login form has no authenticated session to bind a
+                // synchronizer token to. Restrict this exception to the
+                // two login targets on the login page.
+                let login = path.split('?').next() == Some("/admin/login")
+                    && f.attr("action").is_some_and(|action| {
+                        matches!(action, "/admin/login" | "/admin/login?token=1")
+                            || reqwest::Url::parse(action).is_ok_and(|url| {
+                                url.scheme() == "https"
+                                    && url.path() == "/admin/login"
+                                    && matches!(url.query(), None | Some("token=1"))
+                            })
+                    });
                 if method == "post" && !login {
                     assert!(csrf, "{path}: post form without _csrf at byte {}", f.at);
                 }

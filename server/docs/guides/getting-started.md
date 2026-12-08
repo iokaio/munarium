@@ -137,6 +137,20 @@ to reproduce exactly, pin the verified image digest from the
 The [deployment walkthrough](dev-guide.md#deploy-the-published-docker-hub-image)
 covers signatures, external PostgreSQL, backups and image upgrades in detail.
 
+### Sign in to the operator console
+
+Open `/admin/login` using the browser-facing HTTPS origin. For token
+sign-in, add a management credential in `token:tenant:mgmt` form
+to `MUNARIUM_STATIC_TOKENS` and restart Server. The read/write
+token in this example is for ledger calls and cannot sign in to the console.
+You can also opt in to a [24-hour first-run console token](console-proxy-sign-on.md#first-run-token-sign-in)
+on a fresh PostgreSQL deployment.
+
+For local evaluation with `MUNARIUM_AUTH_MODE=disabled`, bind
+`MUNARIUM_HTTP_ADDR` to a loopback address such as
+`127.0.0.1:8080`. Server warns at startup and on the overview when
+authentication is disabled on a non-loopback listener.
+
 ## 3. Make an authenticated ledger write
 
 The bearer token selects the tenant and role. `X-Munarium-Uid` identifies the
