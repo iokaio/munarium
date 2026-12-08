@@ -50,7 +50,11 @@ pub(super) async fn page(
         Some("matrix") => (MATRIX, matrix(&state, &admin).await),
         Some("inference") => (INFERENCE, stored::inference(&state, &admin).await),
         _ => {
-            let mut content = state.settings.html(&state.config, &admin.tenant.tenant_id);
+            let mut content = state.settings.html(
+                &state.config,
+                &admin.tenant.tenant_id,
+                state.console.proxy.as_ref(),
+            );
             content.push_str(&stored::server(&state, &admin.tenant.tenant_id).await);
             (PAGE, content)
         }

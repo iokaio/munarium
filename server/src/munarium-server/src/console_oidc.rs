@@ -98,6 +98,7 @@ pub(crate) struct Verifier {
     pub(crate) issuer: String,
     pub(crate) audience: String,
     jwks_url: Option<reqwest::Url>,
+    discovered_jwks_url: std::sync::RwLock<Option<reqwest::Url>>,
     client: reqwest::Client,
     outbound: munarium_providers::outbound::OutboundPolicy,
     cache: Mutex<Cache>,
@@ -127,10 +128,24 @@ impl Verifier {
             issuer,
             audience,
             jwks_url,
+            discovered_jwks_url: std::sync::RwLock::default(),
             client,
             outbound: outbound.clone(),
             cache: Mutex::default(),
         })
+    }
+
+    /// The override or the most recent discovery URL that supplied usable keys.
+    /// Reading it does not perform discovery or wait for an issuer request.
+    pub(crate) fn jwks_url(&self) -> Option<(reqwest::Url, &'static str)> {
+        if let Some(url) = &self.jwks_url {
+            return Some((url.clone(), "environment"));
+        }
+        self.discovered_jwks_url
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .map(|url| (url, "OIDC discovery"))
     }
 
     async fn fetch<T: DeserializeOwned>(&self, url: reqwest::Url) -> Result<T, Refusal> {
@@ -179,9 +194,15 @@ impl Verifier {
                 url
             }
         };
-        let keys: JwkSet = self.fetch(url).await?;
+        let keys: JwkSet = self.fetch(url.clone()).await?;
         if !(1..=64).contains(&keys.keys.len()) {
             return Err(Refusal::KeysUnavailable);
+        }
+        if self.jwks_url.is_none() {
+            *self
+                .discovered_jwks_url
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(url);
         }
         Ok(keys)
     }

@@ -797,6 +797,7 @@ impl AppState {
             &console,
             proxy.as_ref(),
             &inference_settings,
+            metrics.index_build_enabled(),
             |name| std::env::var(name).ok(),
         );
         let inference = Arc::new(crate::inference::InferenceRuntime::new(

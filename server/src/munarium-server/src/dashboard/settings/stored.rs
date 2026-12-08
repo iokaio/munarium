@@ -56,7 +56,9 @@ const RECORDS: &[RecordType] = &[
     },
     RecordType {
         title: "Command recovery policy",
-        read: "SELECT 'Command recovery'::text, jsonb_build_object('enabled', true), activated_at FROM command_recovery_policies WHERE tenant_id = $1",
+        // Migration 0039 stores activation as row presence. There is no boolean
+        // column, and a tenant without an activation row uses legacy mode.
+        read: "SELECT 'Command recovery'::text, jsonb_build_object('enabled', count(*) > 0), max(activated_at) FROM command_recovery_policies WHERE tenant_id = $1",
         write: "POST /v1/command-recovery",
         cli: None,
     },

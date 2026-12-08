@@ -13,4 +13,5 @@
 //! tests on them.
 
 pub(crate) mod certs;
+pub(crate) mod rust_sources;
 pub(crate) mod stubs;
