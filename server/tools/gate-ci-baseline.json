@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source_commit": "5fbc92958552c21612f60b6236e6dbc8b8a81ef4",
-  "preserved_sha256": "c9c7e37b86b48b5af6464870e7b79f6dbf53c9b8206a044d774279d9d112ea3c",
+  "preserved_sha256": "dc15cf43a6df7e614a2ee8059e50b3d2fe74292104a6db6d4d420d432cde66ea",
   "steps": {
     "fmt": {
       "ids": [
@@ -610,5 +610,6 @@
   "matrix_readability_repin_audit": "M-04d integration repin: the sole workflow edit advances the Matrix consumer publisher checkout from 853b11a to merged M-04d at 8034d4d, which includes M-04e. Triggers, path filters, permissions, commands, features, prerequisites, services, all jobs and the audited extraction checkout retain their existing coverage.",
   "matrix_conditional_decisions_repin_audit": "M-04f integration candidate: the sole workflow edit advances the Matrix consumer publisher checkout from 8034d4d to f0211e8 for conditional decisions. Replace the branch commit with the merged Matrix commit before merging the Server integration PR. Triggers, path filters, permissions, commands, features, prerequisites, services, all jobs and the audited extraction checkout retain their existing coverage.",
   "matrix_principal_repin_audit": "M-04f principal response repin: the sole workflow edit advances the Matrix consumer publisher checkout from f0211e8 to 07b91ec for management principal responses and the query-document job schema. Replace the branch commit with the merged Matrix commit before merging the Server integration PR. Triggers, path filters, permissions, commands, features, prerequisites, services, all jobs and the audited extraction checkout retain their existing coverage.",
-  "matrix_w4_review_repin_audit": "Matrix 1.6 review repin: the sole workflow edit advances the Matrix consumer publisher checkout from 07b91ec to f85457dc for the asset-apply decision-reason header. Triggers, path filters, permissions, prerequisites, services, commands, feature flags, all jobs and the audited extraction checkout retain their existing coverage. Use the merged Matrix commit before merging the Server integration PR."
+  "matrix_w4_review_repin_audit": "Matrix 1.6 review repin: the sole workflow edit advances the Matrix consumer publisher checkout from 07b91ec to f85457dc for the asset-apply decision-reason header. Triggers, path filters, permissions, prerequisites, services, commands, feature flags, all jobs and the audited extraction checkout retain their existing coverage. Use the merged Matrix commit before merging the Server integration PR.",
+  "matrix_s21_release_repin_audit": "S-21 Matrix 1.6.0 release repin: the sole workflow edit advances the consumer checkout from f85457dc to the tree-identical squash merge 41b9aa9. Triggers, path filters, permissions, prerequisites, services, commands, feature flags, all jobs and the audited extraction checkout retain their existing coverage."
 }
