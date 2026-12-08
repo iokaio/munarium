@@ -23,7 +23,7 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
         None => r#"<section class="card"><h2>Token sign-in</h2><p>Set <code>MUNARIUM_CONSOLE_AUTH=proxy</code> and configure an identity mapping to enable proxy sign-on.</p></section>"#.to_owned(),
         Some(proxy) => {
             let (modified, failed, rules) = proxy.mapping.summary(&admin.tenant.tenant_id).await;
-            let modified = modified.map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
+            let modified = modified.map(|t| super::states::timestamp(&t.into()))
                 .unwrap_or_else(|| "unavailable".into());
             let warning = if failed {
                 r#"<p class="notice">The identity mapping could not be reloaded. This Server is using the last valid rules.</p>"#
@@ -49,8 +49,8 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
                 r#"<section class="card"><h2>Proxy sign-on</h2><dl><dt>Issuer</dt><dd>{}</dd><dt>Audience</dt><dd>{}</dd></dl></section>
 <section class="card"><h2>Your identity in Server</h2>{identity}</section>
 <section class="card"><h2>Your identity in Matrix</h2><p>Matrix identity comparison is pending the management client.</p></section>
-<section class="card"><h2>Mapping rules for this tenant</h2><p>File last modified <time>{}</time></p>{warning}{rules}</section>"#,
-                esc(&proxy.verifier.issuer), esc(&proxy.verifier.audience), esc(&modified),
+<section class="card"><h2>Mapping rules for this tenant</h2><p>File last modified {modified}</p>{warning}{rules}</section>"#,
+                esc(&proxy.verifier.issuer), esc(&proxy.verifier.audience),
             )
         }
     };

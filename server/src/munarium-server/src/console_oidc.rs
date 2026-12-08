@@ -468,6 +468,30 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn refuses_symmetric_and_unsigned_tokens_before_fetching_keys() {
+        let issuer = Issuer::start().await;
+        let verifier = issuer.verifier(None);
+        let claims = issuer.claims("alice");
+        let mut header = Header::new(Algorithm::HS256);
+        header.kid = Some("issuer-key".into());
+        let symmetric = encode(&header, &claims, &EncodingKey::from_secret(b"test-only")).unwrap();
+        let unsigned = format!(
+            "{}.{}.",
+            URL_SAFE_NO_PAD.encode(br#"{"alg":"none","kid":"issuer-key"}"#),
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+        );
+        assert_eq!(
+            verifier.verify(&symmetric).await.err(),
+            Some(Refusal::Invalid)
+        );
+        assert_eq!(
+            verifier.verify(&unsigned).await.err(),
+            Some(Refusal::Invalid)
+        );
+        assert_eq!(issuer.hits.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
     async fn only_fetches_issuer_keys_over_verified_tls() {
         use crate::test_support::certs::RunPki;
         use crate::test_support::stubs::{Reply, Stub, Transport};

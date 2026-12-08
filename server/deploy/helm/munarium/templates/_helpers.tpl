@@ -101,9 +101,10 @@ the builder group appends its role settings.
 - { name: MUNARIUM_AUTH_MODE, value: static }
 - { name: MUNARIUM_STATIC_TOKENS, value: {{ .Values.staticTokens | quote }} }
 - { name: MUNARIUM_LOG, value: info }
-{{- if eq .Values.console.sessions "enabled" }}
+{{- $sessions := (.Values.console | default dict).sessions | default "legacy" }}
+{{- if eq $sessions "enabled" }}
 - { name: MUNARIUM_CONSOLE_SESSIONS, value: enabled }
-{{- else if ne .Values.console.sessions "legacy" }}
+{{- else if ne $sessions "legacy" }}
 {{- fail "console.sessions must be legacy or enabled" }}
 {{- end }}
 {{- if include "munarium.tlsEnabled" . }}

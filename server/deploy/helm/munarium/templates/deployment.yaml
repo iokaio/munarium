@@ -1,11 +1,13 @@
 {{- $mcpPolicy := (.Values.mcp | default dict).generationPolicy -}}
 {{- $tls := include "munarium.tlsEnabled" . -}}
-{{- $proxy := eq .Values.console.auth "proxy" -}}
-{{- $identity := .Values.console.proxy -}}
-{{- if and (not $proxy) (ne .Values.console.auth "token") -}}
+{{- $console := .Values.console | default dict -}}
+{{- $auth := $console.auth | default "token" -}}
+{{- $proxy := eq $auth "proxy" -}}
+{{- $identity := $console.proxy | default dict -}}
+{{- if and (not $proxy) (ne $auth "token") -}}
 {{- fail "console.auth must be token or proxy" -}}
 {{- end -}}
-{{- if and $proxy (ne .Values.console.sessions "enabled") -}}
+{{- if and $proxy (ne ($console.sessions | default "legacy") "enabled") -}}
 {{- fail "console.auth=proxy requires console.sessions=enabled and the enabled fleet cutover" -}}
 {{- end -}}
 apiVersion: apps/v1

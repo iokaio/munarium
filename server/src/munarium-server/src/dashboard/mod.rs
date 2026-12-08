@@ -1140,7 +1140,7 @@ pub(crate) const NAV: &[NavGroup] = &[
             nav_page(
                 "/admin/operators",
                 "operators",
-                "The console's sign-in mode and identity mapping, and what this console resolved for you.", &["design/console-sessions.md", "security-posture.md"]),
+                "The console's sign-in mode and identity mapping, and what this console resolved for you.", &["guides/console-proxy-sign-on.md", "design/console-sessions.md", "security-posture.md"]),
         ],
     },
     NavGroup {
@@ -5262,6 +5262,12 @@ operators:
         let handle = cookie_set(&response, SESSION_COOKIE).unwrap();
         let body = body_string(response).await;
         assert!(body.contains("Your identity in Server"));
+        let modified = path.metadata().unwrap().modified().unwrap();
+        assert!(body.contains(&format!(
+            "File last modified {}",
+            states::timestamp(&modified.into())
+        )));
+        assert!(body.contains("https://github.com/iokaio/munarium/blob/main/server/docs/guides/console-proxy-sign-on.md"));
         assert!(body.contains("Matrix identity comparison is pending"));
         assert!(body.contains("Test operator"));
         assert!(!body.contains("Other tenant private rule"));
