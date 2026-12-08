@@ -165,6 +165,29 @@ pub(super) fn assert_operable_with_origin(path: &str, html: &str, origin: Option
         tags.iter().filter(move |t| !t.closing && t.name == name)
     }
     let starts = |name: &'static str| starts(&tags, name);
+    for link in starts("a") {
+        let Some(href) = link.attr("href") else {
+            continue;
+        };
+        if href.starts_with("https://github.com/") {
+            assert_eq!(link.attr("target"), Some("_blank"), "{path}: {href}");
+            assert_eq!(
+                link.attr("rel"),
+                Some("noopener noreferrer"),
+                "{path}: {href}"
+            );
+        } else if href.starts_with('#')
+            || (href.starts_with('/') && !href.starts_with("//"))
+            || origin
+                .and_then(|origin| href.strip_prefix(origin))
+                .is_some_and(|path| path.starts_with('/'))
+        {
+            assert!(
+                !link.has("target") && !link.has("rel"),
+                "{path}: same-tab link {href} carries external attributes"
+            );
+        }
+    }
     let full_page = starts("html").count() == 1;
     assert!(full_page, "{path}: not one <html>");
     assert_eq!(
@@ -397,7 +420,11 @@ mod tests {
     #[test]
     fn assert_operable_refuses_each_violation() {
         const OK: &str = r##"<!doctype html><html lang="en"><head><title>t</title></head><body><a class="skip" href="#main">skip to content</a><nav aria-label="console"><a href="/admin">overview</a></nav><main id="main"><h1>T</h1><form class="action" method="post" action="/x"><input type="hidden" name="_csrf" value="c"><label>uid <input type="text" name="uid"></label><button type="submit">go</button></form><details><summary>more</summary>x</details></main></body></html>"##;
-        assert_operable("ok", OK);
+        let with_docs = OK.replace(
+            "</main>",
+            r#"<a href="https://github.com/iokaio/munarium/blob/v1.6.0/server/docs/README.md" target="_blank" rel="noopener noreferrer">docs</a></main>"#,
+        );
+        assert_operable("ok", &with_docs);
         let cases = [
             ("no lang", OK.replace(r#" lang="en""#, "")),
             ("two h1", OK.replace("<h1>T</h1>", "<h1>T</h1><h1>U</h1>")),
@@ -411,6 +438,11 @@ mod tests {
             ("script", OK.replace("</main>", "<script>x()</script></main>")),
             ("handler", OK.replace(r#"<button type="submit">"#, r#"<button type="submit" onclick="x()">"#)),
             ("javascript url", OK.replace(r#"href="/admin""#, r#"href="javascript:x()""#)),
+            ("external link without target", with_docs.replace(r#" target="_blank""#, "")),
+            ("external link without noopener", with_docs.replace("noopener noreferrer", "noreferrer")),
+            ("external link without noreferrer", with_docs.replace("noopener noreferrer", "noopener")),
+            ("internal link with target", OK.replace(r#"href="/admin""#, r#"href="/admin" target="_blank""#)),
+            ("internal link with rel", OK.replace(r#"href="/admin""#, r#"href="/admin" rel="noopener noreferrer""#)),
             ("nameless button", OK.replace(">go</button>", "></button>")),
             ("details without summary", OK.replace("<summary>more</summary>", "")),
             ("skip link not first", OK.replace(r##"<a class="skip" href="#main">skip to content</a>"##, "")),

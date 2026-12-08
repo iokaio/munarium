@@ -7,7 +7,7 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
-- Console help links open the documentation for the running Server version.
+- Console help links open in a new tab and follow the Server release tag or the integration branch for pre-release 1.6 builds using the 1.5.3 package version.
 
 - See the [1.6 upgrade guide](docs/guides/server-1.6.md) for HTTPS
   defaults, settings and database migrations, and the

@@ -219,13 +219,15 @@ mod tests {
 
     #[test]
     fn console_documentation_links_use_the_server_package_version() {
-        assert_eq!(
-            crate::dashboard::DOCS_BASE,
-            format!(
-                "https://github.com/iokaio/munarium/blob/v{}/server/docs/",
-                env!("CARGO_PKG_VERSION")
-            )
-        );
+        let version = env!("CARGO_PKG_VERSION");
+        let release = format!("https://github.com/iokaio/munarium/blob/v{version}/server/docs/");
+        assert_eq!(crate::dashboard::RELEASE_DOCS_BASE, release);
+        let expected = if version == "1.5.3" {
+            "https://github.com/iokaio/munarium/blob/integration/console-1.6.0/server/docs/"
+        } else {
+            &release
+        };
+        assert_eq!(crate::dashboard::DOCS_BASE, expected);
     }
 
     /// ClearView U11: every documentation link the operator console prints
