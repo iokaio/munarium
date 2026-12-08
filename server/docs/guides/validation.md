@@ -104,6 +104,11 @@ The audited extraction checkout and all gate commands retain their existing
 coverage. The catalog regression accepts a nullable string for drift asset
 kind and rejects a missing field or an incompatible type.
 
+The integration pin then advances to [Matrix M-04d](https://github.com/iokaio/munarium-matrix/commit/8034d4d8882e298d723802c6f30237a3aa35b0e6),
+which includes M-04e. The effective configuration response reports file
+readability at startup using the existing presence values. The pinned
+checkout revision is the only workflow change.
+
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public
 mirror fallback for the two Server CI services, client conformance and the
 independent `cargo-deny` action. To opt in, set repository Actions secrets
