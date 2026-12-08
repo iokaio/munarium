@@ -222,6 +222,8 @@ function Write-Receipt([string]$Name) {
         $digest = docker inspect --format '{{.Image}}' $container
         $buildInfo.Add("- ${service}: $digest")
     }
+    $matrixVersion = docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$project-matrix"
+    if (!$matrixVersion -or $matrixVersion -eq '<no value>') { throw 'The Matrix image has no version label.' }
     $buildInfo.Add("- Browser: $(docker image inspect --format '{{.Id}}' "$project-browser")")
     @(
         '<!-- SPDX-License-Identifier: Apache-2.0 -->'
@@ -229,7 +231,7 @@ function Write-Receipt([string]$Name) {
         ''
         "- Date (UTC): $([DateTime]::UtcNow.ToString('yyyy-MM-dd'))"
         "- Server 1.6.0 qualification source (package 1.5.3): $revision"
-        "- Matrix package 1.5.3 source: $matrixRevision"
+        "- Matrix $matrixVersion source: $matrixRevision"
         "- Lens 1.6.0 source: $lensRevision"
         '- oauth2-proxy: 7.12.0'
         ''
