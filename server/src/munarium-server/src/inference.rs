@@ -60,6 +60,17 @@ type ApiResult<T> = std::result::Result<T, ApiError>;
 /// `inference-not-qualified` problem type (409) at the transport boundary.
 pub const NOT_QUALIFIED_PREFIX: &str = "inference-not-qualified: ";
 
+pub(crate) const PROBE_EMBED_INPUTS: [&str; 2] = [
+    "Munarium conformance probe: first passage.",
+    "Munarium conformance probe: second passage.",
+];
+pub(crate) const PROBE_RERANK_QUERY: &str = "conformance probe orchids";
+pub(crate) const PROBE_RERANK_DOCUMENTS: [&str; 3] = [
+    "A conformance probe passage about orchids.",
+    "An unrelated conformance probe passage.",
+    "A third conformance probe passage.",
+];
+
 fn not_qualified(detail: impl std::fmt::Display) -> KernelError {
     KernelError::InvalidInput(format!("{NOT_QUALIFIED_PREFIX}{detail}"))
 }
@@ -155,6 +166,7 @@ pub struct InferenceRuntime {
     clients: std::sync::Mutex<HashMap<(String, String, String), Arc<OpenAiCompatibleEndpoint>>>,
     /// The outbound rule every inference client is built under (S-22).
     outbound: munarium_providers::outbound::OutboundPolicy,
+    pub(crate) console_status: crate::dashboard::InferenceStatusCache,
 }
 
 impl InferenceRuntime {
@@ -171,6 +183,7 @@ impl InferenceRuntime {
             budgets,
             clients: Default::default(),
             outbound,
+            console_status: Default::default(),
         }
     }
 
@@ -347,21 +360,42 @@ impl InferenceRuntime {
     }
 }
 
-fn storage(e: sqlx::Error) -> KernelError {
+pub(crate) fn storage(e: sqlx::Error) -> KernelError {
     KernelError::Storage(e.to_string())
 }
 
 /// A provider configuration row, parsed, with the hash of its text and when
 /// that text last changed (migration 0084).
 #[derive(Clone)]
-struct LoadedConfig {
-    doc: ProviderConfigDoc,
-    hash: String,
-    text_changed_at: chrono::DateTime<chrono::Utc>,
+pub(crate) struct LoadedConfig {
+    pub(crate) doc: ProviderConfigDoc,
+    pub(crate) hash: String,
+    pub(crate) text_changed_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl LoadedConfig {
+    pub(crate) fn parse(
+        yaml: &str,
+        text_changed_at: chrono::DateTime<chrono::Utc>,
+    ) -> std::result::Result<Self, &'static str> {
+        let doc = parse_provider_config(yaml).map_err(|_| "config_invalid")?;
+        if doc.spec.provider != openai_compatible::KIND {
+            return Err("config_kind");
+        }
+        Ok(Self {
+            doc,
+            hash: crate::state::request_hash(yaml.as_bytes()),
+            text_changed_at,
+        })
+    }
+
+    pub(crate) fn review_revision(&self) -> String {
+        format!("{}:{}", self.hash, self.text_changed_at.timestamp_micros())
+    }
 }
 
 /// `None`: no such configuration. `Some(Err)`: present but unusable here.
-async fn load_config(
+pub(crate) async fn load_config(
     pool: &PgPool,
     tenant: &str,
     name: &str,
@@ -374,17 +408,7 @@ async fn load_config(
     .fetch_optional(pool)
     .await
     .map_err(storage)?;
-    Ok(row.map(|(yaml, text_changed_at)| {
-        let doc = parse_provider_config(&yaml).map_err(|_| "config_invalid")?;
-        if doc.spec.provider != openai_compatible::KIND {
-            return Err("config_kind");
-        }
-        Ok(LoadedConfig {
-            doc,
-            hash: crate::state::request_hash(yaml.as_bytes()),
-            text_changed_at,
-        })
-    }))
+    Ok(row.map(|(yaml, text_changed_at)| LoadedConfig::parse(&yaml, text_changed_at)))
 }
 
 struct Resolution {
@@ -1601,6 +1625,17 @@ pub async fn op_probe(
     caller: &str,
     name: &str,
 ) -> Result<dto::InferenceProbeResponse> {
+    op_probe_with_review(state, tenant, caller, name, None).await
+}
+
+/// Bind console approval to the exact configuration this probe dispatches.
+pub(crate) async fn op_probe_with_review(
+    state: &AppState,
+    tenant: &str,
+    caller: &str,
+    name: &str,
+    reviewed_revision: Option<&str>,
+) -> Result<dto::InferenceProbeResponse> {
     let runtime = &state.inference;
     let pool = runtime.pool()?;
     if !runtime.enabled() {
@@ -1627,6 +1662,12 @@ pub async fn op_probe(
         }
         Some(Ok(c)) => c,
     };
+    if reviewed_revision.is_some_and(|revision| revision != config.review_revision()) {
+        return Err(KernelError::HeadConflict {
+            expected: 0,
+            actual: 1,
+        });
+    }
     // Defense in depth behind config validation: the probe's own attempts
     // reserve against the daily cap, so none is sent without one.
     if config.doc.spec.budgets.daily_total_tokens.is_none() {
@@ -1699,10 +1740,7 @@ pub async fn op_probe(
     );
     if let (Some(model), Some(dims)) = (&embed_model, dims) {
         // Content-free synthetic inputs, fixed in the source.
-        let inputs = vec![
-            "Munarium conformance probe: first passage.".to_string(),
-            "Munarium conformance probe: second passage.".to_string(),
-        ];
+        let inputs = PROBE_EMBED_INPUTS.map(str::to_owned);
         let outcome = metered
             .embed(EmbedCall {
                 model,
@@ -1714,15 +1752,11 @@ pub async fn op_probe(
         check("embedding", outcome.map(|_| ()).map_err(|f| f.reason));
     }
     if let Some(model) = &rerank_model {
-        let documents = vec![
-            "A conformance probe passage about orchids.".to_string(),
-            "An unrelated conformance probe passage.".to_string(),
-            "A third conformance probe passage.".to_string(),
-        ];
+        let documents = PROBE_RERANK_DOCUMENTS.map(str::to_owned);
         let outcome = metered
             .rerank(RerankCall {
                 model,
-                query: "conformance probe orchids",
+                query: PROBE_RERANK_QUERY,
                 documents: &documents,
                 deadline,
             })

@@ -62,7 +62,7 @@ How to carry out a task. Server guides are in `server/docs/guides/`, client guid
 | [Evidence hierarchy](../server/docs/guides/evidence-hierarchy.md) | Research profiles: how a turn reads documents, a governed Matrix table and pinned facts in declared order |
 | [Document intelligence](../server/docs/guides/document-intelligence.md) | The paid OCR escalation and the isolated PDF extraction profile |
 | [Semantic search with Lens](../server/docs/guides/lens.md) | When Lens helps, and how to deploy it, build a semantic index, compare in shadow, enroll and roll back |
-| [Inference endpoints](../server/docs/guides/inference-endpoints.md) | The full procedure and wire protocol for semantic indexing and reranking through a self-hosted endpoint, at 64 to 4,096 dimensions |
+| [Inference endpoints](../server/docs/guides/inference-endpoints.md) | Semantic indexing and reranking through a self-hosted endpoint at 64 to 4,096 dimensions, including the procedure, wire protocol, and [operator console chapter](../server/docs/guides/inference-endpoints.md#inference-in-the-operator-console) |
 | [Datastore](../server/docs/guides/datastore.md) | Derived search artifacts: configuration, builds, rollout and rollback |
 | [Creating a lab](../server/docs/guides/creating-a-lab.md) | Designing a corpus laboratory, without code examples |
 | [The governance lab](lab/README.md) | The runnable companion, in four parts: [rig and corpus](lab/01-rig-and-corpus.md), [shape, runbook, index](lab/02-shape-runbook-index.md), [grading](lab/03-grading.md) and [memory governance](lab/04-memory-governance.md), with a [worked example](lab/example/README.md) |

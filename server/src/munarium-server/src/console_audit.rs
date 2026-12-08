@@ -30,6 +30,8 @@ pub(crate) enum ServerAction<'a> {
     TokenRevoke(&'a str),
     SessionRevoke(&'a str),
     StepApprove(&'a str, usize),
+    InferenceCheck(Option<&'a str>),
+    InferenceProbe(Option<&'a str>),
     // Sign-in handlers are wired by S-06.
     #[allow(dead_code)]
     SignIn,
@@ -49,6 +51,8 @@ impl ServerAction<'_> {
                 "run.step.approve",
                 public_id(id, "run-").map(|id| format!("{id}/{ordinal}")),
             ),
+            Self::InferenceCheck(target) => ("inference.check", target.map(str::to_owned)),
+            Self::InferenceProbe(target) => ("inference.probe", target.map(str::to_owned)),
             Self::SignIn => ("sign-in", None),
             Self::SignOut => ("sign-out", None),
             Self::SignInRefused => ("sign-in.refused", None),
@@ -136,6 +140,7 @@ pub(crate) enum Completion {
     Ok,
     Issued(String),
     Refused(&'static str),
+    Unreachable(&'static str),
     Failed,
 }
 
@@ -167,7 +172,7 @@ pub(crate) async fn begin(
 ) -> Result<Attempt> {
     let started = Instant::now();
     let now = Utc::now();
-    let (action, target) = action.fields();
+    let (action_key, target) = action.fields();
     let row = ConsoleAction {
         tenant_id: tenant.tenant_id.clone(),
         id: Uuid::now_v7(),
@@ -179,8 +184,12 @@ pub(crate) async fn begin(
         issuer: operator.map(|o| o.issuer.clone()),
         subject: operator.map(|o| o.subject.clone()),
         display_name: operator.map(|o| o.display.clone()),
-        product: "server".into(),
-        action: action.into(),
+        product: match action {
+            ServerAction::InferenceCheck(_) | ServerAction::InferenceProbe(_) => "inference",
+            _ => "server",
+        }
+        .into(),
+        action: action_key.into(),
         target,
         outcome: "unknown".into(),
         refusal_code: None,
@@ -233,6 +242,7 @@ impl Attempt {
             Completion::Ok => ("ok", None, None),
             Completion::Issued(jti) => ("ok", None, public_id(&jti, "tok-")),
             Completion::Refused(code) => ("refused", Some(code), None),
+            Completion::Unreachable(code) => ("unreachable", Some(code), None),
             Completion::Failed => ("failed", None, None),
         };
         let duration = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);

@@ -7,6 +7,7 @@
 //!   mmctl run <runbook> [--version-id V] [--watch]
 //!   mmctl approve <run-id> <step-ordinal>
 //!   mmctl get run <run-id>
+//!   mmctl inference status|probe <endpoint>  (mgmt token; probe spends budget)
 //!   mmctl runbook list|info <name>|validate -f <file.yaml> [--suggest]
 //!   mmctl author patterns|pattern <id>|new|list|show|answer|validate|assist|export
 //!   mmctl bundle apply -f <bundle.json> [--dir <dir>]   (hash-verified prod deploy)
@@ -130,6 +131,24 @@ fn check(resp: reqwest::blocking::Response) -> serde_json::Value {
     body
 }
 
+fn inference_request(
+    base: &str,
+    command: &str,
+    endpoint: &str,
+) -> Result<(reqwest::Method, reqwest::Url), String> {
+    let (method, route) = match command {
+        "status" => (reqwest::Method::GET, "inference-status"),
+        "probe" => (reqwest::Method::POST, "inference-probe"),
+        _ => return Err("usage: mmctl inference status|probe <endpoint>".into()),
+    };
+    let mut url = reqwest::Url::parse(base).map_err(|_| "Invalid MUNARIUMCTL_URL")?;
+    url.path_segments_mut()
+        .map_err(|_| "MUNARIUMCTL_URL must have an HTTP(S) base")?
+        .pop_if_empty()
+        .extend(["v1", "providers", endpoint, route]);
+    Ok((method, url))
+}
+
 fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a String> {
     args.iter()
         .position(|a| a == flag)
@@ -237,6 +256,14 @@ fn yaml_kind(yaml: &str) -> String {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("inference") if args.len() == 3 => {
+            let (method, url) = inference_request(&base(), &args[1], &args[2])
+                .unwrap_or_else(|error| die(&error));
+            let response = auth(client().request(method, url))
+                .send()
+                .unwrap_or_else(|error| die(&error.to_string()));
+            println!("{}", pretty(&check(response)));
+        }
         Some("apply") => {
             let path = args
                 .iter()
@@ -1192,6 +1219,7 @@ fn main() {
             eprintln!("  run <runbook> [--version-id V] [--watch]");
             eprintln!("  approve <run-id> <step-ordinal>");
             eprintln!("  get run <run-id>");
+            eprintln!("  inference status|probe <endpoint>    (mgmt token; probe spends budget)");
             eprintln!("  runbook list | runbook info <name> | runbook validate -f <file.yaml> [--suggest]");
             eprintln!("  author patterns | pattern <id> | new <name> [--pattern <id>] [--seed]");
             eprintln!("  author list | show <d> | answer <d> -f <answers.yaml> [--no-materialize] | validate <d> | assist <d> | export <d> --out <dir>");
@@ -1212,6 +1240,19 @@ mod tls_tests {
     //! `mmctl` against a TLS stub with a certificate generated for the run:
     //! an untrusted certificate is refused before any request is sent, and
     //! the same certificate is accepted once its CA is in the bundle.
+
+    #[test]
+    fn inference_commands_use_the_correct_method_and_encode_the_endpoint() {
+        for (command, method, route) in [
+            ("status", reqwest::Method::GET, "inference-status"),
+            ("probe", reqwest::Method::POST, "inference-probe"),
+        ] {
+            let (actual_method, url) =
+                super::inference_request("https://localhost/", command, "test/a?#").unwrap();
+            assert_eq!(actual_method, method);
+            assert_eq!(url.path(), format!("/v1/providers/test%2Fa%3F%23/{route}"));
+        }
+    }
 
     #[test]
     fn the_usage_text_names_the_https_default_and_the_bundle() {
