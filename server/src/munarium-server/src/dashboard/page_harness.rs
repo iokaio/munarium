@@ -827,7 +827,7 @@ mod tests {
         );
         let state = AppState::new(config).await.unwrap();
         state.inference.set_enabled(true);
-        let pool = state.pg_pool().unwrap();
+        assert!(state.pg_pool().is_some());
         let path = "/admin/settings?product=inference";
         let (status, body) = fetch(&state, path, Role::Mgmt).await;
         assert!(page_failures(&Case::page(path).expect(&["empty"]), status, &body).is_empty());
@@ -844,7 +844,7 @@ mod tests {
                 "model": "stub-embed",
                 "backend": "fixture-backend",
                 "retrieval_model": true,
-                "dimensions": 8,
+                "dimensions": 768,
                 "manifest_sha256": "fixture-digest",
                 "limits": {"max_body_bytes": 4096, "max_items": 8, "max_input_tokens": 128, "max_batch_tokens": 256}
             }]
@@ -854,16 +854,14 @@ mod tests {
             (&other_tenant, "other-endpoint"),
         ] {
             let yaml = format!(
-                "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: {name}}}\nspec:\n  provider: openai-compatible\n  endpoint: {}\n  models:\n    embed: [stub-embed]\n  inference: {{embedDimensions: 8, allowTestBackend: true}}\n",
+                "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: {name}}}\nspec:\n  provider: openai-compatible\n  endpoint: {}\n  models:\n    embed: [stub-embed]\n  inference: {{embedDimensions: 768, allowTestBackend: true}}\n  budgets: {{dailyTotalTokens: 5000}}\n",
                 endpoint.url()
             );
-            sqlx::query("INSERT INTO provider_configs (tenant_id, name, yaml) VALUES ($1, $2, $3)")
-                .bind(owner)
-                .bind(name)
-                .bind(yaml)
-                .execute(pool)
+            state
+                .providers
+                .apply(&state, owner, &yaml)
                 .await
-                .unwrap();
+                .expect("fixture provider must be accepted");
         }
         let (status, body) = fetch(&state, "/admin/settings", Role::Mgmt).await;
         let failures = page_failures(&Case::page("/admin/settings"), status, &body);
