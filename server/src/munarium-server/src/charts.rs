@@ -119,6 +119,7 @@ a.button { display: inline-block; padding: 5px 12px; border-radius: 5px;
 a.button:hover { text-decoration: none; }
 h2 { font-size: 15px; margin: 22px 0 8px; color: var(--ink-2); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+@media (max-width: 600px) { .product-tiles { grid-template-columns: 1fr; } }
 .tile { background: var(--surface); border: 1px solid var(--ring); border-radius: 8px; padding: 12px 14px; }
 .tile .label { color: var(--muted); font-size: 12px; }
 .tile .value { font-size: 26px; font-weight: 600; margin-top: 2px; }

@@ -1,6 +1,31 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Operator console
 
+## Overview and needs attention
+
+Open **Overview** to see Server store readiness and live replicas, Matrix
+version compatibility and job counts, and inference readiness and attempts.
+The Matrix and inference tiles each have a two-second read budget.
+Choose **All attention items** to see the full list. A check marked
+**unavailable** could not finish or return usable data.
+
+Each alert links to the relevant page. **Settings** identifies plaintext
+listeners, optional outbound TLS, and TLS handshake failures. When Server's
+public URL uses HTTPS and its own listener serves HTTP, the alert says
+**TLS terminated upstream**. A stored HTTP inference endpoint under required
+outbound TLS has its own alert linking to the endpoint.
+
+Use **Matrix jobs** for recent failures, refusals, and long queues.
+Open a drifted asset's registry entry to compare versions. If Matrix omits
+the asset kind, the alert links to the registry. **Operators** shows
+the Matrix identity and mapping context for the current sign-in.
+On **Inference endpoints**, check endpoint readiness and configured
+models and dimensions. An enrollment with an invalid probe links to
+the endpoint so you can run a current conformance probe.
+
+Choose the overview's **Error rate** tile to open the audit trail filtered
+to requests with status 400 or higher.
+
 ## Matrix
 
 Open **Matrix** in Server’s `/admin` console. The Matrix group reads the
