@@ -99,6 +99,11 @@ supply transport, authorization and behavior evidence. The final S-08 pin
 uses Matrix's merged journals and response schemas from #32 and #33.
 The pinned checkout ref is the only additional change to workflow orchestration.
 
+The S-10 integration pin advances to [Matrix M-04e](https://github.com/iokaio/munarium-matrix/commit/853b11af93e75d3a6a718ac35e8acaa82e17327e) for the nullable `kind` field in `GET /v1/reports/drift`.
+The audited extraction checkout and all gate commands retain their existing
+coverage. The catalog regression accepts a nullable string for drift asset
+kind and rejects a missing field or an incompatible type.
+
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public
 mirror fallback for the two Server CI services, client conformance and the
 independent `cargo-deny` action. To opt in, set repository Actions secrets

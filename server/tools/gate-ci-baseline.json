@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source_commit": "5fbc92958552c21612f60b6236e6dbc8b8a81ef4",
-  "preserved_sha256": "a2b71abe2014f032719ceed9262f7375cd1af93437b37702ecf02307206a0eef",
+  "preserved_sha256": "a907d3611fa1191d71b718b50361510be88885bfae59c61762787e6f79da6e50",
   "steps": {
     "fmt": {
       "ids": [
@@ -605,5 +605,6 @@
   "permissions_audit": "December 2026: default permissions emptied; each of the five existing jobs retains contents: read. No trigger, step, command, prerequisite, service or job was changed. The release-location comment now names the in-repository release workflow; orchestration is unchanged.",
   "transport_audit": "December 2026, 1.6.0 unit S-23: Server serves TLS on its REST and direct gRPC listeners by default. The three live conformance steps outside the catalog (black-box both planes, platform surface, cluster) each gain the explicit plaintext opt-out MUNARIUM_TLS=disabled on the server command line, and the black-box step gains a comment saying why. No trigger, path filter, job, permission, service, prerequisite, feature flag, catalog step or conformance command changed; every step still runs the same binaries against the same database and ports. Listener TLS itself is tested by tests/listener_tls.rs in tests.workspace. preserved_sha256 was recomputed only after this audit of the complete diff.",
   "matrix_management_audit": "December 2026, unit S-08: only the Matrix consumer publisher checkout revision changes in workflow orchestration. The audited extraction checkout, triggers, path filters, permissions, prerequisites, service setup, feature flags, commands, the independent jobs and existing contract checks stay intact. The required contract.matrix gate gains an OpenAPI check on the pinned publisher checkout after both existing checks.",
-  "matrix_management_repin_audit": "S-08 repin: the sole orchestration edit advances the consumer publisher checkout from merged Matrix #29 to merged #32 at ae562bb, which contains #33. Triggers, path filters, permissions, prerequisites, features, services, all jobs, the audited extraction checkout and all catalog commands and regression assertions retain their existing coverage."
+  "matrix_management_repin_audit": "S-08 repin: the sole orchestration edit advances the consumer publisher checkout from merged Matrix #29 to merged #32 at ae562bb, which contains #33. Triggers, path filters, permissions, prerequisites, features, services, all jobs, the audited extraction checkout and all catalog commands and regression assertions retain their existing coverage.",
+  "matrix_drift_repin_audit": "S-10 integration repin: the sole workflow edit advances the Matrix consumer publisher checkout from ae562bb to merged M-04e at 853b11a for the drift asset kind. Triggers, path filters, permissions, commands, features, prerequisites, services, all jobs and the audited extraction checkout retain their existing coverage."
 }
