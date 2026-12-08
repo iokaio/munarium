@@ -1110,10 +1110,31 @@ pub(super) async fn token_issue(
         Ok(c) => c,
         Err(r) => return r,
     };
-    console_audit::record_action(&state, &admin, action, async {
+    token_issue_as(&state, &admin, form).await
+}
+
+pub(super) async fn token_issue_as(
+    state: &AppState,
+    admin: &super::AdminCtx,
+    form: Result<Form<IssueForm>, axum::extract::rejection::FormRejection>,
+) -> Response {
+    console_audit::record_action(
+        state,
+        admin,
+        ServerAction::TokenIssue,
+        issue_token(state, admin, form),
+    )
+    .await
+}
+
+async fn issue_token(
+    state: &AppState,
+    admin: &super::AdminCtx,
+    form: Result<Form<IssueForm>, axum::extract::rejection::FormRejection>,
+) -> (Completion, Response) {
     if admin.read_only() {
         return super::console_actions::view_refusal(
-            &admin,
+            admin,
             "tokens",
             "Tokens",
             "view-only passthrough — issue tokens on the server's own /admin",
@@ -1123,8 +1144,8 @@ pub(super) async fn token_issue(
         Ok(form) => form,
         Err(error) => return Completion::Refused("invalid-form").respond(error.into_response()),
     };
-    if !csrf_ok(&admin, &form._csrf) {
-        return Completion::Refused("csrf").respond(stale_form(&admin, "tokens", "Tokens"));
+    if !csrf_ok(admin, &form._csrf) {
+        return Completion::Refused("csrf").respond(stale_form(admin, "tokens", "Tokens"));
     }
     let mut scopes = Vec::new();
     if form.scope_query.is_some() {
@@ -1142,10 +1163,11 @@ pub(super) async fn token_issue(
         runbook_refs: (!runbook_refs.is_empty()).then_some(runbook_refs),
         ttl_secs: parse_num(&form.ttl_secs),
     };
-    let issued_by = admin.operator.as_ref().map_or("admin-console", |operator| operator.subject.as_str());
-    match crate::tokens_api::op_issue_token(&state, issued_by, &admin.tenant.tenant_id, req)
-        .await
-    {
+    let issued_by = admin
+        .operator
+        .as_ref()
+        .map_or("admin-console", |operator| operator.subject.as_str());
+    match crate::tokens_api::op_issue_token(state, issued_by, &admin.tenant.tenant_id, req).await {
         Ok(resp) => {
             let body = format!(
                 r#"<div class="notice">token minted — copy it now; it is shown once and never stored (the audit keeps only the jti and claims).</div>
@@ -1160,11 +1182,12 @@ pub(super) async fn token_issue(
                     ),
                 ])
             );
-            Completion::Issued(resp.jti).respond(render(&admin, "tokens", "Token minted", &body))
+            Completion::Issued(resp.jti).respond(render(admin, "tokens", "Token minted", &body))
         }
-        Err(e) => Completion::from_error(&e).respond(notice(&admin, "tokens", "Tokens", &e.to_string())),
+        Err(e) => {
+            Completion::from_error(&e).respond(notice(admin, "tokens", "Tokens", &e.to_string()))
+        }
     }
-    }).await
 }
 
 // ---------------------------------------------------------------------------

@@ -1820,11 +1820,10 @@ mod tests {
         s05_writer_contract(&state).await;
     }
 
-    #[tokio::test]
-    async fn s05_console_action_store_and_issue_on_postgres() {
+    async fn s05_postgres_state() -> Option<(Arc<AppState>, String)> {
         let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
             eprintln!("S-05 PostgreSQL test requires MUNARIUM_TEST_DATABASE_URL");
-            return;
+            return None;
         };
         let tenant = format!("s05-{}", uuid::Uuid::new_v4().simple());
         let mut config = test_config(AuthMode::Static(vec![(
@@ -1835,6 +1834,14 @@ mod tests {
         config.store = StoreKind::Postgres;
         config.database_url = Some(url);
         let state = AppState::new(config).await.unwrap();
+        Some((state, tenant))
+    }
+
+    #[tokio::test]
+    async fn s05_console_action_store_and_issue_on_postgres() {
+        let Some((state, tenant)) = s05_postgres_state().await else {
+            return;
+        };
         s05_writer_contract(&state).await;
 
         let path = "/admin/tokens/issue";
@@ -1856,6 +1863,45 @@ mod tests {
             .unwrap();
         assert_eq!(token.issued_by, "admin-console");
         assert_eq!(rows[1].refusal_code.as_deref(), Some("csrf"));
+    }
+
+    #[tokio::test]
+    async fn s05_console_issue_records_operator_subject_on_postgres() {
+        use axum::extract::FromRequest;
+
+        let Some((state, tenant)) = s05_postgres_state().await else {
+            return;
+        };
+        let request = axum::http::Request::post("/admin/tokens/issue")
+            .header("authorization", "Bearer m")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(axum::body::Body::from(format!(
+                "_csrf={}&uid=fixture-recipient&access_level=1&scope_query=on&ttl_secs=60",
+                csrf_for(&state, "m")
+            )))
+            .unwrap();
+        // S-06 resolves the operator during authentication. Supply that
+        // context directly and call the same issuance path as the handler.
+        let mut admin = admin_auth(&state, request.headers()).await.unwrap();
+        admin.operator = Some(Operator {
+            issuer: "fixture-issuer".into(),
+            subject: "fixture-operator-subject".into(),
+            display: "Fixture Operator".into(),
+            role: ConsoleRole::Mgmt,
+            sign_in: SignInKind::Proxy,
+        });
+        let form = axum::Form::<inventory::IssueForm>::from_request(request, &state).await;
+        let response = inventory::token_issue_as(&state, &admin, form).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let rows = audit_rows(&state, &tenant, "token.issue").await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].outcome, "ok");
+        let jti = rows[0].target.as_deref().unwrap();
+        let token = crate::reports_api::op_get_token(&state, &tenant, jti)
+            .await
+            .unwrap();
+        assert_eq!(token.issued_by, "fixture-operator-subject");
     }
 
     fn csrf_for(state: &AppState, bearer: &str) -> String {
