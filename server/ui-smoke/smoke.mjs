@@ -116,6 +116,9 @@ async function captureForms(page, suffix, errors) {
           pierContract.replace("version: 1", "version: 2"),
         );
         await submitForm(page, page.getByRole("button", { name: /validate/i }), errors);
+        if (!(await page.getByText("Draft is valid.", { exact: true }).isVisible())) {
+          throw new Error("Matrix did not validate the proposed draft");
+        }
       };
       await validate();
       await capture(page, "matrix-author-validation", suffix, errors);
@@ -123,9 +126,11 @@ async function captureForms(page, suffix, errors) {
       await capture(page, "matrix-author-export", suffix, errors);
       await validate();
       await page.getByText("Review apply in place", { exact: true }).click();
-      if (!(await page.locator("body").innerText()).includes("pier-register@2")) {
+      const apply = page.locator('form[action="/admin/matrix/author/apply"]');
+      if (!(await apply.isVisible()) || !(await apply.innerText()).includes("pier-register@2")) {
         throw new Error("apply review does not identify the draft");
       }
+      await apply.scrollIntoViewIfNeeded();
       await capture(page, "asset-apply-review", suffix, errors);
     });
   }

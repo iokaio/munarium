@@ -154,6 +154,16 @@ spec:
   const session = await query("POST", "/v1/runbooks/harbour-handbook/sessions");
   const job = await rw("POST", "/v1/index-build-jobs", { kind: "direct", collection_id: collectionId });
   const run = await rw("POST", "/v1/runbooks/harbour-handbook/runs");
+  if (!interim) {
+    let build = job;
+    for (let attempt = 0; attempt < 60 && ["pending", "running"].includes(build.state); attempt++) {
+      await delay(1000);
+      build = await rw("GET", `/v1/index-build-jobs/${job.job_id}`);
+    }
+    if (build.state !== "succeeded") {
+      throw new Error(`Fixture index build ended in ${build.state}: ${build.error_code ?? "no error code"}`);
+    }
+  }
 
   await rw("POST", "/v1/providers", asset("ProviderConfig", "harbour-lens", `
   provider: openai-compatible
