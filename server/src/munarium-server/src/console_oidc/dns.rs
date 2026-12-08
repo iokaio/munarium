@@ -23,6 +23,30 @@ impl IssuerDns {
     }
 }
 
+impl reqwest::dns::Resolve for IssuerDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let resolver = self
+            .0
+            .get_or_init(|| {
+                let builder = TokioResolver::builder_tokio()
+                    .map_err(|_| "issuer DNS configuration could not be read".to_owned())?;
+                Self::build(builder)
+            })
+            .clone();
+        Box::pin(async move {
+            let lookup = resolver?.lookup_ip(name.as_str()).await?;
+            let mut addresses = lookup
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, 0))
+                .peekable();
+            if addresses.peek().is_none() {
+                return Err("issuer DNS returned no addresses".into());
+            }
+            Ok(Box::new(addresses) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,29 +195,5 @@ mod tests {
             .unwrap();
         assert_eq!(verified.sub, "alice");
         assert_eq!(stub.seen().len(), 2, "verified discovery and JWKS requests");
-    }
-}
-
-impl reqwest::dns::Resolve for IssuerDns {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let resolver = self
-            .0
-            .get_or_init(|| {
-                let builder = TokioResolver::builder_tokio()
-                    .map_err(|_| "issuer DNS configuration could not be read".to_owned())?;
-                Self::build(builder)
-            })
-            .clone();
-        Box::pin(async move {
-            let lookup = resolver?.lookup_ip(name.as_str()).await?;
-            let mut addresses = lookup
-                .into_iter()
-                .map(|ip| SocketAddr::new(ip, 0))
-                .peekable();
-            if addresses.peek().is_none() {
-                return Err("issuer DNS returned no addresses".into());
-            }
-            Ok(Box::new(addresses) as reqwest::dns::Addrs)
-        })
     }
 }
