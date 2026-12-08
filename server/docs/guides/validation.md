@@ -95,7 +95,9 @@ advertise a non-null value for an optional DTO field. Explicit null fails
 for a non-optional field. The catalog tests reject removing the check and
 reject missing operations or fields, type mismatches and unexpected nulls.
 The OpenAPI check establishes the published shape. TLS stubs and live tests
-supply transport, authorization and behavior evidence.
+supply transport, authorization and behavior evidence. The final S-08 pin
+uses Matrix's merged journals and response schemas from #32 and #33.
+The pinned checkout ref is the only additional change to workflow orchestration.
 
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public
 mirror fallback for the two Server CI services, client conformance and the
