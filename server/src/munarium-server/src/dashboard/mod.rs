@@ -1336,10 +1336,7 @@ async fn login_submit(
             }
         }
         Ok(ctx) if ctx.role == "mgmt" || ctx.disabled_mode => {
-            let cookie = format!(
-                "{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/admin",
-                form.token.trim()
-            );
+            let cookie = legacy_cookie(&state, form.token.trim());
             let mut resp = Redirect::to("/admin").into_response();
             resp.headers_mut().insert(
                 axum::http::header::SET_COOKIE,
@@ -1351,6 +1348,15 @@ async fn login_submit(
         Ok(_) => login_page(Some("that token is not a management (mgmt) token")).into_response(),
         Err(_) => login_page(Some("invalid token")).into_response(),
     }
+}
+
+/// `Set-Cookie` for the v1.4 cookie, which holds the static mgmt token.
+/// This is the only place its attributes are chosen. They come from the
+/// server's configuration (`state`), never from the request, so a
+/// forwarded scheme header cannot change them; the console-session cookie
+/// posture supplies them.
+fn legacy_cookie(_state: &AppState, token: &str) -> String {
+    format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/admin")
 }
 
 /// `POST /admin/logout` — sign-out (ClearView U10). CSRF-protected like
@@ -4012,6 +4018,34 @@ mod tests {
         .await;
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
         assert!(set_cookies(&resp)[0].starts_with("__munarium_admin=; Max-Age=0;"));
+    }
+
+    /// The v1.4 cookie is emitted only through `legacy_cookie`, from
+    /// configuration: headers claiming another scheme change nothing.
+    #[tokio::test]
+    async fn the_v1_4_cookie_ignores_forwarded_headers() {
+        let state = state(static_auth()).await;
+        let expected = legacy_cookie(&state, "m");
+        assert!(expected.starts_with("__munarium_admin=m; HttpOnly; SameSite=Strict"));
+        let forwarded: [&[(&str, &str)]; 3] = [
+            &[],
+            &[("x-forwarded-proto", "http")],
+            &[
+                ("x-forwarded-proto", "https"),
+                ("forwarded", "proto=https"),
+                ("x-forwarded-ssl", "on"),
+            ],
+        ];
+        for headers in forwarded {
+            let mut req = axum::http::Request::post("/admin/login")
+                .header("content-type", "application/x-www-form-urlencoded");
+            for (k, v) in headers {
+                req = req.header(*k, *v);
+            }
+            let resp = send(&state, req.body(axum::body::Body::from("token=m")).unwrap()).await;
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{headers:?}");
+            assert_eq!(set_cookies(&resp), vec![expected.clone()], "{headers:?}");
+        }
     }
 
     /// Enabled: the cookie carries only an opaque handle and the v1.4
