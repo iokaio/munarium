@@ -19,6 +19,8 @@ pub struct Refusal {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApplyResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<WhoAmIResponse>,
     /// `name@version`
     pub asset_ref: String,
     pub kind: String,
@@ -53,6 +55,8 @@ pub struct AssetListResponse {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntrospectResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<WhoAmIResponse>,
     pub source: String,
     pub posture: RolePostureReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,6 +109,8 @@ pub struct ColumnInfo {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<WhoAmIResponse>,
     pub source: String,
     pub reachable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,6 +128,8 @@ pub struct ReadyResponse {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerifyResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<WhoAmIResponse>,
     pub contract: String,
     pub passed: usize,
     pub failed: usize,
@@ -253,6 +261,8 @@ pub struct VersionResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobAccepted {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<WhoAmIResponse>,
     pub accepted: usize,
     pub jobs: Vec<String>,
     pub detail: String,
@@ -271,6 +281,11 @@ pub struct QueryDocumentSliceStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryDocumentSlices {
     pub slices: Vec<QueryDocumentSliceStatus>,
+}
+
+#[derive(Serialize)]
+pub struct RunSliceRequest {
+    pub slice: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -319,11 +334,36 @@ pub struct PromoteRequest {
     pub decision_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_run: Option<ExpectedPromotionRun>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecisionRequest {
     pub decision_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_promotion: Option<ExpectedPromotion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExpectedPromotion {
+    pub mapping_version: i32,
+    pub promoted_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExpectedPromotionRun {
+    pub mapping_version: i32,
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentPassStatus {
+    pub asset_ref: String,
+    pub enumeration_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -370,6 +410,8 @@ pub struct GateHistory {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromotionStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<WhoAmIResponse>,
     pub mapping: String,
     pub mode: String,
     pub promoted: bool,
@@ -405,6 +447,8 @@ pub struct MappingRun {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RollbackResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<WhoAmIResponse>,
     pub mapping: String,
     pub decision_id: String,
     pub superseded: u64,
@@ -544,8 +588,7 @@ pub struct DriftedAssetRow {
     /// Absent on older Matrix versions and on legacy journal records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    /// The request id of the in-place apply: the decision id the console
-    /// recorded.
+    /// The request correlation ID of the in-place apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     pub applied_at: String,
@@ -654,15 +697,19 @@ pub struct Finding {
     pub line: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResetPassResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<WhoAmIResponse>,
     pub asset_ref: String,
     pub reset: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AcknowledgeResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<WhoAmIResponse>,
     pub id: String,
     pub acknowledged: bool,
 }

@@ -3,6 +3,7 @@
 
 mod document_sources;
 mod jobs;
+mod operate;
 mod sources;
 pub(super) mod status;
 
@@ -37,6 +38,10 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/admin/matrix/mappings", get(mappings::page))
         .route("/admin/matrix/registry", get(registry::page))
         .route("/admin/matrix/mappings/{name}", get(mappings::detail))
+        .route(
+            "/admin/matrix/actions/{action}/{target}",
+            get(operate::review).post(operate::submit),
+        )
         .route(
             "/admin/matrix/registry/{kind}/{name}",
             get(registry::detail),
