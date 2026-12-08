@@ -514,12 +514,24 @@ fn ended_proxy_sign_in(end: crate::console_sessions::ProxySessionEnd, page: &str
         ProxySessionEnd::SignedOut => "Signed out",
         ProxySessionEnd::Revoked => "Session revoked",
     };
+    proxy_session_recovery(title, page)
+}
+
+fn proxy_session_recovery(title: &str, page: &str) -> Response {
     let link = charts::esc(&states::fresh_proxy_sign_in_href(page));
     proxy_sign_in_document(
         StatusCode::UNAUTHORIZED,
         &format!(
             r#"<h2>{title}</h2><p><a href="{link}">Sign in again</a> to reload this page.</p>"#
         ),
+    )
+}
+
+async fn proxy_signed_out() -> Response {
+    let link = charts::esc(&states::stale_sign_in_href("/admin"));
+    proxy_sign_in_document(
+        StatusCode::OK,
+        &format!(r#"<h2>Signed out</h2><p><a href="{link}">Sign in again</a></p>"#),
     )
 }
 
@@ -777,10 +789,7 @@ async fn authenticate_console_request(
         }
         let live = match live {
             Ok(Some(live)) => live,
-            Ok(None)
-                if request.method() == axum::http::Method::GET
-                    && (handle.is_none() || is_login) =>
-            {
+            Ok(None) if request.method() == axum::http::Method::GET && handle.is_none() => {
                 if using == SessionUse::Passive {
                     let response = refuse(
                         "session_required",
@@ -856,14 +865,18 @@ async fn authenticate_console_request(
                 }
             }
             Ok(None) => {
-                let mut response = refuse(
-                    "session_required",
-                    StatusCode::UNAUTHORIZED,
-                    "Your sign-in needs refreshing.",
-                );
-                if reading && handle.is_some() {
+                let response = if handle.is_some() {
+                    let mut response =
+                        proxy_session_recovery("Your sign-in needs refreshing", page);
                     append_cookie(&mut response, &settings.clear_cookie());
-                }
+                    response
+                } else {
+                    refuse(
+                        "session_required",
+                        StatusCode::UNAUTHORIZED,
+                        "Your sign-in needs refreshing.",
+                    )
+                };
                 return scoped_signin_refusal(
                     state,
                     &tenant,
@@ -2244,7 +2257,7 @@ async fn logout_attempt(
 /// middleware then wraps these routes too (metrics only; /admin is not /v1,
 /// so interactions are never recorded for dashboard polling).
 pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
-    Router::new()
+    let console = Router::new()
         // monitoring
         .route("/admin", get(monitoring::overview))
         .route("/admin/traffic", get(monitoring::traffic))
@@ -2326,11 +2339,22 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             proxy_console,
-        ))
-        .layer(axum::middleware::from_fn_with_state(
-            state,
-            console_response,
-        ))
+        ));
+    // Let the IdP return to the origin without starting another sign-in.
+    let console = if state
+        .console
+        .proxy
+        .as_ref()
+        .is_some_and(|proxy| proxy.sign_out_url.is_some())
+    {
+        console.route("/", get(proxy_signed_out))
+    } else {
+        console
+    };
+    console.layer(axum::middleware::from_fn_with_state(
+        state,
+        console_response,
+    ))
 }
 
 #[cfg(test)]
@@ -6779,6 +6803,27 @@ operators:
         assert_eq!(key, "rd");
         assert_eq!(value, url);
         assert!(query.next().is_none());
+
+        let landing = proxy_request(&state, "/", Some(&token), None, None).await;
+        assert_eq!(landing.status(), StatusCode::OK);
+        assert!(cookie_set(&landing, SESSION_COOKIE).is_none());
+        let body = body_string(landing).await;
+        assert!(body.contains("<h2>Signed out</h2>"));
+        assert!(body.contains("/oauth2/start?rd=%2Fadmin"));
+
+        let rejected = proxy_request(
+            &state,
+            "/admin/login",
+            Some(&token),
+            Some("refused-handle"),
+            None,
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+        assert!(set_cookies(&rejected)
+            .iter()
+            .any(|cookie| cookie.contains("Max-Age=0")));
+        assert!(body_string(rejected).await.contains("/oauth2/sign_out?rd="));
     }
 
     #[tokio::test]
