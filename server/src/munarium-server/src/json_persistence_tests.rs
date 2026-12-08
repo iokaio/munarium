@@ -149,6 +149,7 @@ pub(crate) async fn state() -> std::sync::Arc<AppState> {
         interaction_body_max: 32768,
         token_revocation_check: false,
         matrix_base_url: None,
+        matrix_management: Default::default(),
         matrix_admin_url: None,
         outbound: munarium_providers::outbound::OutboundPolicy::required(),
         max_concurrency: 4,
