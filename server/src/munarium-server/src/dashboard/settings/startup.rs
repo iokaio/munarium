@@ -86,6 +86,7 @@ const INVENTORY: Inventory = &[
             ("CONSOLE_OIDC_AUDIENCE", NOT_SET, Value),
             ("CONSOLE_OIDC_JWKS_URL", "OIDC discovery in proxy mode", Url),
             ("CONSOLE_PROXY_TOKEN_HEADER", "authorization", Value),
+            ("CONSOLE_PROXY_SIGN_OUT_URL", NOT_SET, Url),
             ("CONSOLE_IDENTITY_MAP_FILE", NOT_SET, File),
             (
                 "CONSOLE_TOKEN_SIGN_IN",
@@ -360,6 +361,9 @@ impl StartupSettings {
                 "CONSOLE_OIDC_ISSUER" => &proxy.verifier.issuer,
                 "CONSOLE_OIDC_AUDIENCE" => &proxy.verifier.audience,
                 "CONSOLE_PROXY_TOKEN_HEADER" => proxy.header.as_str(),
+            }
+            if let Some(url) = &proxy.sign_out_url {
+                effective.insert("CONSOLE_PROXY_SIGN_OUT_URL", url.as_str().to_owned());
             }
         }
         if let Some(address) = &cfg.matrix_base_url {
@@ -655,6 +659,10 @@ mod tests {
                 }
             }
         }
+        input.insert(
+            "MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL".into(),
+            format!("https://identity.invalid/{MARKER}?hint={MARKER}"),
+        );
         let mut config = config();
         config.database_url = Some(format!("postgres://user:{MARKER}@database.invalid/db"));
         config.token_secret = Some(MARKER.as_bytes().into());
@@ -675,6 +683,7 @@ mod tests {
             assert!(html.contains(&format!("{name}.pem</code> · present")));
         }
         assert!(!html.contains("s16marker"));
+        assert!(html.contains("https://identity.invalid"));
         assert!(!html.contains("tenant-b"));
         assert!(html.contains("1 mgmt, 0 rw, 0 ro"));
     }
