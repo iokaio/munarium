@@ -359,7 +359,9 @@ async fn edit(
         .flatten();
     let asset_target = identity.as_ref().map(Identity::target);
     let target = match form.step {
-        EditStep::Seed => source_name(&form.source).then_some(form.source.as_str()),
+        EditStep::Seed => {
+            (csrf.is_ok() && source_name(&form.source)).then_some(form.source.as_str())
+        }
         EditStep::Validate => asset_target.as_deref(),
     };
     let attempt = match start(&state, &page, action, target, None).await {
@@ -480,8 +482,9 @@ async fn validate(
     let result = async {
         let client = client_for(page)?;
         let findings = client.validate(&page.admin, id, form.yaml.clone()).await?;
-        let comparison = if let Some(asset) = identity {
-            let kind = asset.asset_kind().expect("known asset kind");
+        let comparison = if let Some((asset, kind)) =
+            identity.and_then(|asset| asset.asset_kind().map(|kind| (asset, kind)))
+        {
             Some((
                 comparison(page, client, id, kind, &asset.metadata.name).await?,
                 asset,
@@ -807,16 +810,15 @@ struct Apply {
 fn valid_decision(decision: &str) -> bool {
     !decision.is_empty()
         && decision.len() <= 128
-        && decision
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+        && decision.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
 
 async fn apply(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Form(form): Form<Apply>,
+    Form(mut form): Form<Apply>,
 ) -> Response {
+    form.decision_id = form.decision_id.trim().to_owned();
     let page = match open(&state, &headers).await {
         Ok(page) => page,
         Err(response) => return response,
@@ -889,7 +891,7 @@ async fn apply_result(
             && form.reason.len() <= 512
     }) else {
         return (Completion::Refused("invalid-decision"), page.render(StatusCode::UNPROCESSABLE_ENTITY,
-            "<p>Enter a decision ID (up to 128 letters, digits, or . _ : -) and a reason up to 512 bytes.</p>".into()).await);
+            "<p>Enter a decision ID of up to 128 printable ASCII characters and a reason up to 512 bytes.</p>".into()).await);
     };
     let token = form.token.clone().map(Secret::new);
     let result = async {

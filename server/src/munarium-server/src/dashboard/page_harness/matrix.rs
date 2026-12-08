@@ -588,7 +588,11 @@ mod tests {
         claims["exp"] = json!(chrono::Utc::now().timestamp() - 300);
         let expired = issuer.sign(&claims, "issuer-key");
         let mut failures = Vec::new();
-        for &path in MATRIX_PAGES {
+        for path in MATRIX_PAGES
+            .iter()
+            .copied()
+            .chain([super::AUTHOR, "/admin/matrix/author/apply"])
+        {
             let (status, body) = proxy_page(&state, path, &expired).await;
             let expected = super::super::super::states::stale_sign_in_href(path);
             if status != 401
@@ -622,7 +626,7 @@ const AUTHOR: &str = "/admin/matrix/author";
 const AUTHOR_DRAFT: &str = "kind: QueryContract\r\nmetadata: { name: sample, version: 2 }\r\n";
 const AUTHOR_OLD: &str = "kind: QueryContract\nmetadata: { name: sample, version: 1 }\n";
 
-pub(super) fn author_fixtures(stub: &Stub) {
+pub(super) fn author_fixtures(stub: &Stub, empty: bool) {
     stub.set(
         "GET",
         "/version",
@@ -637,9 +641,18 @@ pub(super) fn author_fixtures(stub: &Stub) {
     stub.set("GET", "/v1/whoami", Reply::Json(200, json!({
         "tenant": TENANT, "roles": ["mgmt", "rw"], "operator": false, "actor": "matrix-author", "via": "server-console-shared", "auth_disabled": false
     })));
-    stub.set("GET", "/v1/datasources", Reply::Json(200, json!({
-        "assets": [{"asset_ref":"orders@1", "name":"orders", "version":1, "kind":"DataSource", "created_at":MATRIX_TIME}]
-    })));
+    let sources = if empty {
+        vec![]
+    } else {
+        vec![
+            json!({"asset_ref":"orders@1", "name":"orders", "version":1, "kind":"DataSource", "created_at":MATRIX_TIME}),
+        ]
+    };
+    stub.set(
+        "GET",
+        "/v1/datasources",
+        Reply::Json(200, json!({"assets": sources})),
+    );
     stub.set("GET", "/v1/contracts", Reply::Json(200, json!({
         "assets": [{"asset_ref":"sample@1", "name":"sample", "version":1, "kind":"QueryContract", "created_at":MATRIX_TIME}]
     })));
@@ -808,7 +821,7 @@ async fn author_validate_export_download_and_apply_review() {
         ("plan", apply_plan.as_str()),
         ("latest", latest.as_str()),
         ("typed", "wrong"),
-        ("decision_id", "DEC-42"),
+        ("decision_id", " DEC/42 "),
         ("reason", "Approved test apply"),
         ("token", "disposable-author-rw"),
     ];
@@ -845,7 +858,7 @@ async fn author_validate_export_download_and_apply_review() {
     let result = String::from_utf8(bytes).unwrap();
     assert_eq!(status, 200, "{result}");
     let id = headers["x-request-id"].to_str().unwrap();
-    assert!(result.contains(id) && result.contains("DEC-42"));
+    assert!(result.contains(id) && result.contains("DEC/42"));
     assert!(!result.contains("disposable-author-rw"));
     let sent = stub
         .seen()
@@ -859,7 +872,7 @@ async fn author_validate_export_download_and_apply_review() {
     assert!(sent
         .headers
         .iter()
-        .any(|(key, value)| key == "x-munarium-decision-id" && value == "DEC-42"));
+        .any(|(key, value)| key == "x-munarium-decision-id" && value == "DEC/42"));
     assert!(sent
         .headers
         .iter()
@@ -874,7 +887,7 @@ async fn author_validate_export_download_and_apply_review() {
     .unwrap();
     assert_eq!(report.rows.len(), 1);
     assert_eq!(report.rows[0].product, "matrix");
-    assert_eq!(report.rows[0].decision_id.as_deref(), Some("DEC-42"));
+    assert_eq!(report.rows[0].decision_id.as_deref(), Some("DEC/42"));
     stub.set("POST", "/v1/assets", Reply::Json(409, json!({
         "type": "https://munarium.ioka.io/problems/matrix/stale_review", "detail": "Registry changed"
     })));

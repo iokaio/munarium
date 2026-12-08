@@ -336,6 +336,13 @@ pub(super) fn cases() -> Vec<Case> {
             .matrix(Tls, Healthy)
             .expect(&["ok"]),
         Case::page("/admin/matrix/author")
+            .matrix(Tls, Healthy)
+            .matrix_empty()
+            .expect(&["empty"]),
+        Case::page("/admin/matrix/author")
+            .matrix(Tls, Faulting)
+            .expect(&["error"]),
+        Case::page("/admin/matrix/author")
             .matrix(Tls, OldVersion)
             .expect(&["not-supported"]),
         Case::page("/admin/matrix/author")
@@ -619,8 +626,15 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
         if operations || registry || settings || author || case.path == "/admin/operators" {
             let token = self::matrix::configure(&mut config, pki, stub)?;
             self::matrix::replies(stub, condition, case.matrix_empty, operations, None);
-            if author && condition == Condition::Healthy {
-                self::matrix::author_fixtures(stub);
+            if author && matches!(condition, Condition::Healthy | Condition::Faulting) {
+                self::matrix::author_fixtures(stub, case.matrix_empty);
+                if condition == Condition::Faulting {
+                    stub.set(
+                        "GET",
+                        "/v1/datasources",
+                        Reply::Json(500, serde_json::json!({})),
+                    );
+                }
             }
             if registry && condition == Condition::Healthy {
                 registry_fixtures(stub, case.matrix_registry_data);
