@@ -2760,15 +2760,17 @@
         "refusal_code": "text",
         "detail": "text",
         "duration_ms": "bigint",
-        "token_sign_in_kind": "text"
+        "token_sign_in_kind": "text",
+        "decision_id": "text"
       },
-      "content": "Tenant-scoped console action attempts with operator attribution, public target identifiers, request IDs, outcomes and duration. Credentials and form secrets are excluded. A nullable token sign-in kind records bootstrap and break-glass attribution.",
+      "content": "Tenant-scoped console action attempts with operator attribution, public target identifiers, request IDs, outcomes and duration. A nullable decision ID correlates Matrix author actions with the Matrix journal. Credentials and form secrets are excluded. A nullable token sign-in kind records bootstrap and break-glass attribution.",
       "json_content": {},
       "owner": "Tenant console operators and management callers. The database operator controls retained copies.",
       "policy": "console_actions",
       "origins": [
         "src/munarium-store-pg/migrations/0094_console_actions.sql",
         "src/munarium-store-pg/migrations/0098_console_bootstrap.sql",
+        "src/munarium-store-pg/migrations/0099_console_action_decision_id.sql",
         "src/munarium-server/src/console_audit.rs"
       ]
     },
