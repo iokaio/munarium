@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- Collection reviews can activate a built index with a same-tenant `rw`
+  credential and enroll or roll back inference against the reviewed binding
+  revision. Capability token issuance supports all seven API scopes and
+  shows the claims for review before minting. [Console guide](docs/guides/console.md)
+
 - The console adds opt-in, one-time bootstrap on PostgreSQL, management-token
   guidance, and operator, role and sign-in kind columns in Console sessions.
   Console HSTS, plaintext banners and public-origin sign-in links follow

@@ -296,19 +296,9 @@ impl InferenceRuntime {
             // A probe counts only for the current text AND only when it
             // started after that text was last changed: a revert to an
             // earlier text is drift too and needs a fresh probe.
-            let probe: Option<bool> = sqlx::query_scalar(
-                "SELECT passed FROM inference_probes
-                  WHERE tenant_id = $1 AND provider_config = $2 AND config_hash = $3
-                    AND probed_at > $4
-                  ORDER BY probed_at DESC, probe_id DESC LIMIT 1",
-            )
-            .bind(tenant)
-            .bind(config_name)
-            .bind(&config.hash)
-            .bind(config.text_changed_at)
-            .fetch_optional(self.pool()?)
-            .await
-            .map_err(storage)?;
+            let probe = current_probe(self.pool()?, tenant, config_name, &config)
+                .await?
+                .map(|(_, passed)| passed);
             match probe {
                 Some(true) => Ok(client),
                 Some(false) => Err(InferenceFailure::new(
@@ -2134,6 +2124,40 @@ pub async fn op_rollback(
     write_binding(&mut tx, tenant, &next, "rollback", actor).await?;
     tx.commit().await.map_err(storage)?;
     describe(state, tenant, &collection).await
+}
+
+async fn current_probe(
+    pool: &PgPool,
+    tenant: &str,
+    name: &str,
+    config: &LoadedConfig,
+) -> Result<Option<(chrono::DateTime<chrono::Utc>, bool)>> {
+    sqlx::query_as(
+        "SELECT probed_at, passed FROM inference_probes
+          WHERE tenant_id = $1 AND provider_config = $2 AND config_hash = $3
+            AND probed_at > $4
+          ORDER BY probed_at DESC, probe_id DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(name)
+    .bind(&config.hash)
+    .bind(config.text_changed_at)
+    .fetch_optional(pool)
+    .await
+    .map_err(storage)
+}
+
+/// Metadata for the same current probe the inference readiness check uses.
+pub(crate) async fn current_probe_summary(
+    state: &AppState,
+    tenant: &str,
+    name: &str,
+) -> Result<Option<(chrono::DateTime<chrono::Utc>, bool)>> {
+    let pool = state.inference.pool()?;
+    match load_config(pool, tenant, name).await? {
+        Some(Ok(config)) => current_probe(pool, tenant, name, &config).await,
+        _ => Ok(None),
+    }
 }
 
 /// The binding, its stages' readiness (no endpoint call), the semantic

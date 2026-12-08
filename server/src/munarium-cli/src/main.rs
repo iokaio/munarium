@@ -149,6 +149,21 @@ fn inference_request(
     Ok((method, url))
 }
 
+fn collection_url(base: &str, id: &str, suffix: &[&str]) -> Result<reqwest::Url, &'static str> {
+    let mut url = reqwest::Url::parse(base).map_err(|_| "Invalid MUNARIUMCTL_URL")?;
+    url.path_segments_mut()
+        .map_err(|_| "MUNARIUMCTL_URL must have an HTTP(S) base")?
+        .pop_if_empty()
+        .extend(["v1", "collections", id])
+        .extend(suffix);
+    Ok(url)
+}
+
+fn request_file(path: &str) -> serde_json::Value {
+    let body = std::fs::read(path).unwrap_or_else(|e| die(&format!("read {path}: {e}")));
+    serde_json::from_slice(&body).unwrap_or_else(|e| die(&format!("invalid JSON in {path}: {e}")))
+}
+
 fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a String> {
     args.iter()
         .position(|a| a == flag)
@@ -256,6 +271,32 @@ fn yaml_kind(yaml: &str) -> String {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("inference") if args.len() == 4 => {
+            let id = &args[2];
+            let (method, url, payload) = match args[1].as_str() {
+                "bind" => (
+                    reqwest::Method::PUT,
+                    collection_url(&base(), id, &["inference"]),
+                    request_file(&args[3]),
+                ),
+                operation @ ("enroll" | "rollback") => {
+                    let revision: u64 = args[3].parse()
+                        .unwrap_or_else(|_| die("expected revision must be an unsigned integer"));
+                    (
+                        reqwest::Method::POST,
+                        collection_url(&base(), id, &["inference", operation]),
+                        serde_json::json!({"expected_revision": revision}),
+                    )
+                }
+                _ => die("usage: mmctl inference bind <collection> <binding.json> | enroll|rollback <collection> <expected-revision>"),
+            };
+            let url = url.unwrap_or_else(|error| die(error));
+            let response = auth(client().request(method, url))
+                .json(&payload)
+                .send()
+                .unwrap_or_else(|error| die(&error.to_string()));
+            println!("{}", pretty(&check(response)));
+        }
         Some("inference") if args.len() == 3 => {
             let (method, url) = inference_request(&base(), &args[1], &args[2])
                 .unwrap_or_else(|error| die(&error));
@@ -387,6 +428,15 @@ fn main() {
             }
             _ => die("usage: mmctl runbook list|info <name>|validate -f <file.yaml>"),
         },
+        Some("token") if args.len() == 4 && args[1] == "issue" && args[2] == "--request" => {
+            let body = check(
+                auth(client().post(format!("{}/v1/access-tokens", base())))
+                    .json(&request_file(&args[3]))
+                    .send()
+                    .unwrap_or_else(|e| die(&e.to_string())),
+            );
+            println!("{}", pretty(&body));
+        }
         Some("token") if args.get(1).map(String::as_str) == Some("issue") => {
             let uid = args.get(2).unwrap_or_else(|| {
                 die("usage: mmctl token issue <uid> <level> <scopes,csv> [compartments,csv]")
@@ -398,7 +448,7 @@ fn main() {
             let scopes: Vec<&str> = args
                 .get(4)
                 .map(|s| s.split(',').collect())
-                .unwrap_or_else(|| die("scopes required (query|ingest, comma-separated)"));
+                .unwrap_or_else(|| die("scopes required (comma-separated)"));
             let compartments: Vec<&str> = args
                 .get(5)
                 .map(|s| s.split(',').filter(|x| !x.is_empty()).collect())
@@ -908,6 +958,25 @@ fn main() {
         // on artifacts; nothing here changes which index version is ACTIVE,
         // and a mirror build never writes the `serving` binding.
         Some("datastore") => match args.get(1).map(String::as_str) {
+            Some("activate") if args.len() == 5 => {
+                let url = collection_url(&base(), &args[2], &["activate-index"])
+                    .unwrap_or_else(|error| die(error));
+                let expected = (args[4] != "--no-active").then_some(&args[4]);
+                let body = check(
+                    auth(client().post(url))
+                        .json(&serde_json::json!({
+                            "index_version_id": args[3],
+                            "expected_active": expected,
+                        }))
+                        .send()
+                        .unwrap_or_else(|e| die(&e.to_string())),
+                );
+                println!("{}", pretty(&body));
+                if body["activated"].as_bool() == Some(false) {
+                    std::process::exit(3);
+                }
+            }
+            Some("activate") => die("usage: mmctl datastore activate <collection> <index-version> <expected-active|--no-active>"),
             Some("status") => {
                 let v = args
                     .get(2)
@@ -1220,6 +1289,7 @@ fn main() {
             eprintln!("  approve <run-id> <step-ordinal>");
             eprintln!("  get run <run-id>");
             eprintln!("  inference status|probe <endpoint>    (mgmt token; probe spends budget)");
+            eprintln!("  inference bind <collection> <binding.json> | enroll|rollback <collection> <expected-revision>");
             eprintln!("  runbook list | runbook info <name> | runbook validate -f <file.yaml> [--suggest]");
             eprintln!("  author patterns | pattern <id> | new <name> [--pattern <id>] [--seed]");
             eprintln!("  author list | show <d> | answer <d> -f <answers.yaml> [--no-materialize] | validate <d> | assist <d> | export <d> --out <dir>");
@@ -1227,7 +1297,9 @@ fn main() {
             eprintln!("  bulk upload --dir <dir> [--prefix <p/>] [--label L] [--resume <bulk-id>]   (chunked corpus load)");
             eprintln!("  bulk status <bulk-id> [--needed] | bulk complete <bulk-id>");
             eprintln!("  token issue <uid> <level> <scopes,csv> [compartments,csv]   (mgmt token)");
+            eprintln!("  token issue --request <claims.json>   (mgmt token)");
             eprintln!("  datastore status <index-version-id> | verify <v> | rebuild <v> | backfill <collection-id> | bind <v> <staged|shadow> <artifact-id>");
+            eprintln!("  datastore activate <collection> <index-version-id> <expected-active|--no-active>");
             eprintln!("        (derived-index artifacts; verify/backfill exit 3 on a failure or an incomplete scope)");
             eprintln!("{}", env_help());
             std::process::exit(2);
@@ -1251,6 +1323,23 @@ mod tls_tests {
                 super::inference_request("https://localhost/", command, "test/a?#").unwrap();
             assert_eq!(actual_method, method);
             assert_eq!(url.path(), format!("/v1/providers/test%2Fa%3F%23/{route}"));
+        }
+    }
+
+    #[test]
+    fn collection_commands_encode_the_id_in_one_segment() {
+        for (suffix, path) in [
+            (&["activate-index"][..], "activate-index"),
+            (&["inference"][..], "inference"),
+            (&["inference", "enroll"][..], "inference/enroll"),
+            (&["inference", "rollback"][..], "inference/rollback"),
+        ] {
+            let url =
+                super::collection_url("https://localhost/", "collection/a?#", suffix).unwrap();
+            assert_eq!(
+                url.path(),
+                format!("/v1/collections/collection%2Fa%3F%23/{path}")
+            );
         }
     }
 

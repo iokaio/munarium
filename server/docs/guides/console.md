@@ -1,6 +1,31 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Operator console
 
+## Collections
+
+Open **Retrieval → Collections** and choose a collection. Under **Index versions**,
+review a built, inactive version to see the current active version, the selected version,
+its build time, and its indexed document count. Type the collection ID and supply a
+separate same-tenant `rw` credential to activate the version. Server uses that credential
+for this submission only. A change to the active version requires a new review.
+[Index activation API](../api/rest.md#route-map)
+
+The **Inference binding** panel shows the bound endpoint, stages, prior index, and
+revision. Review enrollment or rollback to see the current conformance probe and type
+the collection ID to confirm. Both changes compare the reviewed binding revision before
+writing. Rollback works with the endpoint down. Use the API or
+`mmctl inference bind <collection> binding.json` to create or change a binding.
+[Inference endpoints](inference-endpoints.md)
+
+## Capability tokens
+
+Open **Access and audit → Tokens → Issue a token**. Choose from `query`, `ingest`,
+`mcp`, `evidence`, `findings`, `vocabulary`, and `evidence_read`. Set the recipient,
+access level, compartments, lifetime, and optional runbook name allowlist. Review the
+claims before confirming. Copy the minted token from the result page. The issuance audit
+keeps its identifier and claims, and **Console actions** records the operator and outcome.
+[Access token API](../api/rest.md#route-map)
+
 ## Matrix
 
 Open **Matrix** in Server’s `/admin` console. The Matrix group reads the

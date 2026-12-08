@@ -272,6 +272,15 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/usage"),
         // retrieval
         Case::page("/admin/collections"),
+        Case::page("/admin/collections/col-x/actions/activate-index?version=idx-x")
+            .status(400)
+            .expect(&["refused"]),
+        Case::page("/admin/collections/col-x/actions/enroll")
+            .status(400)
+            .expect(&["refused"]),
+        Case::page("/admin/collections/col-x/actions/rollback")
+            .status(400)
+            .expect(&["refused"]),
         Case::page("/admin/storage"),
         Case::page("/admin/build-jobs"),
         Case::page("/admin/sessions"),
@@ -281,6 +290,9 @@ pub(super) fn cases() -> Vec<Case> {
         // access and audit
         Case::page("/admin/tokens"),
         Case::page("/admin/tokens/issue"),
+        Case::page("/admin/tokens/issue?review=1&uid=operator-recipient&scope_query=1&scope_evidence_read=1"),
+        Case::page("/admin/tokens/issue?review=1&uid=operator-recipient&scope_mgmt=1").status(422),
+        Case::page("/admin/tokens/issue?review=1&uid=operator-recipient&scope_query=1").view(),
         Case::page("/admin/tokens/tok-x/revoke"),
         Case::page("/admin/runs/run-x/steps/0/approve"),
         Case::page("/admin/audit"),
@@ -1391,6 +1403,272 @@ mod tests {
         assert!(r.inference.is_some());
         let r = run_case(&Case::page("/admin/matrix"), &pki).await.unwrap();
         assert!(r.matrix.is_none() && r.state.config.matrix_base_url.is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL via MUNARIUM_TEST_DATABASE_URL"]
+    async fn s15_collection_actions_review_and_confirm_against_postgres() {
+        let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("test database URL");
+        let tenant = format!("s15-{}", uuid::Uuid::new_v4());
+        let other = format!("{tenant}-other");
+        let id = format!("col-{}", uuid::Uuid::new_v4().simple());
+        let config = crate::providers_api::usage_tests::test_config(
+            Some(url),
+            AuthMode::Static(vec![
+                (MGMT_TOKEN.into(), tenant.clone(), "mgmt".into()),
+                (RW_TOKEN.into(), tenant.clone(), "rw".into()),
+                ("s15-other-rw".into(), other.clone(), "rw".into()),
+                ("s15-other-mgmt".into(), other.clone(), "mgmt".into()),
+            ]),
+            false,
+        );
+        let state = AppState::new(config).await.unwrap();
+        let pool = state.pg_pool().unwrap();
+        state.inference.set_enabled(true);
+        sqlx::query("INSERT INTO collections (tenant_id, id, name, shape_ref) VALUES ($1, $2, 'fixture', 'fixture@1')")
+            .bind(&tenant).bind(&id).execute(pool).await.unwrap();
+        for version in ["s15-v1", "s15-v2"] {
+            sqlx::query(
+                "INSERT INTO index_versions (tenant_id, id, collection_id, shape_ref, manifest)
+                 VALUES ($1, $2, $3, 'fixture@1', '{}')",
+            )
+            .bind(&tenant)
+            .bind(version)
+            .bind(&id)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        let page = format!("/admin/collections/{id}");
+        let (status, unbound) = fetch(&state, &page, Role::Mgmt).await;
+        assert_eq!(status, 200);
+        let failures = page_failures(
+            &Case::page("/admin/collections/id").expect(&["empty"]),
+            status,
+            &unbound,
+        );
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert!(unbound.contains("Not bound to an inference endpoint"));
+        assert!(unbound.contains("mmctl inference bind"));
+        assert!(unbound.contains("rw credential required"));
+
+        let activate = format!("{page}/actions/activate-index");
+        let activate_review = format!("{activate}?version=s15-v1");
+        let (status, review) = fetch(&state, &activate_review, Role::Mgmt).await;
+        assert_eq!(status, 200);
+        let failures = page_failures(
+            &Case::page("/admin/collections/id/actions/activate-index"),
+            status,
+            &review,
+        );
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert!(review.contains("no active index"));
+        assert!(review.contains("indexed documents"));
+        assert!(review.contains(r#"name="rw_token" autocomplete="off" required"#));
+        let passthrough =
+            super::super::tests::get(&state, &activate_review, Some(MGMT_TOKEN), true).await;
+        assert!(!super::super::tests::body_string(passthrough)
+            .await
+            .contains(r#"name="rw_token""#));
+        assert_eq!(
+            super::super::tests::get(&state, &activate_review, Some("s15-other-mgmt"), false)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND,
+        );
+        let csrf = super::super::tests::csrf_for(&state, MGMT_TOKEN);
+        let post_as = |path: String, body: String, bearer: &'static str, view_only: bool| {
+            let state = state.clone();
+            async move {
+                let mut req = Request::post(path)
+                    .header("authorization", format!("Bearer {bearer}"))
+                    .header("content-type", "application/x-www-form-urlencoded");
+                if view_only {
+                    req = req.header(super::super::VIEW_ONLY_HEADER, "1");
+                }
+                render_request(&state, req.body(Body::from(body)).unwrap()).await
+            }
+        };
+        let post = |path: String, body: String| post_as(path, body, MGMT_TOKEN, false);
+        let plan = super::super::tests::plan_in(&review).unwrap();
+        let activation = |target: &str, credential: &str, version: &str| {
+            format!(
+                "_csrf={csrf}&plan={plan}&confirm={target}&version={version}&rw_token={credential}"
+            )
+        };
+        for credential in ["", MGMT_TOKEN, "s15-other-rw", "s15-invalid-rw"] {
+            let (status, body) =
+                post(activate.clone(), activation(&id, credential, "s15-v1")).await;
+            assert_eq!(status, 403);
+            assert!(!body.contains("s15-other-rw"));
+            assert!(!body.contains("s15-invalid-rw"));
+        }
+        assert_eq!(
+            post(activate.clone(), activation("wrong", RW_TOKEN, "s15-v1"))
+                .await
+                .0,
+            422
+        );
+        assert_eq!(
+            post_as(
+                activate.clone(),
+                activation(&id, RW_TOKEN, "s15-v1"),
+                MGMT_TOKEN,
+                true
+            )
+            .await
+            .0,
+            403
+        );
+        assert_eq!(
+            post(activate.clone(), activation(&id, RW_TOKEN, "s15-v2"))
+                .await
+                .0,
+            409
+        );
+        for (token, expected_status) in [(MGMT_TOKEN, 403), (RW_TOKEN, 200)] {
+            let req = Request::post(format!("/v1/collections/{id}/activate-index"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"index_version_id":"s15-v2"}"#))
+                .unwrap();
+            let (status, _) = render_request(&state, req).await;
+            assert_eq!(status, expected_status);
+        }
+        assert_eq!(
+            post(activate.clone(), activation(&id, RW_TOKEN, "s15-v1"))
+                .await
+                .0,
+            409
+        );
+        let (_, review) = fetch(&state, &activate_review, Role::Mgmt).await;
+        assert!(review.contains("s15-v2"));
+        let current_plan = super::super::tests::plan_in(&review).unwrap();
+        let confirm = format!(
+            "_csrf={csrf}&plan={current_plan}&confirm={id}&version=s15-v1&rw_token={RW_TOKEN}"
+        );
+        let (status, activated) = post(activate.clone(), confirm.clone()).await;
+        assert_eq!(status, 200);
+        assert!(activated.contains("Activate index completed."));
+        assert!(activated.contains("mmctl datastore activate"));
+        assert!(!activated.contains(RW_TOKEN));
+        assert_eq!(post(activate, confirm).await.0, 409);
+        let pointer = state
+            .retrieval_for(&tenant)
+            .unwrap()
+            .active_collection_index(&id)
+            .await
+            .unwrap();
+        assert_eq!(pointer.as_deref(), Some("s15-v1"));
+
+        let provider = "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {name: s15-endpoint}\nspec:\n  provider: openai-compatible\n  endpoint: https://127.0.0.1:9\n  models: {rerank: [s15-model]}\n  budgets: {dailyTotalTokens: 5000}\n";
+        state
+            .providers
+            .apply(&state, &tenant, provider)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO collection_inference_bindings
+              (tenant_id, collection_id, revision, state, provider_config, rerank, timeout_ms, prior_index_id, updated_by)
+             VALUES ($1, $2, 1, 'bound', 's15-endpoint', '{\"model\":\"s15-model\"}', 1000, 's15-v2', 'fixture')",
+        ).bind(&tenant).bind(&id).execute(pool).await.unwrap();
+        let enroll = format!("{page}/actions/enroll");
+        let rollback = format!("{page}/actions/rollback");
+        let form = |target: &str, review: &str| {
+            let plan = super::super::tests::plan_in(review).unwrap();
+            format!("_csrf={csrf}&plan={plan}&confirm={target}")
+        };
+        let (status, unprobed) = fetch(&state, &enroll, Role::Mgmt).await;
+        assert_eq!(status, 200);
+        assert!(unprobed.contains("no probe for the current endpoint configuration"));
+        let (status, refusal) = post(enroll.clone(), form(&id, &unprobed)).await;
+        assert_eq!(status, 409);
+        assert!(refusal.contains("inference-not-qualified"));
+        let endpoint = crate::inference::load_config(pool, &tenant, "s15-endpoint")
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO inference_probes
+              (tenant_id, probe_id, provider_config, config_hash, endpoint_fingerprint, passed, checks, probed_by, probed_at)
+             VALUES ($1, 's15-probe', 's15-endpoint', $2, 'fixture', true, '{}', 'fixture', clock_timestamp())",
+        ).bind(&tenant).bind(&endpoint.hash).execute(pool).await.unwrap();
+        assert_eq!(post(enroll.clone(), form(&id, &unprobed)).await.0, 409);
+
+        let (status, review) = fetch(&state, &enroll, Role::Mgmt).await;
+        let failures = page_failures(
+            &Case::page("/admin/collections/id/actions/enroll"),
+            status,
+            &review,
+        );
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert!(review.contains("passed at"));
+        assert_eq!(
+            post_as(enroll.clone(), form(&id, &review), MGMT_TOKEN, true)
+                .await
+                .0,
+            403
+        );
+        assert_eq!(
+            super::super::tests::get(&state, &enroll, Some("s15-other-mgmt"), false)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(post(enroll.clone(), form("wrong", &review)).await.0, 422);
+        assert_eq!(post(enroll.clone(), form(&id, &review)).await.0, 200);
+        assert_eq!(post(enroll, form(&id, &review)).await.0, 409);
+
+        state.inference.set_enabled(false);
+        let (status, review) = fetch(&state, &rollback, Role::Mgmt).await;
+        let failures = page_failures(
+            &Case::page("/admin/collections/id/actions/rollback"),
+            status,
+            &review,
+        );
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert_eq!(
+            post_as(rollback.clone(), form(&id, &review), MGMT_TOKEN, true)
+                .await
+                .0,
+            403
+        );
+        assert_eq!(
+            super::super::tests::get(&state, &rollback, Some("s15-other-mgmt"), false)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(post(rollback.clone(), form("wrong", &review)).await.0, 422);
+        assert_eq!(post(rollback.clone(), form(&id, &review)).await.0, 200);
+        assert_eq!(post(rollback, form(&id, &review)).await.0, 409);
+        let binding = crate::inference::describe(&state, &tenant, &id)
+            .await
+            .unwrap();
+        assert_eq!(binding.state, "rolled_back");
+        assert_eq!(binding.revision, 3);
+        assert_eq!(binding.active_index_id.as_deref(), Some("s15-v2"));
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT action, outcome FROM console_actions WHERE tenant_id=$1 AND target=$2",
+        )
+        .bind(&tenant)
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        for key in [
+            "collection.index.activate",
+            "inference.enroll",
+            "inference.rollback",
+        ] {
+            assert_eq!(
+                rows.iter()
+                    .filter(|(action, outcome)| action == key && outcome == "ok")
+                    .count(),
+                1
+            );
+        }
     }
 
     const GOOD: &str = r##"<!doctype html><html lang="en"><head><title>t</title></head><body><a class="skip" href="#main">skip to content</a><nav aria-label="console"><a href="/admin">overview</a></nav><main id="main"><h1>T</h1><div class="card" data-state="empty"><p>No jobs yet.</p></div><table><tr><th>a</th><th>b</th><th>c</th><th>d</th><th>e</th></tr><tr><td data-label="a">1</td><td data-label="b">2</td><td data-label="c">3</td><td data-label="d">4</td><td data-label="e">5</td></tr></table><form class="action" method="post" action="/x"><input type="hidden" name="_csrf" value="c"><label>uid <input type="text" name="uid"></label><button type="submit">go</button></form></main></body></html>"##;
