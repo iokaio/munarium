@@ -166,6 +166,7 @@ async fn vocabulary_scenario(grpc: bool) {
         interaction_body_max: 32768,
         token_revocation_check: true,
         matrix_base_url: None,
+        matrix_management: Default::default(),
         matrix_admin_url: None,
         outbound: munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
         max_concurrency: 4,

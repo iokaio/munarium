@@ -96,6 +96,7 @@ pub struct Config {
     /// verification step that passes when it verified nothing is the
     /// vacuously-green trap the Postgres conformance tier already fell into.
     pub matrix_base_url: Option<String>,
+    pub(crate) matrix_management: crate::matrix_mgmt::Settings,
     /// Where a BROWSER reaches Matrix's own operator
     /// console, for the reciprocal link on `/admin/matrix`. Distinct from
     /// `matrix_base_url` because that one is the service-to-service address —
@@ -433,6 +434,8 @@ impl Config {
             }
         };
         let (outbound, matrix_base_url) = outbound_from_lookup(|k| std::env::var(k).ok())?;
+        let matrix_management =
+            crate::matrix_mgmt::Settings::from_lookup(&outbound, |key| std::env::var(key).ok())?;
         let matrix_admin_url = std::env::var("MUNARIUM_MATRIX_ADMIN_URL")
             .ok()
             .filter(|v| !v.trim().is_empty());
@@ -479,6 +482,7 @@ impl Config {
                 .map_err(|e| format!("MUNARIUM_INTERACTION_BODY_MAX: {e}"))?,
             token_revocation_check,
             matrix_base_url,
+            matrix_management,
             matrix_admin_url,
             outbound,
             max_concurrency: parse_max_concurrency()?,
@@ -878,7 +882,7 @@ fn pdf_extraction_from(
 /// The same two-variant credential seam the BYOK provider keys use: an env
 /// var name (Key Vault references surface as env on ACA) or a file path
 /// (Secrets Store CSI mount on AKS). `file:` prefix selects the latter.
-fn resolve_secret(reference: &str) -> Result<String, String> {
+pub(crate) fn resolve_secret(reference: &str) -> Result<String, String> {
     let value = match reference.strip_prefix("file:") {
         Some(path) => {
             std::fs::read_to_string(path).map_err(|e| format!("credential file '{path}': {e}"))?

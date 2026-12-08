@@ -2069,6 +2069,7 @@ mod tests {
             interaction_body_max: 32768,
             token_revocation_check: false,
             matrix_base_url: None,
+            matrix_management: Default::default(),
             matrix_admin_url: None,
             outbound: munarium_providers::outbound::OutboundPolicy::required(),
             max_concurrency: 4,
@@ -2127,7 +2128,7 @@ mod tests {
         // An explicit console URL wins over the service address, verbatim —
         // it names the console, so nothing is appended to it.
         let mut cfg = test_config(static_auth());
-        cfg.matrix_base_url = Some("http://matrix.internal:8180".into());
+        cfg.matrix_base_url = Some("https://matrix.internal:8180".into());
         cfg.matrix_admin_url = Some("https://matrix.example.com/admin/".into());
         let state = AppState::new(cfg).await.expect("state");
         let body = body_string(get(&state, "/admin/matrix", Some("m"), false).await).await;
@@ -5269,7 +5270,8 @@ operators:
             states::timestamp(&modified.into())
         )));
         assert!(body.contains("https://github.com/iokaio/munarium/blob/main/server/docs/guides/console-proxy-sign-on.md"));
-        assert!(body.contains("Matrix identity comparison is pending"));
+        assert!(body.contains("<h2>Your identity in Matrix</h2>"));
+        assert!(body.contains(r#"data-state="not-configured""#));
         assert!(body.contains("Test operator"));
         assert!(!body.contains("Other tenant private rule"));
         assert!(!body.contains(&alice));
@@ -7180,11 +7182,11 @@ operators:
     // 1.6.0 unit S-01: foundations
     // -----------------------------------------------------------------------
 
-    /// Each planned page is served under its registered chrome with the
-    /// "not yet available" panel, refuses every role but mgmt, and Matrix
-    /// status keeps its 1.5.3 page until S-09.
+    /// Each 1.6.0 page is served under its registered chrome and refuses
+    /// callers without the management role. Matrix status keeps its 1.5.3
+    /// page until S-09.
     #[tokio::test]
-    async fn planned_pages_are_served_as_not_yet_available() {
+    async fn planned_pages_serve_their_current_state_and_require_management_access() {
         let state = state(static_auth()).await;
         for href in PAGES_1_6 {
             // Inference left the placeholder state in S-14; its page cases
@@ -7197,14 +7199,17 @@ operators:
             let body = body_string(resp).await;
             if *href == "/admin/operators" {
                 assert!(body.contains("<h2>Token sign-in</h2>"), "{href}: {body}");
-                assert!(!body.contains("not-yet-available"), "{href}");
+                assert!(
+                    body.contains(r#"data-state="not-configured""#),
+                    "{href}: {body}"
+                );
             } else {
                 assert!(
                     body.contains(r#"data-state="not-yet-available""#),
                     "{href}: {body}"
                 );
-                assert_eq!(body.matches("data-state=").count(), 1, "{href}");
             }
+            assert_eq!(body.matches("data-state=").count(), 1, "{href}");
             assert!(!body.contains("<script"), "{href}");
             html_checks::assert_operable(href, &body);
             assert_classes_styled(href, &body);

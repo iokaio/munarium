@@ -33,6 +33,7 @@ pub(crate) async fn state(tenant: &str) -> Arc<AppState> {
         interaction_body_max: 32768,
         token_revocation_check: false,
         matrix_base_url: None,
+        matrix_management: Default::default(),
         matrix_admin_url: None,
         outbound: munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
         max_concurrency: 4,

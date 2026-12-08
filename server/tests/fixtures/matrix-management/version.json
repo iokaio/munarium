@@ -1,0 +1,10 @@
+{
+  "version": "1.6.0",
+  "contract_version": "0.1.0",
+  "role": "all",
+  "target_server_version": "1.6.0",
+  "server_compatibility": "unknown",
+  "uptime_seconds": 12,
+  "capabilities": ["author-seed", "config-effective", "jobs", "journal-refusals", "operator-identity", "reports"],
+  "server_configured": false
+}

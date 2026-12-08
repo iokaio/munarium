@@ -48,10 +48,11 @@ use crate::charts;
 use crate::config::AuthMode;
 use crate::state::AppState;
 use crate::test_support::certs::RunPki;
-use crate::test_support::stubs::{self, Condition, Stub, Transport};
+use crate::test_support::stubs::{self, Condition, Reply, Stub, Transport};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use std::collections::BTreeSet;
+use std::io::Write;
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -75,6 +76,7 @@ pub(super) const SECRET_MARKER: &str = "s18secretmarker";
 const MGMT_TOKEN: &str = "s18secretmarker-mgmt-token";
 const RW_TOKEN: &str = "s18secretmarker-rw-token";
 const TOKEN_SECRET: &str = "s18secretmarker-token-signing-secret";
+const MATRIX_TOKEN: &str = "s18secretmarker-matrix-token";
 const TENANT: &str = "t";
 
 /// The attribute and value that mark the plaintext-listener banner.
@@ -249,7 +251,13 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/console-actions?from=bad")
             .status(400)
             .expect(&["error"]),
-        Case::page("/admin/operators"),
+        Case::page("/admin/operators").expect(&["not-configured"]),
+        Case::page("/admin/operators")
+            .matrix(Transport::Tls, Condition::Healthy)
+            .expect(&["ok"]),
+        Case::page("/admin/operators")
+            .matrix(Transport::Tls, Condition::Refusing)
+            .expect(&["refused"]),
         // platform
         Case::page("/admin/providers").waive(PROVIDERS_TABLES),
         Case::page("/admin/health").waive(HEALTH_TABLES),
@@ -341,6 +349,7 @@ pub(super) struct Rendered {
     pub body: String,
     pub matrix: Option<Stub>,
     pub inference: Option<Stub>,
+    _matrix_token_file: Option<tempfile::NamedTempFile>,
 }
 
 async fn start(pki: &RunPki, peer: Peer, matrix: bool) -> Option<Stub> {
@@ -385,6 +394,50 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
     config.token_secret = Some(TOKEN_SECRET.into());
     config.instance_id = "s18-harness".into();
     config.matrix_base_url = matrix.as_ref().map(Stub::url);
+    let mut matrix_token_file = None;
+    if let (
+        "/admin/operators",
+        Some(stub),
+        Peer::Stub(_, condition @ (Condition::Healthy | Condition::Refusing)),
+    ) = (case.path, &matrix, case.matrix)
+    {
+        config.outbound = config.outbound.with_bundle_pem(pki.ca_pem().as_bytes())?;
+        let mut token = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+        token
+            .write_all(MATRIX_TOKEN.as_bytes())
+            .map_err(|e| e.to_string())?;
+        config.matrix_management =
+            crate::matrix_mgmt::Settings::from_lookup(&config.outbound, |key| {
+                (key == crate::matrix_mgmt::TOKEN_REF)
+                    .then(|| format!("file:{}", token.path().display()))
+            })?;
+        matrix_token_file = Some(token);
+        let version = include_str!("../../../../tests/fixtures/matrix-management/version.json");
+        stub.set(
+            "GET",
+            "/version",
+            Reply::Json(200, serde_json::from_str(version).unwrap()),
+        );
+        let reply = if condition == Condition::Healthy {
+            Reply::Json(
+                200,
+                serde_json::json!({
+                    "tenant": TENANT, "roles": ["mgmt"], "operator": false,
+                    "actor": "matrix-harness-operator", "via": "server-console-shared",
+                    "auth_disabled": false
+                }),
+            )
+        } else {
+            Reply::Json(
+                403,
+                serde_json::json!({
+                    "type": "https://munarium.ioka.io/problems/matrix/forbidden",
+                    "detail": "Matrix refused the harness credential."
+                }),
+            )
+        };
+        stub.set("GET", "/v1/whoami", reply);
+    }
     let state = AppState::new(config)
         .await
         .map_err(|e| format!("{}: state: {e}", case.label()))?;
@@ -395,6 +448,7 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
         body,
         matrix,
         inference,
+        _matrix_token_file: matrix_token_file,
     })
 }
 
@@ -648,6 +702,31 @@ mod tests {
     async fn every_case_passes_every_rule() {
         let failures = run_all(&cases()).await;
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn operators_shows_matrix_identity_or_the_pinned_refusal_registry() {
+        let pki = RunPki::generate();
+        let operators = Case::page("/admin/operators");
+        let healthy = operators.matrix(Transport::Tls, Condition::Healthy);
+        let page = run_case(&healthy, &pki).await.unwrap();
+        assert_eq!(state_markers(&page.body), BTreeSet::from(["ok".into()]));
+        assert!(page.body.contains("matrix-harness-operator"));
+        assert!(page.body.contains("<h2>Token sign-in</h2>"));
+        assert!(page.matrix.unwrap().saw_value(MATRIX_TOKEN));
+
+        let refused = operators.matrix(Transport::Tls, Condition::Refusing);
+        let page = run_case(&refused, &pki).await.unwrap();
+        assert_eq!(
+            state_markers(&page.body),
+            BTreeSet::from(["refused".into()])
+        );
+        let revision = munarium_core::matrix_pin::PUBLISHER_REVISION;
+        assert!(page.body.contains(&format!(
+            "https://github.com/iokaio/munarium-matrix/blob/{revision}/docs/errors.md"
+        )));
+        assert!(page.body.contains("Matrix refused this"));
+        assert!(page.body.contains("<h2>Token sign-in</h2>"));
     }
 
     /// A page registered in `NAV` without harness cases fails.
