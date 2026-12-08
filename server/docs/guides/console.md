@@ -3,7 +3,8 @@
 
 Open Server's `/admin` to operate Server, Matrix, and enrolled inference
 endpoints from one console. The page header identifies the tenant, instance,
-store, and read time. Check the tenant before reviewing or submitting an
+store, and read time. It also shows the operator, role, and sign-in kind
+when the sign-in names them. Check the tenant before reviewing or submitting an
 action. When a read fails, use the reason shown on the affected panel.
 An empty result means the read succeeded and returned no rows.
 
@@ -32,7 +33,8 @@ Choose **All attention items** to see the full list. A check marked
 **unavailable** could not finish or return usable data.
 
 Each alert links to the relevant page. **Settings** identifies plaintext
-listeners, optional outbound TLS, and TLS handshake failures. When Server's
+listeners and optional outbound TLS. Check the affected Matrix or inference
+page for a TLS failure reason. When Server's
 public URL uses HTTPS and its own listener serves HTTP, the alert says
 **TLS terminated upstream**. A stored HTTP inference endpoint under required
 outbound TLS has its own alert linking to the endpoint.
@@ -65,7 +67,9 @@ inspect a turn and its skipped collections. A turn written before 1.6
 may have no recorded skip list.
 
 Open **Runbooks** to inspect applied versions and their runs, shapes, and
-chronology rules. Use the API or `mmctl` to create collections, ingest
+chronology rules. To approve a waiting gate, review the step, type the run
+ID, and enter a same-tenant Server `rw` credential for that submission.
+Use the API or `mmctl` to create collections, ingest
 documents, or apply Server definitions. [REST API](../api/rest.md)
 
 ### Collections
@@ -73,14 +77,16 @@ documents, or apply Server definitions. [REST API](../api/rest.md)
 Open **Retrieval → Collections** and choose a collection. Under **Index versions**,
 review a built, inactive version to see the current active version, the selected version,
 its build time, and its indexed document count. Type the collection ID and supply a
-separate same-tenant `rw` credential to activate the version. Server uses that credential
-for this submission only. A change to the active version requires a new review.
+separate same-tenant Server `rw` credential to activate the version. The console
+uses it for that submission in either sign-in mode. A change to the active
+version requires a new review.
 [Index activation API](../api/rest.md#route-map)
 
 The **Inference binding** panel shows the bound endpoint, stages, prior index, and
-revision. Review enrollment or rollback to see the current conformance probe and type
-the collection ID to confirm. Both changes compare the reviewed binding revision before
-writing. Rollback works with the endpoint down. Use the API or
+revision. Review enrollment or rollback and type the collection ID to confirm.
+Enrollment requires a current passing conformance probe. Both changes compare
+the reviewed binding revision before writing. Rollback works with the endpoint down.
+Use the API or
 `mmctl inference bind <collection> binding.json` to create or change a binding.
 [Inference endpoints](inference-endpoints.md)
 
@@ -99,7 +105,7 @@ deployment. Server logs a startup warning when it finds that setting.
 | **Status** | Compare Matrix and Server versions, check readiness, and see queue depth and the oldest job in each state. Review 24-hour activity and refusals, the Matrix budget ledger, and Server’s data-plane breaker and evidence reports. |
 | **Sources** | Check the last sync and its outcome, the age of the latest checkpoint, and the last probe. Open a source for its checkpoints, sync history, jobs, registry drift flag, and applied YAML. |
 | **Document sources** | Open a source and enter a vendor item ID to see its committed item status. Page through skips and pending denials. Open a query document to see the publication status of its slices. You can also run query documents from the console. |
-| **Jobs** | Filter by queue, state, or source. Open a job for its recorded failure or refusal reason. Choose **Refresh every 10 s** to watch a job or the unfiltered jobs list without extending the console session. |
+| **Jobs** | Filter by queue, state, or source. Open a job for its recorded failure or refusal reason. Choose **Refresh every 10 s** on a job or the unfiltered list. From a filtered list, **Refresh all jobs every 10 s** returns to the unfiltered list. Refreshing leaves the console session expiry in place. |
 
 Matrix 1.5.x shows an upgrade notice. A Matrix 1.6 operator uses Server's
 console or `mxctl`. During a Server outage, for example, enqueue a
@@ -144,24 +150,49 @@ kind.”
 
 Open the source, document source, verification, or mapping page. Probe and
 introspect run when you submit their form. Sync, verification, mapping runs,
-and query-document slices open a review before you confirm. Choose the slice
-date in **Query documents**. The date defaults to today in UTC. Reset,
-acknowledge, promote, demote, and
-rollback also ask you to type the reviewed target. Enter a decision ID and
-optionally a reason for mapping decisions. If Matrix returns **stale review**,
-reopen the review and check the current state before confirming again.
+and query-document slices open a review before you confirm. On **Matrix →
+Document sources**, find the document under **Query documents**, choose a
+`YYYY-MM-DD` date, and select **Review slice run**. The date defaults to
+today in UTC. Confirm with **Run slice** after checking the reviewed
+document version and date. The submission queues the slice and records
+`matrix.querydoc.run` in **Console actions**.
+Follow **Query document slices** on the result to inspect publication.
+
+Reset, acknowledge, promote, demote, and rollback also ask you to type
+the reviewed target. Enter a decision ID and optionally a reason for mapping
+decisions. Promotion reviews the latest reconcile run. Demotion and
+rollback review the active promotion. Reset reviews the current enumeration
+pass. If the reviewed state changes, the console refuses the write. A
+Matrix `stale_review` returns HTTP 409. Reopen the review and check the
+current state before confirming again.
 
 With proxy sign-on, Matrix verifies your ID token and applies its own tenant
 and role mapping. Compare the two identities in **Operators**. In
-shared-credential mode, enter the role’s Matrix token for each action. Matrix
-checks the token’s tenant and role on submission and reports the acting
-credential. The review shows when the token will travel to Matrix over plain
-HTTP.
+shared-credential mode, enter a Matrix token with the role shown for each
+action. Matrix checks the expected tenant and role on the request carrying
+that token. HTTP 403 with `tenant_mismatch` means the credential resolved
+to a different tenant. `tenant_unverified` means Matrix authentication is
+disabled and the request requires a verified tenant. In proxy mode,
+`operator_tenant_mismatch` means the operator grant and service bearer
+resolve to different tenants. Check the tenant and credential on a refusal.
+The result can show the acting Matrix principal. The review identifies
+credentials sent over plain HTTP.
+
+Controls depend on the capabilities advertised by the Matrix listener
+that serves the action. Shared submissions require `expected-tenant`.
+Running a query document requires `query-document-runs`. Reviewed mapping
+decisions and Author apply require `conditional-decisions` and
+`decision-id-correlation`. A `matrix_capability_missing` refusal means
+Matrix does not advertise a required capability.
+[Matrix API capabilities and tenant check](https://github.com/iokaio/munarium-matrix/blob/07b91ec104bb41898b67e504b332142452c57bf1/docs/api/rest.md)
 
 The request ID on the result joins **Console actions** in Server to **Journal**
 in Matrix. Sync and mapping run link directly to the jobs they queue. If a
 request times out after sending, check the journal by request ID before trying
 again.
+For journaled mapping decisions, Matrix records the decision ID separately
+from the request ID. To read both fields, run
+`mxctl journal --request-id <request-id> --json`.
 
 | Console action | Matrix role | Direct fallback |
 |---|---|---|
@@ -174,7 +205,7 @@ again.
 | Verify a contract | `rw` | `mxctl verify <contract>` |
 | Verify a metric view or data view | `rw` | `mxctl verify-view <view> --kind metricviews` or `--kind dataviews` |
 | Run a mapping | `rw` | `mxctl reconcile <mapping>` |
-| Promote a mapping | `rw` | `mxctl mappings promote <mapping> --decision <id> --reason <text>` |
+| Promote a mapping | `rw` | `mxctl mappings promote <mapping> --decision <id> [--reason <text>]` |
 | Demote or roll back a mapping | `rw` | `mxctl mappings demote <mapping> --decision <id>` or `mxctl mappings rollback <mapping> --decision <id>` |
 
 #### Author assets
@@ -192,14 +223,21 @@ connection and trust settings, see [Transport security](transport-security.md).
    Save both files together if you want to verify the YAML with
    `sha256sum -c <file.yaml.sha256>`. Commit the YAML and apply it through
    the normal Git-managed workflow.
-2. When Matrix supports conditional apply, expand **Review apply in place**, type the
-   displayed `name@version`, and enter a decision ID and reason. A proxy
+2. When Matrix advertises the capabilities for reviewed apply, expand
+   **Review apply in place**, type the displayed `name@version`, and enter
+   a decision ID and reason. A proxy
    sign-in needs a Matrix `rw` grant. With token sign-in, provide a Matrix
    `rw` token for the operation. If the latest version has changed since
    review, validate again and review the new diff.
 3. Use the result page's request ID to find the operation in the Matrix
-   journal. The result also shows the decision ID. A console apply flags
-   drift on the registry version. Applying that version from git clears it.
+   journal. The result shows the decision ID, which the Server console
+   actions report records separately from the request ID. Matrix records
+   both fields when the operation reaches its journal. If the outcome is
+   unknown, check the journal before retrying.
+   A console apply flags drift on the registry version. Applying that
+   version from git clears it.
+
+[Console actions report](../api/rest.md#console-actions-report)
 
 | Author operation | CLI equivalent |
 |---|---|
@@ -224,7 +262,8 @@ for databases and another for Confluence, is planned for 1.7.
 Open **Inference → Endpoints** to see configured OpenAI-compatible
 endpoints, including Lens. Check credential presence, recent attempts
 and failures, the last probe, and enrolled collections. Open an endpoint
-to see live readiness and use the check and probe controls. The readiness
+to see live readiness and served models. Use **Check now** to refresh the
+status or review and confirm a conformance probe. The readiness
 check reports stage details when the endpoint exposes them. Lens 1.5
 appears as **version not reported**.
 
@@ -253,6 +292,9 @@ Open **Access and audit → Tokens → Issue a token**. Choose from `query`, `in
 access level, compartments, lifetime, and optional runbook name allowlist. Review the
 claims before confirming. Copy the minted token from the result page. The issuance audit
 keeps its identifier and claims, and **Console actions** records the operator and outcome.
+To revoke a token or console session, open its review and type its ID to
+confirm. Capability-token enforcement depends on
+`MUNARIUM_TOKEN_REVOCATION_CHECK`. **Needs attention** reports when it is off.
 [Access token API](../api/rest.md#route-map)
 
 ## Platform

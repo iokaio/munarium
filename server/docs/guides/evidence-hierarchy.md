@@ -227,8 +227,10 @@ In token sign-in, reads use the configured bearer with Matrix `mgmt`
 authority. For each write, enter a token with the role shown on the action.
 Resetting a document-source pass and acknowledging a document denial require
 `mgmt`. Other writes require `rw`. `MUNARIUM_CONSOLE_MATRIX_SHARED=disabled` makes
-token sign-in read-only for Matrix. Server verifies that Matrix resolves
-the same tenant before it reads data or submits an action.
+token sign-in read-only for Matrix. Server checks the Matrix identity for
+reads and proxy actions. In shared-credential mode, Matrix checks the
+expected tenant and role on the action request carrying the entered
+token. [Matrix console actions](console.md#run-a-matrix-action)
 
 The Operators page shows the resolved identity from each service. It accepts
 an identity from a Matrix with authentication disabled only when Server also
