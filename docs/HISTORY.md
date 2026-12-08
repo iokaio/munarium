@@ -39,7 +39,7 @@ Each of the two has an index of its own documentation:
 | Server image | 1.5.3 | `docker.io/iokaio/munarium`, tags `1.5.3`, `1.5` and `latest`, for `linux/amd64` and `linux/arm64`. The OCI index is `sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb`. Platform digests and signing identities are in the [publication record](../server/CONTAINER.md#versions-and-verification) |
 | Server source | 1.5.3 | Tag `v1.5.3` at `3518883` |
 | Wire crates | 1.5.3 | `munarium-proto` and `munarium-api-types` on crates.io, tag `server-crates-v1.5.3` |
-| Client libraries | 1.5.3 | crates.io, PyPI and NuGet, tag `clients-v1.5.3`. The Server Java artifact is pending on Maven Central. They support Server 1.5 and 1.4, as recorded in `clients/compatibility.json` |
+| Client libraries | 1.5.3 | crates.io, PyPI, NuGet and Maven Central, tag `clients-v1.5.3`. They support Server 1.5 and 1.4, as recorded in `clients/compatibility.json` |
 
 Server images are built, certified, signed and promoted by this repository's
 `.github/workflows/server-release.yml` since 1.5.1. Client publication runs for 1.4.0 and 1.5.0 through 1.5.3 used
@@ -53,7 +53,7 @@ The companion products were published on the same day as Server 1.5.3:
 | Product | Version | Channel |
 |---|---|---|
 | Matrix | 1.5.3 | `docker.io/iokaio/munarium-matrix`, tag `1.5.3`, index `sha256:87f90cd6e427bc3fa136209ec796925295df48925a57d2cae09c27d7bdb93c2a`, built from Matrix commit `a4ed512`. The Server's wire-contract pin did not move |
-| Lens | 1.5.3 | `docker.io/iokaio/munarium-lens`, tags `1.5.3` (CPU) and `1.5.3-cuda`. CPU index `sha256:b12cdc96cc9b84c29cc1fcf6a4b38b3b12295ad75037023484250e232a2382be`. CUDA index `sha256:bc8a8de808fe0ec2eedff73e7b2619e50d518b95173ca0e55f7232d532a8554f` |
+| Lens | 1.5.3 | `docker.io/iokaio/munarium-lens`, tags `1.5.3` (CPU) and `1.5.3-cuda`. CPU index `sha256:b12cdc96cc9b84c29cc1fcf6a4b38b3b12295ad75037023484250e232a2382be`. CUDA OCI image manifest `sha256:bc8a8de808fe0ec2eedff73e7b2619e50d518b95173ca0e55f7232d532a8554f` |
 
 ### Documentation layout
 
@@ -306,7 +306,7 @@ The [release run](https://github.com/iokaio/munarium/actions/runs/47833631582) u
 The signed index and separate client registry status are in the
 [publication record](../server/CONTAINER.md#last-published-image-153).
 
-[Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/CHANGELOG.md#153--unreleased)
+[Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/9d41986c6b69e88879a93896c2b8513cf1737983/CHANGELOG.md#153--released-2026-12-07)
 resolves the 1.5.2 class-selection limit. When permitted classes tie at the
 highest access level, Matrix returns `class_selection_ambiguous`. The
 [Matrix image run](https://github.com/iokaio/munarium-matrix/actions/runs/47764652156)

@@ -42,11 +42,10 @@ problem-slug registry, and the head-conflict write loop built in.
 
 ## Install
 
-The registry examples target **1.5.3**, which supports Server 1.5 and 1.4.
-The 1.5.3 package is pending on Maven Central. Until it resolves, build 1.5.3 from
-source or use the verified 1.5.2 registry package.
+The registry examples pin [**1.5.3** on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.3),
+which supports Server 1.5 and 1.4.
 
-Once available, add the package to your application's Gradle build (Java 21+):
+Add the package to your application's Gradle build (Java 21+):
 
 ```kotlin
 // build.gradle.kts

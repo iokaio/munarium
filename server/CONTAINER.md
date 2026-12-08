@@ -8,7 +8,7 @@ The image runs as a nonroot user. Server platforms are `linux/amd64` and
 ## Quick start
 
 These examples use the published **1.5.3** image. For source builds and 1.5
-upgrade requirements, see [building from source](https://github.com/iokaio/munarium/blob/main/server/CONTAINER.md#building-from-source) and the
+upgrade requirements, see [building from source](https://github.com/iokaio/munarium/blob/v1.5.3/server/CONTAINER.md#building-from-source) and the
 [1.5 release guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/server-1.5.md).
 
 For an isolated, temporary evaluation from PowerShell:
@@ -179,7 +179,8 @@ and crates.io
 [`munarium-api-types`](https://crates.io/crates/munarium-api-types/1.5.3)).
 The .NET client is verified on
 [NuGet (`Ioka.Munarium.Client`)](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.3).
-`io.ioka.munarium:munarium-client` is pending on Maven Central.
+The Java client is published to
+[Maven Central (`io.ioka.munarium:munarium-client`)](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.3).
 The separate client publisher ran the
 [wire crates](https://github.com/iokaio/munarium-clients-publish/actions/runs/47839427850),
 [client packages](https://github.com/iokaio/munarium-clients-publish/actions/runs/47840948499) and

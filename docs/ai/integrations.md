@@ -13,7 +13,7 @@ and 1.4. Source: [clients/README.md](../../clients/README.md),
 | Python | `munarium-client` on PyPI (import `munarium_client`) | `python -m pip install munarium-client==1.5.3` | Python 3.11 or later |
 | Rust | `munarium-client` on crates.io | `munarium-client = "1.5.3"` under `[dependencies]` | Async, with tokio. Features `rest` and `grpc`, both on by default |
 | .NET | `Ioka.Munarium.Client` on NuGet | `dotnet add package Ioka.Munarium.Client --version 1.5.3` | .NET 10 |
-| Java | `io.ioka.munarium:munarium-client` on Maven Central | `implementation("io.ioka.munarium:munarium-client:1.5.3")` | Java 21 or later. The 1.5.3 artifact is pending on Maven Central |
+| Java | `io.ioka.munarium:munarium-client` on Maven Central | `implementation("io.ioka.munarium:munarium-client:1.5.3")` | Java 21 or later |
 
 Python, from [clients/python/README.md](../../clients/python/README.md):
 
