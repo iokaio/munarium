@@ -169,6 +169,7 @@ beside their code under `server/deploy/`.
 |---|---|
 | [SECURITY.md](../SECURITY.md) | How to report a vulnerability privately |
 | [Security posture](../server/docs/security-posture.md) | The trust model: the API-management layer as the boundary, the uid contract, capability tokens |
+| [Transport security](../server/docs/guides/transport-security.md) | TLS for Server, Matrix, and Lens, including proxy and client trust |
 | [Authority audit](../server/docs/security/authority-audit.md) | How authority is constructed and rechecked, and the limits |
 | [Compliance readiness](../server/docs/security/compliance-readiness.md) | A worklist for planning an assessment |
 | [Panic boundaries](../server/docs/panic-boundaries.md) | The production panic policy and its enforced lints |
@@ -181,6 +182,7 @@ beside their code under `server/deploy/`.
 | [Releasing](../server/docs/guides/releasing.md) | The maintainer's procedure: rehearsal, certification, approval, promotion |
 | [Publication record](../server/CONTAINER.md#versions-and-verification) | Image digests, signing identities and qualification for each release |
 | [Server changelog](../server/CHANGELOG.md), [client changelog](../clients/CHANGELOG.md) | Source release notes |
+| [Server 1.6](../server/docs/guides/server-1.6.md) | Upgrade from 1.5, transport paths, migrations, and rollback |
 | [Server 1.5](../server/docs/guides/server-1.5.md) | Changes since 1.4.0, the 1.5.1 through [1.5.3](../server/docs/guides/server-1.5.md#server-153) releases, migrations 0043 to 0092, upgrade and rollback |
 | [Server 1.4](../server/docs/guides/server-1.4.md) | Haiku 5.5, Governance Platform changes, upgrade |
 | [Server 1.3](../server/docs/guides/server-1.3.md), [1.3.0 release notes](../server/docs/guides/release-notes-1.3.0.md) | Changes since 1.2.1, and all 42 pull requests in detail |
