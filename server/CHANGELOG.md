@@ -7,6 +7,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- Added a local Playwright tier for the unified console, with desktop and
+  phone captures over verified HTTPS and a plaintext opt-out run.
+
 - The console adds opt-in, one-time bootstrap on PostgreSQL, management-token
   guidance, and operator, role and sign-in kind columns in Console sessions.
   Console HSTS, plaintext banners and public-origin sign-in links follow
