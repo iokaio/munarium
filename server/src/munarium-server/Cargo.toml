@@ -46,6 +46,9 @@ munarium-runbooks = { path = "../munarium-runbooks" }
 munarium-authoring = { path = "../munarium-authoring" }
 munarium-access = { path = "../munarium-access" }
 jsonwebtoken = { workspace = true }
+# Match Matrix's issuer resolver so static musl builds retain both address
+# families when UDP DNS replies need a TCP retry.
+hickory-resolver = { version = "=0.26.4", default-features = false, features = ["tokio", "system-config"] }
 # S-3.1: the Matrix evidence provider speaks REST across ground rule 1.
 # http2 is not in the workspace default feature set; the provider pools h2
 # connections, so it is requested here rather than widened for everyone.

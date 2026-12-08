@@ -34,7 +34,7 @@ pub(crate) enum LeafFault {
 
 /// The name a [`LeafFault::WrongName`] certificate lists instead of the
 /// stub's address.
-pub(crate) const WRONG_NAME: &str = "wrong-host.invalid";
+pub(crate) const WRONG_NAME: &str = "wrong-host.test";
 
 struct Ca {
     pem: String,

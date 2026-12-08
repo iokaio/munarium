@@ -68,6 +68,9 @@ settings for your deployment.
 Server must reach the issuer's discovery and key endpoints. To trust a
 private issuer CA, supply its PEM bundle through
 `MUNARIUM_CA_BUNDLE_FILE`. Use HTTPS for the issuer and key endpoint.
+Server queries DNS for both IPv4 and IPv6 addresses and can connect over
+IPv4 on Docker networks without an IPv6 route. Use the issuer's hostname
+so DNS can pick up address changes and TLS can verify the hostname.
 Server retries the key-set fetch for an unfamiliar key ID (`kid`) at most
 once every 60 seconds. During rotation, publish the old and new keys
 together for more than a minute so Server has time to pick up the new key.
