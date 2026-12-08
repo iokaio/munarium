@@ -1317,7 +1317,7 @@ pub(crate) fn nav_lookup(active: &str) -> Option<(&'static NavGroup, &'static Na
 /// carries `aria-current="page"` (and the `active` class for styling); its
 /// group's top-level link carries `active` too. Detail pages (a session, a
 /// shape) mark the list page they belong to.
-fn nav(active: &str, admin: &AdminCtx) -> String {
+fn nav(active: &str, admin: &AdminCtx, legacy_matrix: bool) -> String {
     let view_only = admin.view_only;
     let current = nav_lookup(active);
     let current_group = current.map(|(g, _)| g.label);
@@ -1326,7 +1326,10 @@ fn nav(active: &str, admin: &AdminCtx) -> String {
         .map(|g| {
             let first = &g.pages[0];
             let in_group = current_group == Some(g.label);
-            let attrs = match (in_group, g.pages.len() == 1) {
+            let attrs = match (
+                in_group,
+                g.pages.len() == 1 || (legacy_matrix && g.label == "matrix"),
+            ) {
                 (true, true) => r#" class="active" aria-current="page""#,
                 (true, false) => r#" class="active""#,
                 _ => "",
@@ -1341,7 +1344,7 @@ fn nav(active: &str, admin: &AdminCtx) -> String {
         ""
     };
     let subnav = match current {
-        Some((g, _)) if g.pages.len() > 1 => {
+        Some((g, _)) if g.pages.len() > 1 && !(legacy_matrix && g.label == "matrix") => {
             let tabs: String = g
                 .pages
                 .iter()
@@ -1436,7 +1439,7 @@ fn docs_line(docs: &[&str]) -> String {
 }
 
 fn page(admin: &AdminCtx, active: &str, title: &str, actions: &str, body: &str) -> Html<String> {
-    page_with_head(admin, active, title, actions, "", body)
+    page_with_head(admin, active, title, actions, "", body, false)
 }
 
 /// [`page`] with extra trusted `<head>` content, such as the refresh a
@@ -1448,13 +1451,14 @@ fn page_with_head(
     actions: &str,
     head: &str,
     body: &str,
+    legacy_matrix: bool,
 ) -> Html<String> {
     let banner = console_banner();
     Html(format!(
         r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{head}<title>{} — munarium admin</title>{}</head><body><a class="skip" href="#main">skip to content</a>{}<main id="main">{banner}{}{body}</main></body></html>"##,
         charts::esc(title),
         charts::STYLE,
-        nav(active, admin),
+        nav(active, admin, legacy_matrix),
         page_header(admin, active, title, actions),
     ))
 }
@@ -1462,6 +1466,10 @@ fn page_with_head(
 /// A full page for an authenticated admin request.
 pub(crate) fn render(admin: &AdminCtx, active: &str, title: &str, body: &str) -> Response {
     page(admin, active, title, "", body).into_response()
+}
+
+fn render_legacy_matrix(admin: &AdminCtx, active: &str, title: &str, body: &str) -> Response {
+    page_with_head(admin, active, title, "", "", body, true).into_response()
 }
 
 /// A full page that reloads itself every `secs` seconds from `path`'s
@@ -1485,7 +1493,7 @@ pub(crate) fn render_refreshing(
             )
         })
         .unwrap_or_default();
-    page_with_head(admin, active, title, "", &head, body).into_response()
+    page_with_head(admin, active, title, "", &head, body, false).into_response()
 }
 
 /// A full page whose header carries actions (trusted HTML — build them with
@@ -2219,7 +2227,6 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         )
         .route("/admin/audit", get(inventory::audit))
         .route("/admin/findings", get(inventory::findings))
-        .route("/admin/matrix", get(inventory::matrix))
         .route("/admin/console-sessions", get(console_sessions::list))
         // ClearView §9.3: MCP activity, read-only; revocation is the token
         // review above.
@@ -2306,42 +2313,14 @@ mod tests {
         AppState::new(test_config(auth)).await.expect("state")
     }
 
-    /// The reciprocal link to Matrix's own console. Three deployments,
-    /// three answers — and the middle one is the trap: a deployment that
-    /// configured only the service-to-service URL still gets a link, because
-    /// on a single-host deployment that URL IS the browsable one, while a deployment
-    /// that configured neither gets no `<a>` at all.
     #[tokio::test]
-    async fn matrix_page_links_to_the_console_a_browser_can_reach() {
-        // Neither configured: no link at all. (The memory store cannot serve
-        // the report itself; the link is rendered on that path too, which is
-        // exactly what lets this run without Postgres.)
-        let state = state(static_auth()).await;
-        let body = body_string(get(&state, "/admin/matrix", Some("m"), false).await).await;
-        assert!(!body.contains("operator console</a>"), "{body}");
-
-        // Only the service address: the console is assumed beside it.
+    async fn matrix_status_ignores_the_retired_console_url() {
         let mut cfg = test_config(static_auth());
-        cfg.matrix_base_url = Some("https://matrix.internal:8180/".into());
-        let state = AppState::new(cfg).await.expect("state");
-        let body = body_string(get(&state, "/admin/matrix", Some("m"), false).await).await;
-        assert!(
-            body.contains(r#"href="https://matrix.internal:8180/admin""#),
-            "{body}"
-        );
-
-        // An explicit console URL wins over the service address, verbatim —
-        // it names the console, so nothing is appended to it.
-        let mut cfg = test_config(static_auth());
-        cfg.matrix_base_url = Some("https://matrix.internal:8180".into());
         cfg.matrix_admin_url = Some("https://matrix.example.com/admin/".into());
         let state = AppState::new(cfg).await.expect("state");
         let body = body_string(get(&state, "/admin/matrix", Some("m"), false).await).await;
-        assert!(
-            body.contains(r#"href="https://matrix.example.com/admin""#),
-            "{body}"
-        );
-        assert!(!body.contains("matrix.internal"), "{body}");
+        assert!(body.contains("data-state=\"not-configured\""), "{body}");
+        assert!(!body.contains("matrix.example.com"), "{body}");
     }
 
     async fn body_string(resp: Response) -> String {
@@ -5425,7 +5404,7 @@ operators:
             .unwrap()
     }
 
-    async fn proxy_request(
+    pub(super) async fn proxy_request(
         state: &Arc<AppState>,
         path: &str,
         token: Option<&str>,
@@ -8015,8 +7994,7 @@ operators:
     // -----------------------------------------------------------------------
 
     /// Each 1.6.0 page is served under its registered chrome and refuses
-    /// callers without the management role. Matrix status keeps its 1.5.3
-    /// page until S-09.
+    /// callers without the management role.
     #[tokio::test]
     async fn planned_pages_serve_their_current_state_and_require_management_access() {
         let state = state(static_auth()).await;
@@ -8031,16 +8009,18 @@ operators:
             let body = body_string(resp).await;
             if *href == "/admin/operators" {
                 assert!(body.contains("<h2>Token sign-in</h2>"), "{href}: {body}");
-                assert!(
-                    body.contains(r#"data-state="not-configured""#),
-                    "{href}: {body}"
-                );
-            } else {
-                assert!(
-                    body.contains(r#"data-state="not-yet-available""#),
-                    "{href}: {body}"
-                );
             }
+            let marker = match *href {
+                "/admin/operators"
+                | "/admin/matrix/sources"
+                | "/admin/matrix/document-sources"
+                | "/admin/matrix/jobs" => "not-configured",
+                _ => "not-yet-available",
+            };
+            assert!(
+                body.contains(&format!(r#"data-state="{marker}""#)),
+                "{href}: {body}"
+            );
             assert_eq!(body.matches("data-state=").count(), 1, "{href}");
             assert!(!body.contains("<script"), "{href}");
             html_checks::assert_operable(href, &body);
@@ -8155,7 +8135,7 @@ operators:
             action(&view, "<form></form>".into()),
             r#"<span class="viewonly">your console role is view — actions need the mgmt role</span>"#
         );
-        let nav = nav("overview", &view);
+        let nav = nav("overview", &view, false);
         assert!(
             nav.contains(r#"<span class="badge">view-only</span>"#),
             "{nav}"

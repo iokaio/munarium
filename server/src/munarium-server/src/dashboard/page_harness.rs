@@ -39,6 +39,8 @@
 //! A waiver is a ratchet: once the page passes the rule, the waiver itself
 //! is reported as a failure, so it cannot outlive its reason.
 
+mod matrix;
+
 use super::states::PROXY_PREFIX;
 use super::{html_checks, NAV, VIEW_ONLY_HEADER};
 use crate::charts;
@@ -174,6 +176,7 @@ pub(super) struct Case {
     pub inference: Peer,
     pub status: u16,
     pub expect: Expect,
+    matrix_empty: bool,
     pub waivers: &'static [Waiver],
     login: Option<LoginCase>,
 }
@@ -190,6 +193,7 @@ impl Case {
             inference: Peer::NotConfigured,
             status: 200,
             expect: Expect::Unmarked,
+            matrix_empty: false,
             waivers: &[],
             login: None,
         }
@@ -230,6 +234,10 @@ impl Case {
         self.waivers = waivers;
         self
     }
+    const fn matrix_empty(mut self) -> Self {
+        self.matrix_empty = true;
+        self
+    }
     fn waived(&self, w: fn(&Waiver) -> bool) -> bool {
         self.waivers.iter().any(w)
     }
@@ -251,9 +259,7 @@ const HEALTH_TABLES: &[Waiver] = &[Waiver::WideTablesWithoutDataLabel { removed_
 /// Every case. Page units add their pages' cases here: one per state the
 /// page can be in, and a `view` case.
 pub(super) fn cases() -> Vec<Case> {
-    use Condition::*;
-    use Transport::*;
-    let cases = vec![
+    let mut cases = vec![
         // overview
         Case::page("/admin"),
         Case::page("/admin/attention").expect(NOT_YET),
@@ -298,30 +304,13 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/inference/bindings").expect(&["not-configured"]),
         Case::page("/admin/inference/fixture").expect(&["not-configured"]),
         // matrix
-        Case::page("/admin/matrix"),
-        Case::page("/admin/matrix/sources").expect(NOT_YET),
-        Case::page("/admin/matrix/document-sources").expect(NOT_YET),
-        Case::page("/admin/matrix/jobs").expect(NOT_YET),
         Case::page("/admin/matrix/journal").expect(NOT_YET),
         Case::page("/admin/matrix/verification").expect(NOT_YET),
         Case::page("/admin/matrix/mappings").expect(NOT_YET),
         Case::page("/admin/matrix/registry").expect(NOT_YET),
         Case::page("/admin/matrix/author").expect(NOT_YET),
-        // Matrix over each transport and in each condition. The 1.5.3
-        // Matrix page reads only Server's own store, so these pin that it
-        // renders whatever the peer does; S-09 replaces them with the
-        // states its status page shows.
-        Case::page("/admin/matrix").matrix(Tls, Healthy),
-        Case::page("/admin/matrix").matrix(Tls, OldVersion),
-        Case::page("/admin/matrix").matrix(Tls, Refusing),
-        Case::page("/admin/matrix").matrix(Tls, Unavailable),
-        Case::page("/admin/matrix").matrix(UntrustedCertificate, Healthy),
-        Case::page("/admin/matrix").matrix(NameMismatch, Healthy),
-        Case::page("/admin/matrix").matrix(Expired, Healthy),
-        Case::page("/admin/matrix").matrix(NotYetValid, Healthy),
-        Case::page("/admin/matrix").matrix(PlaintextBehindHttps, Healthy),
         Case::page("/admin/providers")
-            .inference(Tls, Healthy)
+            .inference(Transport::Tls, Condition::Healthy)
             .waive(PROVIDERS_TABLES),
         // sign-in
         Case::page("/admin/login").login(LoginCase::Token),
@@ -350,11 +339,96 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin").listener(Listener::Plaintext),
         Case::page("/admin").listener(Listener::PlaintextBehindHttps),
     ];
+    cases.extend(matrix_cases());
     let mut cases = with_view_cases(cases);
     cases.extend([
         Case::page("/admin/tokens/issue").view(),
         Case::page("/admin/tokens/tok-x/revoke").view(),
     ]);
+    cases
+}
+
+const MATRIX_PAGES: &[&str] = &[
+    "/admin/matrix",
+    "/admin/matrix/sources",
+    "/admin/matrix/sources/orders",
+    "/admin/matrix/document-sources?query_document=summary",
+    "/admin/matrix/document-sources/invoices?item=sample-1",
+    "/admin/matrix/jobs",
+    "/admin/matrix/jobs/job-queued",
+];
+
+fn is_matrix_operations(path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    path == "/admin/matrix"
+        || ["sources", "document-sources", "jobs"].iter().any(|&name| {
+            path.strip_prefix("/admin/matrix/").is_some_and(|suffix| {
+                suffix == name
+                    || suffix
+                        .strip_prefix(name)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            })
+        })
+}
+
+fn matrix_cases() -> Vec<Case> {
+    use Condition::*;
+    use Transport::*;
+    let mut cases = vec![Case::page("/admin/matrix/document-sources").expect(&["not-configured"])];
+    for &path in MATRIX_PAGES {
+        let status = path == "/admin/matrix";
+        let case = Case::page(path);
+        let healthy = case.matrix(Tls, Healthy).expect(if status {
+            &["ok", "error"]
+        } else if path.ends_with("/job-queued") {
+            &["ok", "empty"]
+        } else {
+            &["ok"]
+        });
+        let empty = case.matrix(Tls, Healthy).matrix_empty().expect(if status {
+            &["ok", "empty", "error"]
+        } else if path.contains("/sources/orders")
+            || path.contains("/document-sources/invoices")
+            || path.ends_with("/job-queued")
+        {
+            &["ok", "empty"]
+        } else {
+            &["empty"]
+        });
+        let unreachable: &[&str] = if status {
+            &["unreachable", "error"]
+        } else {
+            &["unreachable"]
+        };
+        cases.extend([
+            case.expect(&["not-configured"]),
+            healthy,
+            healthy.view(),
+            empty,
+            case.matrix(Tls, OldVersion).expect(if status {
+                &["ok", "not-supported"]
+            } else {
+                &["not-supported"]
+            }),
+            case.matrix(Tls, Refusing).expect(if status {
+                &["ok", "refused", "error"]
+            } else {
+                &["refused"]
+            }),
+            case.matrix(Tls, Faulting)
+                .expect(if status { &["ok", "error"] } else { &["error"] }),
+            case.matrix(Tls, Unavailable).expect(unreachable),
+            case.matrix(UntrustedCertificate, Healthy)
+                .expect(unreachable),
+        ]);
+    }
+    cases.extend(
+        [NameMismatch, Expired, NotYetValid, PlaintextBehindHttps].map(|transport| {
+            Case::page("/admin/matrix")
+                .matrix(transport, Healthy)
+                .expect(&["unreachable", "error"])
+        }),
+    );
     cases
 }
 
@@ -454,50 +528,23 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
     config.token_secret = Some(TOKEN_SECRET.into());
     config.instance_id = "s18-harness".into();
     config.matrix_base_url = matrix.as_ref().map(Stub::url);
-    let mut matrix_token_file = None;
-    if let (
-        "/admin/operators",
-        Some(stub),
-        Peer::Stub(_, condition @ (Condition::Healthy | Condition::Refusing)),
-    ) = (case.path, &matrix, case.matrix)
-    {
-        config.outbound = config.outbound.with_bundle_pem(pki.ca_pem().as_bytes())?;
-        let mut token = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-        token
-            .write_all(MATRIX_TOKEN.as_bytes())
-            .map_err(|e| e.to_string())?;
-        config.matrix_management =
-            crate::matrix_mgmt::Settings::from_lookup(&config.outbound, |key| {
-                (key == crate::matrix_mgmt::TOKEN_REF)
-                    .then(|| format!("file:{}", token.path().display()))
-            })?;
-        matrix_token_file = Some(token);
-        let version = include_str!("../../../../tests/fixtures/matrix-management/version.json");
-        stub.set(
-            "GET",
-            "/version",
-            Reply::Json(200, serde_json::from_str(version).unwrap()),
-        );
-        let reply = if condition == Condition::Healthy {
-            Reply::Json(
-                200,
-                serde_json::json!({
-                    "tenant": TENANT, "roles": ["mgmt"], "operator": false,
-                    "actor": "matrix-harness-operator", "via": "server-console-shared",
-                    "auth_disabled": false
-                }),
-            )
+    let matrix_token_file = if let (Some(stub), Peer::Stub(_, condition)) = (&matrix, case.matrix) {
+        if is_matrix_operations(case.path) || case.path == "/admin/operators" {
+            let token = self::matrix::configure(&mut config, pki, stub)?;
+            self::matrix::replies(
+                stub,
+                condition,
+                case.matrix_empty,
+                is_matrix_operations(case.path),
+                None,
+            );
+            Some(token)
         } else {
-            Reply::Json(
-                403,
-                serde_json::json!({
-                    "type": "https://munarium.ioka.io/problems/matrix/forbidden",
-                    "detail": "Matrix refused the harness credential."
-                }),
-            )
-        };
-        stub.set("GET", "/v1/whoami", reply);
-    }
+            None
+        }
+    } else {
+        None
+    };
     let proxy_case = matches!(
         case.login,
         Some(

@@ -306,6 +306,19 @@ fn refused(id: &str, code: &str, message: &str) -> Error {
 }
 
 impl Client {
+    /// Connection details for the control-plane console pages.
+    pub(crate) fn control_is_plaintext(&self) -> bool {
+        self.control.url.scheme() == "http"
+    }
+
+    pub(crate) fn control_last_good(&self) -> Option<DateTime<Utc>> {
+        *self
+            .control
+            .last_good
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn from_config(config: &crate::config::Config) -> Result<Option<Self>, String> {
         Self::new(
             config.matrix_management.clone(),

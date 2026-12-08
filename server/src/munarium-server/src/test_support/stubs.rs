@@ -108,6 +108,8 @@ impl Transport {
 pub(crate) enum Reply {
     /// A JSON body with this status.
     Json(u16, Value),
+    /// An applied asset served verbatim as YAML.
+    Yaml(String),
     /// An RFC 9457 problem document with a refusal `code`, as Matrix and
     /// Server send.
     Problem {
@@ -134,6 +136,9 @@ impl Reply {
     async fn respond(self) -> Response {
         match self {
             Reply::Json(status, body) => (status_of(status), axum::Json(body)).into_response(),
+            Reply::Yaml(body) => {
+                ([(header::CONTENT_TYPE, "text/yaml; charset=utf-8")], body).into_response()
+            }
             Reply::Problem {
                 status,
                 code,
@@ -173,6 +178,7 @@ fn status_of(code: u16) -> StatusCode {
 pub(crate) struct Seen {
     pub method: String,
     pub path: String,
+    pub query: Option<String>,
     /// Lower-case names; values that are not UTF-8 are dropped.
     pub headers: Vec<(String, String)>,
 }
@@ -303,6 +309,7 @@ async fn handle(State(inner): State<Arc<Inner>>, req: Request) -> Response {
     inner.seen.lock().unwrap().push(Seen {
         method: method.clone(),
         path: path.clone(),
+        query: req.uri().query().map(str::to_owned),
         headers,
     });
     let reply = inner

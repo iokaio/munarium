@@ -206,19 +206,10 @@ That flag is the point of the page. **A layer that refuses on most turns still
 returns 200.** The answers get thinner, the runbook keeps claiming the layer,
 and nothing else on any dashboard goes red.
 
-Everything on that page is a **server-side** fact — how the plane behaved from
-here. Matrix-side facts (sources and their posture, sync runs and checkpoints,
-the budget ledger, the registry with its diffs, promotion gates, the journal)
-live on **Matrix's own operator console**, and since 2026-08-30 this page links
-to it — only when a URL is configured, because an `<a>` to nowhere reads as a
-deployment that has one. **`MUNARIUM_MATRIX_ADMIN_URL`**
-names where a *browser* reaches that console and is used verbatim; unset, the
-link falls back to `<MUNARIUM_MATRIX_BASE_URL>/admin`. The two are distinct
-because the base URL is the service-to-service address — on an internal
-ingress or a cluster DNS name, a person cannot open it — and they coincide only
-where one host serves both, as a single-host compose deployment does. Nothing is duplicated
-between the two consoles, and no crate crosses the tree boundary in either
-direction.
+The Matrix group also reads readiness, sources, document sources, budgets,
+and jobs from Matrix. Use the Server-side reports to see how this Server
+instance serves data views and where evidence layers refuse requests.
+[Matrix console guide](console.md#matrix)
 
 ### Matrix management for the unified console
 
