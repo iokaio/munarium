@@ -86,8 +86,6 @@ pub(super) const BANNER: (&str, &str) = ("data-banner", "plaintext");
 /// the one form a `view` page may carry.
 const SIGN_OUT: &str = "/admin/logout";
 
-/// The `data-state` marker of a page whose unit has not landed (S-01 stubs).
-
 /// Who views the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Role {
