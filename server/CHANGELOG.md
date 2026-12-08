@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- See the [1.6 upgrade guide](docs/guides/server-1.6.md) for HTTPS
+  defaults, settings and database migrations, and the
+  [operator console guide](docs/guides/console.md) for the unified console.
+
 - Matrix Author in the Server console seeds, validates and diffs asset YAML,
   exports the draft and its SHA-256 manifest, and supports reviewed applies
   with a decision ID and protection against stale registry state.

@@ -1196,22 +1196,22 @@ pub(crate) const NAV: &[NavGroup] = &[
                 "/admin/matrix",
                 "matrix",
                 "status",
-                "Whether the structured-evidence plane is reachable, and which evidence layer refuses.", &["guides/evidence-hierarchy.md"]),
+                "Whether the structured-evidence plane is reachable, and which evidence layer refuses.", &["guides/console.md"]),
             nav_tab(
                 "/admin/matrix/sources",
                 "matrix sources",
                 "sources",
-                "Matrix data sources: their sync state, checkpoints and recent runs, with probe, introspect and sync.", &["guides/evidence-hierarchy.md"]),
+                "Matrix data sources: their sync state, checkpoints and recent runs, with probe, introspect and sync.", &["guides/console.md"]),
             nav_tab(
                 "/admin/matrix/document-sources",
                 "matrix document sources",
                 "document sources",
-                "Matrix document sources and query documents: status, skips, denials and sync.", &["guides/evidence-hierarchy.md"]),
+                "Matrix document sources and query documents: status, skips, denials and sync.", &["guides/console.md"]),
             nav_tab(
                 "/admin/matrix/jobs",
                 "matrix jobs",
                 "jobs",
-                "Matrix jobs that are queued, running, failed or refused, and why.", &["guides/evidence-hierarchy.md"]),
+                "Matrix jobs that are queued, running, failed or refused, and why.", &["guides/console.md"]),
             nav_tab(
                 "/admin/matrix/journal",
                 "matrix journal",
