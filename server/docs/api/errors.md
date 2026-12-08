@@ -19,6 +19,14 @@ English message text.
 
 ## Retry guidance
 
+The [live inference status](rest.md#inference-status-and-report) represents
+upstream failures in its response body. The TLS reason codes shared with
+inference probes and attempts are `tls_not_trusted`, `tls_name_mismatch`,
+`tls_expired`, `tls_not_yet_valid`, `tls_handshake_failed` and
+`plaintext_refused`. A 401 from the endpoint produces
+`service_auth_required`, and a 404 from its readiness route produces
+`readyz_not_offered`.
+
 **ClearView R11.** Some problems carry two optional members,
 identical in REST problem+json and as gRPC `ErrorInfo.metadata` keys of the
 same names (`"true"`/`"false"` and the action string):

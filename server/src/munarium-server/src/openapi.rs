@@ -238,6 +238,8 @@ impl Modify for SecurityAddon {
         crate::collections_api::list_collections,
         crate::collections_api::get_collection,
         crate::inference::probe_provider,
+        crate::inference::inference_status,
+        crate::inference::report::inference_report,
         crate::inference::get_inference,
         crate::inference::put_inference,
         crate::inference::enroll_inference,

@@ -217,6 +217,17 @@ Restart does not resume a run automatically, and posting a new run does not
 resume an older run. See [run recovery](../ops/clustering.md#diagnosing-a-crash-orphaned-run)
 for effect/checkpoint ambiguity and rollout limits.
 
+## Inference status and report
+
+| Operation | Management response |
+|---|---|
+| `GET /v1/providers/{name}/inference-status` | Fresh `readiness` and `models` checks for the named tenant configuration, with the configured `scheme` and `host`, replica `inference_enabled` flag and a per-model `comparison`. |
+| `GET /v1/reports/inference?from=&to=` | An inclusive RFC 3339 start and exclusive end, with `endpoints` grouped by provider configuration. Each row has attempt outcome and reason counts, fallback counts and reasons, latency sample count, and p50/p95 milliseconds. |
+
+Live checks return their states and reason codes in the response body.
+The report defaults to the 24 hours ending now. See
+[live status and reporting](../guides/inference-endpoints.md#live-status-and-reporting).
+
 ## Provider selection: default rule, tiers, and /healthai
 
 Complete/embed routes normally address an applied ProviderConfig by `{name}`. The

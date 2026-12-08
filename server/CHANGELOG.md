@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- Management callers can check live inference readiness and model discovery
+  without spending inference budget, and report tenant-scoped attempts,
+  fallbacks and measured latency. Migration 0096 adds nullable attempt latency.
+
 - Update `serde_json` to 1.0.157 and fix literal JSON decoding from
   `serde_json::Value` via `from_value`. With `preserve_order` enabled, literal
   object keys now follow the input order.

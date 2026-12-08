@@ -6,6 +6,10 @@ questions use different words from the documents. Lens is the recommended
 self-hosted companion for semantic search. Server also works without it:
 inference is disabled by default, and enrollment is per collection.
 
+Use the Server [live status check](inference-endpoints.md#live-status-and-reporting)
+to see readiness, the reported Lens version and the models served over HTTPS.
+Behind a load balancer, each check describes the worker that answered it.
+
 Lens 768-dimensional embeddings require Server 1.5.2 or later; earlier Servers refuse that binding, while Lens reranking works from Server 1.5.1.
 
 Without an endpoint, Server combines lexical retrieval with its

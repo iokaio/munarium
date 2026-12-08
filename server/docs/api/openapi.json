@@ -4157,6 +4157,48 @@
         }
       }
     },
+    "/v1/providers/{name}/inference-status": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "providers"
+        ],
+        "operationId": "inference_status",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "an openai-compatible provider configuration",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "live readiness and model comparison",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InferenceStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/reports/audit": {
       "parameters": [
         {
@@ -4471,6 +4513,59 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EvidenceReportResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reports/inference": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "operationId": "inference_report",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive start, in RFC 3339. Defaults to 24 hours before the end.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Exclusive end, in RFC 3339. Defaults to the current time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "inference attempts, fallbacks and latency per endpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InferenceReportResponse"
                 }
               }
             }
@@ -9618,6 +9713,79 @@
           }
         }
       },
+      "EndpointReport": {
+        "type": "object",
+        "required": [
+          "provider_config",
+          "attempts",
+          "outcomes",
+          "attempt_reasons",
+          "fallbacks",
+          "fallback_reasons",
+          "latency_samples"
+        ],
+        "properties": {
+          "attempt_reasons": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "fallback_reasons": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "fallbacks": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "latency_samples": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outcomes": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "p50_latency_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "p95_latency_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "provider_config": {
+            "type": "string"
+          }
+        }
+      },
       "EndpointRow": {
         "type": "object",
         "description": "Per-endpoint traffic row (GET /v1/reports/endpoints). `method` is the\nREST route template (\"GET /v1/versions/{version_id}/facts\"), so calls to\ndifferent ids share one row. Interactions without a template keep their\nrecorded method: REST calls recorded before Server 1.6.0 or matching no\nroute (the literal path), gRPC calls (the RPC path) and MCP calls.",
@@ -11064,6 +11232,30 @@
           }
         }
       },
+      "InferenceReportResponse": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "endpoints"
+        ],
+        "properties": {
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EndpointReport"
+            }
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "InferenceRerankSettings": {
         "type": "object",
         "description": "The reranking stage of a binding.",
@@ -11176,6 +11368,44 @@
           "state": {
             "type": "string",
             "description": "`ready` | `disabled` | `unconfigured` | `probe_failed`."
+          }
+        }
+      },
+      "InferenceStatusResponse": {
+        "type": "object",
+        "required": [
+          "provider_config",
+          "scheme",
+          "host",
+          "inference_enabled",
+          "readiness",
+          "models",
+          "comparison"
+        ],
+        "properties": {
+          "comparison": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelComparison"
+            }
+          },
+          "host": {
+            "type": "string"
+          },
+          "inference_enabled": {
+            "type": "boolean"
+          },
+          "models": {
+            "$ref": "#/components/schemas/StatusCheck_ServedModels"
+          },
+          "provider_config": {
+            "type": "string"
+          },
+          "readiness": {
+            "$ref": "#/components/schemas/StatusCheck_Readiness"
+          },
+          "scheme": {
+            "type": "string"
           }
         }
       },
@@ -11765,6 +11995,27 @@
           }
         ],
         "description": "`GET /v1/max-tokens`, and what `POST /v1/max-tokens` answers with: the\neffective budgets (flattened, so a GET body round-trips into a POST) plus\nwhere they come from."
+      },
+      "ModelComparison": {
+        "type": "object",
+        "required": [
+          "model",
+          "stage"
+        ],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stage": {
+            "type": "string"
+          }
+        }
       },
       "ModelOverrideDto": {
         "type": "object",
@@ -13005,6 +13256,78 @@
           }
         }
       },
+      "ReadyLimits": {
+        "type": "object",
+        "required": [
+          "max_body_bytes",
+          "max_items",
+          "max_input_tokens",
+          "max_batch_tokens"
+        ],
+        "properties": {
+          "max_batch_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_body_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_items": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ReadyStage": {
+        "type": "object",
+        "required": [
+          "stage",
+          "model",
+          "backend",
+          "retrieval_model",
+          "limits"
+        ],
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "dimensions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ReadyLimits"
+          },
+          "manifest_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "retrieval_model": {
+            "type": "boolean"
+          },
+          "stage": {
+            "type": "string"
+          }
+        }
+      },
       "RecordCountsRequest": {
         "type": "object",
         "required": [
@@ -14056,6 +14379,37 @@
           }
         }
       },
+      "ServedModel": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "dimensions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "retrieval_model": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "stage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "SessionResponse": {
         "type": "object",
         "required": [
@@ -14408,6 +14762,94 @@
           }
         },
         "additionalProperties": false
+      },
+      "StatusCheck_Readiness": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "stages": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ReadyStage"
+                }
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/StatusState"
+          }
+        }
+      },
+      "StatusCheck_ServedModels": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "data"
+            ],
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ServedModel"
+                }
+              }
+            }
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/StatusState"
+          }
+        }
+      },
+      "StatusState": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "not_ready",
+          "not_offered",
+          "refused",
+          "unreachable",
+          "error"
+        ]
       },
       "StoredFindingDto": {
         "type": "object",

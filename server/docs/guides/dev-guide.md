@@ -14358,6 +14358,7 @@ route family needs one rule there.
 | `/v1/providers/{name}/complete` | POST | providers | §11 (BYOK diagnostic), §17 |
 | `/v1/providers/{name}/embed` | POST | providers | §11 (BYOK diagnostic), §17 |
 | `/v1/providers/{name}/inference-probe` | POST | providers | [inference endpoints](inference-endpoints.md) |
+| `/v1/providers/{name}/inference-status` | GET | providers | [live inference status](inference-endpoints.md#live-status-and-reporting) |
 | `/v1/providers/{name}/health` | GET | providers | §11 (BYOK diagnostic), §17 |
 | `/v1/providers/{name}/diagnostics` | GET | providers | Management-only alias/readiness disclosure; [operator diagnostics](../tokenbudgets.md#operator-diagnostics) |
 | `/v1/reports/audit` | GET | reports | §20; rest.md Reports rows |
@@ -14370,6 +14371,7 @@ route family needs one rule there.
 | `/v1/monetary/prices` | GET, POST | reports | [Immutable monetary tariffs](monetary-accounting.md) |
 | `/v1/monetary/observations` | POST | reports | [Append-only reconciliation](monetary-accounting.md) |
 | `/v1/reports/endpoints` | GET | reports | §20; rest.md Reports rows |
+| `/v1/reports/inference` | GET | reports | [inference reporting](inference-endpoints.md#live-status-and-reporting) |
 | `/v1/reports/evidence` | GET | reports | §20; rest.md Reports rows |
 | `/v1/reports/matrix` | GET | reports | §20; rest.md Reports rows |
 | `/v1/reports/runbooks` | GET | reports | §20; rest.md Reports rows |
