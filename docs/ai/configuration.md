@@ -1,6 +1,6 @@
 # Configuration
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.2.
+Part of the [agent documentation](README.md). Describes published Server 1.5.3.
 
 The Server is configured only through environment variables, all prefixed `MUNARIUM_`. The
 names and meanings are a stable contract across 1.x. A variable that is required and unset stops

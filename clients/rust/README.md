@@ -1,6 +1,6 @@
 # munarium-client (Rust)
 
-The prepared client **1.5.3** targets **Munarium Server 1.5.3** and declares support for
+The client **1.5.3** targets **Munarium Server 1.5.3** and declares support for
 Server minors **1.5 and 1.4**; see the [compatibility record](https://github.com/iokaio/munarium/blob/main/clients/compatibility.json).
 
 The complete API carries inference bindings as JSON. Server 1.5.2 supports
@@ -16,14 +16,14 @@ are absolute because it is also the crate's README on crates.io.)
 
 ## Install
 
-The registry example below selects the published **1.5.2** client release, which
+The registry example below selects the published **1.5.3** client release, which
 supports Server 1.5 and 1.4. Published 1.4.0 retains its Server 1.4/1.3 range.
 
 Install [munarium-client from crates.io](https://crates.io/crates/munarium-client):
 
 ```toml
 [dependencies]
-munarium-client = "1.5.2"
+munarium-client = "1.5.3"
 ```
 
 Or from a full checkout, with a path relative to your application's `Cargo.toml`:

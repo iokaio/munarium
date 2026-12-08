@@ -1,9 +1,10 @@
 # Munarium clients — release notes
 
-## 1.5.3 — prepared, Server 1.5.3 clients
+## 1.5.3 — 2026-12-07, Server 1.5.3 clients
 
 - Align the Rust, Python, .NET and Java package versions and version-handshake
   targets with Server 1.5.3. The declared support range covers Server 1.5 and 1.4.
+- See the [registry status](README.md#installation-and-publication) for 1.5.3 availability.
 
 ## 1.5.2 — 2026-12-06, Server 1.5.2 clients
 

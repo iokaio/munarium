@@ -1,6 +1,6 @@
 # Architecture, data flow and where the truth lives
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.2. The full account
+Part of the [agent documentation](README.md). Describes published Server 1.5.3. The full account
 is [server/docs/concepts/architecture.md](../../server/docs/concepts/architecture.md); this page
 is the short version with file paths.
 
@@ -106,7 +106,7 @@ Boundary rules that CI checks: `munarium-core` never depends on `sqlx`, `axum`, 
 | Semantic vector storage | `server/src/munarium-retrieval-pg/src/semantic.rs`; migrations `0080_inference_stages.sql` and `0091_semantic_dimensions.sql` |
 | MCP endpoint | `server/src/munarium-server/src/mcp.rs`, `mcp_tools.rs` |
 | Matrix integration | `server/src/munarium-server/src/evidence_providers.rs`, `server/src/munarium-core/src/matrix_pin.rs`, `server/contract/matrix/` |
-| Database schema | `server/src/munarium-store-pg/migrations/` (0001 to 0091 in 1.5.2; additive only) |
+| Database schema | `server/src/munarium-store-pg/migrations/` (0001 to 0092 in 1.5.3; additive only) |
 | The container | `server/Dockerfile` |
 | Expected behavior, executable | `server/conformance/`, [SCENARIOS.md](../../server/conformance/SCENARIOS.md) |
 | Example shapes and runbooks | `server/runbooks/`, `docs/lab/example/` |

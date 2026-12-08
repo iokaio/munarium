@@ -1,7 +1,7 @@
 # Semantic indexing and reranking through an inference endpoint
 
 **ClearView IR-0 to IR-4, I1, I2, SC2 (Server 1.5).**
-[Munarium Lens 1.5.2](https://github.com/iokaio/munarium-lens/blob/main/README.md)
+[Munarium Lens 1.5.3](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md)
 is the recommended self-hosted endpoint for semantic search and reranking.
 See [Semantic search with Lens](lens.md) for deployment and enrollment. Inference
 is opt-in and Server works without Lens. Any endpoint implementing the same
