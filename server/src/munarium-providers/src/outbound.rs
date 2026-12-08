@@ -543,15 +543,19 @@ mod tests {
     }
 
     /// The spellings that replace or turn off certificate verification:
-    /// reqwest's accept-invalid switches, rustls's dangerous configuration
-    /// or a custom server certificate verifier, and reqwest's preconfigured
-    /// TLS hook, which takes a TLS configuration this module did not build.
-    /// Assembled from parts so this file does not match itself.
+    /// reqwest's accept-invalid switches; rustls's dangerous configuration,
+    /// the only way to install another verifier; implementing the server
+    /// certificate verifier trait, which is how a custom verifier is written;
+    /// and reqwest's preconfigured TLS hook, which takes a TLS configuration
+    /// this module did not build. Importing the trait to call the standard
+    /// WebPKI verifier (as `tls-init` does to check its own output) adds a
+    /// check and is not matched. Assembled from parts so this file does not
+    /// match itself.
     fn verification_bypasses(text: &str) -> Vec<String> {
         [
             ["danger_accept", "_invalid"].concat(),
             [".dangerous", "()"].concat(),
-            ["ServerCert", "Verifier"].concat(),
+            ["ServerCertVerifier", " for "].concat(),
             ["use_preconfigured", "_tls"].concat(),
         ]
         .into_iter()
@@ -578,7 +582,7 @@ mod tests {
             ),
             (
                 "impl ServerCert|Verifier for AcceptAll {}",
-                "ServerCert|Verifier",
+                "ServerCert|Verifier for ",
             ),
             (
                 "builder.use_pre|configured_tls(config)",
@@ -594,6 +598,13 @@ mod tests {
             );
         }
         assert!(verification_bypasses("builder.add_root_certificate(c)").is_empty());
+        // Calling the standard verifier through the imported trait is a check,
+        // not a bypass.
+        let check = "use rustls::client::danger::ServerCert|Verifier as _;
+                     let v = WebPkiServerVerifier::builder(roots).build()?;
+                     v.verify_server_cert(&leaf, &[], &name, &[], now)?;"
+            .replace('|', "");
+        assert!(verification_bypasses(&check).is_empty(), "{check}");
     }
 
     /// No code in the Server workspace, its conformance suite or its tests

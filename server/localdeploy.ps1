@@ -52,7 +52,7 @@ try {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
-    $services = @('postgres', 'munarium-server')
+    $services = @('postgres', 'tls-init', 'munarium-server')
     Write-Host "== deploying: $($services -join ', ')$(if ($Gateway) { ', envoy' })" -ForegroundColor Cyan
     if ($Gateway) {
         docker compose --profile gateway up -d
@@ -61,32 +61,41 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    # wait for the server to answer (postgres health is a compose dependency)
+    # wait for the server to answer (postgres health and the certificate set
+    # are compose dependencies). The ops port stays plain HTTP in 1.6.0, so
+    # the probe needs no trust configuration; REST serves HTTPS.
     $deadline = (Get-Date).AddSeconds(90)
     do {
         Start-Sleep -Seconds 2
-        try { $ok = (Invoke-WebRequest "http://localhost:$HttpPort/healthz" -TimeoutSec 3).StatusCode -eq 200 }
+        try { $ok = (Invoke-WebRequest "http://localhost:$OpsPort/healthz" -TimeoutSec 3).StatusCode -eq 200 }
         catch { $ok = $false }
     } until ($ok -or (Get-Date) -gt $deadline)
     if (-not $ok) {
         docker compose logs munarium-server --tail 15
-        Write-Error "server did not answer on http://localhost:$HttpPort/healthz"
+        Write-Error "server did not answer on http://localhost:$OpsPort/healthz"
     }
+    # The generated CA, for curl, mmctl and the SDKs on this host (the
+    # directory is git-ignored; it holds no key).
+    New-Item -ItemType Directory -Force munarium-tls | Out-Null
+    docker compose cp tls-init:/home/nonroot/set/ca.crt munarium-tls/ca.crt | Out-Null
 
     Write-Host ''
     Write-Host 'LOCAL STACK UP' -ForegroundColor Green
-    Write-Host "  REST          http://localhost:$HttpPort        (docs: /docs, spec: /openapi.json)"
-    Write-Host "  direct gRPC   localhost:$GrpcPort               (plaintext; grpcurl -plaintext ... list)"
+    Write-Host "  REST          https://localhost:$HttpPort       (docs: /docs, spec: /openapi.json)"
+    Write-Host "  direct gRPC   localhost:$GrpcPort               (TLS; grpcurl -cacert munarium-tls/ca.crt ... list)"
+    Write-Host "  trust         server/munarium-tls/ca.crt        (the generated CA; MUNARIUMCTL_CA_BUNDLE_FILE)"
     if ($Gateway) {
-        Write-Host "  gateway       http://localhost:$GatewayPort  (REST + gRPC on one port, content-type routed)"
+        Write-Host "  gateway       https://localhost:$GatewayPort  (REST + gRPC on one port, content-type routed)"
     }
     Write-Host "  postgres      localhost:5433 (postgres://munarium:munarium-dev@localhost:5433/munarium)"
     Write-Host "  auth          Authorization: Bearer devtoken    (tenant dev-tenant, rw)"
     Write-Host "  data          persisted in volumes server_pgdata / server_objects"
     Write-Host ''
     Write-Host 'try it:'
-    Write-Host "  curl http://localhost:$HttpPort/version"
-    Write-Host "  cargo run -p mmp-conformance -- --http http://localhost:$HttpPort --grpc http://localhost:$GrpcPort --token devtoken"
+    # Windows curl.exe (Schannel) also asks for revocation status, which a private
+    # CA cannot answer; --ssl-no-revoke skips only that lookup. The chain and the
+    # host name are still verified against ca.crt.
+    Write-Host "  curl.exe --ssl-no-revoke --cacert munarium-tls/ca.crt https://localhost:$HttpPort/version"
 } finally {
     'MUNARIUM_HOST_HTTP', 'MUNARIUM_HOST_GRPC', 'MUNARIUM_HOST_OPS', 'MUNARIUM_HOST_GATEWAY' |
         ForEach-Object { Remove-Item "Env:$_" -ErrorAction SilentlyContinue }

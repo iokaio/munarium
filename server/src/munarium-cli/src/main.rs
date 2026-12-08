@@ -18,8 +18,11 @@
 //!   mmctl matrix version|apply|validate|introspect|probe|verify|sync|reconcile|journal
 //!                                    (forwarded to Munarium Matrix; see matrix.rs)
 //!
-//! Env: MUNARIUMCTL_URL (default http://localhost:8080), MUNARIUMCTL_TOKEN,
-//!      MUNARIUMCTL_UID (the uid contract; default "mmctl").
+//! Env: MUNARIUMCTL_URL (default https://localhost:8080), MUNARIUMCTL_TOKEN,
+//!      MUNARIUMCTL_UID (the uid contract; default "mmctl"),
+//!      MUNARIUMCTL_CA_BUNDLE_FILE (PEM trust anchors added to the built-in
+//!      public roots, for a generated or corporate CA; `mmctl matrix` uses it
+//!      too). Certificates are always verified: there is no option to skip it.
 
 // Production code returns typed errors instead of panicking; tests are exempt.
 // The policy, its two exemptions and the per-site record are in
@@ -40,15 +43,56 @@ mod matrix;
 
 use std::time::Duration;
 
+/// Server's default address. 1.6.0: Server serves HTTPS by default.
+const DEFAULT_URL: &str = "https://localhost:8080";
+
+/// The environment line of the usage text.
+fn env_help() -> String {
+    format!(
+        "env: MUNARIUMCTL_URL (default {DEFAULT_URL}), MUNARIUMCTL_TOKEN, MUNARIUMCTL_UID, \
+         {CA_BUNDLE} (extra trust anchors, PEM)"
+    )
+}
+
 fn base() -> String {
-    std::env::var("MUNARIUMCTL_URL").unwrap_or_else(|_| "http://localhost:8080".into())
+    std::env::var("MUNARIUMCTL_URL").unwrap_or_else(|_| DEFAULT_URL.into())
+}
+
+/// The setting that names extra trust anchors, for Server and for Matrix.
+const CA_BUNDLE: &str = "MUNARIUMCTL_CA_BUNDLE_FILE";
+
+/// The HTTP client for Server and Matrix: the built-in public roots plus
+/// the PEM bundle at `bundle`, when one is named. A bundle that is named but
+/// missing, unreadable or empty is an error, never a silent fallback to the
+/// built-in roots alone. Verification of the chain and the host name is
+/// never turned off.
+pub(crate) fn http_client(bundle: Option<&str>) -> Result<reqwest::blocking::Client, String> {
+    let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(600));
+    if let Some(path) = bundle {
+        let pem = std::fs::read(path).map_err(|e| format!("{CA_BUNDLE} {path}: {e}"))?;
+        let roots = reqwest::Certificate::from_pem_bundle(&pem)
+            .map_err(|e| format!("{CA_BUNDLE} {path}: not a PEM certificate bundle: {e}"))?;
+        if roots.is_empty() {
+            return Err(format!("{CA_BUNDLE} {path}: holds no certificate"));
+        }
+        for root in roots {
+            builder = builder.add_root_certificate(root);
+        }
+    }
+    builder
+        .build()
+        .map_err(|e| format!("could not build the HTTP client: {e}"))
+}
+
+/// `MUNARIUMCTL_CA_BUNDLE_FILE`, when set to a non-empty value.
+pub(crate) fn ca_bundle_setting() -> Option<String> {
+    std::env::var(CA_BUNDLE)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
 }
 
 fn client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .build()
-        .unwrap_or_else(|e| die(&format!("could not build the HTTP client: {e}")))
+    http_client(ca_bundle_setting().as_deref()).unwrap_or_else(|e| die(&e))
 }
 
 fn auth(rb: reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder {
@@ -1157,10 +1201,147 @@ fn main() {
             eprintln!("  token issue <uid> <level> <scopes,csv> [compartments,csv]   (mgmt token)");
             eprintln!("  datastore status <index-version-id> | verify <v> | rebuild <v> | backfill <collection-id> | bind <v> <staged|shadow> <artifact-id>");
             eprintln!("        (derived-index artifacts; verify/backfill exit 3 on a failure or an incomplete scope)");
-            eprintln!(
-                "env: MUNARIUMCTL_URL (default http://localhost:8080), MUNARIUMCTL_TOKEN, MUNARIUMCTL_UID"
-            );
+            eprintln!("{}", env_help());
             std::process::exit(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod tls_tests {
+    //! `mmctl` against a TLS stub with a certificate generated for the run:
+    //! an untrusted certificate is refused before any request is sent, and
+    //! the same certificate is accepted once its CA is in the bundle.
+
+    #[test]
+    fn the_usage_text_names_the_https_default_and_the_bundle() {
+        let help = super::env_help();
+        assert!(
+            help.contains("MUNARIUMCTL_URL (default https://localhost:8080)"),
+            "{help}"
+        );
+        assert!(!help.contains("http://"), "{help}");
+        assert!(help.contains("MUNARIUMCTL_CA_BUNDLE_FILE"), "{help}");
+    }
+    use super::http_client;
+    use std::io::{Read as _, Write as _};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct Stub {
+        url: String,
+        ca_pem: String,
+        requests: Arc<AtomicUsize>,
+    }
+
+    /// A one-thread HTTPS stub for `host`, signed by a CA made for this run.
+    fn stub(cert_names: &[&str], host: &str) -> Stub {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_cert = ca.self_signed(&ca_key).unwrap();
+        let issuer = Issuer::new(ca, ca_key);
+        let key = KeyPair::generate().unwrap();
+        let names: Vec<String> = cert_names.iter().map(|n| n.to_string()).collect();
+        let leaf = CertificateParams::new(names)
+            .unwrap()
+            .signed_by(&key, &issuer)
+            .unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+        )
+        .unwrap();
+        let config = Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let conn = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut tls = rustls::StreamOwned::new(conn, stream);
+                let mut buf = [0u8; 4096];
+                // A failed handshake (the client refused the certificate)
+                // ends here, with no request read.
+                let Ok(n) = tls.read(&mut buf) else { continue };
+                if n == 0 {
+                    continue;
+                }
+                seen.fetch_add(1, Ordering::SeqCst);
+                let _ = tls.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                      content-length: 2\r\nconnection: close\r\n\r\n{}",
+                );
+                let _ = tls.flush();
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        });
+        Stub {
+            url: format!("https://{host}:{port}/version"),
+            ca_pem: ca_cert.pem(),
+            requests,
+        }
+    }
+
+    fn bundle(dir: &tempfile::TempDir, pem: &str) -> String {
+        let path = dir.path().join("ca.crt");
+        std::fs::write(&path, pem).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn an_untrusted_server_certificate_is_refused_and_accepted_with_the_bundle() {
+        let stub = stub(&["localhost"], "localhost");
+        let refused = http_client(None).unwrap().get(&stub.url).send();
+        let err = refused.expect_err("a certificate from an unknown CA must be refused");
+        assert!(err.is_connect() || err.is_request(), "{err:?}");
+        assert_eq!(
+            stub.requests.load(Ordering::SeqCst),
+            0,
+            "no request was sent"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = bundle(&dir, &stub.ca_pem);
+        let ok = http_client(Some(&path))
+            .unwrap()
+            .get(&stub.url)
+            .send()
+            .expect("trusted through the bundle");
+        assert!(ok.status().is_success());
+        assert_eq!(stub.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_trusted_certificate_for_another_name_is_refused() {
+        let stub = stub(&["matrix"], "localhost");
+        let dir = tempfile::tempdir().unwrap();
+        let path = bundle(&dir, &stub.ca_pem);
+        assert!(http_client(Some(&path))
+            .unwrap()
+            .get(&stub.url)
+            .send()
+            .is_err());
+        assert_eq!(stub.requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_named_bundle_that_is_missing_or_empty_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent.crt");
+        let err = http_client(Some(missing.to_str().unwrap())).unwrap_err();
+        assert!(err.starts_with("MUNARIUMCTL_CA_BUNDLE_FILE"), "{err}");
+        let empty = bundle(&dir, "");
+        let err = http_client(Some(&empty)).unwrap_err();
+        assert!(err.contains("holds no certificate"), "{err}");
     }
 }

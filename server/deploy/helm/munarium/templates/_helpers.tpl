@@ -52,6 +52,42 @@ true
 {{- end -}}
 
 {{/*
+"true" when Server's listeners serve TLS (1.6.0), else "". TLS is the
+default: values without a `tls` key, as carried by `--reuse-values` from a
+1.5 release, render TLS, and so does `tls.enabled` unset. Only an explicit
+`tls.enabled: false` renders the plaintext opt-out.
+*/}}
+{{- define "munarium.tlsEnabled" -}}
+{{- $t := .Values.tls -}}
+{{- if not (and (kindIs "map" $t) (eq (toString (index $t "enabled")) "false")) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the gateway's listener serves HTTPS (1.6.0), else "". The same
+rule as Server's listener: absent values (a 1.5 release's `--reuse-values`)
+and `gateway.tls.enabled` unset render HTTPS; only an explicit
+`gateway.tls.enabled: false` renders the HTTP listener on 80.
+*/}}
+{{- define "munarium.gatewayTlsEnabled" -}}
+{{- $t := (.Values.gateway | default dict).tls -}}
+{{- if not (and (kindIs "map" $t) (eq (toString (index $t "enabled")) "false")) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* The Secret holding the gateway listener's certificate and key. */}}
+{{- define "munarium.gatewayTlsSecretName" -}}
+{{- dig "tls" "secretName" "munarium-gateway-tls" ((.Values.gateway | default dict)) -}}
+{{- end -}}
+
+{{/* The Secret holding Server's certificate and key. */}}
+{{- define "munarium.tlsSecretName" -}}
+{{- dig "secretName" "munarium-server-tls" (.Values.tls | default dict) -}}
+{{- end -}}
+
+{{/*
 The environment every Server group shares: store, database, auth, logging,
 the provider replica count, source store, Matrix and document intelligence.
 The serving Deployment renders exactly these entries, as the v1.4 chart did;
@@ -65,6 +101,19 @@ the builder group appends its role settings.
 - { name: MUNARIUM_AUTH_MODE, value: static }
 - { name: MUNARIUM_STATIC_TOKENS, value: {{ .Values.staticTokens | quote }} }
 - { name: MUNARIUM_LOG, value: info }
+{{- if include "munarium.tlsEnabled" . }}
+- { name: MUNARIUM_TLS_CERT_FILE, value: /etc/munarium/tls/tls.crt }
+- { name: MUNARIUM_TLS_KEY_FILE, value: /etc/munarium/tls/tls.key }
+{{- else }}
+# The explicit plaintext opt-out (tls.enabled: false).
+- { name: MUNARIUM_TLS, value: disabled }
+{{- end }}
+{{- with (.Values.tls | default dict).publicUrl }}
+{{- if and (include "munarium.tlsEnabled" $) (hasPrefix "http://" (lower .)) }}
+{{- fail (printf "tls.publicUrl %q is an http:// origin but Server serves TLS (tls.enabled): browsers would be sent to plain HTTP. Use the https:// origin, or set tls.enabled: false (the explicit plaintext opt-out)" .) }}
+{{- end }}
+- { name: MUNARIUM_CONSOLE_PUBLIC_URL, value: {{ . | quote }} }
+{{- end }}
 {{- if (.Values.mcp | default dict).generationPolicy }}
 - { name: MUNARIUM_MCP_GENERATION_POLICY, value: /etc/munarium/mcp-generation/policy.json }
 {{- end }}
@@ -101,6 +150,23 @@ the builder group appends its role settings.
 
 {{- define "munarium.mcpPolicyMount" -}}
 - { name: mcp-generation-policy, mountPath: /etc/munarium/mcp-generation, readOnly: true }
+{{- end -}}
+
+{{- define "munarium.tlsMount" -}}
+- { name: tls, mountPath: /etc/munarium/tls, readOnly: true }
+{{- end -}}
+
+{{/* Owner and group read only; the pod's fsGroup gives the group. */}}
+{{- define "munarium.tlsVolume" -}}
+- name: tls
+  secret:
+    secretName: {{ include "munarium.tlsSecretName" . | quote }}
+    defaultMode: 0440
+{{- end -}}
+
+{{/* The probe scheme follows the REST listener. */}}
+{{- define "munarium.probeScheme" -}}
+{{- if include "munarium.tlsEnabled" . }}, scheme: HTTPS{{ end -}}
 {{- end -}}
 
 {{- define "munarium.mcpPolicyVolume" -}}

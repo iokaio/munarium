@@ -76,11 +76,14 @@ tracing-subscriber = { workspace = true }
 async-trait = { workspace = true }
 tokio-rustls = { workspace = true }
 rustls-pemfile = "=2.2.0"
+# `munarium-server tls-init` (1.6.0), the listener tests and the page
+# harness's per-run stub-service certificates (S-18): certificate
+# generation on the ring backend; the version and features (default
+# features off, so aws-lc-rs and OpenSSL stay out of the graph; deny.toml
+# bans OpenSSL) are pinned once in [workspace.dependencies].
+rcgen = { workspace = true }
 
 [dev-dependencies]
 ed25519-dalek = { workspace = true }
 tempfile = "=3.27.0"
 syn = { version = "2", features = ["full", "visit"] }
-# Test-only certificates generated per run for the page harness's stub
-# services (S-18); the version is pinned once in [workspace.dependencies].
-rcgen = { workspace = true }

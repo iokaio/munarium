@@ -37,9 +37,35 @@ static_resources:
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+          # 1.6.0: TLS to the client as well. Envoy serves its own certificate
+          # from the generated set (envoy.crt, envoy.key); it never holds
+          # Server's key. ALPN offers h2 for gRPC and http/1.1 for REST.
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                alpn_protocols: [h2, http/1.1]
+                tls_certificates:
+                  - certificate_chain: { filename: /tls/envoy.crt }
+                    private_key: { filename: /tls/envoy.key }
   clusters:
     - name: munarium_grpc
       type: STRICT_DNS
+      transport_socket:
+        # 1.6.0: Server serves TLS. Re-encrypt and verify its certificate
+        # against the generated CA and the name it lists; never skip it.
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: munarium-server
+          common_tls_context:
+            alpn_protocols: [h2]
+            validation_context:
+              trusted_ca: { filename: /tls/ca.crt }
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher: { exact: munarium-server }
       lb_policy: ROUND_ROBIN
       typed_extension_protocol_options:
         envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
@@ -58,6 +84,20 @@ static_resources:
                     socket_address: { address: munarium-server-b, port_value: 50051 }
     - name: munarium_rest
       type: STRICT_DNS
+      transport_socket:
+        # 1.6.0: Server serves TLS. Re-encrypt and verify its certificate
+        # against the generated CA and the name it lists; never skip it.
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: munarium-server
+          common_tls_context:
+            alpn_protocols: [http/1.1]
+            validation_context:
+              trusted_ca: { filename: /tls/ca.crt }
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher: { exact: munarium-server }
       lb_policy: ROUND_ROBIN
       load_assignment:
         cluster_name: munarium_rest

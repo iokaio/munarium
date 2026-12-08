@@ -1,4 +1,5 @@
 {{- $mcpPolicy := (.Values.mcp | default dict).generationPolicy -}}
+{{- $tls := include "munarium.tlsEnabled" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -52,6 +53,10 @@ spec:
         # distroless nonroot uid/gid.
         runAsUser: 65532
         runAsGroup: 65532
+        {{- if $tls }}
+        # The certificate Secret is mounted group-readable for this group.
+        fsGroup: 65532
+        {{- end }}
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: munarium-server
@@ -66,14 +71,24 @@ spec:
           env:
             {{- include "munarium.serverEnv" . | nindent 12 }}
           livenessProbe:
-            httpGet: { path: /healthz, port: 8080 }
+            httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:
-            httpGet: { path: /readyz, port: 8080 }
-          {{- if $mcpPolicy }}
+            httpGet: { path: /readyz, port: 8080{{ include "munarium.probeScheme" . }} }
+          {{- if or $mcpPolicy $tls }}
           volumeMounts:
+            {{- if $mcpPolicy }}
             {{- include "munarium.mcpPolicyMount" . | nindent 12 }}
+            {{- end }}
+            {{- if $tls }}
+            {{- include "munarium.tlsMount" . | nindent 12 }}
+            {{- end }}
       volumes:
+        {{- if $mcpPolicy }}
         {{- include "munarium.mcpPolicyVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if $tls }}
+        {{- include "munarium.tlsVolume" . | nindent 8 }}
+        {{- end }}
           {{- end }}
 {{- if .Values.workloadIdentity.clientId }}
 ---

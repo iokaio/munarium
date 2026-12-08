@@ -14072,7 +14072,8 @@ never reads. Each variable was verified at its source.
 | `MUNARIUM_TEST_S3_BUCKET` / `_REGION` / `_ACCESS_KEY` / `_SECRET_KEY` | s3_integration.rs:31–36 | `sources` / `us-east-1` / `minioadmin` / `minioadmin` | Companions to the endpoint var. These are the compose MinIO throwaways |
 | `MUNARIUM_TEST_PROVIDER_KEY` | [contract.rs](../../src/munarium-providers/tests/contract.rs):91 | set *by* the tests | **Not a live gate**. It is a fake credential that exercises the `CredentialRef::Env` resolution seam. The real live smokes (§3) gate on `MUNARIUM_LIVE_PROVIDER_TESTS=1` plus the family's `MUNARIUM_SECRET_*` key |
 | `MUNARIUM_LIVE_PROVIDER_TESTS` | contract.rs live smokes | unset; the smokes skip vacuously | `1` arms the paid provider live smokes; each additionally requires its family's `MUNARIUM_SECRET_ANTHROPIC` / `_OPENAI` / `_OPENROUTER` key (§3). Never set in CI |
-| `MUNARIUMCTL_URL` | [munarium-cli main.rs](../../src/munarium-cli/src/main.rs) | `http://localhost:8080` | Base URL for `mmctl` (§4, [ops/mmctl.md](../ops/mmctl.md)) |
+| `MUNARIUMCTL_URL` | [munarium-cli main.rs](../../src/munarium-cli/src/main.rs) | `https://localhost:8080` (since 1.6.0) | Base URL for `mmctl` (§4, [ops/mmctl.md](../ops/mmctl.md)) |
+| `MUNARIUMCTL_CA_BUNDLE_FILE` | main.rs | unset; the built-in public roots only | PEM trust anchors added for Server and `mmctl matrix`, such as the `ca.crt` from `munarium-server tls-init` |
 | `MUNARIUMCTL_TOKEN` | main.rs | unset; requests go out with no bearer | Bearer token for `mmctl` calls |
 | `MUNARIUMCTL_UID` | main.rs | `mmctl` | The uid header value (the uid contract, §5) |
 | `MUNARIUM_LOG` | server main.rs:46–51; *owned by the README table* and repeated here for the syntax pointer | `info`; malformed falls back to `info`, the one deliberate fail-open | tracing's env filter in standard `target=level` comma syntax (`munarium_server=debug,sqlx=warn`). §11 has the full leverage discussion |

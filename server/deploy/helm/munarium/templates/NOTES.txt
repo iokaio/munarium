@@ -1,0 +1,23 @@
+Munarium {{ .Chart.AppVersion }} is installed as {{ .Release.Name }} in {{ .Release.Namespace }}.
+{{- if include "munarium.tlsEnabled" . }}
+
+Server serves HTTPS (1.6.0 default). Its certificate and key are read from
+the Secret "{{ include "munarium.tlsSecretName" . }}" (keys tls.crt and tls.key); the
+pods do not start until it exists.
+{{- else }}
+
+tls.enabled is false: Server serves plain HTTP (the explicit opt-out). Use it
+only behind a load balancer that terminates TLS.
+{{- end }}
+{{- if .Values.gateway.enabled }}
+{{- if include "munarium.gatewayTlsEnabled" . }}
+
+The Gateway listens for HTTPS on 443 with the certificate in the Secret
+"{{ include "munarium.gatewayTlsSecretName" . }}". Create it before clients connect:
+  kubectl -n {{ .Release.Namespace }} create secret tls {{ include "munarium.gatewayTlsSecretName" . }} --cert=<cert> --key=<key>
+{{- else }}
+
+gateway.tls.enabled is false: the Gateway listens for plain HTTP on 80 (the
+explicit opt-out). Use it only behind a load balancer that terminates TLS.
+{{- end }}
+{{- end }}
