@@ -2,6 +2,8 @@
 # Plane 2: Envoy Gateway (Gateway API) on 443 — REST and gRPC share the port;
 # routing is by content-type/protocol per HTTP/2. Self-signed demo cert is
 # provisioned out-of-band (or cert-manager, the stretch path).
+{{- /* 1.6.0: that certificate is the kubernetes.io/tls Secret named by
+gateway.tls.secretName, which the HTTPS listener (the default) references. */}}
 apiVersion: gateway.networking.k8s.io/v1
 kind: GatewayClass
 metadata:
@@ -16,10 +18,25 @@ metadata:
 spec:
   gatewayClassName: munarium-eg
   listeners:
+{{- if include "munarium.gatewayTlsEnabled" . }}
+    # 1.6.0: HTTPS to clients by default, terminated with this certificate.
+    - name: https
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - { kind: Secret, name: {{ required "gateway.tls.secretName is required with the gateway's HTTPS listener (the default): a kubernetes.io/tls Secret holding the gateway's certificate. gateway.tls.enabled: false is the explicit plaintext opt-out" (include "munarium.gatewayTlsSecretName" .) | quote }} }
+      allowedRoutes: { namespaces: { from: Same } }
+{{- else }}
+{{- /* The explicit plaintext opt-out (gateway.tls.enabled: false): an HTTP
+listener on 80, for TLS that ends at a load balancer in front of the
+gateway. Rendered exactly as the v1.4 chart rendered it. */}}
     - name: http
       protocol: HTTP
       port: 80
       allowedRoutes: { namespaces: { from: Same } }
+{{- end }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -38,4 +55,25 @@ spec:
   parentRefs: [{ name: munarium-gateway }]
   rules:
     - backendRefs: [{ name: munarium-server, port: 50051 }]
+{{- if include "munarium.tlsEnabled" . }}
+{{- $tlsValues := .Values.tls | default dict }}
+{{- $ca := dig "backend" "caConfigMap" "munarium-server-ca" $tlsValues }}
+{{- $hostname := dig "backend" "hostname" "munarium-server" $tlsValues }}
+---
+# 1.6.0: Server serves TLS, so the gateway re-encrypts to it and verifies its
+# certificate against the CA in this ConfigMap (key ca.crt) and this host
+# name, which the certificate must list. Without verification the hop would
+# be encrypted but unauthenticated; there is no skip-verification setting.
+apiVersion: gateway.networking.k8s.io/v1alpha3
+kind: BackendTLSPolicy
+metadata:
+  name: munarium-server-backend-tls
+spec:
+  targetRefs:
+    - { group: "", kind: Service, name: munarium-server }
+  validation:
+    caCertificateRefs:
+      - { group: "", kind: ConfigMap, name: {{ required "tls.backend.caConfigMap is required with tls.enabled and the gateway: the gateway must verify Server's certificate" $ca | quote }} }
+    hostname: {{ required "tls.backend.hostname is required with tls.enabled and the gateway" $hostname | quote }}
+{{- end }}
 {{- end }}

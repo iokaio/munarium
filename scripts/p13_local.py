@@ -103,6 +103,9 @@ class LocalRig:
                 "MUNARIUM_HTTP_ADDR": f"127.0.0.1:{self.http_port}",
                 "MUNARIUM_OPS_ADDR": f"127.0.0.1:{self.ops_port}",
                 "MUNARIUM_GRPC_ADDR": "disabled",
+                # A loopback evaluation harness: the explicit plaintext
+                # opt-out, since Server serves TLS by default from 1.6.0.
+                "MUNARIUM_TLS": "disabled",
                 "MUNARIUM_AUTH_MODE": "static",
                 "MUNARIUM_TOKEN_SECRET": self.secret,
                 "MUNARIUM_STATIC_TOKENS": f"{self.rw}:p13:rw,{self.mgmt}:p13:mgmt",
