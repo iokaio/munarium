@@ -45,8 +45,7 @@ describes both transport modes.
   the `Gap-Auth` response header. Q01-FIX2 addresses both.
 - The Matrix 24-hour refusal count increased from 0 to 7 during the main
   pass. The audit match and CDC completion checks passed.
-- The report observed several live session rows for one browser. This
-  behavior is documented in the [proxy sign-on guide](../../guides/console-proxy-sign-on.md).
+- The report observed several live session rows for one browser.
 - The viewer signed in twice. Docker Desktop crashed during the upstream
   pass, and the maintainer reran that pass.
 
