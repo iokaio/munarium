@@ -117,13 +117,58 @@ async function signIn(browser, identity, path = "/admin") {
   page.setDefaultTimeout(10_000);
   page.setDefaultNavigationTimeout(15_000);
   await page.goto(`${proxy}/oauth2/start?rd=${encodeURIComponent(path)}`);
-  const [response] = await Promise.all([
+  let [response] = await Promise.all([
     page.waitForResponse((res) => new URL(res.url()).pathname === path &&
       res.url().startsWith(proxy) && res.status() >= 200 && res.status() < 500),
     page.getByRole("link", { name: identity, exact: true }).click(),
   ]);
   await page.waitForLoadState();
+  if (upstream && response.status() === 401) {
+    response = await signInAgain(page);
+  }
   return { page, response };
+}
+
+async function signInAgain(page, identity) {
+  const link = page.getByRole("link", { name: "Sign in again" });
+  const start = new URL(await link.getAttribute("href"), proxy);
+  assert.equal(start.origin, proxy);
+  assert.equal(start.pathname, "/oauth2/start");
+  assert.equal(start.searchParams.get("rd"), "/admin");
+  assert.match(start.searchParams.get("nonce"), /^mcs-[0-9a-f]{32}$/);
+  const opened = page.waitForResponse((response) => response.url() === proxy + "/admin");
+  await link.click();
+  if (identity) {
+    await page.getByRole("link", { name: identity, exact: true }).click();
+  }
+  const response = await opened;
+  assert.equal(response.status(), 200);
+  assert.ok((await page.context().cookies(proxy)).some((item) => item.name === cookie));
+  return response;
+}
+
+async function expectRefreshRefusal(browser, savedCookies, heading) {
+  assert.ok(savedCookies.some((item) => proxyCookie.test(item.name)));
+  const context = await browser.newContext();
+  try {
+    await context.addCookies(savedCookies);
+    const page = await context.newPage();
+    const deadline = Date.now() + 12_000;
+    while (Date.now() < deadline) {
+      const response = await page.goto(proxy + "/admin");
+      assert.equal(response.status(), 401);
+      assert.equal(await page.getByRole("heading", { name: heading, exact: true }).count(), 1);
+      assert.equal((await context.cookies(proxy)).filter((item) => item.name === cookie).length, 0);
+      const cookies = await response.headersArray();
+      if (cookies.some(({ name, value }) =>
+        name.toLowerCase() === "set-cookie" && proxyCookie.test(value.split("=", 1)[0]) &&
+        !value.toLowerCase().includes("max-age=0"))) return;
+      await delay(500);
+    }
+    assert.fail("Proxy did not renew its session cookie");
+  } finally {
+    await context.close();
+  }
 }
 
 async function breakGlass(browser) {
@@ -233,6 +278,7 @@ async function exercise(browser) {
     assert.match(await page.locator("body").innerText(), /Matrix answered successfully/);
     assert.equal(await page.getByRole("link", { name: "Matrix journal", exact: true }).count(), 1);
   });
+  let revokedCookies;
   await check("Session revocation refuses repeated reloads with the same proxy cookie", async () => {
     const { page } = mgmt;
     await page.goto(proxy + "/admin/console-sessions");
@@ -242,26 +288,29 @@ async function exercise(browser) {
     const id = path.split("/").at(-2);
     await action.locator("button").click();
     await page.locator('input[name="confirm"]').fill(id);
+    revokedCookies = await viewer.page.context().cookies(proxy);
     await page.getByRole("button", { name: "revoke this session" }).click();
     // Remove just the Server cookie to exercise session creation too.
-    const first = (await viewer.page.goto(proxy + "/admin")).status();
+    const first = (await viewer.page.goto(proxy + "/admin/")).status();
     await viewer.page.context().clearCookies({ name: cookie });
     const second = (await viewer.page.reload()).status();
     assert.equal(second, 401);
     assert.equal(first, 401);
     assert.equal(await viewer.page.getByRole("heading", { name: "Session revoked" }).count(), 1);
-    // The replacement ID token needs an iat strictly after the revocation second.
-    await delay(1100);
-    await Promise.all([
-      viewer.page.waitForResponse((response) => response.url() === proxy + "/admin" && response.status() === 200),
-      viewer.page.getByRole("link", { name: "Sign in again" }).click(),
-    ]);
-    assert.ok((await viewer.page.context().cookies(proxy)).some((item) => item.name === cookie));
   });
+  await check("F4 revoke: immediate deliberate sign-in accepts a backdated ID token", async () => {
+    await signInAgain(viewer.page);
+    assert.equal((await viewer.page.goto(proxy + "/admin/")).status(), 200);
+  });
+  await check("F5 revoke: revoked browser stays refused after proxy refresh", () =>
+    expectRefreshRefusal(browser, revokedCookies, "Session revoked"));
+
+  let signedOutCookies;
   await check("Sign-out clears IdP SSO and reopening the console requires sign-in", async () => {
     const { page } = mgmt;
     await page.goto(proxy + "/admin");
-    const sessionCookies = (await page.context().cookies(proxy)).filter((item) => proxyCookie.test(item.name));
+    signedOutCookies = await page.context().cookies(proxy);
+    const sessionCookies = signedOutCookies.filter((item) => proxyCookie.test(item.name));
     const provider = new URL(process.env.Q01_SIGN_OUT_URL);
     const [serverLogout, proxyLogout, providerLogout, landing] = await Promise.all([
       page.waitForResponse((response) => new URL(response.url()).pathname === "/admin/logout"),
@@ -284,10 +333,12 @@ async function exercise(browser) {
     assert.equal(await page.getByRole("heading", { name: "Signed out", exact: true }).count(), 1);
     const cookies = await page.context().cookies(proxy);
     assert.equal(cookies.filter((item) => item.name === cookie || proxyCookie.test(item.name)).length, 0);
-    await page.goto(proxy + "/admin");
-    assert.equal(new URL(page.url()).pathname, "/authorize");
-    assert.equal(await page.getByRole("link", { name: "management", exact: true }).count(), 1);
   });
+  await check("F4 sign-out: immediate deliberate sign-in accepts a backdated ID token", async () => {
+    await signInAgain(mgmt.page, "management");
+  });
+  await check("F5 sign-out: signed-out browser stays refused after proxy refresh", () =>
+    expectRefreshRefusal(browser, signedOutCookies, "Signed out"));
 }
 
 try {

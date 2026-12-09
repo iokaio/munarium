@@ -22,7 +22,9 @@ const RETRY: Duration = Duration::from_secs(60);
 pub(crate) struct Claims {
     pub(crate) iss: String,
     pub(crate) sub: String,
-    pub(crate) iat: i64,
+    #[serde(rename = "iat")]
+    _issued_at: i64,
+    pub(crate) nonce: Option<String>,
     azp: Option<String>,
     #[serde(rename = "nbf")]
     _not_before: Option<u64>,

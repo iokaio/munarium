@@ -47,21 +47,24 @@ services:
     logging: *no-logs
     depends_on:
       issuer: !reset null
+    command: [--alpha-config=/etc/oauth2-proxy/q01.yaml]
+    volumes:
+      - ../q01/proxy.yaml:/etc/oauth2-proxy/q01.yaml:ro
     environment:
+      # Provider, upstream, header injection, and listeners move to alpha
+      # config. Its nonce allow rule applies only to explicit /oauth2/start.
       SSL_CERT_FILE: /tls/roots.pem
-      OAUTH2_PROXY_OIDC_ISSUER_URL: ${Q01_ISSUER}
-      OAUTH2_PROXY_CLIENT_ID: ${Q01_CLIENT_ID}
-      OAUTH2_PROXY_CLIENT_SECRET: ${Q01_CLIENT_SECRET}
+      Q01_ISSUER: ${Q01_ISSUER}
+      Q01_CLIENT_ID: ${Q01_CLIENT_ID}
+      Q01_CLIENT_SECRET: ${Q01_CLIENT_SECRET}
+      Q01_UPSTREAM: https://server:8080
       OAUTH2_PROXY_COOKIE_SECRET: ${Q01_COOKIE_SECRET}
       OAUTH2_PROXY_REDIRECT_URL: ${Q01_ORIGIN}/oauth2/callback
-      OAUTH2_PROXY_SCOPE: openid email profile offline_access
-      OAUTH2_PROXY_OIDC_EMAIL_CLAIM: preferred_username
-      OAUTH2_PROXY_INSECURE_OIDC_ALLOW_UNVERIFIED_EMAIL: "true"
       OAUTH2_PROXY_EMAIL_DOMAINS: "*"
       OAUTH2_PROXY_COOKIE_SECURE: "true"
+      # 7.12.0 emits Gap-Auth unconditionally. A public deployment can
+      # strip it at its outer ingress. This rehearsal exposes loopback only.
       OAUTH2_PROXY_COOKIE_REFRESH: 30m
-      OAUTH2_PROXY_PASS_ACCESS_TOKEN: "false"
-      OAUTH2_PROXY_PASS_HOST_HEADER: "true"
       OAUTH2_PROXY_WHITELIST_DOMAINS: ${Q01_SIGN_OUT_DOMAIN}
       OAUTH2_PROXY_SKIP_AUTH_ROUTES: GET=^/$
     ports: !override ["127.0.0.1:${Q01_HOST_PORT}:4180"]

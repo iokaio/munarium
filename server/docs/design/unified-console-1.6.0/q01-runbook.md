@@ -68,7 +68,11 @@ TLS. Only the two private hops into the plaintext Server listener change.
    sessions**, review revocation of the viewer session, type the displayed
    session ID and submit. Reload the viewer's `/admin` twice. Confirm it
    shows **Session revoked** on both reloads. Choose **Sign in again** in the
-   viewer profile and confirm a deliberate new sign-in restores viewer access.
+   viewer profile to start a new authorization and restore access.
+   Live run 2 qualified Entra sign-on and logout. The local rehearsal
+   qualifies immediate re-sign-in and refusal after proxy refresh for both
+   revocation and sign-out. No additional Entra run is required for these
+   cases.
    In the management profile click **Sign out** and complete any Entra
    logout prompt. Confirm the return to `/` shows **Signed out**.
    In DevTools, confirm the proxy sign-out response expires all proxy
@@ -99,14 +103,19 @@ TLS. Only the two private hops into the plaintext Server listener change.
 
 ## Local rehearsal
 
-Run `pwsh -NoProfile -File server/q01/run.ps1 Dry`. The script uses the
+Run `pwsh -NoProfile -File server/q01/run.ps1 Rehearsal`. The script uses the
 disposable S-19 HTTPS issuer with separate management, viewer and unmapped
 identities and an extra group-overage case. The issuer keeps an SSO cookie,
 issues ID tokens large enough to split the proxy session cookie, and clears
 its SSO cookie at the end-session endpoint. The dry DNS fixture supplies a
 working IPv4 address alongside 64 unreachable IPv6 addresses. The browser
-checks repeated viewer reloads after revocation, clears every proxy chunk
-at sign-out, and reopens the console. The CDC check waits for the worker,
+checks repeated viewer reloads after revocation and clears every proxy
+chunk at sign-out. It separately checks immediate deliberate sign-in
+after each end with ID tokens whose `iat` and `nbf` are backdated five
+minutes. With a five-second proxy refresh interval, it then checks that
+the ended browser state stays refused for each reason. For refresh only,
+the issuer advances its fixture clock so the replacement token's
+backdated `iat` is still later than the session end. The CDC check waits for the worker,
 whose fixture publication matches the source's projection and row policy.
 The script runs both passes, writes
 `server/scratch/q01/dry-receipt.md` and removes the Docker project and its

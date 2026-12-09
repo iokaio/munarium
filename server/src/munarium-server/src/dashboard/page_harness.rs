@@ -779,15 +779,26 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
             let claims = proxy.verifier.verify(&token).await.unwrap();
             let (tenant, operator) = proxy.mapping.resolve(&claims).await.unwrap();
             let id = console_sessions::new_session_id();
-            let SessionCreation::Created(handle) =
-                console_sessions::create_proxy(&state, &tenant, &operator, claims.iat, id.clone())
-                    .await
-                    .unwrap()
-            else {
+            let reentry = console_sessions::proxy_reentry(&state, &tenant, &operator)
+                .await
+                .unwrap()
+                .unwrap();
+            let SessionCreation::Created(handle) = console_sessions::create_proxy(
+                &state,
+                &tenant,
+                &operator,
+                Some(&reentry.nonce),
+                id.clone(),
+            )
+            .await
+            .unwrap() else {
                 panic!("could not seed proxy session");
             };
             if matches!(kind, LoginCase::ProxySessionEnded) {
-                assert!(console_sessions::sign_out(&state, &handle).await.unwrap());
+                assert!(console_sessions::sign_out(&state, &handle)
+                    .await
+                    .unwrap()
+                    .is_some());
             } else {
                 assert!(
                     console_sessions::revoke_if_unrevoked(&state, &tenant.tenant_id, &id)
@@ -1167,12 +1178,13 @@ pub(super) fn page_failures(case: &Case, status: u16, body: &str) -> Vec<String>
                 .public_url
                 .as_ref()
                 .map_or("", |url| url.origin.as_str());
-            let start = format!("/oauth2/start?rd={}", super::path_segment(case.path));
             let href = format!(
-                "{origin}/oauth2/sign_out?rd={}",
-                super::path_segment(&start)
+                "{origin}/oauth2/start?rd={}&amp;nonce=",
+                super::path_segment(case.path)
             );
-            if !body.contains(&format!(r#"href="{href}">Sign in again</a>"#)) {
+            if !body.contains(&format!(r#"href="{href}"#))
+                || !body.contains(r#"">Sign in again</a>"#)
+            {
                 out.push(format!("{label}: missing same-origin recovery link {href}"));
             }
         }

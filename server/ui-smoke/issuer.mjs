@@ -15,6 +15,8 @@ const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const kid = randomUUID();
 const jwk = { ...publicKey.export({ format: "jwk" }), kid, use: "sig", alg: "RS256" };
 const codes = new Map();
+const refreshGrants = new Map();
+const backdate = Number(process.env.Q01_TOKEN_BACKDATE_SECONDS ?? 0);
 const sso = new Map();
 const ssoCookie = "__Host-q01_sso";
 const user = {
@@ -34,8 +36,10 @@ const choices = groups && {
   overage: { hasgroups: true },
 };
 
-function idToken(nonce, choice) {
-  const now = Math.floor(Date.now() / 1000);
+function idToken(nonce, choice, refreshed = false) {
+  // Advance the fixture issuer clock for refresh only so the replacement
+  // iat crosses the session end without a five-minute wall-clock wait.
+  const now = Math.floor(Date.now() / 1000) + (refreshed ? backdate + 20 : 0);
   const header = encode({ alg: "RS256", typ: "JWT", kid });
   const identity = choice ? {
     ...user, ...choices[choice], sub: choice, name: choice,
@@ -44,7 +48,12 @@ function idToken(nonce, choice) {
     // cookie splitting without granting any additional authority.
     fixture_padding: randomBytes(1600).toString("base64url"),
   } : user;
-  const claims = encode({ ...identity, iss: issuer, aud: clientId, iat: now, exp: now + 3600, nonce });
+  const issued = now - backdate;
+  const claims = encode({
+    ...identity, iss: issuer, aud: clientId, iat: issued, nbf: issued, exp: now + 3600, nonce,
+    // Test-only witness that a refresh-produced ID token actually reached Server.
+    ...(refreshed && { name: `Refreshed fixture operator ${issued}` }),
+  });
   const input = `${header}.${claims}`;
   return `${input}.${sign("RSA-SHA256", Buffer.from(input), privateKey).toString("base64url")}`;
 }
@@ -137,6 +146,12 @@ const server = createServer({
         (form.get("client_id") !== clientId || form.get("client_secret") !== privateClientSecret)) {
       return json(response, { error: "invalid_client" }, 401);
     }
+    if (backdate && form.get("grant_type") === "refresh_token") {
+      const refresh = form.get("refresh_token");
+      const grant = refreshGrants.get(refresh);
+      if (!grant) return json(response, { error: "invalid_grant" }, 400);
+      return tokenResponse(grant, true);
+    }
     const code = form.get("code");
     const grant = codes.get(code);
     codes.delete(code);
@@ -145,12 +160,23 @@ const server = createServer({
         form.get("grant_type") !== "authorization_code") {
       return json(response, { error: "invalid_grant" }, 400);
     }
-    return json(response, {
-      id_token: idToken(grant.nonce, grant.choice),
-      access_token: choices ? randomBytes(2100).toString("base64url") : randomUUID(),
-      token_type: "Bearer",
-      expires_in: 3600,
-    });
+    return tokenResponse(grant, false);
+
+    function tokenResponse(grant, refreshed) {
+      const refresh = backdate ? randomUUID() : undefined;
+      if (refresh) {
+        refreshGrants.set(refresh, grant);
+        setTimeout(() => refreshGrants.delete(refresh), 3600_000).unref();
+      }
+      return json(response, {
+        // OIDC permits refresh responses to omit the original nonce.
+        id_token: idToken(refreshed ? undefined : grant.nonce, grant.choice, refreshed),
+        access_token: choices ? randomBytes(2100).toString("base64url") : randomUUID(),
+        refresh_token: refresh,
+        token_type: "Bearer",
+        expires_in: 3600,
+      });
+    }
   }
   return json(response, { error: "not_found" }, 404);
 });

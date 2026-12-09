@@ -396,7 +396,11 @@ pub(super) fn proxy_sign_in_path(page: &str) -> String {
                 })
         });
     let target = if local { page } else { "/admin" };
-    format!("{PROXY_PREFIX}start?rd={}", super::path_segment(target))
+    let target = match target.strip_prefix("/admin/") {
+        Some(rest) if rest.is_empty() || rest.starts_with('?') => format!("/admin{rest}"),
+        _ => target.to_owned(),
+    };
+    format!("{PROXY_PREFIX}start?rd={}", super::path_segment(&target))
 }
 
 pub(crate) fn stale_sign_in_href(page: &str) -> String {
@@ -410,9 +414,12 @@ pub(super) fn proxy_sign_out_path(target: Option<&str>) -> String {
     }
 }
 
-pub(super) fn fresh_proxy_sign_in_href(page: &str) -> String {
-    let start = proxy_sign_in_path(page);
-    super::console_url_at_public_origin(&proxy_sign_out_path(Some(&start)))
+pub(super) fn proxy_reentry_href(page: &str, nonce: &str) -> String {
+    super::console_url_at_public_origin(&format!(
+        "{}&nonce={}",
+        proxy_sign_in_path(page),
+        super::path_segment(nonce)
+    ))
 }
 
 /// The panel a planned page shows until the unit that owns it lands.

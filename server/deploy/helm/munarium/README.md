@@ -127,10 +127,12 @@ certificate and use HTTPS probes on the TLS application ports.
 Deploy oauth2-proxy separately and route the public console host through
 it. Keep HTTPS on the upstream and trust Server's issuing CA from the
 proxy. The explicit plaintext-upstream exception uses `tls.enabled: false`
-with an HTTPS `tls.publicUrl`. Set the proxy's
-`OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER=true`, request `offline_access`,
-and configure `OAUTH2_PROXY_COOKIE_REFRESH` below the ID-token lifetime
-(`30m` for one-hour tokens). Follow the
+with an HTTPS `tls.publicUrl`. For oauth2-proxy 7.12.0, mount an alpha
+configuration that injects `Authorization: Bearer <ID token>` and allows
+the console's nonce on `/oauth2/start`. Request `offline_access` and
+configure `OAUTH2_PROXY_COOKIE_REFRESH` below the ID-token lifetime
+(`30m` for one-hour tokens). If a browser-facing ingress fronts the proxy,
+configure it to remove the proxy's `Gap-Auth` response header. Follow the
 [proxy sign-on guide](../../../docs/guides/console-proxy-sign-on.md)
 for values, mapping and recovery steps.
 

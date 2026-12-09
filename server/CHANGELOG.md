@@ -16,8 +16,11 @@ for registry availability, digests and public signing instructions. The detailed
   cleared even on the login page.
 
 - Proxy console sign-out can end identity-provider SSO with
-  `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL`. Sign-out and revocation require a
-  newer ID token before Server creates a replacement console session.
+  `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL`. After sign-out or revocation,
+  a refreshed proxy token cannot reopen the session. **Sign in again**
+  starts a new OIDC authorization and accepts a backdated ID token
+  immediately. `/admin/` serves the console overview, whose sign-in return
+  path is `/admin`.
   [Proxy console sign-out](docs/guides/console-proxy-sign-on.md#sign-out-and-revocation)
 
 ## 1.6.0
