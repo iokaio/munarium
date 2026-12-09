@@ -13,6 +13,13 @@ source and artifact stores. Keep the 1.5 deployment configuration for
 rollback. Apply 1.6-only settings when you change the corresponding image
 tag. [Certificate, proxy, and client setup](transport-security.md)
 
+On either path, if Matrix sets `MUNARIUM_MATRIX_TARGET_SERVER_VERSION`,
+change it to `1.6.0` when you upgrade Matrix, or remove it to use Matrix
+1.6's default. A retained `1.5.x` value makes Matrix's `/version` report
+`minor_drift` instead of `exact`. Evidence ids minted under a non-exact
+answer may not resolve on Server, so do not mint them until Matrix
+reports `exact`.
+
 ## Path A. HTTPS end to end
 
 Configure your load balancer, ingress, or sign-on proxy to verify HTTPS
@@ -87,7 +94,9 @@ and key variables for plaintext listeners.
    changes.
 3. Upgrade Matrix with `MUNARIUM_MATRIX_TLS=disabled`. Also set
    `MUNARIUM_MATRIX_OUTBOUND_TLS=optional` if its Server URL or operator
-   issuer uses HTTP.
+   issuer uses HTTP. Update or remove `MUNARIUM_MATRIX_TARGET_SERVER_VERSION`
+   as described above, then confirm that Matrix `/version` reports
+   `exact`.
 4. Check startup warnings, the console banner, and the transport
    findings in **Settings** and **Needs attention**. Check readiness
    and product calls. Keep an explicit `http://` address for CLI or SDK
