@@ -222,6 +222,9 @@ Restart does not resume a run automatically, and posting a new run does not
 resume an older run. See [run recovery](../ops/clustering.md#diagnosing-a-crash-orphaned-run)
 for effect/checkpoint ambiguity and rollout limits.
 
+`GET /admin/` serves the same overview as `GET /admin`. Proxy sign-in
+links use `/admin` as the overview return path.
+
 The browser console supports proxy sign-on, management-token sign-in and
 an opt-in first-run token for the default tenant. Console browser sessions
 and the bootstrap token are scoped to `/admin`. For the sign-in and

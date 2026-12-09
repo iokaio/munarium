@@ -13,11 +13,14 @@ services:
     dns: *dns
   proxy:
     dns: *dns
+    environment:
+      OAUTH2_PROXY_COOKIE_REFRESH: 5s
   browser:
     dns: *dns
   issuer:
     environment:
       Q01_ISSUER: ${Q01_ISSUER}
+      Q01_TOKEN_BACKDATE_SECONDS: "300"
   dns-check:
     profiles: [checks]
     image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89

@@ -58,7 +58,7 @@ policy recovery checks. A missing or failed check is not release evidence.
 The upgrade rehearsal prepares synthetic collection and source rows with SQL.
 The 1.5.3 Server builds and enrolls both the 1,024- and 768-dimension indexes
 through its semantic job API. The rehearsal checks migration 0092 on the
-baseline and migrations 0100 and 0101 on the candidate. It checks both indexes after the upgrade,
+baseline and migrations 0100 through 0103 on the candidate. It checks both indexes after the upgrade,
 the 1.5.3 backup restore, and the candidate backup restore. Use the separate
 production recovery procedures for a production database.
 

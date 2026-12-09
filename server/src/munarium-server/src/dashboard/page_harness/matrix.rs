@@ -1093,7 +1093,9 @@ mod tests {
     use super::*;
     use crate::{
         console_oidc::tests::Issuer,
-        dashboard::tests::{proxy_request, proxy_test_state, PROXY_TEST_MAPPING},
+        dashboard::tests::{
+            cookie_set, proxy_memory_sign_in, proxy_request, proxy_test_state, PROXY_TEST_MAPPING,
+        },
     };
 
     #[tokio::test]
@@ -1237,6 +1239,8 @@ mod tests {
             "s06-b",
         );
         let state = proxy_test_state(&issuer, config, mapping.path(), false).await;
+        let alice_session = proxy_handle(&state, &issuer, issuer.claims("alice")).await;
+        let bob_session = proxy_handle(&state, &issuer, bob_claims).await;
 
         for (path, upstream, owner_content) in [
             (
@@ -1266,12 +1270,12 @@ mod tests {
                     }),
                 ),
             );
-            let (status, body) = proxy_page(&state, path, &bob).await;
+            let (status, body) = proxy_page(&state, path, &bob, Some(&bob_session)).await;
             assert_eq!(status, 200, "owner of {path}");
             assert!(body.contains(owner_content), "owner of {path}");
 
             let start = stub.seen().len();
-            let (status, body) = proxy_page(&state, path, &alice).await;
+            let (status, body) = proxy_page(&state, path, &alice, Some(&alice_session)).await;
             assert_eq!(status, 404, "other tenant requesting {path}");
             assert_eq!(
                 state_markers(&body),
@@ -1408,7 +1412,8 @@ mod tests {
                 "subject":"alice", "actor":"alice", "via":"server-console", "auth_disabled":false
             })));
             let state = proxy_test_state(&issuer, config.clone(), mapping.path(), false).await;
-            let (status, body) = proxy_page(&state, path, &token).await;
+            let session = proxy_handle(&state, &issuer, issuer.claims("alice")).await;
+            let (status, body) = proxy_page(&state, path, &token, Some(&session)).await;
             assert_eq!(status, 200, "{body}");
             assert!(!body.contains(r#"type="password""#), "{body}");
             assert!(!body.contains(&token), "{body}");
@@ -1447,8 +1452,9 @@ mod tests {
                 Some((&issuer.url, "s06-a")),
             );
             let state = proxy_test_state(&issuer, config, mapping.path(), false).await;
+            let session = proxy_handle(&state, &issuer, issuer.claims("alice")).await;
             for &path in MATRIX_PAGES {
-                let (status, body) = proxy_page(&state, path, &token).await;
+                let (status, body) = proxy_page(&state, path, &token, Some(&session)).await;
                 assert_eq!(status, 200, "{path}");
                 assert_eq!(
                     body.contains("Your sign-in token is forwarded to Matrix without TLS."),
@@ -1467,9 +1473,11 @@ mod tests {
                 true,
                 Some((&issuer.url, "s06-b")),
             );
+            // The old console session already cached Matrix's original grant.
+            let session = proxy_handle(&state, &issuer, issuer.claims("alice")).await;
             let count = stub.seen().len();
             for &path in MATRIX_PAGES {
-                let (status, body) = proxy_page(&state, path, &token).await;
+                let (status, body) = proxy_page(&state, path, &token, Some(&session)).await;
                 assert_eq!(status, 200, "{path}");
                 assert!(body.contains("operator_tenant_mismatch"), "{path}");
                 assert!(!body.contains("job-queued</a>"), "{path}");
@@ -1495,7 +1503,7 @@ mod tests {
             .copied()
             .chain([super::AUTHOR, "/admin/matrix/author/apply"])
         {
-            let (status, body) = proxy_page(&state, path, &expired).await;
+            let (status, body) = proxy_page(&state, path, &expired, None).await;
             let expected = super::super::super::states::stale_sign_in_href(path);
             if status != 401
                 || !body.contains("data-state=\"stale-sign-in\"")
@@ -1514,8 +1522,22 @@ mod tests {
         file
     }
 
-    async fn proxy_page(state: &Arc<AppState>, path: &str, token: &str) -> (u16, String) {
-        let response = proxy_request(state, path, Some(token), None, None).await;
+    async fn proxy_handle(
+        state: &Arc<AppState>,
+        issuer: &Issuer,
+        claims: serde_json::Value,
+    ) -> String {
+        let response = proxy_memory_sign_in(state, issuer, "/admin/operators", claims).await;
+        cookie_set(&response, crate::console_sessions::SESSION_COOKIE).unwrap()
+    }
+
+    async fn proxy_page(
+        state: &Arc<AppState>,
+        path: &str,
+        token: &str,
+        handle: Option<&str>,
+    ) -> (u16, String) {
+        let response = proxy_request(state, path, Some(token), handle, None).await;
         let status = response.status().as_u16();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await

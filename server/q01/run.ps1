@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Dry', 'Start', 'Upstream', 'Check', 'Stop')]
+    [ValidateSet('Rehearsal', 'Dry', 'Start', 'Upstream', 'Check', 'Stop')]
     [string]$Command
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$dry = $Command -eq 'Dry'
-$project = if ($dry) { 'q01fix-dry' } else { 'q01-live' }
+$dry = $Command -in 'Dry', 'Rehearsal'
+$project = if ($dry) { 'q01-fix2-rehearsal' } else { 'q01-live' }
 $serverRoot = Split-Path $PSScriptRoot
 $repo = Split-Path $serverRoot
 $scratch = Join-Path $serverRoot 'scratch/q01'
@@ -169,6 +169,21 @@ function Read-Database([string]$Database, [string]$Query) {
     Invoke-Compose exec -T postgres psql -X -U smoke -d $Database -At -v ON_ERROR_STOP=1 -c $Query 2>$null
 }
 
+function Check-RefreshedTokens {
+    $reasons = Read-Database smoke @'
+SELECT DISTINCT a.refusal_code
+  FROM console_actions a
+  JOIN console_proxy_session_watermarks w USING (tenant_id, issuer, subject)
+ WHERE a.action = 'sign-in.refused' AND a.outcome = 'refused'
+   AND a.refusal_code = CASE WHEN w.signed_out THEN 'signed_out' ELSE 'session_revoked' END
+   AND a.at >= w.ended_at
+   AND substring(a.display_name FROM '^Refreshed fixture operator ([0-9]+)$')::bigint
+       > extract(epoch FROM w.ended_at)
+'@
+    Result 'F5 revoke: Server verified a refresh ID token issued after revocation' ('session_revoked' -in $reasons)
+    Result 'F5 sign-out: Server verified a refresh ID token issued after sign-out' ('signed_out' -in $reasons)
+}
+
 function Compare-Journal {
     $ok = $false
     try {
@@ -225,6 +240,7 @@ function Check-Pass {
     if ($env:Q01_PASS -eq 'main') {
         Compare-Journal
         Check-Sync
+        if ($dry) { Check-RefreshedTokens }
     }
     if ($dry) { return }
     if ($env:Q01_PASS -eq 'main') {
@@ -312,7 +328,7 @@ Assert-Ignored $settings
 Assert-Ignored "$state/identity.yaml"
 $startedHere = $false
 try {
-    if ($Command -in 'Start', 'Dry') {
+    if ($Command -eq 'Start' -or $dry) {
         if (Test-Path -LiteralPath $stateFile) { throw 'A qualification project already exists. Stop it before restarting.' }
         if (!$dry -and !(Test-Path -LiteralPath $settings)) { throw 'Create server/scratch/q01/.env from server/q01/.env.example.' }
         $label = "label=com.docker.compose.project=$project"

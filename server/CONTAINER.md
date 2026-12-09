@@ -218,7 +218,7 @@ AMD64 rehearsal exercised the upgrade from 1.5.2 and compatible backup
 restores on synthetic data.
 
 The prepared 1.6.0 release uses the published 1.5.3 OCI index above as its
-upgrade baseline. Its rehearsal checks migrations 0100 and 0101, startup refusal when
+upgrade baseline. Its rehearsal checks migrations 0100 through 0103, startup refusal when
 TLS files are missing, and successful startup with the explicit plaintext
 opt-out.
 

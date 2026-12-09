@@ -161,6 +161,8 @@ resuming work.
 | Server | 0099 | Adds a nullable Matrix decision ID separate from the console action request UUID. Existing actions have no decision ID. |
 | Server | 0100 | Records an optional decision reason for console applies and mapping decisions. Accepts mapping decision IDs up to 256 characters. Existing rows have no reason. |
 | Server | 0101 | Records the latest proxy session sign-out or revocation per tenant, issuer and subject. Seeds the watermark from retained proxy session rows. |
+| Server | 0102 | Adds a one-time OIDC nonce for re-entry after proxy sign-out or revocation. |
+| Server | 0103 | Tracks whether re-entry is pending and preserves the latest session end for audit. |
 | Matrix | 0017 | Adds operator display to the journal. |
 | Matrix | 0018 | Adds job error fields and moves legacy failure text out of run IDs. Legacy error codes remain unknown. |
 | Matrix | 0019 | Adds an index for journal lookup by asset. |

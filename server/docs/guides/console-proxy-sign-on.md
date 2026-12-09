@@ -78,25 +78,68 @@ together for more than a minute so Server has time to pick up the new key.
 ## Proxy and Server both serve HTTPS
 
 Send the console's public traffic through oauth2-proxy. Set
-`OAUTH2_PROXY_CLIENT_ID`, `OAUTH2_PROXY_CLIENT_SECRET`,
-`OAUTH2_PROXY_OIDC_ISSUER_URL` and `OAUTH2_PROXY_COOKIE_SECRET` from the
-client registration and proxy secrets. Use the following oauth2-proxy
-options, substituting the public and backend names.
+`OAUTH2_PROXY_COOKIE_SECRET` from the proxy secret and put the client
+registration and issuer in the provider YAML. Use these core options
+alongside `--alpha-config=<file>`, substituting the public name and
+the operator email domain.
 
 ```text
---provider=oidc
 --redirect-url=https://<console-host>/oauth2/callback
---upstream=https://<server-host>:8080/
 --email-domain=<operator-email-domain>
---scope=openid email profile offline_access
---pass-authorization-header=true
 --cookie-secure=true
 --cookie-refresh=30m
---code-challenge-method=S256
 --skip-provider-button=true
+--skip-auth-route=GET=^/$
 --auth-logging=false
 --request-logging=false
 ```
+
+In oauth2-proxy 7.12.0, `--alpha-config` selects the core flag set. Legacy
+flags such as `--provider`, `--upstream`, `--scope`,
+`--pass-authorization-header` and `--code-challenge-method` cause an
+unknown-flag startup error. Move the listener, upstream, provider, PKCE
+and header injection settings into the YAML. Map legacy
+`OAUTH2_PROXY_CLIENT_ID`, `OAUTH2_PROXY_CLIENT_SECRET` and
+`OAUTH2_PROXY_OIDC_ISSUER_URL` to `providers[].clientID`,
+`providers[].clientSecret` (or `clientSecretFile`) and
+`providers[].oidcConfig.issuerURL`. Those environment variables supply a
+value only when the YAML explicitly expands them with `${...}`. To
+convert an existing deployment, run `--convert-config-to-alpha` with its
+legacy settings before switching to `--alpha-config`. Keep the conversion
+output private if it contains secrets.
+[v7.12.0 configuration loader](https://github.com/oauth2-proxy/oauth2-proxy/blob/v7.12.0/main.go)
+
+Use this fragment in the OIDC provider entry. The
+[rehearsal configuration](../../q01/proxy.yaml) shows the listener,
+upstream and request header configuration as well.
+
+```yaml
+oidcConfig:
+  # Merge this into the existing oidcConfig.
+  insecureSkipNonce: true
+loginURLParameters:
+  - name: nonce
+    allow:
+      - pattern: '^mcs-[0-9a-f]{32}$'
+```
+
+Set `insecureSkipNonce: true` explicitly. Alpha YAML defaults it to false
+in 7.12.0. If omitted, the proxy adds a second nonce on the re-entry
+authorization request, which can break the callback. Its nonce check
+also rejects refreshed ID tokens that omit the nonce. The proxy still
+validates state and S256 PKCE. Server verifies the signed ID token and
+checks the one-time nonce for session re-entry. Preserve the header
+injection that replaces inbound Authorization with `Bearer <ID token>`. For a
+managed proxy, pass the nonce from the explicit start URL to the IdP
+authorization request, and choose an IdP that echoes it in the ID token.
+[v7.12.0 OIDC provider](https://github.com/oauth2-proxy/oauth2-proxy/blob/v7.12.0/providers/oidc.go)
+[OpenID Connect nonce and refresh rules](https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokenResponse)
+
+oauth2-proxy 7.12.0 emits a `Gap-Auth` response header containing the
+signed-in email or username. It has no setting to suppress the header.
+If an outer NGINX reverse proxy serves browsers, add
+`proxy_hide_header Gap-Auth;` to its route to oauth2-proxy.
+[oauth2-proxy 7.12.0 source](https://github.com/oauth2-proxy/oauth2-proxy/blob/v7.12.0/oauthproxy.go)
 
 Choose the proxy's email admission policy for your organization. Set
 `OAUTH2_PROXY_COOKIE_REFRESH` (equivalent to `--cookie-refresh`) to at
@@ -196,8 +239,8 @@ and allowlist its host in oauth2-proxy with `--whitelist-domain`. Server
 validates the URL at startup. **Sign out** ends the Server session and
 sends the browser through `/oauth2/sign_out` to clear the proxy cookie
 before visiting the configured URL. Without this setting, the identity
-provider's SSO session survives sign-out and can silently issue a new ID
-token when you reopen the console.
+provider's SSO session survives sign-out. The IdP can reuse SSO during a
+deliberate sign-in, and Server still requires the new authorization.
 
 For Microsoft Entra, use
 `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/logout` and add
@@ -206,16 +249,30 @@ console origin, including its trailing slash. Register that return URI
 on the Entra app and allowlist `login.microsoftonline.com` in oauth2-proxy.
 Let anonymous `GET /` requests reach Server with oauth2-proxy's
 `--skip-auth-route=GET=^/$`. Server serves the **Signed out** page at this
-route when the provider logout URL is configured. Reopening `/admin` should
+route even when sign-out clears only the proxy cookie. Reopening `/admin` should
 show Entra's sign-in or account picker. [Microsoft Entra sign-out](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc#send-a-sign-out-request)
 
-After sign-out or revocation, Server refuses to create another session
-for the same tenant, issuer and subject from an ID token whose `iat` is
-at or before the recorded end time. A rejected request shows **Signed
-out** or **Session revoked**. Choose **Sign in again** to clear the proxy
-session and start a new sign-in. Server requires a token issued after
-the recorded end time. If you retry in the same second and still see
-the refusal, wait a second and choose **Sign in again**.
+After sign-out or revocation, the old console cookie is refused. The same
+tenant, issuer and subject can open a replacement only with a verified
+ID token that echoes the one-time nonce in **Sign in again**. Choose
+that link from the **Signed out** or **Session revoked** page. It starts
+at `/oauth2/start?rd=<page>&nonce=<challenge>`. A new authorization can
+reuse IdP SSO and restores access immediately even if the IdP backdates
+`iat` and `nbf`. Refresh and plain page reloads cannot supply the nonce.
+If the link returns to the same refusal, check the proxy's nonce
+forwarding and the IdP's ID token configuration.
+
+Successful re-entry clears the pending end. Later expiry shows
+**Your sign-in needs refreshing**, and a fresh browser can sign in
+normally. When no end is pending, losing a console cookie can leave an
+older row live until it expires or is revoked. Existing sessions keep
+their own handles and are independently revocable.
+
+On the memory store, the first sign-in for each tenant, issuer and subject
+after startup also requires **Continue sign-in**. A restart loses the
+previous session ends, so this step prevents an old proxy cookie from
+reopening an ended session. PostgreSQL keeps those ends across restarts
+and only requires a challenge when an end is pending.
 
 For break-glass access, open `/admin/login?token=1` on a protected
 direct route to Server, or configure the proxy to let that specific login

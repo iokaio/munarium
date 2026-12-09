@@ -70,6 +70,7 @@ class EvidenceTest(unittest.TestCase):
 
     def test_requires_success_for_each_new_upgrade_check(self):
         for check in ('migration-0100-applied', 'migration-0101-applied',
+                      'migration-0102-applied', 'migration-0103-applied',
                       'tls-default-refuses-plaintext', 'tls-opt-out-starts'):
             for missing in (True, False):
                 with self.subTest(check=check, missing=missing), self.assertRaises(ValueError):

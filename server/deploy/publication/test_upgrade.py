@@ -75,13 +75,17 @@ class UpgradeTest(unittest.TestCase):
         with patch.object(upgrade, 'docker', return_value='92') as docker:
             upgrade.verify_migrations('fixture-db', 92)
             self.assertIn('HAVING bool_and(success)', docker.call_args.args[-1])
-        with patch.object(upgrade, 'docker', return_value='101') as docker:
-            upgrade.verify_migrations('fixture-db', 101, also_required=100)
-            self.assertIn('HAVING bool_and(success) AND bool_or(version = 100)', docker.call_args.args[-1])
-        for observed in ('', '92', '100', '102'):
+        required = (100, 101, 102)
+        with patch.object(upgrade, 'docker', return_value='103') as docker:
+            upgrade.verify_migrations('fixture-db', 103, also_required=required)
+            sql = docker.call_args.args[-1]
+            self.assertIn('HAVING bool_and(success)', sql)
+            for version in required:
+                self.assertIn(f'AND bool_or(version = {version})', sql)
+        for observed in ('', '92', '102', '104'):
             with self.subTest(observed=observed), patch.object(upgrade, 'docker', return_value=observed):
-                with self.assertRaisesRegex(ValueError, 'expected successful migrations through 0101, including 0100'):
-                    upgrade.verify_migrations('fixture-db', 101, also_required=100)
+                with self.assertRaisesRegex(ValueError, 'expected successful migrations through 0103, including 0100, 0101, 0102'):
+                    upgrade.verify_migrations('fixture-db', 103, also_required=required)
 
     def test_tls_refusal_requires_a_failed_exit_and_the_documented_message(self):
         message = ('MUNARIUM_TLS_CERT_FILE is not set. '

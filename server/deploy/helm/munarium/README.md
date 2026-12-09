@@ -127,10 +127,19 @@ certificate and use HTTPS probes on the TLS application ports.
 Deploy oauth2-proxy separately and route the public console host through
 it. Keep HTTPS on the upstream and trust Server's issuing CA from the
 proxy. The explicit plaintext-upstream exception uses `tls.enabled: false`
-with an HTTPS `tls.publicUrl`. Set the proxy's
-`OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER=true`, request `offline_access`,
-and configure `OAUTH2_PROXY_COOKIE_REFRESH` below the ID-token lifetime
-(`30m` for one-hour tokens). Follow the
+with an HTTPS `tls.publicUrl`. For oauth2-proxy 7.12.0, mount an alpha
+configuration that injects `Authorization: Bearer <ID token>` and allows
+the console's nonce on `/oauth2/start`. Explicitly set
+`oidcConfig.insecureSkipNonce: true` on the provider. It defaults to false
+in alpha YAML, which adds a second nonce at sign-in and rejects refreshed
+tokens without a nonce. With `--alpha-config`, legacy provider and
+upstream flags cause startup errors. Move them and the settings from
+`OAUTH2_PROXY_CLIENT_ID`, `OAUTH2_PROXY_CLIENT_SECRET` and
+`OAUTH2_PROXY_OIDC_ISSUER_URL` into the YAML or expand those variables in
+the YAML. Request `offline_access` and
+configure `OAUTH2_PROXY_COOKIE_REFRESH` below the ID-token lifetime
+(`30m` for one-hour tokens). If a browser-facing ingress fronts the proxy,
+configure it to remove the proxy's `Gap-Auth` response header. Follow the
 [proxy sign-on guide](../../../docs/guides/console-proxy-sign-on.md)
 for values, mapping and recovery steps.
 

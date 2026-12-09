@@ -30,6 +30,8 @@ REQUIRED_UPGRADE_CHECKS = SEMANTIC_UPGRADE_CHECKS | {
     'migration-0092-applied',
     'migration-0100-applied',
     'migration-0101-applied',
+    'migration-0102-applied',
+    'migration-0103-applied',
     'tls-default-refuses-plaintext',
     'tls-opt-out-starts',
 }

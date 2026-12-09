@@ -24,7 +24,10 @@ operator map assigns your tenant and grants either `view` for reads or
 If the console shows **stale sign-in**, use **Sign in again** and review
 the action before submitting it again. Break-glass access uses
 `/admin/login?token=1` on the protected route set up by your deployment
-operator. [Proxy sign-on and recovery](console-proxy-sign-on.md)
+operator. After sign-out or revocation, choose **Sign in again** to
+start a new authorization and restore access immediately. Reloading an
+ended session keeps it refused even if the proxy refreshes its ID token.
+[Proxy sign-on and recovery](console-proxy-sign-on.md#sign-out-and-revocation)
 
 ## Overview and needs attention
 

@@ -25,6 +25,7 @@ UPGRADE_CHECKS = frozenset({
     'legacy-1024-fixture-searchable-after-upgrade', 'semantic-768-fixture-searchable-after-upgrade',
     'legacy-1024-fixture-searchable-after-restore', 'semantic-768-fixture-searchable-after-restore',
     'migration-0092-applied', 'migration-0100-applied', 'migration-0101-applied',
+    'migration-0102-applied', 'migration-0103-applied',
     'tls-default-refuses-plaintext', 'tls-opt-out-starts',
 })
 DIGEST = re.compile(r'^sha256:[0-9a-f]{64}$')
