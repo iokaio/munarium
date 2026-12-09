@@ -570,9 +570,12 @@ async fn proxy_signed_out(
     let headers = response.headers_mut();
     headers.insert(
         axum::http::header::CACHE_CONTROL,
-        "no-store".parse().unwrap(),
+        axum::http::HeaderValue::from_static("no-store"),
     );
-    headers.append(axum::http::header::VARY, "Cookie".parse().unwrap());
+    headers.append(
+        axum::http::header::VARY,
+        axum::http::HeaderValue::from_static("Cookie"),
+    );
     response
 }
 
