@@ -6438,7 +6438,7 @@ operators:
         assert!(body.contains("<h2>Your sign-in needs refreshing</h2>"));
         assert!(!body.contains("&amp;nonce="));
         assert_eq!(
-            audit_rows(state, tenant, "sign-in.refused")[0]
+            audit_rows(state, tenant, "sign-in.refused").await[0]
                 .refusal_code
                 .as_deref(),
             Some("session_required")
