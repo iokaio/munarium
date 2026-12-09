@@ -153,16 +153,20 @@ fn comparison_html(
 }
 
 fn failure_panel(error: &Error) -> String {
+    matrix_failure_panel(error, PAGE, "Matrix identity comparison", GUIDE)
+}
+
+pub(super) fn matrix_failure_panel(error: &Error, page: &str, label: &str, guide: &str) -> String {
     let matrix_registry = format!(
         "https://github.com/iokaio/munarium-matrix/blob/{PUBLISHER_REVISION}/docs/errors.md"
     );
     let panel = match error {
         Error::NotConfigured(setting) => Panel::NotConfigured {
-            feature: "Matrix identity comparison",
+            feature: label,
             setting,
-            guide: GUIDE,
+            guide,
         },
-        Error::StaleSignIn => Panel::StaleSignIn { page: PAGE },
+        Error::StaleSignIn => Panel::StaleSignIn { page },
         Error::NotSupported { version, feature } => Panel::NotSupported {
             service: "Matrix",
             version,
@@ -177,7 +181,7 @@ fn failure_panel(error: &Error) -> String {
             service: "Matrix",
             host,
             last_good: *last_good,
-            reload: PAGE,
+            reload: page,
             tls: tls.map(panel_tls),
         },
         Error::Refused {
@@ -232,6 +236,7 @@ mod tests {
             csrf: String::new(),
             binding: String::new(),
             session: None,
+            bootstrap: false,
             instance: "test".into(),
             store: "memory",
             operator: Some(Operator {

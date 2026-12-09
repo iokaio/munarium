@@ -217,6 +217,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn console_documentation_links_use_the_server_package_version() {
+        let version = env!("CARGO_PKG_VERSION");
+        let release = format!("https://github.com/iokaio/munarium/blob/v{version}/server/docs/");
+        assert_eq!(crate::dashboard::DOCS_BASE, release);
+    }
+
     /// ClearView U11: every documentation link the operator console prints
     /// names a file that exists under docs/, every console page links at
     /// least one, and the links point at this repository's docs tree.

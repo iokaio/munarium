@@ -817,6 +817,43 @@
         "coverage": "Store and report tests cover isolation, paging and outcome updates."
       }
     },
+    "console_proxy_session_watermarks": {
+      "retrieval_exclusion": {
+        "read": "Holds proxy identity, session end metadata and the current re-entry nonce.",
+        "cleanup": "Collection exclusion does not change the watermark.",
+        "holds": "No hold API.",
+        "restore": "Restore with the console session state.",
+        "coverage": "Migration inventory and PostgreSQL console session tests."
+      },
+      "access_revocation": {
+        "read": "While re-entry is pending for a tenant, issuer and subject, session creation requires a signature-verified ID token whose nonce matches the current one-time challenge. Ordinary token refresh cannot complete re-entry.",
+        "cleanup": "The watermark remains after the associated session is pruned.",
+        "holds": "Evidence holds grant no authority.",
+        "restore": "An older backup can predate the watermark. Force fresh proxy sign-ins before serving restored state.",
+        "coverage": "PostgreSQL tests cover cross-replica refresh refusal, backdated deliberate re-entry, consumed nonce replay and ordinary sign-in after recovery."
+      },
+      "logical_removal": {
+        "read": "A later explicit end supersedes the previous watermark for the same identity.",
+        "cleanup": "Deliberate re-entry rotates the nonce and clears the pending state in the session creation transaction. The last end is retained as history.",
+        "holds": "No hold API.",
+        "restore": "Preserve the latest known end when restoring access state.",
+        "coverage": "PostgreSQL tests cover sign-out followed by revocation."
+      },
+      "physical_erasure": {
+        "read": "No per-identity erasure API.",
+        "cleanup": "Retained for the life of the database. The token verifier enforces expiry but sets no maximum token lifetime.",
+        "holds": "No row-level hold.",
+        "restore": "Database operators control retained copies.",
+        "coverage": "No erasure or backup-restore conformance suite."
+      },
+      "protected_retention": {
+        "read": "Server uses the row internally. The tenant's console action report records refusals.",
+        "cleanup": "No scheduled pruning.",
+        "holds": "No legal-hold API.",
+        "restore": "Preserve the watermark alongside restored console session rows.",
+        "coverage": "Console sign-in refusal tests cover tenant-scoped audit."
+      }
+    },
     "console_sessions": {
       "retrieval_exclusion": {
         "read": "Holds no corpus content; collection exclusion does not apply.",
@@ -826,7 +863,7 @@
         "coverage": "Gap: no universal exclusion fixture across all surfaces."
       },
       "access_revocation": {
-        "read": "Sign-out and console revocation set revoked_at; every replica sharing the database refuses the handle from its next request. Token sessions re-resolve the bound static credential. Proxy sessions require a verified ID token for the same issuer and subject and a current grant for the same tenant and role. A session is honoured only while its environment's console fleet mode is enabled at the epoch it was issued under; console-fleet disable increments the epoch, so a re-enabled fleet refuses every earlier handle.",
+        "read": "Sign-out and console revocation set revoked_at; every replica sharing the database refuses the handle from its next request. Token sessions re-resolve the bound static credential. Proxy sessions require a verified ID token for the same issuer and subject and a current grant for the same tenant and role. A session is honoured only while its environment's console fleet mode is enabled at the epoch it was issued under; console-fleet disable increments the epoch, so a re-enabled fleet refuses every earlier handle. Bootstrap sessions recheck the default-tenant bootstrap record and are refused at expiry or retirement.",
         "cleanup": "Revocation and expiry do not delete the row before pruning.",
         "holds": "Retention/hold grants no authority.",
         "restore": "An older backup can predate a revocation; run munarium-server console-fleet disable after restore (or revoke all console sessions) before serving (docs/design/console-sessions.md#rollback).",
@@ -926,6 +963,44 @@
         "holds": "Evidence holds are separate; no legal-hold API here.",
         "restore": "Preserve the epoch; never restore a lower epoch over a higher one.",
         "coverage": "History fixtures prove their stated invariants, not general retention deadlines."
+      }
+    },
+    "console_bootstrap": {
+      "retrieval_exclusion": {
+        "read": "The console reads bootstrap eligibility and the credential hash for sign-in. The row holds no corpus content.",
+        "cleanup": "Retrieval exclusion does not change the issuance record.",
+        "holds": "No evidence hold applies.",
+        "restore": "The record grants no retrieval access.",
+        "coverage": "Console tests exercise credential and tenant scope."
+      },
+      "access_revocation": {
+        "read": "The default-tenant credential and its sessions are refused at expiry or retirement. Each request checks current console configuration and record eligibility.",
+        "cleanup": "Retirement moves the expiry to issue time and keeps the record.",
+        "holds": "Retention grants no access.",
+        "restore": "A backup can predate issuance or retirement. Restore with bootstrap disabled when recovering a deployment.",
+        "coverage": "PostgreSQL console tests cover expiry, retirement and session refusal across replicas."
+      },
+      "logical_removal": {
+        "read": "An expired or retired record cannot authorize sign-in or cause a second issuance.",
+        "cleanup": "The row stays as the database issuance marker.",
+        "holds": "No hold operation.",
+        "restore": "Preserve the issuance marker during recovery.",
+        "coverage": "PostgreSQL tests exercise once-only issuance and expiry."
+      },
+      "physical_erasure": {
+        "read": "The console has no bootstrap-record erasure operation.",
+        "cleanup": "The database does not automatically purge the hash or lifecycle timestamps.",
+        "holds": "No per-row hold.",
+        "restore": "Database backups can contain the marker and hash.",
+        "coverage": "No all-copy erasure contract."
+      },
+      "protected_retention": {
+        "read": "Server uses the retained row to enforce one issuance per database.",
+        "cleanup": "Keep the record after expiry or replacement.",
+        "copies": "Database backups can retain the hash and lifecycle timestamps.",
+        "holds": "No legal-hold API.",
+        "restore": "Preserve the marker and any retirement when restoring from backup.",
+        "coverage": "PostgreSQL fixtures exercise retention of expired and retired records."
       }
     }
   },
@@ -2721,14 +2796,20 @@
         "outcome": "text",
         "refusal_code": "text",
         "detail": "text",
-        "duration_ms": "bigint"
+        "duration_ms": "bigint",
+        "token_sign_in_kind": "text",
+        "decision_id": "text",
+        "reason": "text"
       },
-      "content": "Tenant-scoped console action attempts with operator attribution, public target identifiers, request IDs, outcomes and duration. Credentials and form secrets are excluded.",
+      "content": "Tenant-scoped console action attempts with operator attribution, public target identifiers, request IDs, outcomes and duration. Nullable decision IDs and reasons record Matrix author and mapping decisions. Decision IDs correlate with the Matrix journal. Credentials and form secrets are excluded. A nullable token sign-in kind records bootstrap and break-glass attribution.",
       "json_content": {},
       "owner": "Tenant console operators and management callers. The database operator controls retained copies.",
       "policy": "console_actions",
       "origins": [
         "src/munarium-store-pg/migrations/0094_console_actions.sql",
+        "src/munarium-store-pg/migrations/0098_console_bootstrap.sql",
+        "src/munarium-store-pg/migrations/0099_console_action_decision_id.sql",
+        "src/munarium-store-pg/migrations/0100_console_action_reason.sql",
         "src/munarium-server/src/console_audit.rs"
       ]
     },
@@ -2752,9 +2833,10 @@
         "auth_kind": "text",
         "issuer": "text",
         "subject": "text",
-        "display_name": "text"
+        "display_name": "text",
+        "bootstrap": "boolean"
       },
-      "content": "Console sign-in records: opaque handle digest, public session id, tenant and role, sign-in kind, proxy issuer, subject and display name or the static credential digest, server-side CSRF/plan binding secret, signing-in replica, times, expiry and revocation, and deployment environment and fleet epoch. Raw tokens and handles are absent.",
+      "content": "Console sign-in records: opaque handle digest, public session id, tenant and role, sign-in kind, proxy issuer, subject and display name or the static credential digest, server-side CSRF/plan binding secret, signing-in replica, times, expiry and revocation, and deployment environment and fleet epoch. Raw tokens and handles are absent. A nullable flag identifies sessions bound to the bootstrap record.",
       "json_content": {},
       "owner": "Tenant console operators (mgmt role) and the database operator, who controls retained copies and the fleet-wide rollback revocation.",
       "policy": "console_sessions",
@@ -2762,6 +2844,28 @@
         "src/munarium-store-pg/migrations/0050_console_sessions.sql",
         "src/munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql",
         "src/munarium-store-pg/migrations/0093_console_proxy_identity.sql",
+        "src/munarium-store-pg/migrations/0098_console_bootstrap.sql",
+        "src/munarium-server/src/console_sessions.rs"
+      ]
+    },
+    "console_proxy_session_watermarks": {
+      "columns": {
+        "tenant_id": "text",
+        "issuer": "text",
+        "subject": "text",
+        "ended_at": "timestamptz",
+        "signed_out": "boolean",
+        "reentry_nonce": "text",
+        "reentry_pending": "boolean"
+      },
+      "content": "Latest proxy-session sign-out or revocation for each tenant, issuer and subject, its reason, pending re-entry state and one-time nonce. Stores no token or session handle.",
+      "json_content": {},
+      "owner": "Server console session store and the database operator responsible for backups.",
+      "policy": "console_proxy_session_watermarks",
+      "origins": [
+        "src/munarium-store-pg/migrations/0101_console_proxy_session_watermarks.sql",
+        "src/munarium-store-pg/migrations/0102_console_proxy_reentry_nonce.sql",
+        "src/munarium-store-pg/migrations/0103_console_proxy_reentry_pending.sql",
         "src/munarium-server/src/console_sessions.rs"
       ]
     },
@@ -3141,6 +3245,22 @@
       "origins": [
         "src/munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql",
         "src/munarium-server/src/replica_fleet.rs"
+      ]
+    },
+    "console_bootstrap": {
+      "columns": {
+        "tenant_id": "text",
+        "token_hash": "text",
+        "issued_at": "timestamptz",
+        "expires_at": "timestamptz"
+      },
+      "content": "Singleton record with scope, hash, issue time and expiry of the first-run console token. The plaintext credential is absent.",
+      "json_content": {},
+      "owner": "The database operator controls retained copies. Server grants access only to the default tenant.",
+      "policy": "console_bootstrap",
+      "origins": [
+        "src/munarium-store-pg/migrations/0098_console_bootstrap.sql",
+        "src/munarium-server/src/console_bootstrap.rs"
       ]
     }
   },

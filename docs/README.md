@@ -28,6 +28,8 @@ product, its APIs, its configuration and how to run the Docker image inside anot
 
 | Document | What it is |
 |---|---|
+| [roadmap.md](roadmap.md) | Planned 1.7 changes and workarounds in 1.6 |
+| [marketplaces.md](marketplaces.md) | Analysis for 1.7 of listing Server, Matrix and Lens on the AWS, Azure and Google Cloud marketplaces: listing types, pricing, onboarding, technical gaps and work units |
 | [HISTORY.md](HISTORY.md) | The current state of the repository and a dated history of its releases and significant efforts |
 | [reorg-map.md](reorg-map.md) | The move map for the reorganization of 6 December 2026: what moved, what stayed and why |
 | [ai/README.md](ai/README.md) | Documentation written for AI agents |
@@ -74,6 +76,7 @@ How to carry out a task. Server guides are in `server/docs/guides/`, client guid
 
 | Document | What it is |
 |---|---|
+| [Operator console](../server/docs/guides/console.md) | Monitor Server, review and run Matrix actions, and manage inference, access, and audit |
 | [Platform features](../server/docs/guides/platform-features.md) | The walkthrough: uid, capability tokens, collections, runbook v2, sessions, reports |
 | [Managing keys and secrets](../server/docs/guides/managing-key-and-secrets.md) | Provider keys, Docker secrets, PostgreSQL passwords, rotation and revocation |
 | [Monetary accounting](../server/docs/guides/monetary-accounting.md) | Optional monetary reports: tariffs, attempts, coverage and reconciliation |
@@ -169,6 +172,7 @@ beside their code under `server/deploy/`.
 |---|---|
 | [SECURITY.md](../SECURITY.md) | How to report a vulnerability privately |
 | [Security posture](../server/docs/security-posture.md) | The trust model: the API-management layer as the boundary, the uid contract, capability tokens |
+| [Transport security](../server/docs/guides/transport-security.md) | TLS for Server, Matrix, and Lens, including proxy and client trust |
 | [Authority audit](../server/docs/security/authority-audit.md) | How authority is constructed and rechecked, and the limits |
 | [Compliance readiness](../server/docs/security/compliance-readiness.md) | A worklist for planning an assessment |
 | [Panic boundaries](../server/docs/panic-boundaries.md) | The production panic policy and its enforced lints |
@@ -181,6 +185,7 @@ beside their code under `server/deploy/`.
 | [Releasing](../server/docs/guides/releasing.md) | The maintainer's procedure: rehearsal, certification, approval, promotion |
 | [Publication record](../server/CONTAINER.md#versions-and-verification) | Image digests, signing identities and qualification for each release |
 | [Server changelog](../server/CHANGELOG.md), [client changelog](../clients/CHANGELOG.md) | Source release notes |
+| [Server 1.6](../server/docs/guides/server-1.6.md) | Upgrade from 1.5, transport paths, migrations, and rollback |
 | [Server 1.5](../server/docs/guides/server-1.5.md) | Changes since 1.4.0, the 1.5.1 through [1.5.3](../server/docs/guides/server-1.5.md#server-153) releases, migrations 0043 to 0092, upgrade and rollback |
 | [Server 1.4](../server/docs/guides/server-1.4.md) | Haiku 5.5, Governance Platform changes, upgrade |
 | [Server 1.3](../server/docs/guides/server-1.3.md), [1.3.0 release notes](../server/docs/guides/release-notes-1.3.0.md) | Changes since 1.2.1, and all 42 pull requests in detail |
@@ -204,7 +209,7 @@ disagrees with the code or the reference pages, the code is right.
 | [Console sessions](../server/docs/design/console-sessions.md) | Revocable console sessions |
 | [1.5.3 console review (input to the 1.6.0 plan)](../server/docs/design/console-ui-1.5.4/README.md) | Screenshots of every console page in 1.5.3, defects, gaps and the candidates that feed the 1.6.0 plan |
 | [Unified console 1.6.0 plan](../server/docs/design/unified-console-1.6.0/README.md) | Proposed plan for one operator console for Server, Matrix and Lens: pages, settings, identity, work units and release |
-| [Console proxy sign-on](../server/docs/design/console-proxy-sign-on.md) | Proposed 1.6.0 sign-on for the unified console through an authenticating proxy, with operator identity passed to Matrix |
+| [Console proxy sign-on](../server/docs/design/console-proxy-sign-on.md) | 1.6.0 sign-on for the unified console through an authenticating proxy, with operator identity passed to Matrix |
 | [Artifact damage](../server/docs/design/artifact-damage.md) | Verifier identities, damage findings and repair clearance |
 | [PDF isolation measurements](../server/docs/design/pdf-isolation-measurements.md) | Isolated PDF extraction measurements and the frozen defaults |
 | [Repository handoffs](../server/docs/design/repository-handoffs.md) | Matrix reconciliation and Lens delivery |

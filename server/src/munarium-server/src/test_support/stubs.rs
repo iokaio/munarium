@@ -108,6 +108,14 @@ impl Transport {
 pub(crate) enum Reply {
     /// A JSON body with this status.
     Json(u16, Value),
+    /// Respond only when the caller sends the expected JSON body.
+    MatchJson {
+        request: Value,
+        status: u16,
+        response: Value,
+    },
+    /// An applied asset served verbatim as YAML.
+    Yaml(String),
     /// An RFC 9457 problem document with a refusal `code`, as Matrix and
     /// Server send.
     Problem {
@@ -131,9 +139,27 @@ impl Reply {
         }
     }
 
-    async fn respond(self) -> Response {
+    async fn respond(self, request: Request) -> Response {
         match self {
             Reply::Json(status, body) => (status_of(status), axum::Json(body)).into_response(),
+            Reply::MatchJson {
+                request: expected,
+                status,
+                response,
+            } => {
+                let received = axum::body::to_bytes(request.into_body(), 4096)
+                    .await
+                    .ok()
+                    .and_then(|body| serde_json::from_slice::<Value>(&body).ok());
+                if received.as_ref() == Some(&expected) {
+                    (status_of(status), axum::Json(response)).into_response()
+                } else {
+                    StatusCode::BAD_REQUEST.into_response()
+                }
+            }
+            Reply::Yaml(body) => {
+                ([(header::CONTENT_TYPE, "text/yaml; charset=utf-8")], body).into_response()
+            }
             Reply::Problem {
                 status,
                 code,
@@ -173,12 +199,14 @@ fn status_of(code: u16) -> StatusCode {
 pub(crate) struct Seen {
     pub method: String,
     pub path: String,
+    pub query: Option<String>,
     /// Lower-case names; values that are not UTF-8 are dropped.
     pub headers: Vec<(String, String)>,
 }
 
 struct Inner {
     routes: Mutex<HashMap<(String, String), Reply>>,
+    operator_routes: Mutex<HashMap<(String, String, String), Reply>>,
     fallback: Mutex<Reply>,
     seen: Mutex<Vec<Seen>>,
     connections: AtomicUsize,
@@ -204,6 +232,7 @@ impl Stub {
     pub(crate) async fn start(pki: &RunPki, transport: Transport) -> Stub {
         let inner = Arc::new(Inner {
             routes: Mutex::new(HashMap::new()),
+            operator_routes: Mutex::new(HashMap::new()),
             fallback: Mutex::new(Reply::problem(404, "not_found", "no such route")),
             seen: Mutex::new(Vec::new()),
             connections: AtomicUsize::new(0),
@@ -268,6 +297,29 @@ impl Stub {
             .insert((method.to_ascii_uppercase(), path.to_string()), reply);
     }
 
+    /// Answer a request with this exact path and query.
+    pub(crate) fn set_query(&self, method: &str, path: &str, query: &str, reply: Reply) {
+        self.set(method, &format!("{path}?{query}"), reply);
+    }
+
+    /// Override a Matrix route for a specific forwarded test ID token.
+    pub(crate) fn set_for_operator(
+        &self,
+        operator_token: &str,
+        method: &str,
+        path: &str,
+        reply: Reply,
+    ) {
+        self.inner.operator_routes.lock().unwrap().insert(
+            (
+                operator_token.to_string(),
+                method.to_ascii_uppercase(),
+                path.to_string(),
+            ),
+            reply,
+        );
+    }
+
     /// Answer every route not [`set`](Stub::set) with `reply`.
     pub(crate) fn set_fallback(&self, reply: Reply) {
         *self.inner.fallback.lock().unwrap() = reply;
@@ -303,16 +355,31 @@ async fn handle(State(inner): State<Arc<Inner>>, req: Request) -> Response {
     inner.seen.lock().unwrap().push(Seen {
         method: method.clone(),
         path: path.clone(),
+        query: req.uri().query().map(str::to_owned),
         headers,
     });
-    let reply = inner
-        .routes
-        .lock()
-        .unwrap()
-        .get(&(method, path))
-        .cloned()
+    let reply = req
+        .headers()
+        .get("x-munarium-operator-token")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|token| {
+            inner
+                .operator_routes
+                .lock()
+                .unwrap()
+                .get(&(token.to_string(), method.clone(), path.clone()))
+                .cloned()
+        })
+        .or_else(|| {
+            let routes = inner.routes.lock().unwrap();
+            req.uri()
+                .query()
+                .and_then(|query| routes.get(&(method.clone(), format!("{path}?{query}"))))
+                .or_else(|| routes.get(&(method, path)))
+                .cloned()
+        })
         .unwrap_or_else(|| inner.fallback.lock().unwrap().clone());
-    reply.respond().await
+    reply.respond(req).await
 }
 
 struct PlainStubListener {

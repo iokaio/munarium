@@ -60,7 +60,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         )
 }
 
-fn endpoint_path(name: &str) -> String {
+pub(super) fn endpoint_path(name: &str) -> String {
     // The literal bindings tab belongs to the collection inventory.
     let segment = if name == "bindings" {
         "%62indings".into()
@@ -79,11 +79,15 @@ pub(super) fn endpoint_link(name: &str) -> String {
 }
 
 #[derive(Clone)]
-struct Observation {
+pub(super) struct Observation {
     checked: DateTime<Utc>,
     last_answer: Option<DateTime<Utc>>,
     version: Option<String>,
-    readiness: &'static str,
+    pub(super) readiness: &'static str,
+    pub(super) readiness_issue: Option<&'static str>,
+    pub(super) readiness_unavailable: bool,
+    pub(super) tls_issue: Option<&'static str>,
+    pub(super) mismatched_models: Option<i64>,
 }
 
 #[derive(Default)]
@@ -103,7 +107,12 @@ impl InferenceStatusCache {
         (cached.revision == config.review_revision()).then(|| cached.observation.clone())
     }
 
-    fn record(
+    pub(super) fn recent(&self, tenant: &str, config: &LoadedConfig) -> Option<Observation> {
+        self.get(tenant, config)
+            .filter(|observed| Utc::now() - observed.checked < chrono::Duration::seconds(30))
+    }
+
+    pub(super) fn record(
         &self,
         tenant: &str,
         config: &LoadedConfig,
@@ -124,6 +133,35 @@ impl InferenceStatusCache {
                 .as_ref()
                 .and_then(|value| value.version.clone()),
             readiness: status_label(&status.readiness.state),
+            readiness_issue: [
+                (&status.readiness.state, status.readiness.reason),
+                (&status.models.state, status.models.reason),
+            ]
+            .into_iter()
+            .find_map(|(state, reason)| {
+                (matches!(
+                    state,
+                    StatusState::NotReady | StatusState::Refused | StatusState::Unreachable
+                ) && reason != Some("plaintext_refused"))
+                .then(|| status_label(state))
+            }),
+            readiness_unavailable: matches!(status.readiness.state, StatusState::Error),
+            tls_issue: [status.readiness.reason, status.models.reason]
+                .into_iter()
+                .flatten()
+                .find(|reason| reason.starts_with("tls_")),
+            mismatched_models: status.models.data.as_ref().map(|_| {
+                status
+                    .comparison
+                    .iter()
+                    .filter(|row| {
+                        matches!(
+                            row.reason,
+                            Some("model_not_listed" | "stage_mismatch" | "dimension_mismatch")
+                        )
+                    })
+                    .count() as i64
+            }),
         };
         if let Ok(mut entries) = self.entries.lock() {
             let key = (tenant.into(), config.doc.metadata.name.clone());
@@ -163,8 +201,11 @@ fn disabled(state: &AppState) -> String {
         String::new()
     } else {
         format!(
-            r#"<div class="card" data-state="not-configured">Inference is disabled on this replica. Set <code>MUNARIUM_INFERENCE=enabled</code> to allow inference and conformance probes. See <a href="{}{GUIDE}">the inference guide</a>.</div>"#,
-            super::DOCS_BASE
+            r#"<div class="card" data-state="not-configured">Inference is disabled on this replica. Set <code>MUNARIUM_INFERENCE=enabled</code> to allow inference and conformance probes. See {}.</div>"#,
+            super::link(
+                &format!("{}{GUIDE}", super::DOCS_BASE),
+                "the inference guide"
+            )
         )
     }
 }
@@ -383,8 +424,7 @@ async fn endpoint_rows(state: &AppState, pool: &PgPool, tenant: &str) -> Result<
             let readiness = state
                 .inference
                 .console_status
-                .get(tenant, config)
-                .filter(|observed| Utc::now() - observed.checked < chrono::Duration::seconds(30))
+                .recent(tenant, config)
                 .map_or("No recent check", |observed| observed.readiness);
             vec![
                 endpoint_link(name),
@@ -538,7 +578,7 @@ fn number<T: ToString>(value: Option<T>) -> String {
     value.map_or_else(|| "—".into(), |value| value.to_string())
 }
 
-fn endpoint_config(config: &LoadedConfig) -> String {
+pub(super) fn endpoint_config(config: &LoadedConfig, settings: bool) -> String {
     let spec = &config.doc.spec;
     let (host, scheme, fingerprint) = transport(spec);
     let profile = spec.inference.as_ref().cloned().unwrap_or_default();
@@ -564,10 +604,17 @@ fn endpoint_config(config: &LoadedConfig) -> String {
             format!("{} {}", p.mode.as_str(), esc(&processing))
         },
     );
-    Panel::Ok(super::kv(&[
+    let transport = if settings && scheme == "plain HTTP" {
+        format!(
+            "{scheme}{}",
+            super::settings::opt_out("plain HTTP, by explicit setting")
+        )
+    } else {
+        scheme.into()
+    };
+    let mut rows = vec![
         ("host", display(&host)),
-        ("transport", scheme.into()),
-        ("endpoint fingerprint", optional(&fingerprint)),
+        ("transport", transport),
         ("credential", credential(spec).into()),
         ("embedding models", joined(&spec.models.embed)),
         ("reranking models", joined(&spec.models.rerank)),
@@ -589,8 +636,11 @@ fn endpoint_config(config: &LoadedConfig) -> String {
             "shadow daily token cap",
             number(spec.budgets.shadow_daily_tokens),
         ),
-    ]))
-    .render()
+    ];
+    if !settings {
+        rows.insert(2, ("endpoint fingerprint", optional(&fingerprint)));
+    }
+    Panel::Ok(super::kv(&rows)).render()
 }
 
 async fn find(state: &AppState, tenant: &str, name: &str) -> Result<LoadedConfig> {
@@ -638,7 +688,7 @@ async fn detail_as(state: &AppState, admin: &AdminCtx, name: &str) -> Response {
     let path = endpoint_path(name);
     let mut body = disabled(state);
     body.push_str("<h2>Stored configuration</h2>");
-    body.push_str(&endpoint_config(&config));
+    body.push_str(&endpoint_config(&config, false));
     body.push_str("<h2>Live check</h2>");
     if admin.read_only() {
         body.push_str(r#"<div class="card" data-state="not-yet-available">Live check needs the mgmt role</div>"#);
@@ -844,7 +894,7 @@ fn status_label(state: &StatusState) -> &'static str {
     match state {
         StatusState::Ready => "ready",
         StatusState::NotReady => "not ready",
-        StatusState::NotOffered => "not supported",
+        StatusState::NotOffered => "not offered",
         StatusState::Refused => "refused",
         StatusState::Unreachable => "unreachable",
         StatusState::Error => "error",
@@ -876,12 +926,10 @@ fn render_status_check<T>(
             Panel::Ok(check.data.as_ref().map(render_data).unwrap_or_default()).render()
         }
         StatusState::NotReady => error_panel("The endpoint is not ready (backend_not_ready)."),
-        StatusState::NotOffered => Panel::NotSupported {
-            service: "This endpoint",
-            version,
-            capability: "/readyz",
-        }
-        .render(),
+        StatusState::NotOffered => format!(
+            r#"<div class="card" data-state="not-supported"><span class="badge">not offered</span> Endpoint version {} does not offer <code>/readyz</code>.</div>"#,
+            esc(version)
+        ),
         StatusState::Refused => {
             let code = check.reason.unwrap_or("service_auth_required");
             let message = if code == "credential_unavailable" {
@@ -913,18 +961,18 @@ fn render_status_check<T>(
     }
 }
 
-fn render_status(status: &InferenceStatusResponse, observed: &Observation, path: &str) -> String {
-    let version = observed.version.as_deref().unwrap_or("unreported");
-    let last = observed
-        .last_answer
-        .as_ref()
-        .map_or_else(|| "never".into(), states::timestamp);
-    let readiness = render_status_check(
+fn render_readiness(
+    status: &InferenceStatusResponse,
+    version: &str,
+    last_answer: Option<DateTime<Utc>>,
+    path: &str,
+) -> String {
+    render_status_check(
         &status.readiness,
         version,
         &status.host,
         path,
-        observed.last_answer,
+        last_answer,
         |ready| {
             let rows = ready
                 .stages
@@ -961,7 +1009,67 @@ fn render_status(status: &InferenceStatusResponse, observed: &Observation, path:
                 "Ready. The endpoint did not publish stage details.",
             )
         },
+    )
+}
+
+pub(super) fn settings_readiness(
+    state: &AppState,
+    tenant: &str,
+    config: &LoadedConfig,
+    status: &InferenceStatusResponse,
+    path: &str,
+) -> String {
+    let observed = state
+        .inference
+        .console_status
+        .record(tenant, config, status);
+    let version = observed.version.as_deref().unwrap_or("unreported");
+    let current_version = status
+        .readiness
+        .data
+        .as_ref()
+        .and_then(|ready| ready.version.as_deref())
+        .unwrap_or("unreported");
+    let mut html = format!(
+        "<p>Endpoint version {}. Readiness describes the worker that replied.</p>",
+        esc(current_version)
     );
+    html.push_str(&render_readiness(
+        status,
+        version,
+        observed.last_answer,
+        path,
+    ));
+    if let Some(ready) = &status.readiness.data {
+        let profile = config
+            .doc
+            .spec
+            .inference
+            .as_ref()
+            .cloned()
+            .unwrap_or_default();
+        let max_batch = profile.max_batch.unwrap_or(32) as u64;
+        let max_bytes = profile.max_request_bytes.unwrap_or(65_536) as u64;
+        for stage in &ready.stages {
+            if max_batch > stage.limits.max_items || max_bytes > stage.limits.max_body_bytes {
+                let _ = write!(
+                    html,
+                    r#"<p class="notice">Server batch or request size exceeds the disclosed {} limits.</p>"#,
+                    esc(&stage.stage)
+                );
+            }
+        }
+    }
+    html
+}
+
+fn render_status(status: &InferenceStatusResponse, observed: &Observation, path: &str) -> String {
+    let version = observed.version.as_deref().unwrap_or("unreported");
+    let last = observed
+        .last_answer
+        .as_ref()
+        .map_or_else(|| "never".into(), states::timestamp);
+    let readiness = render_readiness(status, version, observed.last_answer, path);
     let models = render_status_check(
         &status.models,
         version,
@@ -1172,7 +1280,7 @@ async fn review_probe(
     );
     let body = format!(
         "<p>The probe discovers served models, can spend this tenant's endpoint budget, and records the outcome.</p>{}{}{form}",
-        endpoint_config(&config),
+        endpoint_config(&config, false),
         probe_inputs(&config.doc.spec),
     );
     render(&admin, ACTIVE, &format!("Review probe: {name}"), &body)
@@ -1541,7 +1649,7 @@ mod tests {
         assert!(request(&state, ENDPOINTS, TOKEN, false, None)
             .await
             .1
-            .contains("not supported"));
+            .contains("not offered"));
         assert_eq!(stub.seen().len(), 4);
         let count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM console_actions WHERE tenant_id = $1")

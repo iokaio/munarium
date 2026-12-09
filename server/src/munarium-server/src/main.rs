@@ -44,6 +44,7 @@ mod collections_api;
 mod command_recovery;
 mod config;
 mod console_audit;
+mod console_bootstrap;
 mod console_identity;
 mod console_oidc;
 mod console_sessions;
@@ -113,6 +114,7 @@ mod storage_api;
 mod supervision;
 #[cfg(test)]
 mod test_support;
+mod textdiff;
 mod tls_init;
 mod tokens_api;
 #[cfg(test)]
@@ -221,6 +223,18 @@ async fn serve() {
             std::process::exit(2);
         }
     };
+    let bootstrap = if transport.is_some() {
+        config
+            .console_bootstrap_enabled()
+            .unwrap_or_else(|e| startup_failure(e))
+    } else {
+        false
+    };
+    if config.console_auth_exposed() && transport.is_some() {
+        tracing::warn!(
+            "MUNARIUM_AUTH_MODE=disabled on a non-loopback MUNARIUM_HTTP_ADDR: anyone who can reach the console can use it"
+        );
+    }
     match transport.as_ref().map(|t| (&t.listener, &t.public_url)) {
         Some((listener_tls::ListenerTls::Disabled, Some(url))) if url.https => tracing::warn!(
             public_url = %url.origin,
@@ -361,6 +375,19 @@ async fn serve() {
             std::process::exit(1);
         }
     };
+
+    if let Some(transport) = transport.as_ref() {
+        state
+            .console
+            .configure_deployment(transport.clone(), bootstrap)
+            .unwrap_or_else(|e| startup_failure(e));
+        if let Some(token) = console_bootstrap::initialize(&state)
+            .await
+            .unwrap_or_else(|e| startup_failure(e))
+        {
+            eprintln!("First-run console management token (valid for 24 hours): {token}");
+        }
+    }
 
     // One signal listener for the whole process, installed before any
     // listener binds: a platform that cannot deliver SIGTERM (or the Windows

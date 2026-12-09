@@ -7,6 +7,78 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## Unreleased
 
+- Console OIDC discovery and key fetches preserve IPv4 and IPv6 DNS
+  results for issuers with large address lists, including Entra on
+  IPv4-only Docker networks.
+
+- Proxy logout can return to a public **Signed out** page at the console
+  origin. A rejected console handle requires deliberate sign-in and is
+  cleared even on the login page.
+
+- Proxy console sign-out can end identity-provider SSO with
+  `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL`. After sign-out or revocation,
+  a refreshed proxy token cannot reopen the session. **Sign in again**
+  starts a new OIDC authorization and accepts a backdated ID token
+  immediately. Successful re-entry restores ordinary sign-in and expiry
+  behavior. `/admin/` serves the console overview, whose sign-in return
+  path is `/admin`.
+  [Proxy console sign-out](docs/guides/console-proxy-sign-on.md#sign-out-and-revocation)
+
+## 1.6.0
+
+- The release rehearsal uses the published 1.5.3 image as its upgrade baseline
+  and checks migration 0100, the TLS startup default, and the explicit plaintext opt-out.
+
+- Console help links open in a new tab and follow the running Server version’s release tag.
+
+- See the [1.6 upgrade guide](docs/guides/server-1.6.md) for HTTPS
+  defaults, settings and database migrations, and the
+  [operator console guide](docs/guides/console.md) for the unified console.
+
+- Added a local Playwright tier for the unified console, with desktop and
+  phone captures over verified HTTPS and a plaintext opt-out run.
+
+- Overview shows Server, Matrix, and inference status and previews the
+  console's Needs attention page. The full list links to checks for TLS,
+  identity, jobs, drift, denials, collection indexes, and inference.
+  [Console overview](docs/guides/console.md#overview-and-needs-attention)
+
+- Collection reviews can activate a built index with a same-tenant `rw`
+  credential and enroll or roll back inference against the reviewed binding
+  revision. Capability token issuance supports all seven API scopes and
+  shows the claims for review before minting. [Console guide](docs/guides/console.md)
+
+- The Matrix console can probe and introspect sources, queue sync and reconcile
+  jobs, run verification and query-document slices, reset document passes,
+  acknowledge denials, and make mapping decisions. Results link the Server
+  audit record and Matrix journal by request ID.
+  [Matrix console actions](docs/guides/console.md#run-a-matrix-action)
+
+- Matrix Author in the Server console seeds, validates and diffs asset YAML,
+  exports the draft and its SHA-256 manifest, and supports reviewed applies
+  with a decision ID and protection against stale registry state.
+  [Matrix author guide](docs/guides/console.md#author-assets)
+
+- The console adds opt-in, one-time bootstrap on PostgreSQL, management-token
+  guidance, and operator, role and sign-in kind columns in Console sessions.
+  Console HSTS, plaintext banners and public-origin sign-in links follow
+  the listener and configured public URL.
+
+- The Server console's Matrix group shows readiness, version compatibility,
+  queues and budget totals. Operators can inspect source syncs, document
+  skips and denials, and filtered jobs with their refusal reasons.
+  [Matrix console guide](docs/guides/console.md#matrix)
+
+- The Matrix console tabs in Server show the filterable journal, verification
+  history, mapping promotion gates and jobs, and all seven registry asset kinds.
+  Asset versions show applied YAML and a line-by-line diff with three lines of
+  context. Legacy drift entries are labelled when Matrix omits the asset kind.
+
+- The operator console's read-only Settings page shows effective Server and
+  Matrix configuration, tenant records, and stored and live inference
+  settings. Health links to Settings. The page marks plaintext opt-outs
+  and shows secret presence and certificate file paths.
+
 - The unified console discovers Matrix capabilities over verified HTTPS and
   compares the current operator with Matrix on the Operators page. Split-role
   deployments can set a separate Matrix control address. Document-source pass
@@ -137,7 +209,7 @@ for registry availability, digests and public signing instructions. The detailed
 
 Matrix 1.5.3 replaces declaration-order selection for interactive Mode B with
 a refusal when two or more permitted authorization classes tie at the highest
-access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/9d41986c6b69e88879a93896c2b8513cf1737983/CHANGELOG.md#153--released-2026-12-07)
+access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/CHANGELOG.md#153--released-2026-12-07)
 with Server 1.5.3.
 
 ## 1.5.2 — 2026-12-06

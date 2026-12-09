@@ -13,4 +13,14 @@
 //! tests on them.
 
 pub(crate) mod certs;
+pub(crate) mod rust_sources;
 pub(crate) mod stubs;
+
+// Requests for transport tests. Keeping these literals with test fixtures
+// lets the source guard check the entire console tree, including its tests.
+pub(crate) const FORWARDED_HTTP: &[(&str, &str)] = &[("x-forwarded-proto", "http")];
+pub(crate) const FORWARDED_HTTPS: &[(&str, &str)] = &[
+    ("x-forwarded-proto", "https"),
+    ("forwarded", "proto=https"),
+    ("x-forwarded-ssl", "on"),
+];

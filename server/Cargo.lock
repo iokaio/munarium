@@ -99,6 +99,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "array-const-fn-init"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bcb85e548c05d407fa6faff46b750ba287714ef32afc0f5e15b4641ffd6affb"
+
+[[package]]
 name = "arraydeque"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -663,6 +669,12 @@ checksum = "9481c1c90cbf2ac953f07c8d4a58aa3945c425b7185c9154d67a65e4230da511"
 dependencies = [
  "cfg-if",
 ]
+
+[[package]]
+name = "critical-section"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 
 [[package]]
 name = "crossbeam-channel"
@@ -1422,6 +1434,76 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hickory-net"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea9b43710d47761c90da994eeec7e1bee50095f2b4bcdfd42acd67ca5f814e47"
+dependencies = [
+ "async-trait",
+ "cfg-if",
+ "data-encoding",
+ "futures-channel",
+ "futures-io",
+ "futures-util",
+ "hickory-proto",
+ "idna",
+ "ipnet",
+ "jni",
+ "rand 0.10.2",
+ "thiserror 2.0.20",
+ "tinyvec",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "hickory-proto"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "927c672dc4fd1e4b7cfcb7b751fe1d5766638080b8d243b78165ef660c2061e7"
+dependencies = [
+ "data-encoding",
+ "idna",
+ "ipnet",
+ "jni",
+ "once_cell",
+ "prefix-trie",
+ "rand 0.10.2",
+ "ring",
+ "thiserror 2.0.20",
+ "tinyvec",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "hickory-resolver"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e847eb9a1b4e6bd038c2ff9400aff8ba02b450baa7f691bc56359c9af0418145"
+dependencies = [
+ "cfg-if",
+ "futures-util",
+ "hickory-net",
+ "hickory-proto",
+ "ipconfig",
+ "ipnet",
+ "jni",
+ "moka",
+ "ndk-context",
+ "once_cell",
+ "parking_lot",
+ "rand 0.10.2",
+ "resolv-conf",
+ "smallvec",
+ "system-configuration",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hkdf"
 version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1776,10 +1858,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipconfig"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d40460c0ce33d6ce4b0630ad68ff63d6661961c48b6dba35e5a4d81cfb48222"
+dependencies = [
+ "socket2 0.6.5",
+ "widestring",
+ "windows-registry",
+ "windows-result",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a756c3fac73139e83f14c2d742155dd2b78d3ee56597b419a0579b7bdd6dd78"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "itertools"
@@ -2152,7 +2250,7 @@ dependencies = [
 
 [[package]]
 name = "mmp-conformance"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2169,6 +2267,23 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tonic",
+ "uuid",
+]
+
+[[package]]
+name = "moka"
+version = "0.12.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4293f18e7567a1caf3c584855554377025c65e0aa445344d04171f5ad63d19b9"
+dependencies = [
+ "crossbeam-channel",
+ "crossbeam-epoch",
+ "crossbeam-utils",
+ "equivalent",
+ "parking_lot",
+ "portable-atomic",
+ "smallvec",
+ "tagptr",
  "uuid",
 ]
 
@@ -2190,7 +2305,7 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
 name = "munarium-access"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "jsonwebtoken",
  "serde",
@@ -2200,7 +2315,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-api-conv"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "munarium-api-types",
  "munarium-core",
@@ -2208,7 +2323,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-api-types"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "hex",
  "jsonschema",
@@ -2221,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-authoring"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "hex",
  "munarium-runbooks",
@@ -2234,7 +2349,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-azure-auth"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "munarium-core",
  "reqwest 0.12.28",
@@ -2246,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-cli"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "base64",
  "hex",
@@ -2262,7 +2377,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-core"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2280,7 +2395,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-datastore"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "diskann",
  "diskann-vector",
@@ -2296,7 +2411,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-docintel-az"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2312,7 +2427,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-extract"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "calamine",
  "cfb",
@@ -2336,7 +2451,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-platform-identity"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -2347,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-proto"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "prost",
  "prost-types",
@@ -2358,7 +2473,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-providers"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "axum 0.8.9",
@@ -2377,7 +2492,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-retrieval"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "hex",
@@ -2397,7 +2512,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-retrieval-pg"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "hex",
@@ -2418,7 +2533,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-runbooks"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "serde",
  "serde-saphyr",
@@ -2427,7 +2542,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-server"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "axum 0.8.9",
@@ -2436,6 +2551,7 @@ dependencies = [
  "chrono",
  "ed25519-dalek",
  "hex",
+ "hickory-resolver",
  "http-body",
  "jsonwebtoken",
  "munarium-access",
@@ -2484,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-shapes"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "hex",
  "jsonschema",
@@ -2497,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-store-mem"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2511,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-store-objects"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "munarium-core",
@@ -2525,7 +2641,7 @@ dependencies = [
 
 [[package]]
 name = "munarium-store-pg"
-version = "1.5.3"
+version = "1.6.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2546,6 +2662,12 @@ name = "murmurhash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2195bf6aa996a481483b29d62a7663eed3fe39600c460e323f8ff41e90bdd89b"
+
+[[package]]
+name = "ndk-context"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 
 [[package]]
 name = "nix"
@@ -2776,6 +2898,10 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+dependencies = [
+ "critical-section",
+ "portable-atomic",
+]
 
 [[package]]
 name = "oneshot"
@@ -2983,6 +3109,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60f6ce597ecdcc9a098e7fddacb1065093a3d66446fa16c675e7e71d1b5c28e6"
 
 [[package]]
+name = "portable-atomic"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
 name = "postscript"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3010,6 +3142,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
+]
+
+[[package]]
+name = "prefix-trie"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77fe9ec8fb906114b52bc2e9aa142ac11817d0fcd33a32fb2feb94d823ad9a4d"
+dependencies = [
+ "array-const-fn-init",
+ "either",
+ "ipnet",
+ "num-traits",
+ "smallvec",
 ]
 
 [[package]]
@@ -3561,6 +3706,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "resolv-conf"
+version = "0.7.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e061d1b48cb8d38042de4ae0a7a6401009d6143dc80d2e2d6f31f0bdd6470c7"
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3920,9 +4071,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -3947,18 +4098,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4438,6 +4589,33 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "system-configuration"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "501336eb7ba9e417300a6a0fa985721065467aa83a6dcf0422a8e43e4c0328fa"
+dependencies = [
+ "bitflags 2.13.1",
+ "core-foundation",
+ "system-configuration-sys",
+]
+
+[[package]]
+name = "system-configuration-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
+name = "tagptr"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
 name = "tantivy"
@@ -5348,6 +5526,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
 name = "winapi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5418,6 +5602,17 @@ name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
+name = "windows-registry"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
+dependencies = [
+ "windows-link",
+ "windows-result",
+ "windows-strings",
+]
 
 [[package]]
 name = "windows-result"

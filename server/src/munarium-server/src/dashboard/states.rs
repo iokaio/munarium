@@ -26,7 +26,7 @@
 #![allow(dead_code)]
 
 use super::{action, action_plan, admin_auth, csrf_field, csrf_ok, pill, plan_ok, AdminCtx, Tone};
-use super::{render, DOCS_BASE};
+use super::{link, render, DOCS_BASE, DOC_LINK_ATTRS};
 use crate::charts::{esc, STACK_ABOVE_COLUMNS};
 use crate::state::AppState;
 use axum::http::{HeaderMap, StatusCode};
@@ -74,7 +74,7 @@ pub(crate) fn timestamp_text(raw: &str) -> String {
     }
 }
 
-fn parse_stored(raw: &str) -> Option<DateTime<Utc>> {
+pub(super) fn parse_stored(raw: &str) -> Option<DateTime<Utc>> {
     let s = raw.trim();
     if let Ok(t) = DateTime::parse_from_rfc3339(s) {
         return Some(t.with_timezone(&Utc));
@@ -271,11 +271,10 @@ impl Panel<'_> {
             } => boxed(
                 "card",
                 format!(
-                    r#"{} is not configured: <code>{}</code> is not set. See <a href="{}">docs/{}</a>."#,
+                    "{} is not configured: <code>{}</code> is not set. See {}.",
                     esc(feature),
                     esc(setting),
-                    esc(&format!("{DOCS_BASE}{guide}")),
-                    esc(guide)
+                    link(&format!("{DOCS_BASE}{guide}"), &format!("docs/{guide}"))
                 ),
             ),
             Panel::NotSupported {
@@ -332,7 +331,11 @@ impl Panel<'_> {
                     .unwrap_or_default();
                 let code = match registry {
                     Some(href) => {
-                        format!(r#"<code><a href="{}">{}</a></code>"#, esc(href), esc(code))
+                        format!(
+                            r#"<code><a href="{}"{DOC_LINK_ATTRS}>{}</a></code>"#,
+                            esc(href),
+                            esc(code)
+                        )
                     }
                     None => format!("<code>{}</code>", esc(code)),
                 };
@@ -373,18 +376,56 @@ impl Panel<'_> {
 /// not follow links under it. Fixed for now; S-07 may make it configurable.
 pub(crate) const PROXY_PREFIX: &str = "/oauth2/";
 
-/// The proxy's sign-in start, returning to `page`. Only a console path is
-/// accepted as the return target, so the link can never send an operator
-/// to another site; anything else returns to `/admin`. A query is kept,
-/// on `/admin` itself as on any page below it.
-pub(crate) fn stale_sign_in_href(page: &str) -> String {
+/// The proxy's sign-in start, returning to a console page. Retain the
+/// query for valid paths and fall back to the overview for ambiguous ones.
+pub(super) fn proxy_sign_in_path(page: &str) -> String {
+    // A deliberate sign-in must return to an interactive request, even
+    // when an unattended page's passive refresh displayed the link.
+    let page = match page.split_once('?') {
+        Some((path, super::REFRESH_QUERY)) => path,
+        _ => page,
+    };
     let path = page.split('?').next().unwrap_or(page);
     let local = (path == "/admin" || path.starts_with("/admin/"))
+        && !page.contains(['#', '\\'])
         && !page.contains("//")
-        && !page.contains('\\')
-        && !page.chars().any(char::is_control);
+        && !page.chars().any(char::is_control)
+        // A proxy or browser may normalize dot segments. Reject a changed
+        // path and encoded separators or escapes that could change it later.
+        && reqwest::Url::parse(&format!("https://console.invalid{path}"))
+            .is_ok_and(|url| url.path() == path)
+        && path.match_indices('%').all(|(at, _)| {
+            path.get(at + 1..at + 3)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                .is_some_and(|byte| {
+                    !byte.is_ascii_control() && !b"/\\%?#".contains(&byte)
+                })
+        });
     let target = if local { page } else { "/admin" };
-    format!("{PROXY_PREFIX}start?rd={}", super::path_segment(target))
+    let target = match target.strip_prefix("/admin/") {
+        Some(rest) if rest.is_empty() || rest.starts_with('?') => format!("/admin{rest}"),
+        _ => target.to_owned(),
+    };
+    format!("{PROXY_PREFIX}start?rd={}", super::path_segment(&target))
+}
+
+pub(crate) fn stale_sign_in_href(page: &str) -> String {
+    super::console_url_at_public_origin(&proxy_sign_in_path(page))
+}
+
+pub(super) fn proxy_sign_out_path(target: Option<&str>) -> String {
+    match target {
+        Some(target) => format!("{PROXY_PREFIX}sign_out?rd={}", super::path_segment(target)),
+        None => format!("{PROXY_PREFIX}sign_out"),
+    }
+}
+
+pub(super) fn proxy_reentry_href(page: &str, nonce: &str) -> String {
+    super::console_url_at_public_origin(&format!(
+        "{}&nonce={}",
+        proxy_sign_in_path(page),
+        super::path_segment(nonce)
+    ))
 }
 
 /// The panel a planned page shows until the unit that owns it lands.
@@ -736,6 +777,7 @@ mod tests {
             csrf: "c".repeat(64),
             binding: "b".into(),
             session: None,
+            bootstrap: false,
             instance: "i".into(),
             store: "memory",
             operator: None,
@@ -849,7 +891,7 @@ mod tests {
                     request_id: "req-3",
                     registry: Some("https://example.test/errors.md#role_insufficient&x"),
                 },
-                r#"Matrix refused this: <code><a href="https://example.test/errors.md#role_insufficient&amp;x">role_insufficient</a></code>. needs rw · request id <code>req-3</code>"#,
+                r#"Matrix refused this: <code><a href="https://example.test/errors.md#role_insufficient&amp;x" target="_blank" rel="noopener noreferrer">role_insufficient</a></code>. needs rw · request id <code>req-3</code>"#,
                 "badge bad",
             ),
             (
@@ -920,7 +962,7 @@ mod tests {
         let html = cases[1].0.render();
         assert!(
             html.contains(&format!(
-                r#"<a href="{DOCS_BASE}guides/evidence-hierarchy.md">docs/guides/evidence-hierarchy.md</a>"#
+                r#"<a href="{DOCS_BASE}guides/evidence-hierarchy.md"{DOC_LINK_ATTRS}>docs/guides/evidence-hierarchy.md</a>"#
             )),
             "{html}"
         );
@@ -959,6 +1001,10 @@ mod tests {
             stale_sign_in_href("/admin/matrix?x=1"),
             "/oauth2/start?rd=%2Fadmin%2Fmatrix%3Fx%3D1"
         );
+        assert_eq!(
+            stale_sign_in_href("/admin/runbooks/example%401?tab=steps"),
+            "/oauth2/start?rd=%2Fadmin%2Frunbooks%2Fexample%25401%3Ftab%3Dsteps"
+        );
         // The overview keeps its query too.
         assert_eq!(
             stale_sign_in_href("/admin?range=24h"),
@@ -969,6 +1015,15 @@ mod tests {
             "//evil.example/admin",
             "/admin//evil.example",
             "/admin?next=//evil.example",
+            "/admin/../healthz",
+            "/admin/%2e%2E/healthz",
+            "/admin/one/./two",
+            "/admin/%2f%2fevil.example",
+            "/admin/%5cevil.example",
+            "/admin/%252e%252e/healthz",
+            "/admin/%00",
+            "/admin/%ZZ",
+            "/admin#outside",
             "/admin?x=\\evil",
             "/admin?x=\r\nSet-Cookie:a",
             "/administrator?x=1",

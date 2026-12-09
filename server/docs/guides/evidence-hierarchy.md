@@ -206,19 +206,10 @@ That flag is the point of the page. **A layer that refuses on most turns still
 returns 200.** The answers get thinner, the runbook keeps claiming the layer,
 and nothing else on any dashboard goes red.
 
-Everything on that page is a **server-side** fact — how the plane behaved from
-here. Matrix-side facts (sources and their posture, sync runs and checkpoints,
-the budget ledger, the registry with its diffs, promotion gates, the journal)
-live on **Matrix's own operator console**, and since 2026-08-30 this page links
-to it — only when a URL is configured, because an `<a>` to nowhere reads as a
-deployment that has one. **`MUNARIUM_MATRIX_ADMIN_URL`**
-names where a *browser* reaches that console and is used verbatim; unset, the
-link falls back to `<MUNARIUM_MATRIX_BASE_URL>/admin`. The two are distinct
-because the base URL is the service-to-service address — on an internal
-ingress or a cluster DNS name, a person cannot open it — and they coincide only
-where one host serves both, as a single-host compose deployment does. Nothing is duplicated
-between the two consoles, and no crate crosses the tree boundary in either
-direction.
+The Matrix group also reads readiness, sources, document sources, budgets,
+and jobs from Matrix. Use the Server-side reports to see how this Server
+instance serves data views and where evidence layers refuse requests.
+[Matrix console guide](console.md#matrix)
 
 ### Matrix management for the unified console
 
@@ -236,8 +227,10 @@ In token sign-in, reads use the configured bearer with Matrix `mgmt`
 authority. For each write, enter a token with the role shown on the action.
 Resetting a document-source pass and acknowledging a document denial require
 `mgmt`. Other writes require `rw`. `MUNARIUM_CONSOLE_MATRIX_SHARED=disabled` makes
-token sign-in read-only for Matrix. Server verifies that Matrix resolves
-the same tenant before it reads data or submits an action.
+token sign-in read-only for Matrix. Server checks the Matrix identity for
+reads and proxy actions. In shared-credential mode, Matrix checks the
+expected tenant and role on the action request carrying the entered
+token. [Matrix console actions](console.md#run-a-matrix-action)
 
 The Operators page shows the resolved identity from each service. It accepts
 an identity from a Matrix with authentication disabled only when Server also

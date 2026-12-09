@@ -174,7 +174,7 @@ the retention journal before serving.
 
 Matrix 1.5.3 replaces declaration-order selection for interactive Mode B with
 a refusal when two or more permitted authorization classes tie at the highest
-access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/9d41986c6b69e88879a93896c2b8513cf1737983/CHANGELOG.md#153--released-2026-12-07)
+access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/CHANGELOG.md#153--released-2026-12-07)
 with Server 1.5.3.
 
 ## Server 1.5.2

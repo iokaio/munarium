@@ -283,6 +283,25 @@ pub(crate) fn console_proxy_from_lookup(
         Some("proxy") => true,
         _ => return Err("MUNARIUM_CONSOLE_AUTH must be token or proxy".into()),
     };
+    let sign_out_url = get("MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL")
+        .map(|value| {
+            reqwest::Url::parse(&value)
+                .ok()
+                .filter(|url| {
+                    value.split_once("://").is_some_and(|(scheme, rest)| {
+                        scheme.eq_ignore_ascii_case("https") && !rest.starts_with('/')
+                    })
+                        && url.scheme() == "https"
+                        && url.host().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.fragment().is_none()
+                        && !value.contains('\\')
+                        && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+                })
+                .ok_or("MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL must be an HTTPS URL without credentials or a fragment")
+        })
+        .transpose()?;
     let token_sign_in = match (proxy, get("MUNARIUM_CONSOLE_TOKEN_SIGN_IN").as_deref()) {
         (_, None) | (true, Some("enabled")) => true,
         (true, Some("disabled")) => false,
@@ -329,6 +348,7 @@ pub(crate) fn console_proxy_from_lookup(
         mapping,
         header,
         token_sign_in,
+        sign_out_url,
     }))
 }
 
@@ -348,6 +368,25 @@ fn env_or(key: &str, default: &str) -> String {
 }
 
 impl Config {
+    pub(crate) fn console_bootstrap_enabled(&self) -> Result<bool, &'static str> {
+        crate::console_bootstrap::enabled(
+            std::env::var("MUNARIUM_CONSOLE_BOOTSTRAP").ok().as_deref(),
+            &self.store,
+            &self.auth,
+        )
+    }
+
+    pub(crate) fn console_auth_exposed(&self) -> bool {
+        let loopback = self
+            .http_addr
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|addr| addr.ip().is_loopback())
+            || self.http_addr.rsplit_once(':').is_some_and(|(host, port)| {
+                host.eq_ignore_ascii_case("localhost") && port.parse::<u16>().is_ok()
+            });
+        matches!(self.auth, AuthMode::Disabled) && !loopback
+    }
+
     pub fn from_env() -> Result<Self, String> {
         let store = match env_or("MUNARIUM_STORE", "memory").as_str() {
             "postgres" => StoreKind::Postgres,
@@ -374,6 +413,7 @@ impl Config {
                     Err(_) => match std::env::var("MUNARIUM_STATIC_TOKEN_FILE") {
                         Ok(path) => std::fs::read_to_string(&path)
                             .map_err(|e| format!("MUNARIUM_STATIC_TOKEN_FILE {path}: {e}"))?,
+                        Err(_) if std::env::var("MUNARIUM_CONSOLE_BOOTSTRAP").as_deref() == Ok("enabled") => String::new(),
                         Err(_) => {
                             return Err(
                                 "MUNARIUM_AUTH_MODE=static requires MUNARIUM_STATIC_TOKENS or _FILE \

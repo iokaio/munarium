@@ -1,6 +1,9 @@
 # Munarium clients — release notes
 
-## Unreleased
+## 1.6.0
+
+- The Rust, Python, .NET, and Java clients target Server 1.6.0 and declare
+  support for Server 1.6 and 1.5.
 
 - A Server endpoint given as `host:port` now uses TLS in all four SDKs,
   including for gRPC. Change local plaintext targets to `http://host:port`

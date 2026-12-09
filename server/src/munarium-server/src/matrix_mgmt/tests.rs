@@ -13,10 +13,14 @@ const TYPED: &str = "fixture-typed-action-credential";
 const ID: &str = "console-action-7";
 
 fn version() -> Value {
-    serde_json::from_str(include_str!(
+    let mut version: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/matrix-management/version.json"
     ))
-    .unwrap()
+    .unwrap();
+    let caps = version["capabilities"].as_array_mut().unwrap();
+    caps.push(json!(TENANT_GUARD));
+    caps.push(json!(CONDITIONAL_DECISIONS));
+    version
 }
 
 fn who() -> Value {
@@ -37,6 +41,7 @@ fn admin(proxy: bool) -> AdminCtx {
         csrf: String::new(),
         binding: String::new(),
         session: Some("session-a".into()),
+        bootstrap: false,
         instance: "test".into(),
         store: "memory",
         operator: proxy.then(|| Operator {
@@ -254,16 +259,22 @@ async fn shared_write_uses_only_the_typed_credential_and_requires_rw() {
     let client = f.client(&stub);
     let admin = admin(false);
     let typed = Secret::new(TYPED.into());
-    let mut identity = who();
-    identity["operator"] = json!(false);
-    identity["roles"] = json!(["mgmt"]);
-    stub.set("GET", "/v1/whoami", Reply::Json(200, identity.clone()));
+    stub.set(
+        "POST",
+        "/v1/datasources/example/sync",
+        Reply::Json(
+            403,
+            json!({
+                "type": "https://munarium.ioka.io/problems/matrix/forbidden",
+                "detail": format!("Refused {TYPED}"),
+            }),
+        ),
+    );
     assert!(
         matches!(client.sync(&admin, ID, "example", Some(&typed)).await,
-        Err(Error::Refused { code, .. }) if code == "forbidden")
+        Err(Error::Refused { code, message, from_matrix: true, .. })
+        if code == "forbidden" && message == "Refused [redacted]")
     );
-    identity["roles"] = json!(["rw"]);
-    stub.set("GET", "/v1/whoami", Reply::Json(200, identity));
     stub.set(
         "POST",
         "/v1/datasources/example/sync",
@@ -280,24 +291,59 @@ async fn shared_write_uses_only_the_typed_credential_and_requires_rw() {
             .jobs,
         ["job-1"]
     );
-    let writes: Vec<_> = stub
-        .seen()
-        .into_iter()
-        .filter(|r| r.method == "POST")
+    let seen = stub.seen();
+    assert!(!seen.iter().any(|request| request.path == "/v1/whoami"));
+    let writes: Vec<_> = seen
+        .iter()
+        .filter(|request| request.method == "POST")
         .collect();
-    assert_eq!(writes.len(), 1);
-    assert_eq!(
-        header(&writes[0], AUTHORIZATION.as_str()),
-        Some(format!("Bearer {TYPED}").as_str())
-    );
-    assert_eq!(header(&writes[0], CONSOLE_SESSION), Some("session-a"));
-    assert_eq!(header(&writes[0], OPERATOR_TOKEN), None);
+    assert_eq!(writes.len(), 2);
+    for request in writes {
+        assert_eq!(
+            header(request, AUTHORIZATION.as_str()),
+            Some(format!("Bearer {TYPED}").as_str())
+        );
+        assert_eq!(header(request, EXPECTED_TENANT), Some("tenant-a"));
+        assert_eq!(header(request, CONSOLE_SESSION), Some("session-a"));
+        assert_eq!(header(request, OPERATOR_TOKEN), None);
+    }
     assert!(!stub.saw_value(SERVICE));
 }
 
 #[tokio::test]
-async fn document_administration_requires_mgmt_in_both_sign_in_modes() {
-    for proxy in [false, true] {
+async fn a_shared_action_requires_the_expected_tenant_capability() {
+    let f = Fixture::new();
+    let stub = f.matrix().await;
+    let mut advertised = version();
+    advertised["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|capability| capability != TENANT_GUARD);
+    stub.set("GET", "/version", Reply::Json(200, advertised));
+    stub.set(
+        "POST",
+        "/v1/datasources/example/sync",
+        Reply::Json(
+            200,
+            json!({"accepted":1,"jobs":["wrong-tenant-job"],"detail":"queued"}),
+        ),
+    );
+    let typed = Secret::new(TYPED.into());
+    let result = f
+        .client(&stub)
+        .sync(&admin(false), ID, "example", Some(&typed))
+        .await;
+    assert!(
+        matches!(result, Err(Error::Refused { code, .. }) if code == "matrix_capability_missing")
+    );
+    assert!(stub.seen().iter().all(|request| request.path == "/version"));
+    assert!(!stub.saw_value(TYPED));
+}
+
+#[tokio::test]
+async fn document_administration_requires_mgmt_for_proxy_operators() {
+    let proxy = true;
+    {
         let f = Fixture::new();
         let stub = f.matrix().await;
         let admin = admin(proxy);
@@ -310,7 +356,7 @@ async fn document_administration_requires_mgmt_in_both_sign_in_modes() {
         let client = f.client(&stub);
         for error in [
             client
-                .reset_pass(&admin, ID, "docs", token)
+                .reset_pass(&admin, ID, "docs", None, token)
                 .await
                 .unwrap_err(),
             client
@@ -341,7 +387,7 @@ async fn document_administration_requires_mgmt_in_both_sign_in_modes() {
         let client = f.client(&stub);
         assert!(
             client
-                .reset_pass(&admin, ID, "docs", token)
+                .reset_pass(&admin, ID, "docs", None, token)
                 .await
                 .unwrap()
                 .reset
@@ -368,21 +414,62 @@ async fn document_administration_requires_mgmt_in_both_sign_in_modes() {
 }
 
 #[tokio::test]
+async fn asset_apply_refuses_matrix_without_conditional_review_support() {
+    for missing in [CONDITIONAL_DECISIONS, DECISION_ID_CORRELATION] {
+        let f = Fixture::new();
+        let stub = f.matrix().await;
+        let mut partial_version = version();
+        let capabilities = partial_version["capabilities"].as_array_mut().unwrap();
+        capabilities.push(json!(DECISION_ID_CORRELATION));
+        capabilities.retain(|capability| capability.as_str() != Some(missing));
+        stub.set("GET", "/version", Reply::Json(200, partial_version));
+        let client = f.client(&stub);
+        let typed = Secret::new(TYPED.into());
+        let result = client
+            .apply(
+                &admin(false),
+                ID,
+                "{}".into(),
+                AssetApplyReview {
+                    decision_id: "fixture-decision",
+                    reason: "Approved fixture",
+                    latest: None,
+                },
+                Some(&typed),
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(Error::Refused { from_matrix: false, ref code, .. }) if code == "matrix_capability_missing"
+        ));
+        assert!(!stub.seen().iter().any(|call| call.method == "POST"));
+    }
+}
+
+#[tokio::test]
 async fn other_actions_enforce_the_catalogue_and_decisions_use_the_console_request_id() {
     let f = Fixture::new();
     let stub = f.matrix().await;
+    let mut conditional_version = version();
+    conditional_version["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!(CONDITIONAL_DECISIONS), json!(DECISION_ID_CORRELATION)]);
+    stub.set("GET", "/version", Reply::Json(200, conditional_version));
     let client = f.client(&stub);
-    let mut admin = admin(false);
-    // Exercise the Matrix check on each call even though validation is cacheable.
+    let mut admin = admin(true);
+    // Each test case installs a new role, so bypass the per-session identity cache.
     admin.session = None;
-    let typed = Secret::new(TYPED.into());
-    let token = Some(&typed);
+    let token = None;
     let decision = DecisionRequest {
         decision_id: "review-ticket-42".into(),
+        reason: None,
+        expected_promotion: None,
     };
     let promotion = PromoteRequest {
         decision_id: decision.decision_id.clone(),
         reason: None,
+        expected_run: None,
     };
     stub.set_fallback(Reply::Json(
         403,
@@ -398,7 +485,7 @@ async fn other_actions_enforce_the_catalogue_and_decisions_use_the_console_reque
     );
     for role in ["mgmt", "ro", "rw"] {
         let mut identity = who();
-        identity["operator"] = json!(false);
+        identity["operator"] = json!(true);
         identity["roles"] = json!([role]);
         stub.set("GET", "/v1/whoami", Reply::Json(200, identity));
         let before = stub.seen().len();
@@ -434,7 +521,17 @@ async fn other_actions_enforce_the_catalogue_and_decisions_use_the_console_reque
                 .await
                 .map(|_| ()),
             client
-                .apply(&admin, ID, "{}".into(), token)
+                .apply(
+                    &admin,
+                    ID,
+                    "{}".into(),
+                    AssetApplyReview {
+                        decision_id: "fixture-decision",
+                        reason: "Approved fixture",
+                        latest: None,
+                    },
+                    token,
+                )
                 .await
                 .map(|_| ()),
             client
@@ -457,6 +554,11 @@ async fn other_actions_enforce_the_catalogue_and_decisions_use_the_console_reque
             .collect();
         if role == "rw" {
             assert_eq!(posts.len(), results.len());
+            let apply = posts.iter().find(|r| r.path == "/v1/assets").unwrap();
+            assert_eq!(header(apply, REQUEST_ID), Some(ID));
+            assert_eq!(header(apply, DECISION_ID), Some("fixture-decision"));
+            assert_eq!(header(apply, EXPECTED_ASSET_VERSION), Some("absent"));
+
             for action in ["promote", "demote", "rollback"] {
                 let path = format!("/v1/mappings/mapping/{action}");
                 let request = posts.iter().find(|r| r.path == path).unwrap();
@@ -491,7 +593,7 @@ async fn missing_shared_token_prompt_names_the_action_role() {
     let client = f.client(&stub);
     let admin = admin(false);
     let mgmt = client
-        .reset_pass(&admin, ID, "docs", None)
+        .reset_pass(&admin, ID, "docs", None, None)
         .await
         .unwrap_err();
     let rw = client.sync(&admin, ID, "source", None).await.unwrap_err();
@@ -876,7 +978,7 @@ async fn live_journal_lookup_filters_matrix_refusals_by_console_action_id() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, Error::Refused { code, request_id, seen_as: Some(_), .. }
+            matches!(&err, Error::Refused { code, request_id, seen_as: None, .. }
                 if code == "not_covered" && request_id == id),
             "unexpected Matrix refusal: {err:?}"
         );

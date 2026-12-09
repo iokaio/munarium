@@ -570,8 +570,14 @@ async fn round_trip(
         .unwrap()
         .to_string();
     let cookie = format!("{cookie_name}={value}");
-    // A console page with a form, for the CSRF token sign-out needs.
+    // Submit the issue form's GET fields to open the confirmation form.
+    // Its CSRF token also authorizes sign-out for this cookie.
     let page = with(client.get(format!("{base}/admin/tokens/issue")))
+        .query(&[
+            ("review", "1"),
+            ("uid", "tls-fixture"),
+            ("scope_query", "1"),
+        ])
         .header(reqwest::header::COOKIE, &cookie)
         .send()
         .await
@@ -582,6 +588,7 @@ async fn round_trip(
         "the cookie opens the console"
     );
     let body = page.text().await.unwrap();
+    assert!(body.contains("Review capability token"));
     let marker = r#"name="_csrf" value=""#;
     let start = body.find(marker).expect("a CSRF token") + marker.len();
     let csrf = &body[start..start + body[start..].find('"').unwrap()];
@@ -742,5 +749,90 @@ fn one_shot_subcommands_need_no_certificate() {
     assert!(
         stderr.contains("console-fleet requires MUNARIUM_STORE=postgres"),
         "{stderr}"
+    );
+}
+
+// Keep the guard outside the source tree it checks so its forbidden-header
+// literals are never mistaken for reads. Every dashboard Rust file is scanned.
+fn console_sources(path: PathBuf) -> Vec<PathBuf> {
+    let mut pending = vec![path];
+    let mut sources = Vec::new();
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            pending.extend(
+                std::fs::read_dir(path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            sources.push(path);
+        }
+    }
+    sources
+}
+
+fn forwarded_scheme_name(source: &str) -> Option<&'static str> {
+    let mut symbolic = source.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_');
+    if symbolic.any(|name| {
+        matches!(
+            name,
+            "FORWARDED"
+                | "X_FORWARDED_PROTO"
+                | "X_FORWARDED_SSL"
+                | "X_FORWARDED_SCHEME"
+                | "X_URL_SCHEME"
+                | "FRONT_END_HTTPS"
+        )
+    }) {
+        return Some("forwarded scheme header constant");
+    }
+    let source = source.to_ascii_lowercase();
+    [
+        "x-forwarded-proto",
+        "x-forwarded-ssl",
+        "x-forwarded-scheme",
+        "x-url-scheme",
+        "front-end-https",
+        "\"forwarded\"",
+    ]
+    .into_iter()
+    .find(|name| source.contains(name))
+}
+
+#[test]
+fn console_sources_never_read_forwarded_schemes() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let console_modules = std::fs::read_dir(&source)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("console_") && name.ends_with(".rs"))
+        });
+    for path in console_sources(source.join("dashboard"))
+        .into_iter()
+        .chain(console_modules)
+    {
+        if let Some(header) = forwarded_scheme_name(&std::fs::read_to_string(&path).unwrap()) {
+            panic!("{path:?} names a forwarded scheme header: {header}");
+        }
+    }
+}
+
+#[test]
+fn forwarded_scheme_source_guard_checks_nested_console_modules() {
+    let directory = tempfile::tempdir().unwrap();
+    let nested = directory.path().join("matrix");
+    std::fs::create_dir(&nested).unwrap();
+    let source = nested.join("fixture.rs");
+    std::fs::write(&source, r#"headers.get("X-Forwarded-Proto")"#).unwrap();
+    assert_eq!(
+        console_sources(directory.path().into()).as_slice(),
+        std::slice::from_ref(&source)
+    );
+    assert_eq!(
+        forwarded_scheme_name(&std::fs::read_to_string(source).unwrap()),
+        Some("x-forwarded-proto")
     );
 }

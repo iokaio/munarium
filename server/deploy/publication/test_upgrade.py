@@ -72,14 +72,36 @@ class UpgradeTest(unittest.TestCase):
                 verify_semantic_search('http://fixture', 'fixture', 768)
 
     def test_missing_or_unexpected_migration_fails_rehearsal(self):
-        for expected in (91, 92):
-            with patch.object(upgrade, 'docker', return_value=str(expected)) as docker:
-                upgrade.verify_migrations('fixture-db', expected)
-                self.assertIn('HAVING bool_and(success)', docker.call_args.args[-1])
-        for observed in ('', '91', '93'):
+        with patch.object(upgrade, 'docker', return_value='92') as docker:
+            upgrade.verify_migrations('fixture-db', 92)
+            self.assertIn('HAVING bool_and(success)', docker.call_args.args[-1])
+        required = (100, 101, 102)
+        with patch.object(upgrade, 'docker', return_value='103') as docker:
+            upgrade.verify_migrations('fixture-db', 103, also_required=required)
+            sql = docker.call_args.args[-1]
+            self.assertIn('HAVING bool_and(success)', sql)
+            for version in required:
+                self.assertIn(f'AND bool_or(version = {version})', sql)
+        for observed in ('', '92', '102', '104'):
             with self.subTest(observed=observed), patch.object(upgrade, 'docker', return_value=observed):
-                with self.assertRaisesRegex(ValueError, 'expected successful migrations through 0092'):
-                    upgrade.verify_migrations('fixture-db', 92)
+                with self.assertRaisesRegex(ValueError, 'expected successful migrations through 0103, including 0100, 0101, 0102'):
+                    upgrade.verify_migrations('fixture-db', 103, also_required=required)
+
+    def test_tls_refusal_requires_a_failed_exit_and_the_documented_message(self):
+        message = ('MUNARIUM_TLS_CERT_FILE is not set. '
+                   'TLS is the default for the REST and gRPC listeners')
+        for status, log in [('1', message), ('0', message), ('1', 'database error')]:
+            with self.subTest(status=status, log=log):
+                waited = subprocess.CompletedProcess([], 0, stdout=status + '\n', stderr='')
+                logs = subprocess.CompletedProcess([], 0, stdout='', stderr=log)
+                with patch.object(upgrade.subprocess, 'run', side_effect=[waited, logs]) as run:
+                    if status == '1' and log == message:
+                        upgrade.verify_tls_refusal('fixture')
+                        self.assertEqual(run.call_args_list[0].args[0], ['docker', 'wait', 'fixture'])
+                        self.assertEqual(run.call_args_list[1].args[0], ['docker', 'logs', 'fixture'])
+                    else:
+                        with self.assertRaises(ValueError):
+                            upgrade.verify_tls_refusal('fixture')
 
     def test_failed_upgrade_never_writes_a_success_receipt(self):
         archive = MagicMock()
@@ -95,7 +117,7 @@ class UpgradeTest(unittest.TestCase):
              patch.object(upgrade.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
             output = Path(directory) / 'upgrade.json'
             with self.assertRaises(subprocess.CalledProcessError):
-                upgrade.rehearse(Path('fixture.tar'), '1.5.3', 'c' * 40, output)
+                upgrade.rehearse(Path('fixture.tar'), '1.6.0', 'c' * 40, output)
             self.assertFalse(output.exists())
             self.assertTrue(any('oci:layout:candidate' in call.args[0] and any(arg.startswith('docker-archive:') for arg in call.args[0]) for call in run.call_args_list))
             self.assertTrue(any(call.args[0][:3] == ['docker', 'load', '--input'] for call in run.call_args_list))

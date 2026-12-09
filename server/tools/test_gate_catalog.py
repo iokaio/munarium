@@ -224,15 +224,61 @@ class CatalogTests(unittest.TestCase):
             list(management_errors(doc, source, dto)),
         )
 
-    def test_matrix_management_checker_rejects_reset_pass_type_drift(self):
-        route = "/v1/document-sources/{name}/reset-pass"
+    def test_matrix_management_checker_requires_drift_asset_kind(self):
+        route = "/v1/reports/drift"
+        label = f"GET {route}.assets[].kind"
+        properties = {
+            "asset_ref": {"type": "string"},
+            "applied_at": {"type": "string"},
+            "request_id": {"type": ["string", "null"]},
+            "kind": {"type": ["string", "null"]},
+        }
         schema = {
             "type": "object",
-            "properties": {"assetRef": {"type": "string"}, "reset": {"type": "boolean"}},
+            "properties": {
+                "assets": {"type": "array", "items": {"type": "object", "properties": properties}},
+            },
         }
-        doc = {"paths": {route: {"post": {"responses": {"200": {
+        doc = {"paths": {route: {"get": {"responses": {"200": {
             "content": {"application/json": {"schema": schema}}
         }}}}}}
+        source = CLIENT.read_text(encoding="utf-8")
+        dto = DTO.read_text(encoding="utf-8")
+        self.assertFalse(any(item.startswith(f"GET {route}") for item in management_errors(doc, source, dto)))
+        with patch.dict(properties, {"kind": {"type": ["integer", "null"]}}):
+            self.assertIn(f"{label}: expected string, found integer", list(management_errors(doc, source, dto)))
+        del properties["kind"]
+        self.assertIn(f"{label}: field missing", list(management_errors(doc, source, dto)))
+
+    def test_matrix_management_checker_rejects_reset_pass_type_drift(self):
+        route = "/v1/document-sources/{name}/reset-pass"
+        principal = {
+            "type": "object",
+            "properties": {
+                **{key: {"type": "string"} for key in (
+                    "tenant", "issuer", "subject", "display_name", "actor", "via"
+                )},
+                "roles": {"type": "array", "items": {"type": "string"}},
+                "operator": {"type": "boolean"},
+                "auth_disabled": {"type": "boolean"},
+            },
+        }
+        schema = {
+            "type": "object",
+            "properties": {
+                "assetRef": {"type": "string"},
+                "reset": {"type": "boolean"},
+                "principal": principal,
+            },
+        }
+        parameters = [
+            {"name": name, "in": "query"}
+            for name in ("expectedAssetRef", "expectedEnumerationId")
+        ]
+        doc = {"paths": {route: {"post": {
+            "parameters": parameters,
+            "responses": {"200": {"content": {"application/json": {"schema": schema}}}},
+        }}}}
         source = CLIENT.read_text(encoding="utf-8")
         dto = DTO.read_text(encoding="utf-8")
         self.assertFalse(any(
@@ -242,6 +288,11 @@ class CatalogTests(unittest.TestCase):
         self.assertIn(
             f"POST {route}.reset: expected integer, found boolean",
             list(management_errors(doc, source, previous_dto)),
+        )
+        parameters.pop()
+        self.assertIn(
+            f"POST {route}: missing query parameters expectedEnumerationId",
+            list(management_errors(doc, source, dto)),
         )
 
     def test_configured_pin_root_never_falls_back(self):

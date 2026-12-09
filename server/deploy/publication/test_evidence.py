@@ -28,7 +28,7 @@ class EvidenceTest(unittest.TestCase):
         self.manifests = {}
         for arch in ('amd64', 'arm64'):
             config = descriptor({'architecture': arch, 'os': 'linux', 'config': {'Labels': {
-                'org.opencontainers.image.version': '1.5.3',
+                'org.opencontainers.image.version': '1.6.0',
                 'org.opencontainers.image.revision': self.revision, 'org.opencontainers.image.source': 'https://github.com/iokaio/munarium', 'org.opencontainers.image.licenses': 'Apache-2.0'}, 'User': 'nonroot', 'Entrypoint': ['/munarium-server']}})
             manifest = descriptor({'schemaVersion': 2, 'config': config, 'layers': [descriptor({'synthetic': 'layer'})]})
             self.manifests[arch] = manifest['digest']
@@ -52,9 +52,9 @@ class EvidenceTest(unittest.TestCase):
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
         self.doc = {
-            'version': '1.5.3', 'revision': self.revision, 'baseline': evidence.BASELINE,
+            'version': '1.6.0', 'revision': self.revision, 'baseline': evidence.BASELINE,
             'archive_sha256': evidence.hash_file(self.archive), 'index_digest': self.digest,
-            'source_ci': {'revision': self.revision, 'version': '1.5.3', 'checks': [{'name': name, 'id': i + 1, 'conclusion': 'success'} for i, name in enumerate(evidence.REQUIRED_CI)]},
+            'source_ci': {'revision': self.revision, 'version': '1.6.0', 'checks': [{'name': name, 'id': i + 1, 'conclusion': 'success'} for i, name in enumerate(evidence.REQUIRED_CI)]},
             'platforms': {arch: {'revision': self.revision, 'index_digest': self.digest,
                 'manifest_digest': self.manifests[arch], 'architecture': arch, 'stage': 'local',
                 'checks': dict.fromkeys(evidence.PLATFORM_CHECKS, True)} for arch in ('amd64', 'arm64')},
@@ -63,13 +63,26 @@ class EvidenceTest(unittest.TestCase):
         }
 
     def check(self, document):
-        evidence.validate(document, self.archive, '1.5.3', self.revision)
+        evidence.validate(document, self.archive, '1.6.0', self.revision)
 
     def test_complete(self):
         self.check(self.doc)
 
-    def test_workflow_uses_the_reviewed_152_baseline_for_all_three_pins(self):
-        digest = 'sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89'
+    def test_requires_success_for_each_new_upgrade_check(self):
+        for check in ('migration-0100-applied', 'migration-0101-applied',
+                      'migration-0102-applied', 'migration-0103-applied',
+                      'tls-default-refuses-plaintext', 'tls-opt-out-starts'):
+            for missing in (True, False):
+                with self.subTest(check=check, missing=missing), self.assertRaises(ValueError):
+                    document = copy.deepcopy(self.doc)
+                    if missing:
+                        del document['upgrade']['checks'][check]
+                    else:
+                        document['upgrade']['checks'][check] = False
+                    self.check(document)
+
+    def test_workflow_uses_the_reviewed_153_baseline_for_all_three_pins(self):
+        digest = 'sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb'
         baseline = 'docker.io/iokaio/munarium@' + digest
         self.assertEqual(evidence.BASELINE, baseline)
         workflow = Path(__file__).resolve().parents[3] / '.github/workflows/server-release.yml'
@@ -86,8 +99,8 @@ class EvidenceTest(unittest.TestCase):
             lambda x: x['platforms']['amd64'].update(stage='pulled'),
             lambda x: x['platforms']['arm64'].update(architecture='amd64'),
             lambda x: x['platforms']['amd64']['checks'].update({'cli': False}),
-            lambda x: x['upgrade'].update(baseline='docker.io/iokaio/munarium@sha256:e020a0927f19833af235ecc897583cb23637a8c48fddbbc47cf8b730fdd245dc'),
-            lambda x: x.update(version='1.5.2'),
+            lambda x: x['upgrade'].update(baseline='docker.io/iokaio/munarium@sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89'),
+            lambda x: x.update(version='1.5.3'),
             lambda x: x['source_ci']['checks'].pop(),
             lambda x: x['source_ci']['checks'][0].update(conclusion='failure'),
             lambda x: x['upgrade']['checks'].pop('process-reopen'),
@@ -112,7 +125,7 @@ class EvidenceTest(unittest.TestCase):
                                subprocess.CompletedProcess([], 0, self.revision + '\n'),
                                subprocess.CalledProcessError(1, 'git')]
             with self.assertRaises(subprocess.CalledProcessError):
-                evidence.tag_on_main('v1.5.3', self.revision)
+                evidence.tag_on_main('v1.6.0', self.revision)
 
 
 if __name__ == '__main__':

@@ -99,6 +99,35 @@ supply transport, authorization and behavior evidence. The final S-08 pin
 uses Matrix's merged journals and response schemas from #32 and #33.
 The pinned checkout ref is the only additional change to workflow orchestration.
 
+The S-10 integration pin advances to [Matrix M-04e](https://github.com/iokaio/munarium-matrix/commit/853b11af93e75d3a6a718ac35e8acaa82e17327e) for the nullable `kind` field in `GET /v1/reports/drift`.
+The audited extraction checkout and all gate commands retain their existing
+coverage. The catalog regression accepts a nullable string for drift asset
+kind and rejects a missing field or an incompatible type.
+
+The integration pin then advances to [Matrix M-04d](https://github.com/iokaio/munarium-matrix/commit/8034d4d8882e298d723802c6f30237a3aa35b0e6),
+which includes M-04e. The effective configuration response reports file
+readability at startup using the existing presence values. The pinned
+checkout revision is the only workflow change.
+
+The [M-04f integration candidate](https://github.com/iokaio/munarium-matrix/commit/07b91ec104bb41898b67e504b332142452c57bf1)
+provides conditional management writes for S-11 and S-12, including
+management responses with the acting principal and the query-document job
+response schema. The CI checkout uses the same candidate revision as the
+generated pin. Move both to the merged Matrix commit before merging the
+Server integration PR into main.
+
+The [Matrix 1.6 review fixes](https://github.com/iokaio/munarium-matrix/commit/f85457dc4a6513e83fb767a5603f666ad32e7dd3)
+publish the asset-apply decision-reason header. The CI checkout advances to
+the same revision as the generated pin, with the existing contract checks
+intact. Q-01 reads the generated pin from the Server commit it builds.
+
+S-21 moves the publisher pin and CI checkout to the [Matrix 1.6.0 squash merge](https://github.com/iokaio/munarium-matrix/commit/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba).
+Its Git tree is identical to the reviewed Matrix integration publisher.
+
+The [merged Matrix Q-01 DNS follow-up](https://github.com/iokaio/munarium-matrix/commit/3cd27aee64954b9b799a0664513cde3c0f0ff1ef)
+tests verified-TLS issuer discovery and keys with both address families.
+The generated Server pin and CI checkout select the merged revision.
+
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public
 mirror fallback for the two Server CI services, client conformance and the
 independent `cargo-deny` action. To opt in, set repository Actions secrets
@@ -236,6 +265,14 @@ and its anonymous storage. There is no executable-name/port reaping. A forced
 kill can bypass cleanup: the incomplete receipt retains acquired resource IDs
 for inspection, not permission to stop matching unrelated resources. Caller
 environment values and working directory are restored during normal unwinding.
+
+## Console browser tier
+
+Run the [console browser tier](../../ui-smoke/README.md) on Docker Desktop to
+exercise proxy sign-in and capture the rendered pages at desktop and phone
+widths. The tier uses Server, Matrix and the Lens reference backend with a
+generated CA. See the [screenshot index](../design/server-ui-1.6/screenshots/README.md)
+for the pages, action reviews and transport notices covered by the full run.
 
 ## Console page harness
 

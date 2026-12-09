@@ -26,10 +26,42 @@ diagnostics record a redacted reason such as `groups_overage`, separately
 from the API problem slugs in this registry. See the
 [proxy sign-on guide](../guides/console-proxy-sign-on.md).
 
+While an explicit session end is pending, a proxy request without a live
+console handle or a verified ID token bearing the current one-time nonce
+gets an HTML HTTP 401. The audit records `signed_out` or
+`session_revoked` in `refusal_code`. **Sign in again** starts a new OIDC
+authorization. Successful re-entry clears the pending end, and later
+expiry of the replacement session is reported as `session_required`.
+
+An expired or retired first-run token returns the console's invalid-token
+page, and a session issued from it must sign in again. If Server cannot read
+the bootstrap store while checking a first-run token, the console returns
+HTTP 503. Bootstrap configuration errors are reported at startup. See [first-run token sign-in](../guides/console-proxy-sign-on.md#first-run-token-sign-in).
+
 The [console actions report](rest.md#console-actions-report) uses
 `invalid-input` for an invalid cursor, limit or time window and
 `storage-error` when the audit store cannot be read. A row's
 `refusal_code` describes the action's recorded outcome.
+
+Matrix source, document, verification, and mapping actions record the Matrix
+refusal code when Matrix rejects a request. `tenant_mismatch` means the supplied credential belongs to a
+different tenant. `matrix_capability_missing` means the configured Matrix
+process does not advertise the feature required for the action.
+`tenant_unverified` returns HTTP 403 when Matrix authentication is
+disabled and Matrix cannot verify the tenant for a shared-credential action.
+`stale_review` returns HTTP 409, and `typed-mismatch` returns HTTP 422.
+`invalid-slice-date` returns HTTP 422 when a query-document run has an
+invalid date. Enter the date in `YYYY-MM-DD` format.
+Open a fresh review to confirm a changed target. If the result says the
+outcome is unknown, check the Matrix journal by request ID before retrying.
+See [Matrix console actions](../guides/console.md#run-a-matrix-action).
+
+[Matrix Author](../guides/console.md#author-assets) returns an HTML refusal
+with HTTP 413 for drafts over 256 KiB. A confirmation that no longer matches
+the review or a Matrix `stale_review` returns HTTP 409. Validate the draft
+again to review the current applied version. Author records other Matrix
+refusals as `matrix-refused` in the Server console action report. The
+console refusal page shows the Matrix reason.
 
 The [live inference status](rest.md#inference-status-and-report) represents
 upstream failures in its response body. The TLS reason codes shared with
@@ -40,9 +72,16 @@ inference probes and attempts are `tls_not_trusted`, `tls_name_mismatch`,
 `readyz_not_offered`.
 
 The inference console uses these TLS codes to explain an unreachable endpoint.
+The Needs attention page links TLS handshake failures to the affected
+product and marks a timed-out or unreadable check **unavailable**.
 The console records a probe confirmation against a changed configuration as
 `stale-plan` and returns HTTP 409. Open a fresh review to confirm the current
 configuration.
+
+The console returns 409 when a collection action's signed review no longer
+matches the current state, and 422 when the typed collection ID differs from the
+reviewed ID. Reopen the collection and review the current version or binding.
+[Console collection reviews](../guides/console.md#collections)
 
 **ClearView R11.** Some problems carry two optional members,
 identical in REST problem+json and as gRPC `ErrorInfo.metadata` keys of the

@@ -38,8 +38,9 @@ and API references when applying them to a new deployment.
 | [Competitive alignment](design/competitive-alignment.md) | Proposed comparison with the comparable analyst platform, Server/Matrix evidence, integration ownership and the superseded Matrix submodule decision |
 | [Indexing alignment](design/indexing-alignment.md) | Proposed AIRK/Server indexing comparison, existing ClearView work, and prioritized speed and accuracy improvements with acceptance gates |
 | [1.5.3 console review (input to the 1.6.0 plan)](design/console-ui-1.5.4/README.md) | Screenshots of every `/admin` page in the 1.5.3 image, observed defects and UX problems, operator tasks with no UI, and the candidate improvements that feed the 1.6.0 plan |
+| [1.6 console browser captures](design/server-ui-1.6/README.md) | Desktop and phone screenshots from the local browser tier |
 | [Unified console 1.6.0 plan](design/unified-console-1.6.0/README.md) | Proposed plan to make the Server console the single operator UI for Server, Matrix and Lens: navigation, [page specifications](design/unified-console-1.6.0/pages.md), [settings](design/unified-console-1.6.0/settings.md), [Matrix and Lens integration, sign-in and security](design/unified-console-1.6.0/integration.md), and the [work breakdown, tests and release plan](design/unified-console-1.6.0/work-breakdown.md) |
-| [Console proxy sign-on](design/console-proxy-sign-on.md) | Proposed 1.6.0 sign-on for the unified console through an authenticating OIDC proxy, with verified tokens, explicit identity mapping, operator identity passed to Matrix, and break-glass token sign-in |
+| [Console proxy sign-on](design/console-proxy-sign-on.md) | 1.6.0 sign-on for the unified console through an authenticating OIDC proxy, with verified tokens, explicit identity mapping, operator identity passed to Matrix, and break-glass token sign-in |
 | [history/](history/README.md) | Dated pull-request history, editable diagrams, and separately labeled open follow-up work |
 
 ## API reference
@@ -59,11 +60,14 @@ and API references when applying them to a new deployment.
 | Document | What it is |
 |---|---|
 | [guides/releasing.md](guides/releasing.md) | Maintainer rehearsal, image certification, approvals, promotion and manual publication steps |
+| [guides/server-1.6.md](guides/server-1.6.md) | Upgrade from 1.5, configure transport, migrate databases, and plan rollback |
 | [guides/server-1.5.md](guides/server-1.5.md) | Server 1.5 changes, published 1.5.1 through 1.5.3, migrations through 0092, upgrade and rollback by backup restore |
 | [guides/server-1.4.md](guides/server-1.4.md) | Published 1.4.0 (2026-10-09): Haiku 5.5, Governance Platform changes, upgrade, testing, CI and release/deployment checklist |
 | [guides/collection-vocabularies.md](guides/collection-vocabularies.md) | Versioned vocabulary generation, scoped search, collection queries, publication governance, checked answers, original-file authorization and upgrade/rollback |
 | [guides/getting-started.md](guides/getting-started.md) | From the published Docker image to a persistent corpus application: authenticated writes, shapes, runbooks, ingestion, index approval and evidence retrieval, with optional model completion |
-| [guides/console-proxy-sign-on.md](guides/console-proxy-sign-on.md) | Deploy browser proxy sign-on, map operators and configure upstream TLS and break-glass access |
+| [guides/console.md](guides/console.md) | Diagnose problems in Overview and Needs attention, operate Server, Matrix, and inference endpoints, review collection changes and capability grants, and author Matrix assets |
+| [guides/console-proxy-sign-on.md](guides/console-proxy-sign-on.md) | Deploy browser proxy sign-on, configure session recovery after revocation, map operators, and configure upstream TLS or break-glass access |
+| [guides/transport-security.md](guides/transport-security.md) | Configure verified TLS on listeners, upstream hops, and clients, and understand the explicit plaintext exception |
 | [guides/managing-key-and-secrets.md](guides/managing-key-and-secrets.md) | Supported AI providers, environment and Docker file secrets, provider verification, rotation and revocation, PostgreSQL passwords, API tokens and capability signing keys |
 | [guides/datastore.md](guides/datastore.md) | Complete Datastore configuration, Docker storage setup, artifact builds and verification, promotion, serving rollout, fleet gates, testing, rollback and links to the existing references |
 | [guides/measuring-performance.md](guides/measuring-performance.md) | Metrics and persisted performance records, repeatable benchmarks, large ingest/index workloads, retrieval and AI query scaling, bottleneck diagnosis and engineering opportunities |
@@ -104,7 +108,7 @@ and API references when applying them to a new deployment.
 | [ops/deployment-runbook.md](ops/deployment-runbook.md) | Deploying with what ships: gate → build and push the image → install or upgrade the Helm chart (or the example AKS module) → verify the rollout, not the hostname → roll back → backups |
 | [ops/artifact-damage.md](ops/artifact-damage.md) | Opt-in durable artifact damage: enabling it, reading a fleet block, preauthorizing a repair workflow and rolling back safely |
 | [ops/admission.md](ops/admission.md) | Admission by work class: the per-plane ceiling, the opt-in control reserve and heavy bound, the route allowlist and the admission metrics |
-| [ops/troubleshooting.md](ops/troubleshooting.md) | Symptom → check → fix: startup exit codes, error slugs, deployed-environment classics, and the look-at-this-first order |
+| [ops/troubleshooting.md](ops/troubleshooting.md) | Startup and request failures, operator diagnostics, and [effective configuration in the Settings page](ops/troubleshooting.md#check-effective-configuration) |
 | [ops/backup-restore.md](ops/backup-restore.md) | What a database restore covers and does not, and the point-in-time restore procedure for a managed PostgreSQL or a CNPG cell — drill it in your own environment before you need it |
 
 Deployment documentation lives with the deployment code:

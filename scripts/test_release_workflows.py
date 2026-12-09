@@ -30,7 +30,7 @@ jobs:
 
 
 class ReleaseWorkflowTest(unittest.TestCase):
-    def test_upgrade_inventory_requires_each_product_check_and_migration(self):
+    def test_upgrade_inventory_requires_each_semantic_migration_and_tls_check(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'evidence.py'
             path.write_text('UPGRADE_CHECKS = frozenset(' + repr(set(REQUIRED_UPGRADE_CHECKS)) + ')', encoding='utf-8')

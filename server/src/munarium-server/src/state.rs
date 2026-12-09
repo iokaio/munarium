@@ -197,6 +197,7 @@ pub struct AppState {
     /// breaker never sees a second failure so it never trips.
     pub matrix_http: reqwest::Client,
     pub(crate) matrix_management: Option<crate::matrix_mgmt::Client>,
+    pub(crate) settings: crate::dashboard::StartupSettings,
     pub matrix_breaker: Arc<crate::evidence_providers::CircuitBreaker>,
     /// Load-shed ceilings (MUNARIUM_MAX_CONCURRENCY, one per plane): the
     /// capture middleware try-acquires a permit per /v1 (REST) or /mmp.v1.
@@ -789,8 +790,18 @@ impl AppState {
             ),
         }
         let admission = crate::admission::Admission::new(admission);
+        let inference_settings =
+            crate::inference::InferenceSettings::from_env().map_err(KernelError::InvalidInput)?;
+        let settings = crate::dashboard::StartupSettings::capture(
+            &config,
+            &console,
+            proxy.as_ref(),
+            &inference_settings,
+            metrics.index_build_enabled(),
+            |name| std::env::var(name).ok(),
+        );
         let inference = Arc::new(crate::inference::InferenceRuntime::new(
-            crate::inference::InferenceSettings::from_env().map_err(KernelError::InvalidInput)?,
+            inference_settings,
             config.outbound.clone(),
             match &stores {
                 StoreRegistry::Pg(base) => Some(base.pool().clone()),
@@ -806,6 +817,11 @@ impl AppState {
             std::time::Duration::from_secs(5),
             &config.outbound,
         )?;
+        if config.matrix_admin_url.is_some() {
+            tracing::warn!(
+                "MUNARIUM_MATRIX_ADMIN_URL is ignored. Use the Matrix pages in the Server console."
+            );
+        }
         let matrix_management =
             crate::matrix_mgmt::Client::from_config(&config).map_err(KernelError::InvalidInput)?;
         let matrix_breaker = Arc::new(crate::evidence_providers::CircuitBreaker::default());
@@ -833,6 +849,7 @@ impl AppState {
             platform,
             matrix_http,
             matrix_management,
+            settings,
             matrix_breaker,
             config,
             stores,
@@ -1063,12 +1080,6 @@ impl AppState {
         }
     }
 
-    /// The configured source-bytes backend id (az | s3 | gcs | file | pg |
-    /// mem) — the /admin health page's configuration table (2026-08-27).
-    pub fn source_backend_id(&self) -> &'static str {
-        self.sources.backend_id()
-    }
-
     /// The evidence plane. Handlers reach it through here so there is one
     /// place the backend choice is made.
     pub fn evidence(&self) -> &Arc<dyn munarium_core::evidence::EvidenceStore> {
@@ -1083,11 +1094,6 @@ impl AppState {
     /// The bytes store, for artifact blobs under the reserved keyspace.
     pub fn source_store(&self) -> &Arc<dyn SourceStore> {
         &self.sources
-    }
-
-    /// The configured document-intelligence provider id, if any.
-    pub fn doc_intel_id(&self) -> Option<&'static str> {
-        self.doc_intel.as_ref().map(|p| p.id())
     }
 
     /// The retrieval mode this process resolved at startup, for display.

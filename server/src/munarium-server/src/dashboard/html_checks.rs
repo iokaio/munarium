@@ -156,11 +156,38 @@ fn text_after(html: &str, t: &Tag) -> String {
 /// The structural and keyboard checks every console page must pass
 /// (ClearView U14). Panics with the page path and the offending tag.
 pub(super) fn assert_operable(path: &str, html: &str) {
+    assert_operable_with_origin(path, html, None);
+}
+
+pub(super) fn assert_operable_with_origin(path: &str, html: &str, origin: Option<&str>) {
     let tags = tags(html);
     fn starts<'a>(tags: &'a [Tag], name: &'a str) -> impl Iterator<Item = &'a Tag> + 'a {
         tags.iter().filter(move |t| !t.closing && t.name == name)
     }
     let starts = |name: &'static str| starts(&tags, name);
+    for link in starts("a") {
+        let Some(href) = link.attr("href") else {
+            continue;
+        };
+        if href.starts_with("https://github.com/") {
+            assert_eq!(link.attr("target"), Some("_blank"), "{path}: {href}");
+            assert_eq!(
+                link.attr("rel"),
+                Some("noopener noreferrer"),
+                "{path}: {href}"
+            );
+        } else if href.starts_with('#')
+            || (href.starts_with('/') && !href.starts_with("//"))
+            || origin
+                .and_then(|origin| href.strip_prefix(origin))
+                .is_some_and(|path| path.starts_with('/'))
+        {
+            assert!(
+                !link.has("target") && !link.has("rel"),
+                "{path}: same-tab link {href} carries external attributes"
+            );
+        }
+    }
     let full_page = starts("html").count() == 1;
     assert!(full_page, "{path}: not one <html>");
     assert_eq!(
@@ -240,7 +267,16 @@ pub(super) fn assert_operable(path: &str, html: &str) {
                     method == "get" || method == "post",
                     "{path}: form method {method}"
                 );
-                let login = f.attr("action") == Some("/admin/login");
+                // The login form has no authenticated session to bind a
+                // synchronizer token to. Restrict this exception to the
+                // two login targets on the login page.
+                let login = path.split('?').next() == Some("/admin/login")
+                    && f.attr("action").is_some_and(|action| {
+                        matches!(
+                            action.strip_prefix(origin.unwrap_or_default()),
+                            Some("/admin/login" | "/admin/login?token=1")
+                        )
+                    });
                 if method == "post" && !login {
                     assert!(csrf, "{path}: post form without _csrf at byte {}", f.at);
                 }
@@ -352,13 +388,43 @@ mod tests {
         assert!(!styled(".stacked{}", "stack"));
     }
 
+    #[test]
+    fn login_csrf_exception_accepts_only_its_configured_target() {
+        let html = |action: &str| {
+            format!(
+                r#"<!doctype html><html lang="en"><head><title>login</title></head><body><form method="post" action="{action}"><h1>Sign in</h1><button type="submit">Sign in</button></form></body></html>"#
+            )
+        };
+        let origin = "https://console.example:8443";
+        assert_operable("/admin/login", &html("/admin/login"));
+        let own = html(&format!("{origin}/admin/login?token=1"));
+        assert_operable_with_origin("/admin/login?token=1", &own, Some(origin));
+        for action in [
+            "https://other.example:8443/admin/login",
+            "https://console.example/admin/login",
+            "https://console.example:84433/admin/login",
+            "http://console.example:8443/admin/login",
+            "/admin/login",
+        ] {
+            let rejected = std::panic::catch_unwind(|| {
+                assert_operable_with_origin("/admin/login", &html(action), Some(origin));
+            });
+            assert!(rejected.is_err(), "accepted {action} on {origin}");
+        }
+        assert!(std::panic::catch_unwind(|| assert_operable("/admin/login", &own)).is_err());
+    }
+
     /// A page that passes, and one mutation of it per rule: each mutation
     /// must be refused, so a check that silently stopped looking would fail
     /// here.
     #[test]
     fn assert_operable_refuses_each_violation() {
         const OK: &str = r##"<!doctype html><html lang="en"><head><title>t</title></head><body><a class="skip" href="#main">skip to content</a><nav aria-label="console"><a href="/admin">overview</a></nav><main id="main"><h1>T</h1><form class="action" method="post" action="/x"><input type="hidden" name="_csrf" value="c"><label>uid <input type="text" name="uid"></label><button type="submit">go</button></form><details><summary>more</summary>x</details></main></body></html>"##;
-        assert_operable("ok", OK);
+        let with_docs = OK.replace(
+            "</main>",
+            r#"<a href="https://github.com/iokaio/munarium/blob/v1.6.0/server/docs/README.md" target="_blank" rel="noopener noreferrer">docs</a></main>"#,
+        );
+        assert_operable("ok", &with_docs);
         let cases = [
             ("no lang", OK.replace(r#" lang="en""#, "")),
             ("two h1", OK.replace("<h1>T</h1>", "<h1>T</h1><h1>U</h1>")),
@@ -372,6 +438,11 @@ mod tests {
             ("script", OK.replace("</main>", "<script>x()</script></main>")),
             ("handler", OK.replace(r#"<button type="submit">"#, r#"<button type="submit" onclick="x()">"#)),
             ("javascript url", OK.replace(r#"href="/admin""#, r#"href="javascript:x()""#)),
+            ("external link without target", with_docs.replace(r#" target="_blank""#, "")),
+            ("external link without noopener", with_docs.replace("noopener noreferrer", "noreferrer")),
+            ("external link without noreferrer", with_docs.replace("noopener noreferrer", "noopener")),
+            ("internal link with target", OK.replace(r#"href="/admin""#, r#"href="/admin" target="_blank""#)),
+            ("internal link with rel", OK.replace(r#"href="/admin""#, r#"href="/admin" rel="noopener noreferrer""#)),
             ("nameless button", OK.replace(">go</button>", "></button>")),
             ("details without summary", OK.replace("<summary>more</summary>", "")),
             ("skip link not first", OK.replace(r##"<a class="skip" href="#main">skip to content</a>"##, "")),

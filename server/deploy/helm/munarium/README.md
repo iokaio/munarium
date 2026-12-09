@@ -1,7 +1,7 @@
 # Munarium Helm chart
 
 One release = one CNPG Postgres cell + the munarium-server deployment + all three
-API planes (REST, gateway, direct gRPC). Chart version `0.6.3`, app version `1.5.3`.
+API planes (REST, gateway, direct gRPC). Chart version `1.6.0`, app version `1.6.0`.
 
 The chart defaults to the published 1.5.3 image. For a 1.5 upgrade, follow
 the [release guide](../../../docs/guides/server-1.5.md) and select the qualified image explicitly.
@@ -93,7 +93,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `sourceStore.account` | `""` | Azure storage account for document bytes. Set: `MUNARIUM_SOURCE_STORE=az` via workload identity. Empty: `MUNARIUM_SOURCE_STORE=pg` (bytes in Postgres), which is what keeps a plain `helm install` working with no Azure at all |
 | `sourceStore.container` | `"sources"` | blob container |
 | `docIntel.provider` / `docIntel.endpoint` | `""` / `""` | document-intelligence escalation; empty = OFF, the product default — it is paid and egresses ([guide](../../../docs/guides/document-intelligence.md)) |
-| `matrix.baseUrl` / `matrix.adminUrl` | `""` / `""` | Munarium Matrix, installed as its own release ([chart](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/deploy/helm/munarium-matrix/README.md)): `MUNARIUM_MATRIX_BASE_URL` (the query role's Service — the turn path) and `MUNARIUM_MATRIX_ADMIN_URL` (where a browser reaches Matrix's console, the `/admin/matrix` link). Empty = no Matrix; a runbook with data views then fails `verifyDataViews` rather than passing vacuously |
+| `matrix.baseUrl` | `""` | Sets `MUNARIUM_MATRIX_BASE_URL` to the Matrix query Service. Install Matrix as a separate release. [Matrix chart](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/deploy/helm/munarium-matrix/README.md) |
 | `cell.instances` | `2` | CNPG cluster size (1 primary + 1 replica) |
 | `cell.storage` | `10Gi` | per-instance volume |
 | `cell.imageName` | `ghcr.io/cloudnative-pg/postgresql:16` | CNPG operand image; the official image ships pgvector (the old tensorchord pin was webhook-rejected — see Status) |
@@ -101,6 +101,12 @@ digest value; use a Helm post-renderer to replace the image with
 | `gateway.tls.enabled` | `true` | 1.6.0: the Gateway's listener serves HTTPS on 443, terminating TLS with the Secret below. Values without `gateway.tls` (as reused from a 1.5 release) render HTTPS too. `false` is the explicit plaintext opt-out, the same rule as `tls.enabled`: an HTTP listener on 80, only for TLS that ends at a load balancer in front of the gateway |
 | `gateway.tls.secretName` | `munarium-gateway-tls` | a `kubernetes.io/tls` Secret in the release namespace holding the Gateway's certificate and key, for the names clients use. **Create it before installing** (`kubectl create secret tls munarium-gateway-tls --cert <cert> --key <key>`); the install notes repeat this. Empty fails the render |
 | `directGrpc.enabled` / `directGrpc.port` | `true` / `50051` | plane 3: LoadBalancer straight to the gRPC port |
+
+For a split-role Matrix deployment, set `MUNARIUM_MATRIX_CONTROL_URL` to the
+Matrix control Service. Set `MUNARIUM_MATRIX_CONSOLE_TOKEN_REF` to the name of an
+environment variable holding the console service bearer or to `file:<path>`
+for a mounted secret. Add these environment variables to the Server
+Deployment with a Helm post-renderer.
 
 The database URL is not a value: it comes from the CNPG-generated app secret
 (`munarium-cell-a-app`, key `uri`), wired by the deployment template.
@@ -112,13 +118,28 @@ direct LoadBalancer with `directGrpc.enabled=false` if it is not needed.
 
 ## Proxy sign-on
 
+For 1.6, provision the Gateway certificate and upstream CA before
+switching the image. Verify the backend hostname against Server's
+certificate and use HTTPS probes on the TLS application ports.
+[Transport security](../../../docs/guides/transport-security.md#proxy-ingress-and-probes)
+· [Upgrade from 1.5](../../../docs/guides/server-1.6.md)
+
 Deploy oauth2-proxy separately and route the public console host through
 it. Keep HTTPS on the upstream and trust Server's issuing CA from the
 proxy. The explicit plaintext-upstream exception uses `tls.enabled: false`
-with an HTTPS `tls.publicUrl`. Set the proxy's
-`OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER=true`, request `offline_access`,
-and configure `OAUTH2_PROXY_COOKIE_REFRESH` below the ID-token lifetime
-(`30m` for one-hour tokens). Follow the
+with an HTTPS `tls.publicUrl`. For oauth2-proxy 7.12.0, mount an alpha
+configuration that injects `Authorization: Bearer <ID token>` and allows
+the console's nonce on `/oauth2/start`. Explicitly set
+`oidcConfig.insecureSkipNonce: true` on the provider. It defaults to false
+in alpha YAML, which adds a second nonce at sign-in and rejects refreshed
+tokens without a nonce. With `--alpha-config`, legacy provider and
+upstream flags cause startup errors. Move them and the settings from
+`OAUTH2_PROXY_CLIENT_ID`, `OAUTH2_PROXY_CLIENT_SECRET` and
+`OAUTH2_PROXY_OIDC_ISSUER_URL` into the YAML or expand those variables in
+the YAML. Request `offline_access` and
+configure `OAUTH2_PROXY_COOKIE_REFRESH` below the ID-token lifetime
+(`30m` for one-hour tokens). If a browser-facing ingress fronts the proxy,
+configure it to remove the proxy's `Gap-Auth` response header. Follow the
 [proxy sign-on guide](../../../docs/guides/console-proxy-sign-on.md)
 for values, mapping and recovery steps.
 

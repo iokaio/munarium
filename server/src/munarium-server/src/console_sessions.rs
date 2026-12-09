@@ -341,6 +341,7 @@ pub struct LiveSession {
     pub tenant: TenantCtx,
     /// The per-session secret the CSRF token and review plans derive from.
     pub binding_secret: String,
+    pub(crate) bootstrap: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -356,7 +357,8 @@ struct MemSession {
 pub struct ConsoleSessions {
     pub settings: ConsoleSessionSettings,
     pub(crate) proxy: Option<ProxySignIn>,
-    mem: Mutex<HashMap<String, MemSession>>,
+    deployment: std::sync::OnceLock<(crate::listener_tls::Transport, bool)>,
+    mem: Mutex<MemSessions>,
     /// Seconds added to the process clock (memory store only). Always zero
     /// outside tests; PostgreSQL uses the database clock.
     skew_secs: AtomicI64,
@@ -368,6 +370,167 @@ pub(crate) struct ProxySignIn {
     pub(crate) mapping: crate::console_identity::IdentityMap,
     pub(crate) header: axum::http::HeaderName,
     pub(crate) token_sign_in: bool,
+    pub(crate) sign_out_url: Option<reqwest::Url>,
+}
+
+#[derive(Debug, Default)]
+struct MemSessions {
+    sessions: HashMap<String, MemSession>,
+    watermarks: HashMap<(String, String, String), ProxyReentry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProxySessionEnd {
+    SignedOut,
+    Revoked,
+}
+
+impl ProxySessionEnd {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::SignedOut => "sign-out",
+            Self::Revoked => "revoked",
+        }
+    }
+
+    pub(crate) fn refusal_code(self) -> &'static str {
+        match self {
+            Self::SignedOut => "signed_out",
+            Self::Revoked => "session_revoked",
+        }
+    }
+}
+
+pub(crate) enum SessionCreation {
+    Created(String),
+    Blocked(Option<ProxyReentry>),
+    Unavailable,
+}
+
+impl SessionCreation {
+    fn handle(self) -> Option<String> {
+        match self {
+            Self::Created(handle) => Some(handle),
+            Self::Blocked(_) | Self::Unavailable => None,
+        }
+    }
+}
+
+type ProxyIdentity<'a> = (&'a str, &'a str, &'a str);
+// The watermark read must see the commit of whoever last held the lock.
+const SESSION_TRANSACTION: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+
+/// A verified ID token can open a replacement session only by echoing this
+/// nonce from a new authorization request. Token refresh cannot add it.
+#[derive(Clone, Debug)]
+pub(crate) struct ProxyReentry {
+    pub(crate) end: Option<ProxySessionEnd>,
+    pub(crate) nonce: String,
+    required: bool,
+}
+
+impl ProxyReentry {
+    pub(crate) fn matches(&self, nonce: Option<&str>) -> bool {
+        nonce.is_some_and(|nonce| constant_time_eq(&self.nonce, nonce))
+    }
+
+    pub(crate) fn refusal_code(&self) -> &'static str {
+        self.end
+            .map_or("session_required", ProxySessionEnd::refusal_code)
+    }
+}
+
+fn new_reentry_nonce() -> String {
+    format!("mcs-{}", uuid::Uuid::new_v4().simple())
+}
+
+pub(crate) fn is_reentry_nonce(nonce: &str) -> bool {
+    nonce.strip_prefix("mcs-").is_some_and(|digits| {
+        digits.len() == 32
+            && digits
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    })
+}
+
+impl MemSessions {
+    fn reentry(&mut self, (tenant, issuer, subject): ProxyIdentity<'_>) -> &mut ProxyReentry {
+        // A restart forgets every explicit end. Require a new authorization
+        // whenever a handle cannot be resolved, even for the first session.
+        self.watermarks
+            .entry((tenant.to_owned(), issuer.to_owned(), subject.to_owned()))
+            .or_insert_with(|| ProxyReentry {
+                end: None,
+                nonce: new_reentry_nonce(),
+                required: true,
+            })
+    }
+}
+
+async fn pg_reentry<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    (tenant, issuer, subject): ProxyIdentity<'_>,
+) -> Result<Option<ProxyReentry>> {
+    sqlx::query_as::<_, (bool, String)>(
+        "SELECT signed_out, reentry_nonce FROM console_proxy_session_watermarks
+          WHERE tenant_id = $1 AND issuer = $2 AND subject = $3 AND reentry_pending",
+    )
+    .bind(tenant)
+    .bind(issuer)
+    .bind(subject)
+    .fetch_optional(executor)
+    .await
+    .map(|found| {
+        found.map(|(signed_out, nonce)| ProxyReentry {
+            end: Some(if signed_out {
+                ProxySessionEnd::SignedOut
+            } else {
+                ProxySessionEnd::Revoked
+            }),
+            nonce,
+            required: true,
+        })
+    })
+    .map_err(storage)
+}
+
+// Serialize proxy session creation with explicit session ends for this
+// identity across replicas, including before its first watermark exists.
+async fn lock_proxy_identity(
+    conn: &mut sqlx::PgConnection,
+    (tenant, issuer, subject): ProxyIdentity<'_>,
+) -> Result<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended(
+             jsonb_build_array('console_proxy_session', $1::text, $2::text, $3::text)::text, 0))",
+    )
+    .bind(tenant)
+    .bind(issuer)
+    .bind(subject)
+    .execute(conn)
+    .await
+    .map_err(storage)?;
+    Ok(())
+}
+
+pub(crate) async fn proxy_reentry(
+    state: &AppState,
+    tenant: &TenantCtx,
+    operator: &Operator,
+) -> Result<Option<ProxyReentry>> {
+    let identity = (
+        tenant.tenant_id.as_str(),
+        operator.issuer.as_str(),
+        operator.subject.as_str(),
+    );
+    match state.pg_pool() {
+        Some(pool) => pg_reentry(pool, identity).await,
+        None => {
+            let mut mem = state.console.lock();
+            let reentry = mem.reentry(identity);
+            Ok(reentry.required.then(|| reentry.clone()))
+        }
+    }
 }
 
 fn sha256_hex(s: &str) -> String {
@@ -375,7 +538,7 @@ fn sha256_hex(s: &str) -> String {
     hex::encode(sha2::Sha256::digest(s.as_bytes()))
 }
 
-fn random_hex64() -> String {
+pub(crate) fn random_hex64() -> String {
     // Two v4 UUIDs: 244 bits from the OS CSPRNG, like the boot secret.
     format!(
         "{}{}",
@@ -416,7 +579,7 @@ fn credential_digest(session_id: &str, credential: &str) -> String {
     ))
 }
 
-fn constant_time_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
@@ -464,7 +627,7 @@ fn live_at(
 
 const PG_RECORD_COLUMNS: &str = "session_id, tenant_id, role, created_by, created_at, \
      last_seen_at, idle_secs, expires_at, revoked_at, revoked_reason, \
-     auth_kind, issuer, subject, display_name";
+     CASE WHEN bootstrap THEN 'bootstrap' ELSE auth_kind END AS auth_kind, issuer, subject, display_name";
 
 /// The PostgreSQL liveness predicate (`$2` idle seconds, `$3` absolute
 /// seconds of this replica). Kept identical to [`live_at`]; the fleet epoch
@@ -508,6 +671,24 @@ fn storage(e: sqlx::Error) -> KernelError {
 }
 
 impl ConsoleSessions {
+    pub(crate) fn configure_deployment(
+        &self,
+        transport: crate::listener_tls::Transport,
+        bootstrap: bool,
+    ) -> std::result::Result<(), &'static str> {
+        self.deployment
+            .set((transport, bootstrap))
+            .map_err(|_| "console deployment was already configured")
+    }
+
+    pub(crate) fn transport(&self) -> Option<&crate::listener_tls::Transport> {
+        self.deployment.get().map(|(transport, _)| transport)
+    }
+
+    pub(crate) fn bootstrap_enabled(&self) -> bool {
+        self.deployment.get().is_some_and(|(_, enabled)| *enabled)
+    }
+
     pub fn new(settings: ConsoleSessionSettings) -> Self {
         Self {
             settings,
@@ -525,7 +706,7 @@ impl ConsoleSessions {
         self.skew_secs.fetch_add(secs, Ordering::Relaxed);
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, MemSession>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, MemSessions> {
         self.mem.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -550,7 +731,33 @@ impl ConsoleSessions {
 /// environment and fleet epoch it is issued under. Also prunes rows a week
 /// past their absolute expiry.
 pub async fn create(state: &AppState, ctx: &TenantCtx, credential: &str) -> Result<Option<String>> {
-    create_bound(state, ctx, credential, None, new_session_id()).await
+    create_bound(
+        state,
+        ctx,
+        credential,
+        SignInKind::Token,
+        None,
+        new_session_id(),
+    )
+    .await
+    .map(SessionCreation::handle)
+}
+
+pub(crate) async fn create_bootstrap(
+    state: &AppState,
+    ctx: &TenantCtx,
+    hash: &str,
+) -> Result<Option<String>> {
+    create_bound(
+        state,
+        ctx,
+        hash,
+        SignInKind::Bootstrap,
+        None,
+        new_session_id(),
+    )
+    .await
+    .map(SessionCreation::handle)
 }
 
 pub(crate) fn new_session_id() -> String {
@@ -561,18 +768,28 @@ pub(crate) async fn create_proxy(
     state: &AppState,
     ctx: &TenantCtx,
     operator: &Operator,
+    nonce: Option<&str>,
     session_id: String,
-) -> Result<Option<String>> {
-    create_bound(state, ctx, "", Some(operator), session_id).await
+) -> Result<SessionCreation> {
+    create_bound(
+        state,
+        ctx,
+        "",
+        SignInKind::Proxy,
+        Some((operator, nonce)),
+        session_id,
+    )
+    .await
 }
 
 async fn create_bound(
     state: &AppState,
     ctx: &TenantCtx,
     credential: &str,
-    operator: Option<&Operator>,
+    kind: SignInKind,
+    proxy: Option<(&Operator, Option<&str>)>,
     session_id: String,
-) -> Result<Option<String>> {
+) -> Result<SessionCreation> {
     let sessions = &state.console;
     let handle = new_handle();
     let bound = if ctx.disabled_mode {
@@ -580,17 +797,28 @@ async fn create_bound(
     } else {
         credential
     };
-    let credential_digest = if operator.is_some() {
+    let credential_digest = if proxy.is_some() {
         String::new()
     } else {
         credential_digest(&session_id, bound)
     };
-    let auth_kind = operator.map_or(SignInKind::Token, |o| o.sign_in).as_str();
+    let auth_kind = kind.as_str();
+    let operator = proxy.map(|(operator, _)| operator);
     let issuer = operator.map(|o| o.issuer.as_str());
     let subject = operator.map(|o| o.subject.as_str());
     let display_name = operator.map(|o| o.display.as_str());
     let binding_secret = random_hex64();
     let created_by = state.config.instance_id.clone();
+    let proxy_check = proxy.map(|(o, nonce)| {
+        (
+            (
+                ctx.tenant_id.as_str(),
+                o.issuer.as_str(),
+                o.subject.as_str(),
+            ),
+            nonce,
+        )
+    });
     match state.pg_pool() {
         Some(pool) => {
             sqlx::query(
@@ -601,14 +829,42 @@ async fn create_bound(
             .execute(pool)
             .await
             .map_err(storage)?;
+            let mut tx = pool
+                .begin_with(SESSION_TRANSACTION)
+                .await
+                .map_err(storage)?;
+            if let Some((identity, nonce)) = proxy_check {
+                lock_proxy_identity(&mut tx, identity).await?;
+                if let Some(reentry) = pg_reentry(&mut *tx, identity).await? {
+                    if !reentry.matches(nonce) {
+                        return Ok(SessionCreation::Blocked(Some(reentry)));
+                    }
+                    // Rotate in the same transaction as the insert, so a
+                    // concurrent request cannot redeem the same nonce.
+                    sqlx::query(
+                        "UPDATE console_proxy_session_watermarks
+                            SET reentry_nonce = $4, reentry_pending = FALSE
+                          WHERE tenant_id = $1 AND issuer = $2 AND subject = $3",
+                    )
+                    .bind(identity.0)
+                    .bind(identity.1)
+                    .bind(identity.2)
+                    .bind(new_reentry_nonce())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+                } else if nonce.is_some_and(is_reentry_nonce) {
+                    return Ok(SessionCreation::Blocked(None));
+                }
+            }
             let inserted = sqlx::query(
                 "INSERT INTO console_sessions
                    (handle_digest, session_id, tenant_id, role, credential_digest,
                     binding_secret, created_by, idle_secs, expires_at,
-                    fleet_environment, fleet_epoch, auth_kind, issuer, subject, display_name)
+                    fleet_environment, fleet_epoch, auth_kind, issuer, subject, display_name, bootstrap)
                  SELECT $1, $2, $3, $4, $5, $6, $7, $8::bigint,
                         now() + make_interval(secs => $9::double precision),
-                        f.environment_id, f.epoch, $11, $12, $13, $14
+                        f.environment_id, f.epoch, $11, $12, $13, $14, $15
                    FROM console_fleet_mode f
                   WHERE f.environment_id = $10 AND f.mode = 'enabled'",
             )
@@ -622,24 +878,41 @@ async fn create_bound(
             .bind(sessions.idle())
             .bind(sessions.max())
             .bind(state.fleet.environment())
-            .bind(auth_kind)
+            .bind(if kind == SignInKind::Bootstrap { "token" } else { auth_kind })
             .bind(issuer)
             .bind(subject)
             .bind(display_name)
-            .execute(pool)
+            .bind((kind == SignInKind::Bootstrap).then_some(true))
+            .execute(&mut *tx)
             .await
             .map_err(storage)?;
             if inserted.rows_affected() != 1 {
-                return Ok(None);
+                return Ok(SessionCreation::Unavailable);
             }
+            tx.commit().await.map_err(storage)?;
         }
         None => {
             let now = sessions.now();
             let mut mem = sessions.lock();
-            mem.retain(|_, s| {
+            if let Some((identity, nonce)) = proxy_check {
+                let reentry = mem.reentry(identity);
+                if reentry.required {
+                    if !reentry.matches(nonce) {
+                        return Ok(SessionCreation::Blocked(Some(reentry.clone())));
+                    }
+                    *reentry = ProxyReentry {
+                        end: None,
+                        nonce: new_reentry_nonce(),
+                        required: false,
+                    };
+                } else if nonce.is_some_and(is_reentry_nonce) {
+                    return Ok(SessionCreation::Blocked(None));
+                }
+            }
+            mem.sessions.retain(|_, s| {
                 s.record.expires_at + chrono::Duration::days(PRUNE_AFTER_DAYS) >= now
             });
-            mem.insert(
+            mem.sessions.insert(
                 handle_digest(&handle),
                 MemSession {
                     record: SessionRecord {
@@ -666,7 +939,7 @@ async fn create_bound(
             );
         }
     }
-    Ok(Some(handle))
+    Ok(SessionCreation::Created(handle))
 }
 
 /// The authority a session's credential has on this replica NOW: the static
@@ -743,16 +1016,16 @@ async fn resolve_bound(
          AND ($5 = 'token' OR (tenant_id = $6 AND role = $7 AND issuer = $8 AND subject = $9))",
         pg_current_epoch(4, true)
     );
-    let found: Option<(String, String, String, String, String)> = match state.pg_pool() {
+    let found: Option<(String, String, String, String, String, bool)> = match state.pg_pool() {
         Some(pool) => sqlx::query_as(&if touch {
             format!(
                 "UPDATE console_sessions SET last_seen_at = now()
                   WHERE {predicate}
-              RETURNING session_id, tenant_id, role, credential_digest, binding_secret"
+              RETURNING session_id, tenant_id, role, credential_digest, binding_secret, COALESCE(bootstrap, false)"
             )
         } else {
             format!(
-                "SELECT session_id, tenant_id, role, credential_digest, binding_secret
+                "SELECT session_id, tenant_id, role, credential_digest, binding_secret, COALESCE(bootstrap, false)
                    FROM console_sessions WHERE {predicate}"
             )
         })
@@ -771,7 +1044,7 @@ async fn resolve_bound(
         None => {
             let now = sessions.now();
             let mut mem = sessions.lock();
-            match mem.get_mut(&digest) {
+            match mem.sessions.get_mut(&digest) {
                 Some(s)
                     if live_at(&s.record, now, &sessions.settings)
                         && s.record.auth_kind == expected
@@ -791,13 +1064,14 @@ async fn resolve_bound(
                         s.record.role.clone(),
                         s.credential_digest.clone(),
                         s.binding_secret.clone(),
+                        false,
                     ))
                 }
                 _ => None,
             }
         }
     };
-    let Some((session_id, tenant_id, role, credential, binding_secret)) = found else {
+    let Some((session_id, tenant_id, role, credential, binding_secret, bootstrap)) = found else {
         return Ok(None);
     };
     if let Some((tenant, _)) = proxy {
@@ -805,9 +1079,18 @@ async fn resolve_bound(
             session_id,
             tenant: tenant.clone(),
             binding_secret,
+            bootstrap: false,
         }));
     }
-    let Some(tenant) = current_authority(state, &session_id, &credential) else {
+    let current = if bootstrap {
+        crate::console_bootstrap::active_hash(state)
+            .await?
+            .filter(|hash| constant_time_eq(&credential_digest(&session_id, hash), &credential))
+            .map(|_| crate::console_bootstrap::tenant())
+    } else {
+        current_authority(state, &session_id, &credential)
+    };
+    let Some(tenant) = current else {
         return Ok(None);
     };
     let authorized = tenant.tenant_id == tenant_id
@@ -817,38 +1100,114 @@ async fn resolve_bound(
         session_id,
         tenant,
         binding_secret,
+        bootstrap,
     }))
 }
 
 /// Sign-out: revokes the session behind `handle` on every replica. Returns
-/// whether a live row changed.
-pub async fn sign_out(state: &AppState, handle: &str) -> Result<bool> {
+/// the re-entry nonce when a row changed. Token sessions do not use it.
+pub async fn sign_out(state: &AppState, handle: &str) -> Result<Option<String>> {
     if !well_formed(handle) {
-        return Ok(false);
+        return Ok(None);
     }
-    let digest = handle_digest(handle);
+    end_session(
+        state,
+        None,
+        &handle_digest(handle),
+        ProxySessionEnd::SignedOut,
+    )
+    .await
+}
+
+/// A tenant scopes revocation by public session id; sign-out uses the
+/// authenticated cookie's digest. The session and watermark change together.
+async fn end_session(
+    state: &AppState,
+    tenant: Option<&str>,
+    key: &str,
+    end: ProxySessionEnd,
+) -> Result<Option<String>> {
+    let nonce = new_reentry_nonce();
     match state.pg_pool() {
-        Some(pool) => Ok(sqlx::query(
-            "UPDATE console_sessions SET revoked_at = now(), revoked_reason = 'sign-out'
-              WHERE handle_digest = $1 AND revoked_at IS NULL",
-        )
-        .bind(&digest)
-        .execute(pool)
-        .await
-        .map_err(storage)?
-        .rows_affected()
-            == 1),
+        Some(pool) => {
+            let target = if tenant.is_some() {
+                "session_id = $1 AND tenant_id = $2"
+            } else {
+                "handle_digest = $1 AND $2::text IS NULL"
+            };
+            let mut tx = pool
+                .begin_with(SESSION_TRANSACTION)
+                .await
+                .map_err(storage)?;
+            let identity: Option<(String, String, String)> = sqlx::query_as(&format!(
+                "SELECT tenant_id, issuer, subject FROM console_sessions
+                  WHERE {target} AND revoked_at IS NULL AND auth_kind = 'proxy'"
+            ))
+            .bind(key)
+            .bind(tenant)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(storage)?;
+            if let Some((tenant, issuer, subject)) = &identity {
+                lock_proxy_identity(&mut tx, (tenant, issuer, subject)).await?;
+            }
+            let changed: bool = sqlx::query_scalar(&format!(
+                "WITH ended AS (
+                     UPDATE console_sessions
+                        SET revoked_at = clock_timestamp(), revoked_reason = $3
+                      WHERE {target} AND revoked_at IS NULL
+                      RETURNING tenant_id, issuer, subject, revoked_at, auth_kind
+                 ), watermark AS (
+                     INSERT INTO console_proxy_session_watermarks
+                         (tenant_id, issuer, subject, ended_at, signed_out, reentry_nonce)
+                     SELECT tenant_id, issuer, subject, revoked_at, $3 = 'sign-out', $4
+                       FROM ended WHERE auth_kind = 'proxy'
+                     ON CONFLICT (tenant_id, issuer, subject) DO UPDATE
+                         SET ended_at = EXCLUDED.ended_at, signed_out = EXCLUDED.signed_out,
+                             reentry_nonce = EXCLUDED.reentry_nonce, reentry_pending = TRUE
+                 )
+                 SELECT EXISTS (SELECT FROM ended)"
+            ))
+            .bind(key)
+            .bind(tenant)
+            .bind(end.reason())
+            .bind(&nonce)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(storage)?;
+            tx.commit().await.map_err(storage)?;
+            Ok(changed.then_some(nonce))
+        }
         None => {
-            let now = state.console.now();
             let mut mem = state.console.lock();
-            Ok(match mem.get_mut(&digest) {
-                Some(s) if s.record.revoked_at.is_none() => {
-                    s.record.revoked_at = Some(now);
-                    s.record.revoked_reason = Some("sign-out".into());
-                    true
-                }
-                _ => false,
-            })
+            let now = state.console.now();
+            let session = match tenant {
+                Some(tenant) => mem
+                    .sessions
+                    .values_mut()
+                    .find(|s| s.record.tenant_id == tenant && s.record.session_id == key),
+                None => mem.sessions.get_mut(key),
+            };
+            let Some(record) = session
+                .map(|s| &mut s.record)
+                .filter(|r| r.revoked_at.is_none())
+            else {
+                return Ok(None);
+            };
+            record.revoked_at = Some(now);
+            record.revoked_reason = Some(end.reason().into());
+            if let (Some(issuer), Some(subject)) = (&record.issuer, &record.subject) {
+                let key = (record.tenant_id.clone(), issuer.clone(), subject.clone());
+                mem.watermarks.insert(
+                    key,
+                    ProxyReentry {
+                        end: Some(end),
+                        nonce: nonce.clone(),
+                        required: true,
+                    },
+                );
+            }
+            Ok(Some(nonce))
         }
     }
 }
@@ -872,12 +1231,25 @@ pub async fn list(state: &AppState, tenant: &str) -> Result<Vec<SessionRecord>> 
             .fetch_all(pool)
             .await
             .map_err(storage)?;
-            Ok(rows.into_iter().map(from_pg).collect())
+            let mut rows: Vec<_> = rows.into_iter().map(from_pg).collect();
+            if rows
+                .iter()
+                .any(|row| row.live && row.auth_kind == "bootstrap")
+                && crate::console_bootstrap::active_hash(state)
+                    .await?
+                    .is_none()
+            {
+                for row in rows.iter_mut().filter(|row| row.auth_kind == "bootstrap") {
+                    row.live = false;
+                }
+            }
+            Ok(rows)
         }
         None => {
             let now = sessions.now();
             let mut out: Vec<SessionRecord> = sessions
                 .lock()
+                .sessions
                 .values()
                 .filter(|s| s.record.tenant_id == tenant)
                 .map(|s| SessionRecord {
@@ -920,6 +1292,7 @@ pub async fn get(state: &AppState, tenant: &str, session_id: &str) -> Result<Ses
             let now = sessions.now();
             sessions
                 .lock()
+                .sessions
                 .values()
                 .find(|s| s.record.tenant_id == tenant && s.record.session_id == session_id)
                 .map(|s| SessionRecord {
@@ -934,42 +1307,41 @@ pub async fn get(state: &AppState, tenant: &str, session_id: &str) -> Result<Ses
 /// Revokes one of the tenant's sessions if it is not revoked yet. The write
 /// is conditional, so a duplicate or racing revocation acts at most once.
 pub async fn revoke_if_unrevoked(state: &AppState, tenant: &str, session_id: &str) -> Result<bool> {
-    match state.pg_pool() {
-        Some(pool) => Ok(sqlx::query(
-            "UPDATE console_sessions SET revoked_at = now(), revoked_reason = 'revoked'
-              WHERE tenant_id = $1 AND session_id = $2 AND revoked_at IS NULL",
-        )
-        .bind(tenant)
-        .bind(session_id)
-        .execute(pool)
+    end_session(state, Some(tenant), session_id, ProxySessionEnd::Revoked)
         .await
-        .map_err(storage)?
-        .rows_affected()
-            == 1),
-        None => {
-            let now = state.console.now();
-            let mut mem = state.console.lock();
-            Ok(
-                match mem
-                    .values_mut()
-                    .find(|s| s.record.tenant_id == tenant && s.record.session_id == session_id)
-                {
-                    Some(s) if s.record.revoked_at.is_none() => {
-                        s.record.revoked_at = Some(now);
-                        s.record.revoked_reason = Some("revoked".into());
-                        true
-                    }
-                    _ => false,
-                },
-            )
-        }
-    }
+        .map(|nonce| nonce.is_some())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn proxy_reentry_is_scoped_to_tenant_issuer_and_subject() {
+        let mut mem = MemSessions::default();
+        let nonce = new_reentry_nonce();
+        mem.watermarks.insert(
+            ("a".into(), "issuer".into(), "subject".into()),
+            ProxyReentry {
+                end: Some(ProxySessionEnd::Revoked),
+                nonce: nonce.clone(),
+                required: true,
+            },
+        );
+        let reentry = mem.reentry(("a", "issuer", "subject"));
+        assert!(reentry.matches(Some(&nonce)));
+        assert!(!reentry.matches(None));
+        assert!(!reentry.matches(Some(&new_reentry_nonce())));
+        for different in [
+            ("b", "issuer", "subject"),
+            ("a", "other", "subject"),
+            ("a", "issuer", "other"),
+        ] {
+            let reentry = mem.reentry(different);
+            assert!(reentry.end.is_none());
+            assert!(!reentry.matches(Some(&nonce)));
+        }
+    }
     fn lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| {
             pairs

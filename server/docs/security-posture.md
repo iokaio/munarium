@@ -309,6 +309,26 @@ enabling it anywhere new.
 - [ ] Leave `MUNARIUM_MCP` unset unless agents need the endpoint; if enabled, set `MUNARIUM_TOKEN_REVOCATION_CHECK=true`, restrict `MUNARIUM_MCP_ALLOWED_ORIGINS`, and have the broker issue `mcp` only with the narrowest data-plane scopes ([operator guide](ops/mcp.md)).
 - [ ] Postgres credentials distinct from any app secret; the DBA deletion runbook (`docs/ops/index-deletion-runbook.md`) gated by change control.
 
+## Console sign-in transport
+
+Server serves the console over TLS by default. When HTTPS terminates at an
+upstream proxy and the proxy forwards plain HTTP, set
+`MUNARIUM_TLS=disabled` and configure `MUNARIUM_CONSOLE_PUBLIC_URL` with its HTTPS
+origin. The console derives secure cookies, HSTS and sign-in URLs from
+configuration. HSTS is omitted on `localhost` and IP literals.
+A plaintext Server listener always displays its transport banner, including
+when the public origin uses HTTPS. Request headers that claim a scheme leave
+these decisions unchanged. The unencrypted hop carries any ID tokens,
+session cookies, and request data sent to Server. See the
+[transport security guide](guides/transport-security.md) for verified
+upstream TLS and the plain-HTTP exception.
+
+Opt-in [first-run bootstrap](guides/console-proxy-sign-on.md#first-run-token-sign-in)
+grants management access to the default tenant through the console for up to
+24 hours. It prints the token once to the startup log and PostgreSQL stores
+only the hash and lifecycle fields. Restrict startup log access when using
+this option.
+
 ## Console action audit
 
 The console records token issuance, token revocation, console session

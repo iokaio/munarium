@@ -68,9 +68,27 @@ and subject. The current mapping must still grant the session's tenant
 and role. The ID token stays in request memory. The session's binding
 secret still binds CSRF and action confirmations to that session.
 
-Revoking the handle ends that session across replicas. Remove the identity
-mapping to prevent a new session while the operator can still sign in
-through the identity provider.
+Revoking the handle ends that session across replicas. Migrations 0101
+through 0103 keep the latest explicit end, its pending status and a one-time
+OIDC nonce by tenant, issuer and subject independently of session pruning.
+While an end is pending, a replacement session requires a verified ID
+token that carries the nonce from a new authorization request. The replica
+rotates the nonce and clears the pending state in the same transaction
+that opens the replacement session. The latest end remains as history.
+
+An outstanding nonce stays available so recovery works even when an
+operator returns much later. Using it requires a currently valid signed ID
+token for the matching identity. A later explicit end replaces it, and
+successful redemption consumes it. The signed-out landing cookie that
+carries it expires separately after ten minutes.
+
+The memory store requires one deliberate authorization per tenant, issuer
+and subject after startup. It loses previous session ends on restart, so
+this step prevents a surviving proxy cookie from reopening one. It keeps
+one record per verified mapped identity seen during the process lifetime,
+including identities that completed authorization. Later ordinary sign-ins
+for those identities work as they do on PostgreSQL. Remove the identity
+mapping to prevent future sign-ins.
 
 Under `legacy`, and for every bearer request, the CSRF token and U4 plans are unchanged. They derive from the per-boot secret and the presented credential, so they are valid only on the replica that rendered the form and only until it restarts.
 

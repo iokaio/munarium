@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check declared retention coverage, not runtime erasure or arbitrary data flow.
 
-Only the repository's additive CREATE TABLE / ALTER TABLE ADD COLUMN dialect is
-accepted. Unknown table DDL requires deliberate parser and inventory review.
+The repository dialect covers CREATE TABLE, ALTER TABLE ADD COLUMN and adjacent
+same-name CHECK replacements. Unknown table DDL requires parser and inventory review.
 Non-SQL surfaces must be declared in retention/artifacts.json; datastore
 ComponentPurpose variants are independently discovered from the Rust model.
 """
@@ -105,9 +105,19 @@ def schema(migrations: Path) -> dict[str, dict]:
                 if not match or match[1].lower() not in result:
                     raise ValueError(f"{migration.name}: unsupported ALTER TABLE")
                 table = match[1].lower()
-                for field in split_fields(match[2]):
+                fields = iter(split_fields(match[2]))
+                for field in fields:
                     add = re.match(r"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?([\s\S]+)", field, re.I)
                     if not add:
+                        drop = re.fullmatch(rf"DROP\s+CONSTRAINT\s+({IDENT})", field, re.I)
+                        if drop:
+                            replacement = re.fullmatch(
+                                rf"ADD\s+CONSTRAINT\s+({IDENT})\s+CHECK\s*\([\s\S]+\)",
+                                next(fields, ""),
+                                re.I,
+                            )
+                            if replacement and replacement[1].lower() == drop[1].lower():
+                                continue
                         raise ValueError(f"{migration.name}: unsupported ALTER TABLE {table}: {field[:80]}")
                     key, dtype = column(add[1])
                     result[table]["columns"][key] = dtype

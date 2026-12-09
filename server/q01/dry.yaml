@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+# Dry-run DNS only. Live qualification uses the deployment's usual DNS.
+x-test-dns: &dns ["${Q01_DNS_ADDRESS}"]
+services:
+  resolver:
+    image: node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+    command: [node, /fixture/dns.mjs]
+    volumes:
+      - ../q01/dns.mjs:/fixture/dns.mjs:ro
+  server:
+    dns: *dns
+  matrix:
+    dns: *dns
+  proxy:
+    dns: *dns
+    environment:
+      OAUTH2_PROXY_COOKIE_REFRESH: 5s
+  browser:
+    dns: *dns
+  issuer:
+    environment:
+      Q01_ISSUER: ${Q01_ISSUER}
+      Q01_TOKEN_BACKDATE_SECONDS: "300"
+  dns-check:
+    profiles: [checks]
+    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    dns: *dns
+    command:
+      - python
+      - -c
+      - |
+        import socket
+        host = "issuer.q01.test"
+        both = socket.getaddrinfo(host, 8443, type=socket.SOCK_STREAM)
+        ipv4 = socket.getaddrinfo(host, 8443, socket.AF_INET, socket.SOCK_STREAM)
+        assert len(both) == 48 and all(info[0] == socket.AF_INET6 for info in both)
+        assert ipv4
+        try:
+            socket.create_connection((host, 8443), timeout=3).close()
+        except OSError:
+            pass
+        else:
+            raise AssertionError("system resolver unexpectedly connected")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+            connection.settimeout(3)
+            connection.connect(ipv4[0][4])
+        print("PASS System musl resolver reproduced IPv6-only failure with working IPv4")
+networks:
+  default:
+    enable_ipv6: false

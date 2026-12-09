@@ -8,8 +8,8 @@
 //! earlier switch to `enabled` are listed there so a rollback can revoke them.
 
 use super::{
-    action, admin_auth, csrf_field, csrf_ok, error_panel, html_table, inventory::urlencode, kv,
-    notice, pill, render, short, stale_form, Tone,
+    action, admin_auth, csrf_field, csrf_ok, error_panel, inventory::urlencode, kv, notice, pill,
+    render, short, stale_form, states::stacked_table, Tone,
 };
 use crate::charts::esc;
 use crate::console_audit::{self, Completion, ServerAction};
@@ -96,10 +96,13 @@ pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap)
         Err(e) => return error_panel(&admin, ACTIVE, "Console sessions", &e),
     };
     let shown = rows.len();
-    let table = html_table(
+    let table = stacked_table(
         &[
             "session",
             "state",
+            "operator",
+            "sign-in kind",
+            "role",
             "signed in",
             "last request",
             "expires",
@@ -134,6 +137,13 @@ pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap)
                 vec![
                     id,
                     state_pill(r),
+                    esc(r.display_name.as_deref().unwrap_or("—")),
+                    if r.auth_kind == "token" && state.console.proxy.is_some() {
+                        "break-glass".to_owned()
+                    } else {
+                        esc(&r.auth_kind)
+                    },
+                    esc(&r.role),
                     when(&r.created_at),
                     when(&r.last_seen_at),
                     when(&r.expires_at),
@@ -142,6 +152,7 @@ pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap)
                 ]
             })
             .collect::<Vec<_>>(),
+        r#"<div class="empty">none</div>"#,
     );
     let limit = if shown as i64 >= store::LIST_LIMIT {
         format!(

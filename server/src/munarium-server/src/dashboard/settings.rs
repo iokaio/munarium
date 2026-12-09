@@ -1,33 +1,340 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Settings (`/admin/settings`): the effective configuration of Server,
-//! Matrix and inference endpoints, read-only.
-//!
-//! Until unit S-16 lands, each route serves the "not yet available"
-//! panel under its registered navigation entry (unit S-01). The owning unit
-//! replaces the handlers and adds its detail and action routes to
-//! [`routes`], so the console's route table in `dashboard/mod.rs` does not
-//! change.
+//! Read-only effective configuration and tenant settings.
 
+mod startup;
+mod stored;
+
+pub(crate) use startup::StartupSettings;
+
+use super::states::{self, Panel, TlsReason};
+use super::{admin_auth, render, AdminCtx};
+use crate::charts::esc;
+use crate::matrix_mgmt::{dto::EffectiveConfigResponse, Error};
 use crate::state::AppState;
-use axum::extract::State;
-use axum::http::HeaderMap;
-use axum::response::Response;
-use axum::routing::get;
-use axum::Router;
-use std::sync::Arc;
+use axum::{
+    extract::{Query, State},
+    http::HeaderMap,
+    response::Response,
+    routing::get,
+    Router,
+};
+use munarium_core::matrix_pin::{CONTRACT_VERSION, PUBLISHER_REVISION};
+use munarium_providers::outbound;
+use std::{fmt::Write as _, sync::Arc};
 
-/// This module's console routes, merged into the console router.
+const PAGE: &str = "/admin/settings";
+const MATRIX: &str = "/admin/settings?product=matrix";
+const INFERENCE: &str = "/admin/settings?product=inference";
+const NOT_SET: &str = "unset";
+type Rows = Vec<Vec<String>>;
+
 pub(super) fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/admin/settings", get(page))
+    Router::new().route(PAGE, get(page))
 }
 
-pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    super::states::stub(
-        &state,
-        &headers,
-        "settings",
-        "Settings",
-        Some(("/admin/health", "the health page's configuration")),
+#[derive(serde::Deserialize)]
+pub(super) struct ProductQuery {
+    product: Option<String>,
+}
+
+pub(super) async fn page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<ProductQuery>,
+) -> Response {
+    let admin = match admin_auth(&state, &headers).await {
+        Ok(admin) => admin,
+        Err(response) => return response,
+    };
+    let (selected, content) = match query.product.as_deref() {
+        Some("matrix") => (MATRIX, matrix(&state, &admin).await),
+        Some("inference") => (INFERENCE, stored::inference(&state, &admin).await),
+        _ => {
+            let mut content = state.settings.html(
+                &state.config,
+                &admin.tenant.tenant_id,
+                state.console.proxy.as_ref(),
+            );
+            content.push_str(&stored::server(&state, &admin.tenant.tenant_id).await);
+            (PAGE, content)
+        }
+    };
+    let mut body = String::from(r#"<p role="group" aria-label="Settings products">"#);
+    for (path, label) in [
+        (PAGE, "Server"),
+        (MATRIX, "Matrix"),
+        (INFERENCE, "Inference"),
+    ] {
+        let current = if path == selected {
+            r#" aria-current="true""#
+        } else {
+            ""
+        };
+        let _ = write!(body, r#"<a href="{path}"{current}>{label}</a> "#);
+    }
+    let _ = write!(
+        body,
+        "</p><h2>Versions</h2>{}",
+        super::kv(&[
+            ("Server", esc(env!("CARGO_PKG_VERSION"))),
+            ("Pinned Matrix contract", esc(CONTRACT_VERSION)),
+            ("Client compatibility", format!(
+                "Each client minor supports its target Server minor and the preceding minor. {}",
+                super::link(
+                    concat!("https://github.com/iokaio/munarium/blob/v", env!("CARGO_PKG_VERSION"), "/clients/compatibility.json"),
+                    "Declared client versions and ranges",
+                ),
+            )),
+        ])
+    );
+    body.push_str(&content);
+    render(&admin, "settings", "Settings", &body)
+}
+
+fn row(name: &str, value: String, default: &str, source: &str) -> Vec<String> {
+    vec![
+        format!("<code>{}</code>", esc(name)),
+        value,
+        esc(default),
+        esc(source),
+        "restart to change".into(),
+    ]
+}
+
+fn table(rows: &[Vec<String>]) -> String {
+    states::stacked_table(
+        &["Setting", "Effective value", "Default", "Source", "Change"],
+        rows,
+        "No settings were reported.",
     )
-    .await
+}
+
+pub(super) fn opt_out(text: &str) -> String {
+    format!(r#" <strong class="notice">{}</strong>"#, esc(text))
+}
+
+async fn matrix(state: &AppState, admin: &AdminCtx) -> String {
+    let Some(client) = &state.matrix_management else {
+        return matrix_failure(&Error::NotConfigured("MUNARIUM_MATRIX_BASE_URL"));
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    // The management client owns discovery and identity verification. Its
+    // cached discovery also provides the version shown alongside these rows.
+    let result = client.effective_config(admin, &id, &[]).await;
+    let mut html = match admin.operator.as_ref() {
+        Some(operator) if operator.sign_in == super::SignInKind::Proxy => {
+            if client.control_uses_plaintext() {
+                r#"<p class="notice">Your sign-in token is forwarded to Matrix without TLS.</p>"#
+                    .into()
+            } else {
+                String::new()
+            }
+        }
+        _ => String::from(
+            r#"<p class="notice">Matrix records reads against a shared credential. Enable proxy sign-on for per-operator attribution.</p>"#,
+        ),
+    };
+    if matches!(result, Ok(_) | Err(Error::NotSupported { .. })) {
+        if let Ok(v) = client.overview_version(&id).await {
+            html.push_str(&super::kv(&[
+                ("Matrix", esc(&v.version)),
+                ("Matrix contract", esc(&v.contract_version)),
+                ("Matrix target Server", esc(&v.target_server_version)),
+            ]));
+        }
+    }
+    html.push_str(&match result {
+        Ok(cfg) => Panel::Ok(matrix_rows(cfg)).render(),
+        Err(error) => matrix_failure(&error),
+    });
+    html
+}
+
+fn matrix_failure(error: &Error) -> String {
+    let registry = format!(
+        "https://github.com/iokaio/munarium-matrix/blob/{PUBLISHER_REVISION}/docs/errors.md"
+    );
+    match error {
+        Error::NotConfigured(setting) => Panel::NotConfigured {
+            feature: "Matrix settings",
+            setting,
+            guide: "guides/evidence-hierarchy.md",
+        },
+        Error::NotSupported { version, feature } => Panel::NotSupported {
+            service: "Matrix",
+            version,
+            capability: feature,
+        },
+        Error::StaleSignIn => Panel::StaleSignIn { page: MATRIX },
+        Error::Unreachable {
+            host,
+            last_good,
+            tls,
+            ..
+        } => Panel::Unreachable {
+            service: "Matrix",
+            host,
+            last_good: *last_good,
+            reload: MATRIX,
+            tls: tls.map(|reason| match reason {
+                outbound::TlsReason::NotTrusted => TlsReason::NotTrusted,
+                outbound::TlsReason::NameMismatch => TlsReason::NameMismatch,
+                outbound::TlsReason::Expired => TlsReason::Expired,
+                outbound::TlsReason::NotYetValid => TlsReason::NotYetValid,
+                outbound::TlsReason::HandshakeFailed => TlsReason::HandshakeFailed,
+                outbound::TlsReason::PlaintextRefused => TlsReason::PlaintextRefused,
+            }),
+        },
+        Error::Refused {
+            from_matrix,
+            code,
+            request_id,
+            ..
+        } => Panel::Refused {
+            service: if *from_matrix { "Matrix" } else { "Server" },
+            code,
+            request_id,
+            message: "The effective configuration read was refused.",
+            seen_as: None,
+            registry: from_matrix.then_some(registry.as_str()),
+        },
+        Error::Failed { request_id } => Panel::Error {
+            message: "Could not read Matrix settings.",
+            request_id,
+        },
+    }
+    .render()
+}
+
+fn matrix_rows(cfg: EffectiveConfigResponse) -> String {
+    let rows: Rows = cfg
+        .settings
+        .iter()
+        .filter_map(|s| {
+            let value = s.value.as_deref();
+            let default = s.default.as_deref().unwrap_or(NOT_SET);
+            let legacy_secret = matches!(
+                s.name.as_str(),
+                "STATIC_TOKENS" | "DATABASE_URL" | "SERVER_TOKEN_REF"
+            );
+            let (mut rendered, default) = match s.class.as_str() {
+                "secret" => {
+                    let present = matrix_presence(value);
+                    (present.into(), NOT_SET)
+                }
+                "file" if !legacy_secret => {
+                    let present = matrix_presence(s.detail.as_deref());
+                    (
+                        match value {
+                            Some(path) => format!("<code>{}</code> · {present}", esc(path)),
+                            None => present.into(),
+                        },
+                        NOT_SET,
+                    )
+                }
+                "deploy" if !legacy_secret => {
+                    let rendered = if matches!(
+                        s.name.as_str(),
+                        "SERVER_URL" | "OPERATOR_ISSUER" | "OPERATOR_JWKS_URL"
+                    ) {
+                        value.map_or_else(
+                            || NOT_SET.into(),
+                            |url| startup::public_address(url, s.name != "SERVER_URL"),
+                        )
+                    } else {
+                        value.unwrap_or(NOT_SET).into()
+                    };
+                    (esc(&rendered), default)
+                }
+                _ => return None,
+            };
+            if matches!(
+                (s.name.as_str(), value),
+                ("TLS", Some("disabled")) | ("OUTBOUND_TLS", Some("optional"))
+            ) {
+                rendered.push_str(&opt_out("plain HTTP, by explicit setting"));
+            }
+            if s.name == "STATIC_TOKENS" {
+                if let Some(counts) = s
+                    .detail
+                    .as_deref()
+                    .filter(|detail| matrix_token_counts(detail))
+                {
+                    let _ = write!(rendered, " · {}", esc(counts));
+                }
+            }
+            let source = match s.source.as_str() {
+                "environment" => "environment",
+                "default" => "default",
+                _ => "not reported by Matrix",
+            };
+            Some(row(
+                &format!("MUNARIUM_MATRIX_{}", s.name),
+                rendered,
+                default,
+                source,
+            ))
+        })
+        .collect();
+    let mut html = table(&rows);
+    html.push_str("<h3>Credential references for this tenant</h3>");
+    if cfg.secret_references_unavailable.is_some() {
+        html.push_str("<p>Matrix could not read references for this tenant.</p>");
+    } else {
+        let rows: Rows = cfg
+            .secret_references
+            .iter()
+            .map(|secret| {
+                vec![
+                    esc(&secret.reference),
+                    startup::presence(secret.resolves).into(),
+                    esc(&secret.assets.join(", ")),
+                ]
+            })
+            .collect();
+        html.push_str(&states::stacked_table(
+            &["Reference", "Resolves", "Applied assets"],
+            &rows,
+            "No credential references were reported.",
+        ));
+    }
+    let rows: Rows = cfg
+        .ambient_credentials
+        .iter()
+        .map(|credential| {
+            vec![
+                esc(&credential.variable),
+                startup::presence(credential.present).into(),
+                esc(&credential.used_by.join(", ")),
+            ]
+        })
+        .collect();
+    html.push_str("<h3>Ambient credentials</h3>");
+    html.push_str(&states::stacked_table(
+        &["Variable", "Presence", "Used by"],
+        &rows,
+        "No ambient credentials were reported.",
+    ));
+    if !cfg.warnings.is_empty() {
+        html.push_str(r#"<p class="notice">Matrix reported deployment warnings. Review the effective configuration with <code>mxctl config effective</code>.</p>"#);
+    }
+    html
+}
+
+fn matrix_presence(value: Option<&str>) -> &str {
+    match value {
+        Some(value @ ("present" | "absent")) => value,
+        _ => "not reported by Matrix",
+    }
+}
+
+fn matrix_token_counts(detail: &str) -> bool {
+    detail == "no tokens for this tenant"
+        || detail.strip_prefix("this tenant: ").is_some_and(|counts| {
+            counts.split(", ").all(|count| {
+                count.split_once(' ').is_some_and(|(role, total)| {
+                    matches!(role, "mgmt" | "rw" | "ro" | "view") && total.parse::<usize>().is_ok()
+                })
+            })
+        })
 }

@@ -30,11 +30,43 @@ pub(crate) enum ServerAction<'a> {
     TokenRevoke(&'a str),
     SessionRevoke(&'a str),
     StepApprove(&'a str, usize),
+    CollectionIndexActivate(&'a str),
+    InferenceEnroll(&'a str),
+    InferenceRollback(&'a str),
     InferenceCheck(Option<&'a str>),
     InferenceProbe(Option<&'a str>),
+    Matrix {
+        action: &'static str,
+        target: &'a str,
+        decision: Option<(&'a str, Option<&'a str>)>,
+    },
     SignIn,
     SignOut,
     SignInRefused,
+    MatrixAuthor {
+        action: MatrixAuthorAction,
+        target: Option<&'a str>,
+        decision: Option<(&'a str, Option<&'a str>)>,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MatrixAuthorAction {
+    Seed,
+    Validate,
+    Export,
+    Apply,
+}
+
+impl MatrixAuthorAction {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Seed => "matrix.source.introspect",
+            Self::Validate => "matrix.asset.validate",
+            Self::Export => "matrix.asset.export",
+            Self::Apply => "matrix.asset.apply",
+        }
+    }
 }
 
 impl ServerAction<'_> {
@@ -48,10 +80,17 @@ impl ServerAction<'_> {
                 public_id(id, "run-").map(|id| format!("{id}/{ordinal}")),
             ),
             Self::InferenceCheck(target) => ("inference.check", target.map(str::to_owned)),
+            Self::CollectionIndexActivate(id) => {
+                ("collection.index.activate", public_id(id, "col-"))
+            }
+            Self::InferenceEnroll(id) => ("inference.enroll", public_id(id, "col-")),
+            Self::InferenceRollback(id) => ("inference.rollback", public_id(id, "col-")),
             Self::InferenceProbe(target) => ("inference.probe", target.map(str::to_owned)),
+            Self::Matrix { action, target, .. } => (action, Some(target.to_owned())),
             Self::SignIn => ("sign-in", None),
             Self::SignOut => ("sign-out", None),
             Self::SignInRefused => ("sign-in.refused", None),
+            Self::MatrixAuthor { action, target, .. } => (action.key(), target.map(str::to_owned)),
         }
     }
 }
@@ -107,6 +146,10 @@ pub(crate) struct ConsoleAction {
     pub(crate) product: String,
     pub(crate) action: String,
     pub(crate) target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) decision_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
     pub(crate) outcome: String,
     pub(crate) refusal_code: Option<String>,
     detail: Option<String>,
@@ -142,8 +185,10 @@ pub(crate) enum Completion {
     Ok,
     Issued(String),
     Refused(&'static str),
+    MatrixRefused(String),
     Unreachable(&'static str),
     Failed,
+    Unknown,
 }
 
 impl Completion {
@@ -175,6 +220,12 @@ pub(crate) async fn begin(
     let started = Instant::now();
     let now = Utc::now();
     let (action_key, target) = action.fields();
+    let decision = match action {
+        ServerAction::Matrix { decision, .. } | ServerAction::MatrixAuthor { decision, .. } => {
+            decision
+        }
+        _ => None,
+    };
     let row = ConsoleAction {
         tenant_id: tenant.tenant_id.clone(),
         id: Uuid::now_v7(),
@@ -182,17 +233,28 @@ pub(crate) async fn begin(
         at: DateTime::from_timestamp_micros(now.timestamp_micros()).unwrap_or(now),
         instance_id: state.config.instance_id.clone(),
         session_id: session_id.and_then(|id| public_id(id, "cs-")),
-        auth_kind: sign_in.as_str().into(),
+        auth_kind: if sign_in == SignInKind::Token && state.console.proxy.is_some() {
+            "break-glass"
+        } else {
+            sign_in.as_str()
+        }
+        .into(),
         issuer: operator.map(|o| o.issuer.clone()),
         subject: operator.map(|o| o.subject.clone()),
         display_name: operator.map(|o| o.display.clone()),
         product: match action {
-            ServerAction::InferenceCheck(_) | ServerAction::InferenceProbe(_) => "inference",
+            ServerAction::InferenceCheck(_)
+            | ServerAction::InferenceProbe(_)
+            | ServerAction::InferenceEnroll(_)
+            | ServerAction::InferenceRollback(_) => "inference",
+            ServerAction::Matrix { .. } | ServerAction::MatrixAuthor { .. } => "matrix",
             _ => "server",
         }
         .into(),
         action: action_key.into(),
         target,
+        decision_id: decision.map(|(id, _)| id.to_owned()),
+        reason: decision.and_then(|(_, reason)| reason.map(str::to_owned)),
         outcome: "unknown".into(),
         refusal_code: None,
         detail: None,
@@ -201,23 +263,30 @@ pub(crate) async fn begin(
     let key = row.key();
     let tenant_id = row.tenant_id.clone();
     if let Some(pool) = state.pg_pool() {
+        let (auth_kind, token_sign_in_kind) = match row.auth_kind.as_str() {
+            kind @ ("bootstrap" | "break-glass") => ("token", Some(kind)),
+            kind => (kind, None),
+        };
         sqlx::query(
             "INSERT INTO console_actions (tenant_id, id, at, instance_id, session_id,
-                 auth_kind, issuer, subject, display_name, product, action, target, outcome)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'unknown')",
+                 auth_kind, issuer, subject, display_name, product, action, target, outcome, token_sign_in_kind, decision_id, reason)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'unknown', $13, $14, $15)",
         )
         .bind(&row.tenant_id)
         .bind(row.id)
         .bind(row.at)
         .bind(&row.instance_id)
         .bind(&row.session_id)
-        .bind(&row.auth_kind)
+        .bind(auth_kind)
         .bind(&row.issuer)
         .bind(&row.subject)
         .bind(&row.display_name)
         .bind(&row.product)
         .bind(&row.action)
         .bind(&row.target)
+        .bind(token_sign_in_kind)
+        .bind(&row.decision_id)
+        .bind(&row.reason)
         .execute(pool)
         .await
         .map_err(|_| audit_unavailable())?;
@@ -237,15 +306,21 @@ pub(crate) async fn begin(
 }
 
 impl Attempt {
+    pub(crate) fn id(&self) -> Uuid {
+        self.key.1
+    }
+
     /// Finish only the row opened by this attempt. Storage failures leave
     /// the initial outcome visible for investigation.
     pub(crate) async fn finish(self, state: &AppState, completion: Completion) -> Result<()> {
-        let (outcome, code, target) = match completion {
+        let (outcome, code, target) = match &completion {
             Completion::Ok => ("ok", None, None),
-            Completion::Issued(jti) => ("ok", None, public_id(&jti, "tok-")),
-            Completion::Refused(code) => ("refused", Some(code), None),
-            Completion::Unreachable(code) => ("unreachable", Some(code), None),
+            Completion::Issued(jti) => ("ok", None, public_id(jti, "tok-")),
+            Completion::Refused(code) => ("refused", Some(*code), None),
+            Completion::MatrixRefused(code) => ("refused", Some(code.as_str()), None),
+            Completion::Unreachable(code) => ("unreachable", Some(*code), None),
             Completion::Failed => ("failed", None, None),
+            Completion::Unknown => ("unknown", None, None),
         };
         let duration = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
         if let Some(pool) = state.pg_pool() {
@@ -315,10 +390,14 @@ pub(crate) async fn record_action(
         state,
         &admin.tenant,
         admin.session.as_deref(),
-        admin
-            .operator
-            .as_ref()
-            .map_or(SignInKind::Token, |o| o.sign_in),
+        admin.operator.as_ref().map_or(
+            if admin.bootstrap {
+                SignInKind::Bootstrap
+            } else {
+                SignInKind::Token
+            },
+            |o| o.sign_in,
+        ),
         admin.operator.as_ref(),
         action,
     )
@@ -379,6 +458,15 @@ pub(crate) struct Report {
 }
 
 pub(crate) async fn list(state: &AppState, tenant: &str, q: &ReportQuery) -> Result<Report> {
+    list_matching(state, tenant, q, None).await
+}
+
+pub(crate) async fn list_matching(
+    state: &AppState,
+    tenant: &str,
+    q: &ReportQuery,
+    request_id: Option<Uuid>,
+) -> Result<Report> {
     let limit = usize::from(q.limit.unwrap_or(50));
     if !(1..=200).contains(&limit) || matches!((q.from, q.to), (Some(from), Some(to)) if from >= to)
     {
@@ -406,8 +494,9 @@ pub(crate) async fn list(state: &AppState, tenant: &str, q: &ReportQuery) -> Res
     let outcome = nonempty(&q.outcome);
     let mut rows = if let Some(pool) = state.pg_pool() {
         sqlx::query_as::<_, ConsoleAction>(
-            "SELECT tenant_id, id, at, instance_id, session_id, auth_kind, issuer, subject,
-                    display_name, product, action, target, outcome, refusal_code, detail, duration_ms
+            "SELECT tenant_id, id, at, instance_id, session_id,
+                    COALESCE(token_sign_in_kind, auth_kind) AS auth_kind, issuer, subject,
+                    display_name, product, action, target, decision_id, reason, outcome, refusal_code, detail, duration_ms
                FROM console_actions WHERE tenant_id = $1
                 AND ($2::text IS NULL OR subject = $2)
                 AND ($3::text IS NULL OR product = $3)
@@ -416,11 +505,12 @@ pub(crate) async fn list(state: &AppState, tenant: &str, q: &ReportQuery) -> Res
                 AND ($6::timestamptz IS NULL OR at >= $6)
                 AND ($7::timestamptz IS NULL OR at < $7)
                 AND ($8::timestamptz IS NULL OR (at, id) < ($8, $9))
-              ORDER BY at DESC, id DESC LIMIT $10",
+              AND ($10::uuid IS NULL OR id = $10)
+              ORDER BY at DESC, id DESC LIMIT $11",
         )
         .bind(tenant).bind(operator).bind(product).bind(action).bind(outcome)
         .bind(q.from).bind(q.to).bind(cursor.map(|k| k.0)).bind(cursor.map(|k| k.1))
-        .bind((limit + 1) as i64)
+        .bind(request_id).bind((limit + 1) as i64)
         .fetch_all(pool).await.map_err(|_| audit_unavailable())?
     } else {
         state
@@ -430,7 +520,8 @@ pub(crate) async fn list(state: &AppState, tenant: &str, q: &ReportQuery) -> Res
             .into_iter()
             .flat_map(|rows| rows.values().rev())
             .filter(|r| {
-                cursor.is_none_or(|key| r.key() < key)
+                request_id.is_none_or(|id| r.id == id)
+                    && cursor.is_none_or(|key| r.key() < key)
                     && operator.is_none_or(|v| r.subject.as_deref() == Some(v))
                     && product.is_none_or(|v| r.product == v)
                     && action.is_none_or(|v| r.action == v)

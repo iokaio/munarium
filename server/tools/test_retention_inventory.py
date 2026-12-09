@@ -130,6 +130,31 @@ class RetentionInventoryTests(unittest.TestCase):
             with self.subTest(sql=sql), self.assertRaisesRegex(ValueError, "unsupported"):
                 self.changed_schema(sql)
 
+    def test_check_constraint_replacement_does_not_hide_column_changes(self):
+        actual = self.changed_schema("""
+            ALTER TABLE console_actions
+                DROP CONSTRAINT console_actions_decision_id_check,
+                ADD CONSTRAINT console_actions_decision_id_check CHECK (length(decision_id) <= 512),
+                ADD COLUMN review_note TEXT;
+        """)
+        with patch.object(checker, "schema", return_value=actual):
+            self.assertTrue(any(
+                "table console_actions: column inventory drift" in error for error in self.errors()
+            ))
+
+    def test_constraint_drop_requires_a_same_name_check_in_the_same_statement(self):
+        for suffix in (
+            ";",
+            ", ADD CONSTRAINT replacement CHECK (length(decision_id) <= 512);",
+            ", ADD CONSTRAINT console_actions_decision_id_check UNIQUE (decision_id);",
+            "; ALTER TABLE console_actions ADD CONSTRAINT console_actions_decision_id_check "
+            "CHECK (length(decision_id) <= 512);",
+        ):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "unsupported ALTER TABLE"):
+                self.changed_schema(
+                    "ALTER TABLE console_actions DROP CONSTRAINT console_actions_decision_id_check" + suffix
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -160,7 +160,7 @@ Three planes, one service — each built and documented:
 |---|---|---|---|
 | **HTTP REST** | 8080 (443 via gateway) | JSON, problem+json errors, OpenAPI | [docs/api/rest.md](docs/api/rest.md) |
 | **gRPC via gateway** | 443 | HTTP/2, content-type routed by Envoy to the gRPC upstream | [docs/api/grpc.md](docs/api/grpc.md) |
-| **gRPC direct TCP** | 50051 | plaintext in the legacy profile; use a TLS proxy for remote access. The platform profile supports direct mTLS | [docs/api/grpc.md](docs/api/grpc.md) |
+| **gRPC direct TCP** | 50051 | TLS by default in 1.6. The platform profile uses mutual TLS | [docs/api/grpc.md](docs/api/grpc.md) |
 
 The proto files under [proto/mmp/v1/](proto/mmp/v1/) are normative. Errors:
 [docs/api/errors.md](docs/api/errors.md).
@@ -186,6 +186,17 @@ instructions and available versions.
 
 ## Configuration (env vars)
 
+See [transport security](docs/guides/transport-security.md) for
+TLS deployment and [the 1.6 upgrade guide](docs/guides/server-1.6.md)
+for settings changes and migration order.
+
+Open **Platform → Settings** in the operator console to check the running
+Server configuration, Matrix management configuration, and the tenant's
+inference endpoints. Environment-backed rows show their source and require a
+restart to change. File rows show the path and startup readability. Secret
+rows show presence only. Use the existing APIs listed next to stored records
+to change them. See [operator troubleshooting](docs/ops/troubleshooting.md#check-effective-configuration).
+
 All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail closed at startup:
 
 | Var | Default | Purpose |
@@ -197,11 +208,15 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_TLS_CERT_FILE` | — | **required** while TLS is enabled (outside the platform profile): PEM, the leaf certificate first and then any intermediates. Its names must include the host name each caller uses. Unset, missing, unreadable or not PEM stops startup (exit 2) before anything binds; so does setting it with `MUNARIUM_TLS=disabled`. Read once at startup: rotate by replacing the file and restarting |
 | `MUNARIUM_TLS_KEY_FILE` | — | **required** with the certificate file: PEM, one private key that matches the certificate (a mismatch stops startup). On Unix it must not be readable by other users: a key owned by any user but root allows its owner only (`0600` or stricter), and a root-owned key may also be group-readable (`0640`, as a Kubernetes Secret volume with `fsGroup` mounts it); anything wider stops startup. Windows has no mode bits to check, so protect the key with the folder's access control list. Its contents are never logged or displayed |
 | `MUNARIUM_CONSOLE_PUBLIC_URL` | unset | the origin browsers use for the console, such as `https://console.example`: a scheme, a host and an optional port, nothing else. Set it when a load balancer, ingress or proxy terminates TLS in front of a plaintext Server (`MUNARIUM_TLS=disabled`): an `https://` origin keeps the session cookie `Secure`. An `http://` origin with a TLS listener stops startup. Server reads no `X-Forwarded-Proto` or similar header for this |
-| `MUNARIUM_MATRIX_CONTROL_URL` | unset, uses `MUNARIUM_MATRIX_BASE_URL` | Matrix control-plane address for console management. With split Matrix roles, verification actions use the base URL. Both addresses must use HTTPS unless `MUNARIUM_OUTBOUND_TLS=optional` |
-| `MUNARIUM_MATRIX_CONSOLE_TOKEN_REF` | unset | environment variable name or `file:<path>` for the Matrix console service bearer. Proxy sign-on also forwards the current verified ID token. Shared-credential reads need a Matrix `mgmt` bearer, and writes use a Matrix `rw` token entered for the action |
+| `MUNARIUM_MATRIX_BASE_URL` | unset | Query-plane address of the single Matrix deployment used by Server and the console. Required to enable Matrix management. Use HTTPS unless `MUNARIUM_OUTBOUND_TLS=optional` |
+| `MUNARIUM_MATRIX_TOKEN` | unset | bearer used by the Matrix evidence provider for runbook data views. Supply the console's separate credential through `MUNARIUM_MATRIX_CONSOLE_TOKEN_REF` |
+| `MUNARIUM_MATRIX_CONTROL_URL` | unset, uses `MUNARIUM_MATRIX_BASE_URL` | Control-plane address of the same Matrix deployment when its roles are split. Verification actions use the base URL. Both addresses must use HTTPS unless `MUNARIUM_OUTBOUND_TLS=optional` |
+| `MUNARIUM_MATRIX_ADMIN_URL` | removed | Remove this old console link setting. Server warns at startup if it is set. |
+| `MUNARIUM_MATRIX_CONSOLE_TOKEN_REF` | unset | environment variable name or `file:<path>` for the Matrix console service bearer. Proxy sign-on also forwards the current verified ID token. Shared-credential reads need a Matrix `mgmt` bearer. Shared writes take a separate Matrix token with the role shown on the action |
 | `MUNARIUM_CONSOLE_MATRIX_SHARED` | `enabled` | set to `disabled` to make Matrix read-only under token sign-in |
 | `MUNARIUM_OUTBOUND_TLS` | `required` | outbound rule for Server's calls to Matrix (`MUNARIUM_MATRIX_BASE_URL`) and to `openai-compatible` inference endpoints: `required` refuses every `http://` target (a Matrix URL stops startup with exit status 2; an endpoint is refused by `POST /v1/providers`, and a stored one at call time before any connection) and follows no redirect (under either setting). `optional` is the explicit plaintext opt-out: `http://` targets are accepted and a warning is logged at startup; `https://` targets are still verified in full. There is no setting that skips certificate verification |
 | `MUNARIUM_CA_BUNDLE_FILE` | unset | PEM file of extra trust anchors (a generated or corporate CA), added to the compiled-in public roots for the clients above. Set but missing, unreadable or empty stops startup. Read once at startup; to rotate, replace the file and restart |
+| `MUNARIUMCTL_CA_BUNDLE_FILE` | unset | PEM file of extra trust anchors for `mmctl` when Server uses a private CA. |
 | `MUNARIUM_STORE` | `postgres` | `postgres` \| `memory` |
 | `MUNARIUM_DATABASE_URL` | — | Postgres connection string |
 | `MUNARIUM_DB_MAX_CONNS` | `10` | sqlx pool size per instance (floor 2). Cluster math: N × this + in-flight runbook locks < postgres max_connections |
@@ -243,7 +258,9 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_CONSOLE_OIDC_ISSUER` / `MUNARIUM_CONSOLE_OIDC_AUDIENCE` | — | Exact ID-token issuer and the proxy's client ID. Required in proxy mode. |
 | `MUNARIUM_CONSOLE_OIDC_JWKS_URL` | discovery | Optional override for the issuer's key endpoint. Uses the outbound TLS policy and CA bundle. |
 | `MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER` | `Authorization` | Header that carries the signed ID token. `Authorization` uses `Bearer`; a dedicated header carries the raw ID token. |
+| `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL` | unset | HTTPS identity-provider logout URL. Set it to end provider SSO after the proxy clears its cookie. The provider session survives console sign-out when this is unset. |
 | `MUNARIUM_CONSOLE_IDENTITY_MAP_FILE` | — | Path to the YAML operator mapping. Required in proxy mode. |
+| `MUNARIUM_CONSOLE_BOOTSTRAP` | `disabled` | Opt in to a one-time, 24-hour token for console management of the default tenant. Requires PostgreSQL and static authentication. See [first-run token sign-in](docs/guides/console-proxy-sign-on.md#first-run-token-sign-in). |
 | `MUNARIUM_CONSOLE_TOKEN_SIGN_IN` | `enabled` | In proxy mode, set to `disabled` to turn off break-glass token sign-in and the console's static-bearer path. |
 | `MUNARIUM_CONSOLE_SESSION_IDLE_SECS` / `_MAX_SECS` | `1800` / `28800` | `enabled` only: idle expiry (60–86400) and absolute expiry from sign-in (300–604800, at least the idle value). Use the same values on every replica |
 | `MUNARIUM_CONSOLE_COOKIE_SECURE` | `false` | `true` sets `Secure`, `Path=/` and the `__Host-` cookie name (`__Host-munarium_console`, or `__Host-munarium_admin` for the default v1.4 login). Since 1.6.0 it applies to every console login, the default included, and decides only on a plaintext listener with no `https://` `MUNARIUM_CONSOLE_PUBLIC_URL`: with a TLS listener or an `https://` public URL every console cookie is always `Secure` with the `__Host-` name, and `false` is overridden with a startup warning. Operators sign in again after the upgrade, because the cookie's name changes |
@@ -307,6 +324,16 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_SHUTDOWN_GRACE_SECS` | `20` | drain window on SIGTERM/SIGINT (/readyz flips to 503 "draining" the moment the signal fires) |
 | `MUNARIUM_SECRET_ANTHROPIC` / `MUNARIUM_SECRET_OPENAI` / `MUNARIUM_SECRET_OPENROUTER` | unset | default BYOK provider keys (inject them from your secret store in a deployed environment) — power the default-provider rule (config name `default`: anthropic → openai → openrouter) and `GET /healthai` (live probe of the nine built-in tier models: haiku/sonnet/fable-5-1, gpt-5.4-mini/gpt-5.4/gpt-5.6-sol, deepseek-v4-flash/glm-5.2/glm-5.3) |
 
+### Matrix deployment limits
+
+Server 1.6 and its console manage one Matrix deployment. Set
+`MUNARIUM_MATRIX_BASE_URL` to its query address and, if that deployment
+splits roles, `MUNARIUM_MATRIX_CONTROL_URL` to its control address.
+The same Matrix can hold both database data sources and document sources
+such as Confluence. Support for separate Matrix deployments, such as
+one for databases and another for Confluence, is planned for 1.7.
+[1.7 roadmap](../docs/roadmap.md#several-matrix-deployments-per-server)
+
 ## Workspace layout
 
 Crates live in [src/](src/): `munarium-proto` (generated MMP), `munarium-api-types` (REST DTOs — no server dependency, they ship in the public contract bundle), `munarium-api-conv` (the core↔DTO `Convert` conversions),
@@ -342,7 +369,7 @@ future architecture; it is not a list of environment switches that enable every 
 | Pooling | direct sqlx pool | pgcat transaction pooling, watermark-routed replicas |
 | Secrets | env/file in compose; your secret store (Key Vault, CSI) when deployed | Secrets Store CSI + customer vault |
 | Cells | one | share-nothing fleet, tenant placement |
-| gRPC transport security | plaintext listener in the legacy profile | TLS at an ingress/proxy; the experimental platform profile supports direct mTLS ([platform Stage 1](docs/reference/platform-stage1.md)) |
+| gRPC transport security | TLS by default in 1.6 | Verify upstream TLS when proxying gRPC. The experimental platform profile uses mutual TLS ([platform Stage 1](docs/reference/platform-stage1.md)) |
 
 ## Conformance
 

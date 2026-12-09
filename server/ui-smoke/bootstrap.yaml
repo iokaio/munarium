@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Start a fresh database in token mode so a live replica can advertise
+# console-session support before the normal fleet cutover.
+services:
+  server:
+    environment:
+      MUNARIUM_CONSOLE_AUTH: token

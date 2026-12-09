@@ -15,10 +15,19 @@ import tarfile
 from pathlib import Path
 
 REQUIRED_CI = frozenset({'platform-authority', 'lint-test', 'embedded-datastore', 'cargo-deny', 'terraform', 'compatibility', 'rust', 'python', 'dotnet', 'java', 'conformance', 'private material, licences and notices'})
-FIRST_TARGET = '1.5.3'
-BASELINE = 'docker.io/iokaio/munarium@sha256:c5317d55023832ef09816f7aa5fd5ed3ddbac007fc3f268be86cf7fbdcb37f89'
+FIRST_TARGET = '1.6.0'
+BASELINE = 'docker.io/iokaio/munarium@sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb'
 PLATFORM_CHECKS = frozenset({'oci-audit', 'readiness', 'version', 'rest-auth', 'grpc-auth', 'cli', 'persistence', 'vulnerabilities', 'secrets', 'ollama'})
-UPGRADE_CHECKS = frozenset({'pre-upgrade-backup', 'previous-release-restore', 'upgrade-preservation', 'governance-receipt', 'completed-replay', 'unresolved-handler', 'source-hold', 'source-denial', 'process-reopen', 'compatible-restore', 'legacy-1024-fixture-searchable-after-upgrade', 'semantic-768-fixture-searchable-after-upgrade', 'legacy-1024-fixture-searchable-after-restore', 'semantic-768-fixture-searchable-after-restore', 'migration-0092-applied'})
+UPGRADE_CHECKS = frozenset({
+    'pre-upgrade-backup', 'previous-release-restore', 'upgrade-preservation',
+    'governance-receipt', 'completed-replay', 'unresolved-handler', 'source-hold',
+    'source-denial', 'process-reopen', 'compatible-restore',
+    'legacy-1024-fixture-searchable-after-upgrade', 'semantic-768-fixture-searchable-after-upgrade',
+    'legacy-1024-fixture-searchable-after-restore', 'semantic-768-fixture-searchable-after-restore',
+    'migration-0092-applied', 'migration-0100-applied', 'migration-0101-applied',
+    'migration-0102-applied', 'migration-0103-applied',
+    'tls-default-refuses-plaintext', 'tls-opt-out-starts',
+})
 DIGEST = re.compile(r'^sha256:[0-9a-f]{64}$')
 REVISION = re.compile(r'^[0-9a-f]{40}$')
 VERSION = re.compile(r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')

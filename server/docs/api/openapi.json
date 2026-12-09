@@ -7,7 +7,7 @@
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
     },
-    "version": "1.5.3"
+    "version": "1.6.0"
   },
   "paths": {
     "/healthai": {
@@ -9164,6 +9164,12 @@
           "auth_kind": {
             "type": "string"
           },
+          "decision_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "detail": {
             "type": [
               "string",
@@ -9201,6 +9207,12 @@
           },
           "product": {
             "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "refusal_code": {
             "type": [

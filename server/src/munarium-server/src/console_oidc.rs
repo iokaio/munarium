@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::{sync::Mutex, time::Instant};
 
+mod dns;
+
 const MAX_TOKEN: usize = 64 * 1024;
 const MAX_DOCUMENT: usize = 1024 * 1024;
 const REFRESH: Duration = Duration::from_secs(3600);
@@ -20,6 +22,9 @@ const RETRY: Duration = Duration::from_secs(60);
 pub(crate) struct Claims {
     pub(crate) iss: String,
     pub(crate) sub: String,
+    #[serde(rename = "iat")]
+    _issued_at: i64,
+    pub(crate) nonce: Option<String>,
     azp: Option<String>,
     #[serde(rename = "nbf")]
     _not_before: Option<u64>,
@@ -98,6 +103,7 @@ pub(crate) struct Verifier {
     pub(crate) issuer: String,
     pub(crate) audience: String,
     jwks_url: Option<reqwest::Url>,
+    discovered_jwks_url: std::sync::RwLock<Option<reqwest::Url>>,
     client: reqwest::Client,
     outbound: munarium_providers::outbound::OutboundPolicy,
     cache: Mutex<Cache>,
@@ -118,19 +124,31 @@ impl Verifier {
             .as_deref()
             .map(|url| check_url(outbound, "MUNARIUM_CONSOLE_OIDC_JWKS_URL", url))
             .transpose()?;
-        let client = outbound
-            .client_builder()
-            .timeout(Duration::from_secs(5))
+        let client = issuer_client_builder(outbound, dns::IssuerDns::default())
             .build()
             .map_err(|_| "could not build console OIDC client")?;
         Ok(Self {
             issuer,
             audience,
             jwks_url,
+            discovered_jwks_url: std::sync::RwLock::default(),
             client,
             outbound: outbound.clone(),
             cache: Mutex::default(),
         })
+    }
+
+    /// The override or the most recent discovery URL that supplied usable keys.
+    /// Reading it does not perform discovery or wait for an issuer request.
+    pub(crate) fn jwks_url(&self) -> Option<(reqwest::Url, &'static str)> {
+        if let Some(url) = &self.jwks_url {
+            return Some((url.clone(), "environment"));
+        }
+        self.discovered_jwks_url
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .map(|url| (url, "OIDC discovery"))
     }
 
     async fn fetch<T: DeserializeOwned>(&self, url: reqwest::Url) -> Result<T, Refusal> {
@@ -179,9 +197,15 @@ impl Verifier {
                 url
             }
         };
-        let keys: JwkSet = self.fetch(url).await?;
+        let keys: JwkSet = self.fetch(url.clone()).await?;
         if !(1..=64).contains(&keys.keys.len()) {
             return Err(Refusal::KeysUnavailable);
+        }
+        if self.jwks_url.is_none() {
+            *self
+                .discovered_jwks_url
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(url);
         }
         Ok(keys)
     }
@@ -257,6 +281,16 @@ impl Verifier {
         }
         Ok(claims)
     }
+}
+
+fn issuer_client_builder(
+    outbound: &munarium_providers::outbound::OutboundPolicy,
+    dns: dns::IssuerDns,
+) -> reqwest::ClientBuilder {
+    outbound
+        .client_builder()
+        .dns_resolver(std::sync::Arc::new(dns))
+        .timeout(Duration::from_secs(5))
 }
 
 fn check_url(
@@ -337,7 +371,7 @@ pub(crate) mod tests {
     pub(crate) struct Issuer {
         pub(crate) url: String,
         signing: EncodingKey,
-        keys: Value,
+        pub(super) keys: Value,
         hits: Arc<AtomicUsize>,
         task: JoinHandle<()>,
     }
@@ -392,7 +426,7 @@ pub(crate) mod tests {
             let now = chrono::Utc::now().timestamp();
             json!({
                 "iss":self.url, "aud":"console-test", "sub":subject, "name":"Test operator",
-                "exp":now + 600, "nbf":now - 1
+                "exp":now + 600, "nbf":now - 1, "iat":now
             })
         }
 
@@ -433,6 +467,7 @@ pub(crate) mod tests {
             ),
             ("nbf", json!("invalid"), Refusal::Invalid),
             ("sub", json!(""), Refusal::Invalid),
+            ("iat", json!(null), Refusal::Invalid),
         ] {
             let mut invalid = valid.clone();
             invalid[key] = value;
