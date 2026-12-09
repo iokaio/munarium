@@ -24,16 +24,16 @@ credential reference. Keep the credential out of the source definition.
 In 1.6, the SQL Server adapter uses the SQL login in an ADO.NET or JDBC
 connection string. The PostgreSQL and MySQL adapters use the database
 login in their connection URLs.
-[SQL Server adapter](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/src/munarium-matrix-adapter-sqlserver/src/lib.rs#L173-L194) ·
-[PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/src/munarium-matrix-adapter-postgres/src/lib.rs#L56-L67) ·
-[MySQL adapter](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/src/munarium-matrix-adapter-mysql/src/lib.rs#L61-L73)
+[SQL Server adapter](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/src/munarium-matrix-adapter-sqlserver/src/lib.rs#L173-L194) ·
+[PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/src/munarium-matrix-adapter-postgres/src/lib.rs#L56-L67) ·
+[MySQL adapter](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/src/munarium-matrix-adapter-mysql/src/lib.rs#L61-L73)
 
 The Cosmos DB adapter and Azure Blob document connector support managed
 identity and workload identity. Their connector authentication modes
 have no option for a service principal secret or certificate.
-[Cosmos DB identity](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/docs/adapters/cosmos.md#identity-and-egress) ·
-[Azure Blob document sources](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/docs/adapters/document-object-stores.md#L73-L86) ·
-[Azure Blob document connector authentication](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/src/munarium-matrix-docsource-objstore/src/auth/azure.rs#L13-L62)
+[Cosmos DB identity](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/adapters/cosmos.md#identity-and-egress) ·
+[Azure Blob document sources](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/adapters/document-object-stores.md#L73-L86) ·
+[Azure Blob document connector authentication](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/src/munarium-matrix-docsource-objstore/src/auth/azure.rs#L13-L62)
 
 For 1.6, use a database login with only the grants the source needs and
 supply its connection string through a Matrix credential reference.
@@ -44,6 +44,7 @@ workload identity.
 
 SAP OData is the only SAP connector planned for Matrix in 1.7.
 SAP HANA and legacy SAP ECC are follow-on options.
+[Matrix SAP connector design](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/design/sap-connectors.md)
 
 | Connector | Stage | Scope |
 |---|---|---|
@@ -52,9 +53,9 @@ SAP HANA and legacy SAP ECC are follow-on options.
 | Legacy SAP ECC | Follow-on option | Use approved Gateway/OData services where available. Scope an RFC/BAPI connector only for a demonstrated requirement and operations verified as read-only. |
 
 **1.6 today.** Matrix has no SAP connector at `iokaio/munarium-matrix`
-revision `41b9aa9`. The `msgraph` connector uses OData for Microsoft Graph.
-[Matrix adapter coverage](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/docs/adapters/build-matrix.md) ·
-[Microsoft Graph connector](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/docs/adapters/msgraph.md)
+revision `3cd27ae`. The `msgraph` connector uses OData for Microsoft Graph.
+[Matrix adapter coverage](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/adapters/build-matrix.md) ·
+[Microsoft Graph connector](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/adapters/msgraph.md)
 
 **Workaround.** Where an existing adapter applies, use the landing
 adapter for extracts or a supported database adapter to read from a replica.

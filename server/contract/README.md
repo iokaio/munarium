@@ -107,7 +107,7 @@ and the remaining receipts are in
 
 Edit `contract/` in `iokaio/munarium-matrix` and move `VERSION` according to the
 compatibility rule in the
-[Matrix contract documentation](https://github.com/iokaio/munarium-matrix/blob/41b9aa9359cb270cfdfd8e86dd29ff7cb3b963ba/contract/README.md)
+[Matrix contract documentation](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/contract/README.md)
 (major = wire break, minor = additive, patch = examples and prose). Then re-cut this
 copy in a coordinated Server pull request. The standalone repository owns the source;
 the pinned Matrix revision in `server-ci.yml` advances with that re-vendoring change.
