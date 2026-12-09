@@ -174,6 +174,10 @@ only to the tables or entities the source covers. Matrix would send no
 writes or actions to Dynamics. Customer Insights data held outside
 Dataverse, and Dynamics 365 Copilot features, are out of scope.
 
+The connectors cover the Dynamics 365 cloud services only. On-premises
+and earlier Dynamics ERP products are out of scope: Business Central
+on-premises, Dynamics NAV, Dynamics AX, Dynamics GP and Dynamics SL.
+
 **1.6 today.** Matrix has no Dynamics 365 connector at
 `iokaio/munarium-matrix` revision `6c8468c`.
 [Matrix adapter coverage](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/build-matrix.md)
