@@ -7,14 +7,15 @@ record you kept is what remains.
 ## The rig
 
 The Compose file in [example/compose.yaml](example/compose.yaml) is the persistent setup from
-the [repository README](../../README.md#persistent-storage-with-postgresql) with four deliberate
+the [repository README](../../README.md#persistent-storage-with-postgresql) with these deliberate
 differences:
 
 | Difference | Why |
 |---|---|
 | The image is pinned by digest, not by tag | The record of a run names exact bytes. Copy the current digest from the [publication record](../../server/CONTAINER.md#versions-and-verification) when you start a new lab |
+| A run-specific CA and certificates for Server and PostgreSQL | The CLI, host scripts and Server database connection verify their TLS peers |
 | Two static tokens, `rw` and `mgmt`, in one tenant | `rw` applies documents, runs and approves the build, and uploads. `mgmt` mints the scoped capability tokens each graded case runs under; it cannot approve a run, and `rw` cannot mint. Both are needed |
-| Only `./corpus` and the three YAML assets are mounted, read-only, each named individually | The answer key sits beside them on the host and is not reachable from the container. That boundary is the whole point of the key |
+| Only `./corpus` and the three YAML assets are mounted from the host, read-only, each named individually | The answer key sits beside them on the host and is not reachable from the container. That boundary is the whole point of the key |
 | A Compose project name of its own (`-p halvard-lab`) and loopback-only ports | Two labs on one machine never share a volume, and nothing outside the machine can reach the rig |
 
 Create `.env` from [example/.env.example](example/.env.example) with four long random values,
@@ -25,7 +26,7 @@ docker compose -p halvard-lab config --quiet
 docker compose -p halvard-lab up -d
 ```
 
-Wait for `GET /readyz` to answer 200, then prove the rig with one authenticated write and read
+Copy the trust anchor as shown in the [worked example](example/README.md#1-bring-up-the-rig). Wait for `GET /readyz` to answer 200, then prove the rig with one authenticated write and read
 exactly as [Getting started, step 3](../../server/docs/guides/getting-started.md#3-make-an-authenticated-ledger-write)
 does. A rig that cannot keep a fact is not a measurement instrument, and the check costs ten
 seconds.
@@ -77,7 +78,7 @@ relationships whole: an amendment without its base document is a different test.
 A document's filename is its identity, its blob path, and the string collections bind by
 literal prefix match. Levels and compartments attach to collections, and collections bind
 prefixes. So the directory tree you upload *is* your collection topology and your clearance
-topology. [Dev-guide §16, "Prefix design is access design"](../../server/docs/guides/dev-guide.md#16-designing-retrieval-for-a-corpus)
+topology. [Dev-guide `16, "Prefix design is access design"](../../server/docs/guides/dev-guide.md#16-designing-retrieval-for-a-corpus)
 is the full treatment; the consequence for a lab is that you design the tree before you upload,
 and you record it:
 
@@ -110,7 +111,7 @@ If the container cannot read the mount in your environment, the same upload runs
 through `POST /v1/ingest`:
 
 ```console
-py example/lab.py ingest --base-url http://127.0.0.1:8080 --rw-token <rw> --corpus example/corpus
+py example/lab.py ingest --base-url https://127.0.0.1:8080 --ca-file example/munarium-tls/ca.crt --rw-token <rw> --corpus example/corpus
 ```
 
 Either way, check what bound. A document that reports an empty `bound_to` did not match any
@@ -122,10 +123,10 @@ Text and Markdown are stored as they are; PDF and DOCX are extracted at index ti
 scanned page with no text layer reads `empty`. After the first build, read each source back:
 
 ```console
-py example/lab.py extraction --base-url http://127.0.0.1:8080 --rw-token <rw>
+py example/lab.py extraction --base-url https://127.0.0.1:8080 --ca-file example/munarium-tls/ca.crt --rw-token <rw>
 ```
 
-On Server 1.1.1 a text or Markdown source's record carries no extraction fields, and the helper
+When a text or Markdown source's record carries no extraction fields, the helper
 reports it as `text`. Where a status is reported, `empty` is the one to watch: that document is
 in the index in name only, and no retrieval setting recovers it. Fix the document, or record the
 limitation in the key as an unanswerable case.

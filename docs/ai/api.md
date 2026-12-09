@@ -1,6 +1,6 @@
 # APIs and common tasks
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.3. The commands
+Part of the [agent documentation](README.md). Describes published Server 1.6.0. The commands
 below are taken from [getting started](../../server/docs/guides/getting-started.md) and the
 [platform walkthrough](../../server/docs/guides/platform-features.md), rewritten for `curl`. For
 anything not shown here, use the [REST route map](../../server/docs/api/rest.md) or the
@@ -10,9 +10,9 @@ anything not shown here, use the [REST route map](../../server/docs/api/rest.md)
 
 | Plane | Address | Use |
 |---|---|---|
-| REST | `http://<host>:8080/v1/...` and `/v1.2/...` | JSON. Errors are `application/problem+json` |
-| gRPC | `<host>:50051`, package `mmp.v1` | The same operations. `ServerApiService` covers every documented REST operation |
-| MCP | `POST http://<host>:8080/mcp` | Off by default. See [integrations.md](integrations.md) |
+| REST | `https://<host>:8080/v1/...` and `/v1.2/...` | JSON. Errors are `application/problem+json` |
+| gRPC | `<host>:50051` (TLS), package `mmp.v1` | The same operations. `ServerApiService` covers every documented REST operation |
+| MCP | `POST https://<host>:8080/mcp` | Off by default. See [integrations.md](integrations.md) |
 | Unauthenticated | `GET /healthz`, `/readyz`, `/version`, `/openapi.json`, `/docs` | Health, version, API description |
 
 gRPC services, defined in `server/proto/mmp/v1/`: `CommandService`, `QueryService`,
@@ -47,7 +47,8 @@ governance record working, not an error. Check the status.
 Set these first. The token is the one registered in `MUNARIUM_STATIC_TOKENS`.
 
 ```console
-BASE=http://127.0.0.1:8080
+BASE=https://127.0.0.1:8080
+CA=munarium-tls/ca.crt
 AUTH="Authorization: Bearer $MUNARIUM_API_TOKEN"
 UID_H="X-Munarium-Uid: user-1"
 ```
@@ -55,22 +56,22 @@ UID_H="X-Munarium-Uid: user-1"
 ### Check that the Server is ready
 
 ```console
-curl -fsS $BASE/readyz
-curl -fsS $BASE/version
+curl --cacert "$CA" -fsS $BASE/readyz
+curl --cacert "$CA" -fsS $BASE/version
 ```
 
 ### Write and read a fact
 
 ```console
-curl -fsS -X POST $BASE/v1/versions -H "$AUTH" -H "$UID_H" \
+curl --cacert "$CA" -fsS -X POST $BASE/v1/versions -H "$AUTH" -H "$UID_H" \
   -H "Idempotency-Key: $(uuidgen)" -H "Content-Type: application/json" -d '{}'
 # -> {"version_id": "..."}
 
-curl -fsS -X POST $BASE/v1/versions/$VERSION_ID/claims -H "$AUTH" -H "$UID_H" \
+curl --cacert "$CA" -fsS -X POST $BASE/v1/versions/$VERSION_ID/claims -H "$AUTH" -H "$UID_H" \
   -H "Idempotency-Key: $(uuidgen)" -H "Content-Type: application/json" \
   -d '{"claim_type":"fact","subject":"starter","key":"purpose","value":"corpus evaluation"}'
 
-curl -fsS $BASE/v1/versions/$VERSION_ID/facts -H "$AUTH" -H "$UID_H"
+curl --cacert "$CA" -fsS $BASE/v1/versions/$VERSION_ID/facts -H "$AUTH" -H "$UID_H"
 ```
 
 Add `?as_of_seq=<n>` to the facts read for a point-in-time view.
@@ -114,14 +115,14 @@ These are teaching values for a tiny corpus. Size a real one with the
 [retrieval sizing guide](../../server/docs/guides/retrieval-sizing.md).
 
 ```console
-curl -fsS -X POST $BASE/v1/shapes -H "$AUTH" -H "$UID_H" \
+curl --cacert "$CA" -fsS -X POST $BASE/v1/shapes -H "$AUTH" -H "$UID_H" \
   -H "Content-Type: text/yaml" --data-binary @starter-shape.yaml
 
-curl -fsS -X POST $BASE/v1/runbooks/validate -H "$AUTH" -H "$UID_H" \
+curl --cacert "$CA" -fsS -X POST $BASE/v1/runbooks/validate -H "$AUTH" -H "$UID_H" \
   -H "Content-Type: text/yaml" --data-binary @starter-runbook.yaml
 # check "valid" and "findings" before applying
 
-curl -fsS -X POST $BASE/v1/runbooks -H "$AUTH" -H "$UID_H" \
+curl --cacert "$CA" -fsS -X POST $BASE/v1/runbooks -H "$AUTH" -H "$UID_H" \
   -H "Content-Type: text/yaml" --data-binary @starter-runbook.yaml
 ```
 
@@ -132,7 +133,7 @@ Apply the shape first; the runbook refers to its exact version.
 The content is base64. The filename decides which collection the document binds to.
 
 ```console
-curl -fsS -X POST $BASE/v1/ingest -H "$AUTH" -H "$UID_H" \
+curl --cacert "$CA" -fsS -X POST $BASE/v1/ingest -H "$AUTH" -H "$UID_H" \
   -H "Content-Type: application/json" \
   -d "{\"filename\":\"starter/billing.txt\",\"media_type\":\"text/plain\",\"content_base64\":\"$(printf 'Invoice questions are handled by the billing team.' | base64)\"}"
 # -> filename, source_id, existed, bound_to
@@ -144,16 +145,16 @@ binds to nothing.
 ### Build and approve the index
 
 ```console
-curl -fsS -X POST $BASE/v1/runbooks/starter/runs -H "$AUTH" -H "$UID_H"
+curl --cacert "$CA" -fsS -X POST $BASE/v1/runbooks/starter/runs -H "$AUTH" -H "$UID_H"
 # -> {"run_id": "..."}
 
-curl -fsS $BASE/v1/runs/$RUN_ID -H "$AUTH" -H "$UID_H"
+curl --cacert "$CA" -fsS $BASE/v1/runs/$RUN_ID -H "$AUTH" -H "$UID_H"
 # state is "awaiting_approval"; find the step named "cutover:starter-documents"
 # whose state is "awaiting_approval" and read its "ordinal"
 
-curl -fsS -X POST $BASE/v1/runs/$RUN_ID/steps/$ORDINAL/approve -H "$AUTH" -H "$UID_H"
+curl --cacert "$CA" -fsS -X POST $BASE/v1/runs/$RUN_ID/steps/$ORDINAL/approve -H "$AUTH" -H "$UID_H"
 
-curl -fsS $BASE/v1/runs/$RUN_ID -H "$AUTH" -H "$UID_H"
+curl --cacert "$CA" -fsS $BASE/v1/runs/$RUN_ID -H "$AUTH" -H "$UID_H"
 # state is "done"
 ```
 
@@ -163,10 +164,10 @@ Approval activates a verified index; do not approve a run whose build or verify 
 ### Ask a question
 
 ```console
-curl -fsS -X POST "$BASE/v1/runbooks/starter@1/sessions" -H "$AUTH" -H "$UID_H"
+curl --cacert "$CA" -fsS -X POST "$BASE/v1/runbooks/starter@1/sessions" -H "$AUTH" -H "$UID_H"
 # -> {"session_id": "...", "runbook_ref": "...", "permitted_collections": [...]}
 
-curl -fsS -X POST $BASE/v1/sessions/$SESSION_ID/turns -H "$AUTH" -H "$UID_H" \
+curl --cacert "$CA" -fsS -X POST $BASE/v1/sessions/$SESSION_ID/turns -H "$AUTH" -H "$UID_H" \
   -H "Content-Type: application/json" \
   -d '{"query":"Who handles invoice questions?","complete":false}'
 ```
@@ -184,7 +185,7 @@ answer, configure a provider, add a `completion:` block to the runbook and omit
 Requires a static token with the `mgmt` role and `MUNARIUM_TOKEN_SECRET` set on the Server.
 
 ```console
-curl -fsS -X POST $BASE/v1/access-tokens -H "Authorization: Bearer $MGMT_TOKEN" -H "$UID_H" \
+curl --cacert "$CA" -fsS -X POST $BASE/v1/access-tokens -H "Authorization: Bearer $MGMT_TOKEN" -H "$UID_H" \
   -H "Content-Type: application/json" \
   -d '{"uid":"alice","access_level":0,"scopes":["query"]}'
 # -> {"token": "eyJ...", "jti": "tok-...", "expires_at": "..."}

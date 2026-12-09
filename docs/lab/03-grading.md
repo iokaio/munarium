@@ -1,9 +1,9 @@
 # 3. Grading against an answer key
 
-[Creating a laboratory, §4](../../server/docs/guides/creating-a-lab.md#4-write-the-answer-key-independently-of-model-output)
+[Creating a laboratory, `4](../../server/docs/guides/creating-a-lab.md#4-write-the-answer-key-independently-of-model-output)
 says what a key is: a case library written by a reviewer from the documents, recording the
 caller, the required facts, the supporting passages and the forbidden assertions, kept outside
-the corpus. [§10](../../server/docs/guides/creating-a-lab.md#10-score-evidence-correctness-and-usefulness-separately)
+the corpus. [`10](../../server/docs/guides/creating-a-lab.md#10-score-evidence-correctness-and-usefulness-separately)
 says what to score and why evidence, correctness and usefulness are separate dimensions. This
 page turns those into a file and a script.
 
@@ -15,7 +15,7 @@ one list of cases, and optionally a `ledger` block for the governance check in
 question, the caller's level and compartments, and an `expect` block using the graded kinds
 below. JSON rather than YAML so that a grader with no dependencies can read it.
 
-Dev-guide §21 step 8 introduced the vocabulary with three kinds; a lab needs a few more:
+Dev-guide `21 step 8 introduced the vocabulary with three kinds; a lab needs a few more:
 
 | Kind | What it checks | Needs a model |
 |---|---|---|
@@ -24,7 +24,7 @@ Dev-guide §21 step 8 introduced the vocabulary with three kinds; a lab needs a 
 | `must_not_cite: [prefixes]` | No hit's path starts with a listed prefix. A violation is a **hard fail** regardless of anything else: it is access leakage | no |
 | `conflict: {cite_all, cite_any, sides}` | Both sides' documents are retrieved (evidence), and each side's terms appear in the answer (text). An answer that quietly picks one side fails | evidence no, sides yes |
 | `contains_all: [terms]` | Every term appears in the completion text | yes |
-| `insufficient: true` | The completion declares that the evidence does not establish an answer. A confident answer fails. Under §17's fourth lesson insufficiency is a success state, and the negative control proves the assistant can reach it | yes |
+| `insufficient: true` | The completion declares that the evidence does not establish an answer. A confident answer fails. Under `17's fourth lesson insufficiency is a success state, and the negative control proves the assistant can reach it | yes |
 
 The answer checks are substring heuristics. They do not establish semantic correctness:
 an answer can include a required term while denying it, or mention "insufficient evidence"
@@ -47,13 +47,13 @@ The example's six cases are the minimum shape of a key rather than a suggestion 
 | An enumeration (every pump-fault code) | A ranked sample can miss members of a set; the key states the full set |
 
 Grow the key from the corpus's real threads, one deterministic kind per case, toward twenty and
-then eighty cases for a corpus the size of a data room. Split it as §5 of the method describes:
+then eighty cases for a corpus the size of a data room. Split it as `5 of the method describes:
 development cases you tune against, validation cases at decision points, and a held-out set that
 nobody tunes against and that is replenished when it stops being held out.
 
 ## The grader
 
-[example/grade.py](example/grade.py) is dev-guide §21 step 8's "one page of client code", with
+[example/grade.py](example/grade.py) is dev-guide `21 step 8's "one page of client code", with
 scoped callers added. For each case it:
 
 1. mints a capability token for the case's caller with the `mgmt` token
@@ -73,7 +73,7 @@ another check already failed (exit `1` takes precedence).
 ### Keyless first, always
 
 ```console
-py example/grade.py --base-url http://127.0.0.1:8080 --mgmt-token <mgmt> --key example/answer-key.json
+py example/grade.py --base-url https://127.0.0.1:8080 --ca-file example/munarium-tls/ca.crt --mgmt-token <mgmt> --key example/answer-key.json
 ```
 
 The evidence column is the measurement; the answer column reads `n/a` because no model ran, and
@@ -89,12 +89,12 @@ tested.
 ### Then with a model, per tier
 
 Apply a provider configuration ([example/provider-ollama.yaml](example/provider-ollama.yaml) for
-a local model per the [Ollama guide](../../server/docs/guides/ollama.md), or one of the
+a local model via the [worked example's HTTPS endpoint](example/README.md#7-grade-with-a-local-model-optional), or one of the
 [provider samples](../../server/runbooks/providers/) with a key supplied through the Server's
 environment), make sure the runbook's `models` block names it, and run:
 
 ```console
-py example/grade.py --base-url http://127.0.0.1:8080 --mgmt-token <mgmt> --key example/answer-key.json --complete --out results-fast.json
+py example/grade.py --base-url https://127.0.0.1:8080 --ca-file example/munarium-tls/ca.crt --mgmt-token <mgmt> --key example/answer-key.json --complete --out results-fast.json
 ```
 
 Run the key once per model tier the application will actually offer, using `--model-override`

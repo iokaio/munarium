@@ -1,6 +1,6 @@
 # Configuration
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.3.
+Part of the [agent documentation](README.md). Describes published Server 1.6.0.
 
 The Server is configured only through environment variables, all prefixed `MUNARIUM_`. The
 names and meanings are a stable contract across 1.x. A variable that is required and unset stops
@@ -11,6 +11,9 @@ table, with every variable and default, is in
 [server/README.md](../../server/README.md#configuration-env-vars), and the code that reads them
 is `server/src/munarium-server/src/config.rs`. Do not invent a variable that is not in that
 table.
+
+Server 1.6 defaults REST and direct gRPC to TLS. Configure the listener
+certificate, key and outbound CA as needed. [Transport settings](../../server/docs/guides/transport-security.md)
 
 ## Listeners
 

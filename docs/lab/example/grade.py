@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import ssl
 import sys
 import urllib.error
 import urllib.parse
@@ -45,7 +46,7 @@ INSUFFICIENT_MARKERS = (
 )
 
 
-def call(base: str, token: str, method: str, path: str, body=None, uid: str | None = None):
+def call(base: str, token: str, method: str, path: str, body=None, uid: str | None = None, *, context: ssl.SSLContext | None = None):
     headers = {"Authorization": "Bearer " + token}
     if uid:
         headers["X-Munarium-Uid"] = uid
@@ -55,14 +56,14 @@ def call(base: str, token: str, method: str, path: str, body=None, uid: str | No
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(base.rstrip("/") + path, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=600) as resp:
+        with urllib.request.urlopen(req, timeout=600, context=context) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as err:
         return err.code, {"error": err.read().decode("utf-8", "replace")}
     return 200, (json.loads(raw) if raw else {})
 
 
-def mint(base: str, mgmt_token: str, case: dict) -> str:
+def mint(base: str, mgmt_token: str, case: dict, *, context: ssl.SSLContext | None = None) -> str:
     body = {
         "uid": f"grader-{case['id']}",
         "access_level": int(case["caller"].get("level", 0)),
@@ -70,20 +71,20 @@ def mint(base: str, mgmt_token: str, case: dict) -> str:
         "compartments": list(case["caller"].get("compartments", [])),
         "ttl_secs": 900,
     }
-    status, answer = call(base, mgmt_token, "POST", "/v1/access-tokens", body, uid="lab-grader")
+    status, answer = call(base, mgmt_token, "POST", "/v1/access-tokens", body, uid="lab-grader", context=context)
     if status != 200:
         sys.exit(f"could not mint a capability token for {case['id']}: {answer}")
     return answer["token"]
 
 
-def run_turn(base: str, token: str, runbook: str, case: dict, complete: bool, override: dict | None):
-    status, session = call(base, token, "POST", f"/v1/runbooks/{runbook}/sessions", {})
+def run_turn(base: str, token: str, runbook: str, case: dict, complete: bool, override: dict | None, *, context: ssl.SSLContext | None = None):
+    status, session = call(base, token, "POST", f"/v1/runbooks/{runbook}/sessions", {}, context=context)
     if status != 200:
         return None, {"stage": "session", "status": status, "detail": session}
     body = {"query": case["ask"], "complete": complete}
     if override:
         body["model_override"] = override
-    status, turn = call(base, token, "POST", f"/v1/sessions/{session['session_id']}/turns", body)
+    status, turn = call(base, token, "POST", f"/v1/sessions/{session['session_id']}/turns", body, context=context)
     if status != 200:
         return None, {"stage": "turn", "status": status, "detail": turn}
     turn["_permitted_collections"] = session.get("permitted_collections", [])
@@ -176,12 +177,12 @@ def verdict(checks, *, allow_none: bool) -> str:
     return "PASS" if all(values) else "FAIL"
 
 
-def grade_ledger(base: str, rw_token: str, key: dict) -> tuple[str, str]:
+def grade_ledger(base: str, rw_token: str, key: dict, *, ca_file: str | None = None) -> tuple[str, str]:
     """Run lab.py's ledger sequence and compare it with the key's expectations."""
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import lab
 
-    server = lab.Server(base, rw_token, "lab-grader")
+    server = lab.Server(base, rw_token, "lab-grader", ca_file=ca_file)
     spec = key["ledger"]
     vid = server.call("POST", "/v1/versions", {}, idempotent=True)["version_id"]
     first = server.call("POST", f"/v1/versions/{vid}/claims",
@@ -233,7 +234,8 @@ def grade_ledger(base: str, rw_token: str, key: dict) -> tuple[str, str]:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--base-url", default="http://127.0.0.1:8080")
+    parser.add_argument("--base-url", default="https://127.0.0.1:8080")
+    parser.add_argument("--ca-file", help="PEM CA certificate for Server HTTPS")
     parser.add_argument("--mgmt-token", required=True, help="static mgmt token; mints one capability token per case")
     parser.add_argument("--rw-token", help="static rw token; needed only with --ledger")
     parser.add_argument("--key", default="answer-key.json")
@@ -261,14 +263,15 @@ def main(argv: list[str]) -> int:
         if model:
             override["model"] = model
 
+    context = ssl.create_default_context(cafile=args.ca_file) if args.ca_file else None
     results = []
     exit_code = 0
     missing_completion = False
     print(f"runbook {runbook}   completion {'on' if args.complete else 'off'}   cases {len(key['cases'])}\n")
     print(f"{'case':5} {'caller':22} {'evidence':9} {'answer':7} {'hard':5} notes")
     for case in key["cases"]:
-        token = mint(args.base_url, args.mgmt_token, case)
-        turn, error = run_turn(args.base_url, token, runbook, case, args.complete, override)
+        token = mint(args.base_url, args.mgmt_token, case, context=context)
+        turn, error = run_turn(args.base_url, token, runbook, case, args.complete, override, context=context)
         caller = f"L{case['caller'].get('level', 0)} {','.join(case['caller'].get('compartments', [])) or '-'}"
         if error:
             results.append({"id": case["id"], "error": error})
@@ -288,7 +291,7 @@ def main(argv: list[str]) -> int:
         print(f"{case['id']:5} {caller:22} {ev:9} {an:7} {hard:5} {notes}")
 
     if args.ledger:
-        status, detail = grade_ledger(args.base_url, args.rw_token, key)
+        status, detail = grade_ledger(args.base_url, args.rw_token, key, ca_file=args.ca_file)
         results.append({"id": "ledger", "verdict": status, "detail": detail})
         if status != "PASS":
             exit_code = 1

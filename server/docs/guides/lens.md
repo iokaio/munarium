@@ -111,7 +111,7 @@ candidate list, the reranker scores it as a more direct answer and moves it
 above the planning guide. A different corpus or model can produce a different
 order.
 
-The Lens [reranker evaluation](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/design/reranker-eval.md)
+The Lens [reranker evaluation](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/docs/design/reranker-eval.md)
 records a CPU-indicative pilot on authored, non-held-out queries using BM25
 candidates, not Server retrieval. It is exploratory, not production
 qualification or a measurement of the example above.
@@ -150,11 +150,11 @@ flowchart LR
     RR --> R2[Results]
 ```
 
-Lens 1.5.3 supplies learned 768-dimensional gte-modernbert-base embeddings
+Lens 1.6.0 supplies learned 768-dimensional gte-modernbert-base embeddings
 and an optional gte-reranker-modernbert-base cross-encoder. It receives plain
 text without instructions. Server preserves citations when reranking; neither
 semantic retrieval nor reranking guarantees relevance. The [Lens runtime
-record](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/design/model-runtime.md)
+record](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/docs/design/model-runtime.md)
 identifies the models and their served names.
 
 ## Deploy Lens
@@ -178,9 +178,9 @@ flowchart LR
   [placement requirements](inference-endpoints.md#shared-and-dedicated-placement)
   permit their processing and isolation requirements. Size the shared queue and
   budget for concurrent indexing and queries.
-- **GPU node:** the `1.5.3-cuda` image supports Linux amd64, FP16 on a usable
+- **GPU node:** the `1.6.0-cuda` image supports Linux amd64, FP16 on a usable
   CUDA GPU and INT8 on CPU. GPU serving has a single-host pilot; production
-  qualification remains pending. The CPU `1.5.3` image supports Linux amd64
+  qualification remains pending. The CPU `1.6.0` image supports Linux amd64
   and arm64 with INT8 weights.
 - **Offline or air-gapped:** import and verify the image and required artifacts
   before disconnecting the environment. The release images include their
@@ -189,7 +189,7 @@ flowchart LR
   behavior alone does not enforce a network policy.
 
 The images are signed. Verify them using the [Lens release
-instructions](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/guides/release.md).
+instructions](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/docs/guides/release.md).
 Lens releases are distributed as Docker Hub images. For memory, storage and
 exact-scan planning, start with [retrieval sizing](retrieval-sizing.md); measure
 CPU or GPU latency and throughput under your own load before sharing capacity.
@@ -202,7 +202,7 @@ your deployment and raise the binding's `timeout_ms` if needed.
 Lens defaults to a loopback listener. For service use, configure a pool bearer
 through `LENS_SERVICE_BEARER_FILE`, set Server's provider `credentialRef` to
 that same value, and protect remote traffic with private TLS. The Lens
-[serving guide](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/operations/serving.md)
+[serving guide](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/docs/operations/serving.md)
 explains file format, readiness authentication, TLS, rotation and container
 binding. The unauthenticated non-loopback override is for isolated local
 experiments; do not expose it to an untrusted network. Configure network policy

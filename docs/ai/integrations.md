@@ -1,27 +1,27 @@
 # Integrations: Matrix, Lens, MCP and the client SDKs
 
-Part of the [agent documentation](README.md). Describes published Server 1.5.3.
+Part of the [agent documentation](README.md). Describes published Server 1.6.0.
 
 ## Client SDKs
 
-Four official libraries, each with REST and gRPC transports. Version 1.5.3 supports Server 1.5
-and 1.4. Source: [clients/README.md](../../clients/README.md),
+Four official libraries, each with REST and gRPC transports. Version 1.6.0 supports Server 1.6
+and 1.5. Source: [clients/README.md](../../clients/README.md),
 [clients/compatibility.json](../../clients/compatibility.json).
 
 | Language | Package | Install | Requires |
 |---|---|---|---|
-| Python | `munarium-client` on PyPI (import `munarium_client`) | `python -m pip install munarium-client==1.5.3` | Python 3.11 or later |
-| Rust | `munarium-client` on crates.io | `munarium-client = "1.5.3"` under `[dependencies]` | Async, with tokio. Features `rest` and `grpc`, both on by default |
-| .NET | `Ioka.Munarium.Client` on NuGet | `dotnet add package Ioka.Munarium.Client --version 1.5.3` | .NET 10 |
-| Java | `io.ioka.munarium:munarium-client` on Maven Central | `implementation("io.ioka.munarium:munarium-client:1.5.3")` | Java 21 or later |
+| Python | `munarium-client` on PyPI (import `munarium_client`) | `python -m pip install munarium-client==1.6.0` | Python 3.11 or later |
+| Rust | `munarium-client` on crates.io | `munarium-client = "1.6.0"` under `[dependencies]` | Async, with tokio. Features `rest` and `grpc`, both on by default |
+| .NET | `Ioka.Munarium.Client` on NuGet | `dotnet add package Ioka.Munarium.Client --version 1.6.0` | .NET 10 |
+| Java | `io.ioka.munarium:munarium-client` on Maven Central | 1.6.0 pending publication. See the [Java README](../../clients/java/README.md#install) | Java 21 or later |
 
 Python, from [clients/python/README.md](../../clients/python/README.md):
 
 ```python
 from munarium_client import ClientOptions, MunariumClient
 
-client = MunariumClient.rest(ClientOptions("http://127.0.0.1:8080", token="devtoken", uid="user-1"))
-# or: MunariumClient.grpc(ClientOptions("http://127.0.0.1:50051", token="devtoken", uid="user-1"))
+client = MunariumClient.rest(ClientOptions("https://127.0.0.1:8080", token="devtoken", uid="user-1", ca_bundle_file="munarium-tls/ca.crt"))
+# or: MunariumClient.grpc(ClientOptions("https://127.0.0.1:50051", token="devtoken", uid="user-1", ca_bundle_file="munarium-tls/ca.crt"))
 
 v = client.commands.create_version()
 outcome = client.commands.propose_claim(v, subject="hero", key="eyes", value="blue")
@@ -51,20 +51,20 @@ Per-language READMEs: [Rust](../../clients/rust/README.md),
 ## Matrix: structured evidence
 
 Matrix is a separate service in
-[iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/README.md). It reads PostgreSQL, MySQL,
+[iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md). It reads PostgreSQL, MySQL,
 SQL Server or immutable file exports and returns governed result tables. It is published as
-`docker.io/iokaio/munarium-matrix`. Matrix 1.5.3 was published on 7 December 2026 with index
-digest `sha256:87f90cd6e427bc3fa136209ec796925295df48925a57d2cae09c27d7bdb93c2a`. For setup and configuration, read the
-[Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/README.md), not this repository.
+`docker.io/iokaio/munarium-matrix`. Matrix 1.6.0 was published on 9 December 2026 with index
+digest `sha256:6f059876fd1a4a0a3d37315babd754dc022d693e9a45c1d5fa74275360090907`. For setup and configuration, read the
+[Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/README.md), not this repository.
 
-In interactive Mode B, Matrix 1.5.3 returns `class_selection_ambiguous` when
+In interactive Mode B, Matrix 1.6.0 returns `class_selection_ambiguous` when
 permitted classes tie at the highest access level.
 
 Matrix 1.5.2 introduced these source options:
 
-- a [local folder source](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/adapters/local-folder.md), which syncs documents from a local
+- a [local folder source](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/adapters/local-folder.md), which syncs documents from a local
   or mounted folder;
-- [query documents](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/guides/query-documents.md): dated, point-in-time documents built
+- [query documents](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/guides/query-documents.md): dated, point-in-time documents built
   from reviewed SQL, DynamoDB and Cosmos queries.
 
 Neither changed the Server's wire contract, and the pin below did not move.
@@ -94,9 +94,9 @@ worked example: [the evidence hierarchy guide](../../server/docs/guides/evidence
 
 By default the Server builds indexes with its own local embedder and calls nothing external.
 Since 1.5.0 an operator can opt a collection into semantic embeddings and reranking served by a
-self-hosted endpoint. [Lens 1.5.3](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md) is the recommended endpoint and the only one
+self-hosted endpoint. [Lens 1.6.0](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md) is the recommended endpoint and the only one
 tested for this integration. It is published on Docker Hub as
-`docker.io/iokaio/munarium-lens:1.5.3` (CPU, INT8 models) and `1.5.3-cuda` (Linux amd64, GPU).
+`docker.io/iokaio/munarium-lens:1.6.0` (CPU, INT8 models) and `1.6.0-cuda` (Linux amd64, GPU).
 Server works without it, and Lens production qualification is pending. Any server that
 implements the same three routes and passes the Server's probe can be used.
 
@@ -122,7 +122,7 @@ Steps to enable it, each of which is required:
 
 Use tokens for the same tenant, and send `X-Munarium-Uid` on every one of these requests.
 
-Server 1.5.3 accepts `embedDimensions` from 64 through 4,096 and refuses a binding outside that
+Server 1.6.0 accepts `embedDimensions` from 64 through 4,096 and refuses a binding outside that
 range. Server 1.5.1 and 1.5.0 accept only 1,024, so the 768-dimension Lens models need 1.5.2 or later.
 Each index version holds one dimension; changing the model or the dimension needs a new index
 version, and existing vectors are never converted. Installing or upgrading enables none of

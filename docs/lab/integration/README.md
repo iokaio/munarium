@@ -3,9 +3,9 @@
 This lab materializes fictional PostgreSQL rows and documents authored in a
 synced folder, builds a hash index, then measures Lens CPU retrieval against
 the same evidence key. It exercises Matrix's folder source and JSONL
-landing path with Server 1.5.3 on a disposable local stack. It is a
+landing path with Server 1.6.0 on a disposable local stack. It is a
 small pilot, not a benchmark.
-The [recorded run](RECORDED-RUN.md) predates the 1.5.3 pins. It also summarizes
+The [recorded run](RECORDED-RUN.md) predates the 1.6.0 pins. It also summarizes
 a separate Server–Lens CPU and CUDA pilot with 12 authored questions. The
 landing run used ten questions.
 
@@ -68,29 +68,29 @@ sequenceDiagram
 
 ## Prerequisites
 
-- Docker Desktop in Linux-container mode, Compose v2 and Python 3.11 or later.
+- Docker Desktop in Linux-container mode, Compose with volume subpath support, and Python 3.11 or later.
   Allow at least 20 GB free for images, build cache and disposable data. The
   lab uses CPU Lens; a GPU is optional and is not used by this Compose file.
-- The published Server 1.5.3, Matrix 1.5.3 and Lens 1.5.3 CPU images, pinned
+- The published Server 1.6.0, Matrix 1.6.0 and Lens 1.6.0 CPU images, pinned
   by digest in [compose.yaml](compose.yaml). To use a local Server build,
   set `LAB_SERVER_IMAGE` to its image tag.
   Build only from a clean context that contains no private local files.
-- PowerShell 7 for the commands below. Docker must be permitted to read the
+- PowerShell 7 on Windows for the commands below. Docker must be permitted to read the
   selected document and export folders. Use a fresh folder containing only
   the fictional files in [corpus](corpus/).
 
 <a id="native-local-folder-source-in-matrix-152"></a>
 
-## Native local-folder source in Matrix 1.5.3
+## Native local-folder source in Matrix 1.6.0
 
 Use this path for a OneDrive-synced folder or another local folder. The Matrix
-[folder-source guide](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/adapters/local-folder.md)
+[folder-source guide](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/adapters/local-folder.md)
 describes confinement, offline availability, polling and the absence of
 per-file ACL mapping. Make synced files available offline. The mounted folder
 must contain only the fictional corpus and must not contain the answer key.
 Copy `.env.example` to `.env` and fill it with fresh test-only values as
 described in step 1 below. Set `LAB_DOCS_HOST_DIR` to the absolute path of a new
-fictional folder. The base stack pins the published Matrix 1.5.3 image; the
+fictional folder. The base stack pins the published Matrix 1.6.0 image; the
 overlay adds the read-only folder mount beneath `MUNARIUM_MATRIX_FOLDER_ROOT`
 without changing the image. Start with the overlay when using the folder source.
 
@@ -170,7 +170,7 @@ source returns 410, then acknowledge the Matrix denial. Denial is permanent for
 that Server path and may require an index rebuild. Never apply it to an unrelated
 source. In the combined-candidate run, a real host deletion queued the denial.
 After denial, searches against the existing folder collection returned 410 and
-a prefix-bound rebuild returned 500. In Server 1.5.3, a prefix-bound rebuild
+a prefix-bound rebuild returned 500. In Server 1.6.0, a prefix-bound rebuild
 skips denied sources and search resumes on the new index version. See the
 [recorded finding](RECORDED-RUN.md) and the [1.5.3 upgrade notes](../../../server/docs/guides/server-1.5.md#server-153).
 
@@ -215,13 +215,16 @@ and for all three PostgreSQL services to become healthy.
 ## 2. Apply sources and sync
 
 Load the private environment into the current PowerShell process without
-printing it, then set the two URLs from the port commands above:
+printing it, then set the two URLs from the port commands above. Import the generated CA for PowerShell and Python HTTPS calls:
 
 ```powershell
 $cfg = @{}
 Get-Content .env | ForEach-Object { $p = $_ -split '=', 2; if ($p.Count -eq 2) { $cfg[$p[0]] = $p[1] } }
-$matrix = 'http://127.0.0.1:<matrix-port>'
-$server = 'http://127.0.0.1:<server-port>'
+New-Item -ItemType Directory -Path munarium-tls -Force | Out-Null
+docker compose -p lens3-lab cp tls-init:/home/nonroot/set/ca.crt munarium-tls/ca.crt
+$labCa = Import-Certificate -FilePath (Resolve-Path munarium-tls/ca.crt) -CertStoreLocation Cert:\CurrentUser\Root
+$matrix = 'https://127.0.0.1:<matrix-port>'
+$server = 'https://127.0.0.1:<server-port>'
 $mxrw = @{Authorization = 'Bearer ' + $cfg.LAB_MATRIX_RW}
 $srw = @{Authorization = 'Bearer ' + $cfg.LAB_SERVER_RW; 'X-Munarium-Uid' = 'lab-operator'}
 $smgmt = @{Authorization = 'Bearer ' + $cfg.LAB_SERVER_MGMT; 'X-Munarium-Uid' = 'lab-operator'}
@@ -247,8 +250,8 @@ docker compose -p lens3-lab exec -T matrix-db psql -U lab -d matrix -c 'SELECT s
 The source reader has `SELECT` and `REPLICATION`, no DML or table ownership.
 Its publication row filter mirrors its row-security policy because logical
 decoding bypasses RLS. A deletion is rendered as a tombstone at the row path,
-not an absence. Refer to the [Matrix Mode A guide](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/guides/mode-a-materialize.md)
-and [PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/adapters/build-matrix.md#postgres).
+not an absence. Refer to the [Matrix Mode A guide](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/guides/mode-a-materialize.md)
+and [PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/adapters/build-matrix.md#postgres).
 
 Build and approve the initial hash indexes **before** changing the source. The
 run stops at each cutover; inspect the build and verify results and use the
@@ -391,10 +394,10 @@ python grade.py --base-url $server --pause 1 --out results-lens.json
 
 ## Query-result documents across two slices
 
-Matrix 1.5.3 can render reviewed query results as dated documents, with a
+Matrix 1.6.0 can render reviewed query results as dated documents, with a
 separate sealed evidence ID for each section. Follow the
-[query-document guide](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/guides/query-documents.md)
-and the [PostgreSQL fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/fixtures/query-documents/README.md).
+[query-document guide](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/guides/query-documents.md)
+and the [PostgreSQL fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/fixtures/query-documents/README.md).
 The fixture has an append-only event history and a joined account table. Run
 its first capture, add the second event, and capture the later slice. Build and
 approve the Server index, then search for `fictional event amounts`. Both
@@ -412,7 +415,7 @@ before execution. A history declaration alone does not establish that source
 rows were retained or that the query reconstructs a past state.
 
 For capture-now NoSQL results, follow the
-[DynamoDB fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/fixtures/dynamodb-query-document/README.md).
+[DynamoDB fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/fixtures/dynamodb-query-document/README.md).
 It seeds two fictional balances, captures, changes one balance and captures
 again under a second document name. Check both paths, their distinct evidence
 IDs and the before/after rows. Backfill without declared history must be
@@ -425,7 +428,7 @@ Rust and Docker prerequisites apply. The candidate run used the actual Matrix
 service image and put the pinned DynamoDB Local and Cosmos Linux emulator
 containers in its network namespace, allowing their supported loopback endpoints
 to be reached without publishing emulator ports. The
-[Cosmos fixture](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/fixtures/cosmos-query/README.md)
+[Cosmos fixture](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/fixtures/cosmos-query/README.md)
 explains its capture semantics. See [RECORDED-RUN.md](RECORDED-RUN.md) for the
 scope and limitations of the observed run.
 
@@ -480,6 +483,10 @@ Remove-Item Env:LAB_SERVER_MGMT
   refusal. Lens readiness alone is not a Server inference probe.
 - If a test or prerequisite fails, record it as failed or unrun. Do not treat
   a partial grade, a shadow timeout or an unexecuted historical read as a pass.
+
+Remove this run's CA from the Windows trust store with
+`Remove-Item "Cert:\CurrentUser\Root\$($labCa.Thumbprint)"`,
+then delete the copied `munarium-tls/ca.crt`.
 
 When finished, remove only this project's containers, network and volumes:
 `docker compose -p lens3-lab down --volumes`. Delete only the folder you created

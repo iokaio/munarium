@@ -6,7 +6,7 @@ that applications can show alongside an answer.
 
 Two components live in this repository, both under the Apache License 2.0. Munarium
 Matrix is developed and released independently from its
-[standalone repository](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/README.md).
+[standalone repository](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md).
 
 | | What it is | Start here |
 |---|---|---|
@@ -23,16 +23,18 @@ Use **Server** for document search, grounded chat and a governed fact ledger. Ad
 immutable file exports. The separate [Munarium Demo](https://github.com/iokaio/munarium-demo)
 provides six working applications and bundled datasets for evaluation.
 
-Server **1.5.3** is published on Docker Hub. See the
-[1.5 release and upgrade guide](server/docs/guides/server-1.5.md) and the
-[1.5.3 client registry status](clients/README.md#installation-and-publication).
+Server **1.6.0** is published on Docker Hub. See the
+[1.6 upgrade guide](server/docs/guides/server-1.6.md) and the
+[1.6.0 client registry status](clients/README.md#installation-and-publication).
 Inference is opt-in and defaults to disabled.
 
-[Matrix **1.5.3**](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/README.md)
-is published separately as `docker.io/iokaio/munarium-matrix:1.5.3`, `:1.5` and
-`:latest` for AMD64 and ARM64. Its signed OCI index digest is `sha256:87f90cd6e427bc3fa136209ec796925295df48925a57d2cae09c27d7bdb93c2a`.
-[Lens **1.5.3**](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md)
-is published as `docker.io/iokaio/munarium-lens:1.5.3` (CPU) and `:1.5.3-cuda`.
+[Matrix **1.6.0**](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md)
+is published separately as `docker.io/iokaio/munarium-matrix:1.6.0`, `:1.6` and
+`:latest` for AMD64 and ARM64. Its signed OCI index digest is `sha256:6f059876fd1a4a0a3d37315babd754dc022d693e9a45c1d5fa74275360090907`.
+[Lens **1.6.0**](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md)
+is published as `docker.io/iokaio/munarium-lens:1.6.0` (CPU) and `:1.6.0-cuda`.
+The Lens OCI index digests are `sha256:05e14e421fd445adda773f3610aad97b27322aa4e2c34d5b49489f90eabd7990`
+for CPU and `sha256:8776a2b0cc6099ec470937032026ac047864266dfef4e98f182a79987d3f72c5` for CUDA.
 
 Server 1.2 adds configurable collection vocabularies, checked
 narrative answers and the [complete API on REST/gRPC](clients/docs/guides/server-1.2.md).
@@ -40,7 +42,7 @@ Server 1.3 adds durable command recovery, governance profiles, usage and monetar
 accounting, source retention, and provider controls. Read the detailed
 [Server 1.3.0 release notes](server/docs/guides/release-notes-1.3.0.md) for all
 42 PRs since 1.2.1, compatibility changes and upgrade guidance.
-See the [container publication record](server/CONTAINER.md#last-published-image-153)
+See the [container publication record](server/CONTAINER.md#last-published-image-160)
 for the signed Server digest and verification instructions.
 
 Server **1.5.0** adds opt-in semantic indexing and reranking through a self-hosted
@@ -52,7 +54,7 @@ compatibility and experimental Governance Platform support; see the
 ## Semantic search with Lens
 
 For questions that use different words from the source material, add
-[Munarium Lens](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md), the recommended
+[Munarium Lens](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md), the recommended
 self-hosted embedding and reranking companion. Server combines its semantic matches with
 lexical search, then can rerank the candidates so useful evidence is more
 likely to reach the top results. The [Lens guide](server/docs/guides/lens.md)
@@ -97,20 +99,20 @@ Docker image and client libraries in code you are asked to build.
 
 ## Run with Docker
 
-The examples below use the published **1.5.3** image. For local development,
+The examples below use the published **1.6.0** image. For local development,
 see the [source build instructions](server/CONTAINER.md#building-from-source).
 
 The public [iokaio/munarium image on Docker Hub](https://hub.docker.com/r/iokaio/munarium)
 contains **Munarium Server and the `/mmctl` client**. It supports `linux/amd64` and
 `linux/arm64`; Docker selects the platform automatically. On Windows, use Docker Desktop
 in Linux container mode. Matrix is deployed separately; see the
-[Matrix quickstart](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/README.md#quickstart).
+[Matrix quickstart](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md#quickstart).
 
 ```console
-docker pull iokaio/munarium:1.5.3
+docker pull iokaio/munarium:1.6.0
 ```
 
-`1.5.3` is immutable; `1.5` and `latest` can advance. Pin the verified digest
+`1.6.0` is immutable; `1.6` and `latest` can advance. Pin the verified digest
 for reproducible deployments.
 
 The image includes license notices, SBOM and build provenance attestations.
@@ -119,16 +121,9 @@ for image digests and public signing instructions. There is no trial key or time
 
 ### Quick evaluation in memory
 
-Run this single-line command in PowerShell or a Unix shell:
-
-```console
-docker run --rm --name munarium-evaluation -p 127.0.0.1:8080:8080 -p 127.0.0.1:50051:50051 -e MUNARIUM_STORE=memory -e MUNARIUM_SOURCE_STORE=mem -e MUNARIUM_AUTH_MODE=static -e MUNARIUM_STATIC_TOKENS=evaluation-token:evaluation:rw iokaio/munarium:1.5.3
-```
-
-Open `http://localhost:8080/admin` for the dashboard or `http://localhost:8080/docs` for
-the API documentation. `/healthz` checks liveness; `/readyz` checks readiness. REST uses
-port **8080**, gRPC uses **50051**, and the internal operations/metrics listener uses
-**9090**. The examples publish only the first two, on loopback.
+Follow the [container quick start](server/CONTAINER.md#quick-start) to generate
+a local CA and start an HTTPS Server on loopback. REST uses port **8080**, direct
+gRPC uses **50051**, and the private operations listener uses **9090**.
 
 Authenticated `/v1` requests require `Authorization: Bearer evaluation-token` and
 `X-Munarium-Uid: evaluator`. The example token is for local evaluation only. Stopping
@@ -164,6 +159,11 @@ in a named Docker volume.
 
 ```yaml
 services:
+  tls-init:
+    image: iokaio/munarium:1.6.0
+    command: [tls-init, --out, /home/nonroot/set, --name, server, --keep-existing]
+    volumes: [tls:/home/nonroot]
+
   postgres:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
@@ -180,12 +180,15 @@ services:
       retries: 20
 
   server:
-    image: iokaio/munarium:1.5.3
+    image: iokaio/munarium:1.6.0
     restart: unless-stopped
     depends_on:
+      tls-init: {condition: service_completed_successfully}
       postgres:
         condition: service_healthy
     environment:
+      MUNARIUM_TLS_CERT_FILE: /tls/set/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/set/server.key
       MUNARIUM_STORE: postgres
       MUNARIUM_DATABASE_URL: "postgres://munarium:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/munarium"
       MUNARIUM_SOURCE_STORE: pg
@@ -193,12 +196,14 @@ services:
       MUNARIUM_AUTH_MODE: static
       MUNARIUM_STATIC_TOKENS: "${MUNARIUM_API_TOKEN:?Set MUNARIUM_API_TOKEN in .env}:local:rw"
       MUNARIUM_TOKEN_SECRET: ${MUNARIUM_TOKEN_SECRET:?Set MUNARIUM_TOKEN_SECRET in .env}
+    volumes: [tls:/tls:ro]
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:50051:50051"
 
 volumes:
   pgdata:
+  tls:
 ```
 
 Start it from that directory:
@@ -208,11 +213,12 @@ docker compose pull
 docker compose up -d
 docker compose ps
 docker compose logs server
+mkdir munarium-tls
+docker compose cp tls-init:/home/nonroot/set/ca.crt munarium-tls/ca.crt
 ```
 
 The Server applies its embedded database migrations at startup, including enabling the
-`vector` extension. Wait for `http://localhost:8080/readyz` to return HTTP 200 before
-sending requests. Use your `MUNARIUM_API_TOKEN` as the bearer token and provide an
+`vector` extension. Use `curl --cacert munarium-tls/ca.crt https://localhost:8080/readyz` and wait for HTTP 200 before sending requests. Use your `MUNARIUM_API_TOKEN` as the bearer token and provide an
 `X-Munarium-Uid` identifying the caller. Static token registrations have the form
 `token:tenant:role`; the example grants read/write access to tenant `local`. The signing
 secret enables capability tokens; it is separate from the API bearer token.
@@ -221,7 +227,7 @@ secret enables capability tokens; it is separate from the API bearer token.
 `docker compose up -d` again reuses the database. **`docker compose down -v` also deletes
 the database volume.** Keep backups independently of that volume; see
 [backup and restore](server/docs/ops/backup-restore.md). With these settings, the Server
-needs no data volume of its own. Changing `POSTGRES_PASSWORD` in `.env` does not change
+needs no application data volume of its own. Changing `POSTGRES_PASSWORD` in `.env` does not change
 the password in an already initialized PostgreSQL volume; update the database role and
 connection settings together.
 
@@ -233,7 +239,7 @@ Use PostgreSQL 16 with pgvector installed and an existing database. Set
 must be able to apply schema migrations; arrange for `CREATE EXTENSION vector` through
 the database administrator if the application role cannot enable it.
 
-In the Compose example, remove the `postgres` service, the Server's `depends_on` block,
+In the Compose example, remove the `postgres` service, the Server's dependency on `postgres`,
 and the `pgdata` volume declaration when using an external database. Replace the Server's
 connection setting with:
 
@@ -305,10 +311,10 @@ and operational history preceding that release is excluded.
 
 **The 1.x compatibility policy** covers additive-only migrations, a stable wire contract under the N/N−1
 policy, and a stable `MUNARIUM_*` configuration contract. Matrix maintains its adapter compatibility
-policy in its [standalone repository](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/README.md). Commercial support is separate; the open-source license
+policy in its [standalone repository](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md). Commercial support is separate; the open-source license
 does not provide a support service. Current limitations and release changes are in
 [server/CHANGELOG.md](server/CHANGELOG.md), [clients/CHANGELOG.md](clients/CHANGELOG.md), and the
-[Matrix changelog](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/CHANGELOG.md).
+[Matrix changelog](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/CHANGELOG.md).
 
 ## Licensing
 

@@ -1,6 +1,11 @@
 # Expected results
 
-What each step of the [worked example](README.md) produced against the pinned 1.1.1 image.
+The detailed scorecards below come from the [worked example](README.md) on
+Server 1.1.1. On Server 1.6.0, the HTTPS rerun stored all twelve documents,
+completed four cutovers, passed each applicable keyless evidence check and the
+ledger grade, and triggered the expected hard failure when the restricted
+citation was deliberately enabled. The local-model scorecard below is from
+the original run.
 Identifiers such as run ids, index versions and hashes differ per run; states and verdicts
 should not.
 

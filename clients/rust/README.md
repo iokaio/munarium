@@ -16,14 +16,14 @@ are absolute because it is also the crate's README on crates.io.)
 
 ## Install
 
-The registry example below selects the published **1.5.3** client release, which
-supports Server 1.5 and 1.4. Published 1.4.0 retains its Server 1.4/1.3 range.
+The registry example below selects the published **1.6.0** client release, which
+supports Server 1.6 and 1.5. Published 1.4.0 retains its Server 1.4/1.3 range.
 
 Install [munarium-client from crates.io](https://crates.io/crates/munarium-client):
 
 ```toml
 [dependencies]
-munarium-client = "1.5.3"
+munarium-client = "1.6.0"
 ```
 
 Or from a full checkout, with a path relative to your application's `Cargo.toml`:

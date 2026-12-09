@@ -3,8 +3,9 @@
 One release = one CNPG Postgres cell + the munarium-server deployment + all three
 API planes (REST, gateway, direct gRPC). Chart version `1.6.0`, app version `1.6.0`.
 
-The chart defaults to the published 1.5.3 image. For a 1.5 upgrade, follow
-the [release guide](../../../docs/guides/server-1.5.md) and select the qualified image explicitly.
+The chart defaults to the published 1.6.0 image. For a 1.5 to 1.6 upgrade, follow
+the [1.6 upgrade guide](../../../docs/guides/server-1.6.md). Create the listener TLS
+Secret in the release namespace before installing or upgrading. See `tls.secretName` below.
 
 **Status: first install validated on kind; identity exchange and gateway
 plane still unexercised.** The chart's first `helm install` ran against a
@@ -51,16 +52,16 @@ the kind install ran `replicas: 2` against one cell for real.
 ```bash
 # Run from server/. Supply private production values in your own values file.
 helm install munarium deploy/helm/munarium -n munarium --create-namespace \
-  --set image.repository=iokaio/munarium --set image.tag=1.5.3
+  --set image.repository=iokaio/munarium --set image.tag=1.6.0
 helm upgrade munarium deploy/helm/munarium -n munarium --reuse-values \
-  --set image.tag=1.5.3
+  --set image.tag=1.6.0
 ```
 
 For production, add the [production profile](#replica-count-and-provider-limits)
 with `-f deploy/helm/munarium/values-production.yaml` on install and on every
 upgrade. The bare chart keeps the v1.4 replica-count behavior.
 
-The default `image.tag` is `"1.5.3"`, the published server version — set the
+The default `image.tag` is `"1.6.0"`, the published server version — set the
 tag you mean. The current chart constructs `repository:tag` and has no separate
 digest value; use a Helm post-renderer to replace the image with
 `repository@sha256:...` when pinning by digest.
@@ -70,7 +71,7 @@ digest value; use a Helm post-renderer to replace the image with
 | Key | Default | What it does |
 |---|---|---|
 | `image.repository` | _(required)_ | server image; `helm install` refuses without it |
-| `image.tag` | `"1.5.3"` | image tag — the update lever |
+| `image.tag` | `"1.6.0"` | image tag — the update lever |
 | `replicas` | `2` | server pods |
 | `providerReplicaCount` | _(omitted)_ | `MUNARIUM_REPLICA_COUNT`, the provider RPM/TPM divisor that arms the cluster startup checks. Omitted: no entry is rendered, as in v1.4. `auto`: `replicas`, plus `builder.replicas` when the builder group is enabled. A positive integer: that divisor. Anything else fails the render. See [replica count](#replica-count-and-provider-limits) |
 | `strategy` | `{}` | Deployment update strategy, rendered verbatim when set. Empty keeps the Kubernetes default (RollingUpdate, 25% surge) |
@@ -93,7 +94,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `sourceStore.account` | `""` | Azure storage account for document bytes. Set: `MUNARIUM_SOURCE_STORE=az` via workload identity. Empty: `MUNARIUM_SOURCE_STORE=pg` (bytes in Postgres), which is what keeps a plain `helm install` working with no Azure at all |
 | `sourceStore.container` | `"sources"` | blob container |
 | `docIntel.provider` / `docIntel.endpoint` | `""` / `""` | document-intelligence escalation; empty = OFF, the product default — it is paid and egresses ([guide](../../../docs/guides/document-intelligence.md)) |
-| `matrix.baseUrl` | `""` | Sets `MUNARIUM_MATRIX_BASE_URL` to the Matrix query Service. Install Matrix as a separate release. [Matrix chart](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/deploy/helm/munarium-matrix/README.md) |
+| `matrix.baseUrl` | `""` | Sets `MUNARIUM_MATRIX_BASE_URL` to the Matrix query Service. Install Matrix as a separate release. [Matrix chart](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/deploy/helm/munarium-matrix/README.md) |
 | `cell.instances` | `2` | CNPG cluster size (1 primary + 1 replica) |
 | `cell.storage` | `10Gi` | per-instance volume |
 | `cell.imageName` | `ghcr.io/cloudnative-pg/postgresql:16` | CNPG operand image; the official image ships pgvector (the old tensorchord pin was webhook-rejected — see Status) |
