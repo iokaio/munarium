@@ -6,9 +6,8 @@ beside its code under `server/` and `clients/`; this directory holds what spans 
 Lens document themselves in their own repositories; see
 [companion products](#companion-products) below.
 
-The current published versions are Server 1.5.3, Matrix 1.5.3 and Lens 1.5.3, published on
-7 December 2026. See the [client registry status](../clients/README.md#installation-and-publication)
-for 1.5.3 packages.
+Server, Matrix and Lens 1.6.0 were published on 9 December 2026. See the [client registry status](../clients/README.md#installation-and-publication)
+for 1.6.0 packages.
 
 **AI agents:** read [ai/README.md](ai/README.md). It is a compact, structured description of the
 product, its APIs, its configuration and how to run the Docker image inside another project.
@@ -224,15 +223,15 @@ disagrees with the code or the reference pages, the code is right.
 ## Companion products
 
 Matrix and Lens are separate repositories with their own images and documentation. The links
-below are pinned to the 1.5.3 sources.
+below are pinned to the 1.6.0 sources.
 
 | Document | What it is |
 |---|---|
-| [Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/README.md) | The index for Matrix 1.5.3: structured evidence from databases and file exports |
-| [Matrix local folder source](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/adapters/local-folder.md) | New in Matrix 1.5.2: documents from a local or mounted folder |
-| [Matrix query documents](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/docs/guides/query-documents.md) | New in Matrix 1.5.2: dated, point-in-time documents built from reviewed SQL, DynamoDB and Cosmos queries |
-| [Lens README](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md) | Lens 1.5.3: the self-hosted embedding and reranking endpoint, with CPU and `-cuda` image tags |
-| [Lens documentation](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/README.md) | The index for Lens: design, guides and operations |
+| [Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/README.md) | The index for Matrix 1.6.0: structured evidence from databases and file exports |
+| [Matrix local folder source](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/adapters/local-folder.md) | New in Matrix 1.5.2: documents from a local or mounted folder |
+| [Matrix query documents](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/guides/query-documents.md) | New in Matrix 1.5.2: dated, point-in-time documents built from reviewed SQL, DynamoDB and Cosmos queries |
+| [Lens README](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md) | Lens 1.6.0: the self-hosted embedding and reranking endpoint, with CPU and `-cuda` image tags |
+| [Lens documentation](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/docs/README.md) | The index for Lens: design, guides and operations |
 | [Evidence hierarchy](../server/docs/guides/evidence-hierarchy.md), [Lens guide](../server/docs/guides/lens.md) | The Server's side of each integration, in this repository |
 | [Integration pilot](lab/integration/README.md) | All three running together on one machine, in this repository |
 

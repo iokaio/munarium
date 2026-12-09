@@ -119,7 +119,7 @@ query-document slice with
 Use the appropriate tenant's Matrix token and choose the control or
 query listener for the command. Operations that seal evidence or
 update canon still need a reachable Server.
-[Matrix operator runbooks](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/ops/runbooks.md#operate-matrix-when-server-is-unavailable)
+[Matrix operator runbooks](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/ops/runbooks.md#operate-matrix-when-server-is-unavailable)
 
 When a panel reports **unreachable**, check the host, the last successful
 answer, and any displayed certificate reason. When Server forwards a proxy
@@ -189,7 +189,7 @@ Running a query document requires `query-document-runs`. Reviewed mapping
 decisions and Author apply require `conditional-decisions` and
 `decision-id-correlation`. A `matrix_capability_missing` refusal means
 Matrix does not advertise a required capability.
-[Matrix API capabilities and tenant check](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/api/rest.md)
+[Matrix API capabilities and tenant check](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/api/rest.md)
 
 The request ID on the result joins **Console actions** in Server to **Journal**
 in Matrix. Sync and mapping run link directly to the jobs they queue.

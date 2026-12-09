@@ -1,31 +1,36 @@
 # Munarium Server container
 
 `docker.io/iokaio/munarium` packages the Apache-2.0 Munarium Server and its
-`/mmctl` command-line client. Source: [iokaio/munarium](https://github.com/iokaio/munarium/blob/v1.5.3/README.md).
+`/mmctl` command-line client. Source: [iokaio/munarium](https://github.com/iokaio/munarium/blob/v1.6.0/README.md).
 The image runs as a nonroot user. Server platforms are `linux/amd64` and
 `linux/arm64`; Windows hosts use Docker Desktop in Linux container mode.
 
 ## Quick start
 
-These examples use the published **1.5.3** image. For source builds and 1.5
-upgrade requirements, see [building from source](https://github.com/iokaio/munarium/blob/v1.5.3/server/CONTAINER.md#building-from-source) and the
-[1.5 release guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/server-1.5.md).
+These examples use the published **1.6.0** image. See the
+[1.6 upgrade guide](docs/guides/server-1.6.md) before changing an existing deployment.
 
-For an isolated, temporary evaluation from PowerShell:
+For an isolated evaluation, generate a local certificate set and copy out its
+public CA. Use a new Docker volume and a new local certificate directory.
 
-```powershell
-docker run --rm --name munarium-evaluation `
-  -p 127.0.0.1:8080:8080 -p 127.0.0.1:50051:50051 `
-  -e MUNARIUM_STORE=memory -e MUNARIUM_AUTH_MODE=static `
-  -e MUNARIUM_STATIC_TOKENS=evaluation-token:evaluation:rw `
-  iokaio/munarium:1.5.3
+```console
+docker volume create munarium-evaluation-tls
+docker create --name munarium-evaluation-tls -v munarium-evaluation-tls:/home/nonroot iokaio/munarium:1.6.0 tls-init --out /home/nonroot/set --name server
+docker start -a munarium-evaluation-tls
+mkdir munarium-tls
+docker cp munarium-evaluation-tls:/home/nonroot/set/ca.crt munarium-tls/ca.crt
+docker rm munarium-evaluation-tls
+docker run --rm --name munarium-evaluation -v munarium-evaluation-tls:/tls:ro -p 127.0.0.1:8080:8080 -p 127.0.0.1:50051:50051 -e MUNARIUM_TLS_CERT_FILE=/tls/set/server.crt -e MUNARIUM_TLS_KEY_FILE=/tls/set/server.key -e MUNARIUM_STORE=memory -e MUNARIUM_SOURCE_STORE=mem -e MUNARIUM_AUTH_MODE=static -e MUNARIUM_STATIC_TOKENS=evaluation-token:evaluation:rw iokaio/munarium:1.6.0
 ```
 
-Open `http://127.0.0.1:8080/admin` or `/docs`. Check `/healthz`, `/readyz`,
-and `/version`. Authenticated `/v1` requests need both
+From another shell, run
+`curl --cacert munarium-tls/ca.crt https://localhost:8080/readyz`
+and check `/version`. Trust the same CA in your browser before opening
+`https://localhost:8080/admin` or `/docs`. Authenticated `/v1` requests use
 `Authorization: Bearer evaluation-token` and `X-Munarium-Uid: evaluator`.
-The example credential is public and intended only for loopback evaluation.
-Memory storage disappears when the container stops.
+This public credential is for loopback evaluation. Memory storage disappears
+when the container stops. Remove the evaluation volume with
+`docker volume rm munarium-evaluation-tls` and delete the copied CA after use.
 
 ## Semantic search with Munarium Lens
 
@@ -34,44 +39,14 @@ Lens 768-dimensional embeddings require Server 1.5.2 or later; earlier Servers r
 Lens finds passages by meaning when questions use different words. Server fuses
 those matches with lexical search and can rerank the candidates. Inference is
 opt-in; Server works without Lens using hash-based retrieval.
-See the [Lens guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/lens.md)
+See the [Lens guide](https://github.com/iokaio/munarium/blob/v1.6.0/server/docs/guides/lens.md)
 for examples, security, sizing, enrollment and rollback. Lens is distributed
 as Docker Hub images; production qualification remains pending.
 
-For local evaluation, clone https://github.com/iokaio/munarium at tag `v1.5.3`.
-From the checkout, build Server and run it beside PostgreSQL and Lens using
-these local-only credentials and an isolated Docker network:
-
-```sh
-docker build -t munarium-server:local-1.5.3 ./server
-docker network create munarium-lens-eval
-docker run -d --rm --name munarium-lens-db --network munarium-lens-eval \
-  -e POSTGRES_USER=munarium -e POSTGRES_PASSWORD=local-only-password \
-  -e POSTGRES_DB=munarium pgvector/pgvector:pg16
-until docker exec munarium-lens-db pg_isready -U munarium; do sleep 1; done
-docker run -d --rm --name munarium-lens-local --network munarium-lens-eval \
-  -e LENS_HOST=0.0.0.0 -e LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=1 \
-  docker.io/iokaio/munarium-lens:1.5.3
-docker run -d --rm --name munarium-server-local --network munarium-lens-eval \
-  -p 127.0.0.1:8080:8080 -e MUNARIUM_STORE=postgres \
-  -e MUNARIUM_SOURCE_STORE=pg -e MUNARIUM_INFERENCE=enabled \
-  -e MUNARIUM_DATASTORE_BUILDER=enabled -e MUNARIUM_AUTH_MODE=static \
-  -e MUNARIUM_DATABASE_URL=postgres://munarium:local-only-password@munarium-lens-db:5432/munarium \
-  -e MUNARIUM_STATIC_TOKENS=local-mgmt:local:mgmt,local-rw:local:rw \
-  munarium-server:local-1.5.3
-```
-
-The unauthenticated Lens override is for this isolated evaluation only. Server
-is on host loopback; PostgreSQL and Lens have no host ports.
-For service deployments use a Lens bearer and private TLS as described in the
-[Lens serving guide](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/docs/operations/serving.md).
-Configure Server's
-provider endpoint as `http://munarium-lens-local:8787/v1`, then follow the
-[probe, bind and enrollment steps](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/inference-endpoints.md).
-For this local unauthenticated Lens, omit `credentialRef` from the provider
-configuration; the test Server tokens are `local-mgmt` and `local-rw`.
-Starting the containers alone does not enroll a collection. When finished,
-stop the three named containers and remove the `munarium-lens-eval` network.
+The [integration pilot](../docs/lab/integration/README.md) runs pinned Server,
+Matrix and Lens images with a generated CA on a disposable local stack.
+For service deployments, provision a Lens bearer and a trusted TLS certificate.
+[Lens serving guide](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/docs/operations/serving.md)
 
 ## Persistent deployment
 
@@ -94,10 +69,14 @@ services:
   server:
     image: docker.io/iokaio/munarium@sha256:<verified-release-digest>
     restart: unless-stopped
+    volumes:
+      - ./server-tls:/tls:ro
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:50051:50051"
     environment:
+      MUNARIUM_TLS_CERT_FILE: /tls/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/server.key
       MUNARIUM_STORE: postgres
       MUNARIUM_SOURCE_STORE: pg
       MUNARIUM_DATABASE_URL: ${MUNARIUM_DATABASE_URL:?Set a database connection URI}
@@ -106,11 +85,11 @@ services:
       MUNARIUM_TOKEN_SECRET: ${MUNARIUM_TOKEN_SECRET:?Set a private signing secret}
 ```
 
-Provide a reachable PostgreSQL service, backups, and TLS ingress for remote
-clients. Do not publish the operations listener to the Internet. With the `pg`
+Provision the listener certificate and key in `server-tls/` with the required permissions.
+Provide a reachable PostgreSQL service, backups, and trusted TLS for remote clients. Do not publish the operations listener to the Internet. With the `pg`
 source store, persistence lives in PostgreSQL; the Server requires no data volume.
 Other source stores and datastore modes have their own storage requirements.
-See [Server configuration](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/README.md).
+See [Server configuration](https://github.com/iokaio/munarium/blob/v1.6.0/server/docs/README.md).
 
 | Container port | Interface |
 |---|---|
@@ -124,10 +103,9 @@ The bundled client lists its commands with `docker exec <container> /mmctl`
 
 ## HTTPS by default from 1.6.0
 
-The published 1.5 images above serve plain HTTP. From 1.6.0, built from
-source today, Server serves HTTPS on ports 8080 and 50051 by default, and a
-1.5 configuration with no certificate does not start: it exits with status 2
-and a message naming `MUNARIUM_TLS_CERT_FILE`. Port 9090 stays plain HTTP.
+Server 1.6.0 serves HTTPS on ports 8080 and 50051 by default. A 1.5
+configuration with no certificate exits with status 2 and a message naming
+`MUNARIUM_TLS_CERT_FILE`. Port 9090 stays plain HTTP.
 For a coordinated Server, Matrix, and Lens upgrade, see
 [Upgrade Munarium from 1.5 to 1.6](docs/guides/server-1.6.md) and
 [Transport security](docs/guides/transport-security.md).
@@ -138,7 +116,7 @@ refuses to overwrite a file, and prints the expiry date:
 
 ```powershell
 docker volume create munarium-tls
-docker run --rm -v munarium-tls:/home/nonroot munarium-server:<tag> `
+docker run --rm -v munarium-tls:/home/nonroot iokaio/munarium:1.6.0 `
   tls-init --out /home/nonroot/set --name server --san munarium.example
 ```
 
@@ -193,11 +171,54 @@ change when a later release uses a different workflow.
 | 1.4.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/release/server-1.4.0` |
 | 1.5.0 | `https://github.com/iokaio/munarium-int/.github/workflows/server-release.yml@refs/heads/main` |
 | 1.5.1–1.5.3 | `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main` |
-| Later releases from this workflow | `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main` |
+| 1.6.0 | `https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main` |
 
-The [release guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/releasing.md) describes the maintainer process.
+The [release guide](https://github.com/iokaio/munarium/blob/v1.6.0/server/docs/guides/releasing.md) describes the maintainer process.
 
-### Last published image: 1.5.3
+### Last published image: 1.6.0
+
+Published and verified on **2026-12-09 UTC**. `1.6.0` is immutable. The `1.6`,
+`latest` and `sha-1a367596977d1bc71dabbc4a9f5d716da84479d7` tags named the same index at publication.
+Pin the verified digest for deployment.
+
+| Artifact | Identity |
+|---|---|
+| Server | `1.6.0`, `1.6`, `latest` on [Docker Hub](https://hub.docker.com/r/iokaio/munarium/tags) |
+| OCI index | `sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36` |
+| AMD64 manifest | `sha256:4ca76f80b67fd2a3a816a531d7cc4bbe78deff42ec80120394e66ff2a358d5dd` |
+| ARM64 manifest | `sha256:172abf55f96dc0995c8f0f5e62f6072b64a005291b5091594cfaa09d39d67125` |
+| Image and acceptance-suite source | [`1a367596977d1bc71dabbc4a9f5d716da84479d7`](https://github.com/iokaio/munarium/commit/1a367596977d1bc71dabbc4a9f5d716da84479d7), tag `v1.6.0` |
+| Release workflow source | [`958c8df42f5b599f53d9d729ab720c43bbe0c209`](https://github.com/iokaio/munarium/commit/958c8df42f5b599f53d9d729ab720c43bbe0c209) |
+| Upgrade baseline | `1.5.3`, OCI index `sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb` |
+
+The [release run](https://github.com/iokaio/munarium/actions/runs/48247908252)
+certified both architectures natively, verified the signed image pulled from
+Docker Hub and promoted the certified index. The AMD64 rehearsal exercised the
+upgrade from 1.5.3, migrations 0100 through 0103, missing-certificate startup
+refusal, the explicit plaintext opt-out and compatible backup restores on
+synthetic data.
+
+Server 1.6.0 requires TLS on application listeners by default. Back up the
+database and matching source and artifact stores before upgrading. To return
+to 1.5, restore a compatible pre-upgrade backup and its matching transport
+configuration. [1.6 upgrade and rollback guide](docs/guides/server-1.6.md)
+
+```console
+docker pull docker.io/iokaio/munarium@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36
+cosign verify --certificate-identity https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com docker.io/iokaio/munarium@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36
+```
+
+The [wire crates run](https://github.com/iokaio/munarium-clients-publish/actions/runs/48252686857)
+and [client packages run](https://github.com/iokaio/munarium-clients-publish/actions/runs/48253105238)
+used `server-crates-v1.6.0` and `clients-v1.6.0` on `958c8df42f5b599f53d9d729ab720c43bbe0c209`.
+See the [client registry status](../clients/README.md#installation-and-publication)
+for the published 1.6.0 packages on crates.io, PyPI, NuGet and Maven Central.
+
+## Historical release records
+
+<a id="last-published-image-153"></a>
+
+### Previous image: 1.5.3
 
 Published and verified on **2026-12-07 UTC**. `1.5.3` is immutable. The `1.5`,
 `latest` and `sha-3518883efcede1edb07bdf4dbf94db9618cfad03` tags named
@@ -247,8 +268,6 @@ The separate client publisher ran the
 [wire crates](https://github.com/iokaio/munarium-clients-publish/actions/runs/47839427850),
 [client packages](https://github.com/iokaio/munarium-clients-publish/actions/runs/47840948499) and
 [Rust client](https://github.com/iokaio/munarium-clients-publish/actions/runs/47841541192) jobs.
-
-## Historical release records
 
 <a id="last-published-image-152"></a>
 
@@ -522,19 +541,12 @@ licenses. [License](https://github.com/iokaio/munarium/blob/v1.5.2/LICENSE) and
 
 ## Building from source
 
-To roll back from 1.5.3 to 1.5.2 after applying migration 0092, restore a
-compatible pre-upgrade backup.
-
 To reproduce a local build, use a
 clean, recorded source commit whose Server workspace version is 1.6.0. The OCI
 export below builds an OCI archive and does not push it. Use the
-[release guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/releasing.md) before
+[release guide](docs/guides/releasing.md) before
 any future publication. Never overwrite immutable published tags, including
-`1.5.3`, `1.5.2`, `1.5.1`, `1.5.0` and `1.4.0`.
-Migrations 0043–0090 prevent an image-only downgrade from 1.5.0 to 1.4.0:
-take a backup before upgrading, and roll back by restoring it into 1.4.0. Data
-written by 1.5.0 after the upgrade is lost on rollback. See the
-[1.5 upgrade and rollback guide](https://github.com/iokaio/munarium/blob/v1.5.3/server/docs/guides/server-1.5.md).
+`1.6.0`. For database changes and rollback, see the [1.6 upgrade guide](docs/guides/server-1.6.md).
 The pinned compiler cross-compiles
 both binaries and verifies their architecture and static linkage. A Buildx
 builder using the `docker-container` driver supports the OCI export and attestations:

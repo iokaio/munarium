@@ -163,9 +163,9 @@ configure trust as follows.
 | Server Java SDK | `MunariumClientOptions.of(url).withCaBundleFile(Path.of("ca.crt"))` |
 
 [Server SDK setup](../../../clients/README.md) ·
-[Matrix transport](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/security/transport.md) ·
-[Matrix SDKs and mxctl](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/ops/runbooks.md#connect-to-matrix) ·
-[Lens listener settings](https://github.com/iokaio/munarium-lens/blob/5f6bca8d4dda0e29eac05e18777171854ea5aa07/README.md)
+[Matrix transport](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/security/transport.md) ·
+[Matrix SDKs and mxctl](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/ops/runbooks.md#connect-to-matrix) ·
+[Lens listener settings](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md)
 
 ## Diagnose failures
 

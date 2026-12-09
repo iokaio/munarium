@@ -1,47 +1,70 @@
 # SPDX-License-Identifier: Apache-2.0
 # A disposable Munarium Server for one lab run. Differences from the
 # persistent setup in the repository README, each deliberate:
-#   - the image is pinned by digest (the 1.1.1 OCI index digest recorded in
+#   - the image is pinned by digest (the 1.6.0 OCI index digest recorded in
 #     server/CONTAINER.md), so the record of a run names exact bytes;
 #   - two static tokens: `rw` applies, runs, approves and grades; `mgmt`
 #     mints the scoped capability tokens each graded case runs under;
-#   - only ./corpus and the three YAML assets are mounted into the server,
+#   - only ./corpus and the three YAML assets are mounted from the host,
 #     read-only, each named individually. The answer key beside this file is
 #     not reachable from the container.
 # Use a distinct project name (-p) so this stack never shares a volume with
 # another one.
 services:
+  tls-init:
+    image: &server-image docker.io/iokaio/munarium@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36
+    command: [tls-init, --out, /home/nonroot/set, --keep-existing, --name, server, --name, postgres]
+    volumes: [tls:/home/nonroot]
+
   postgres:
     image: pgvector/pgvector:pg16
+    depends_on:
+      tls-init: {condition: service_completed_successfully}
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        install -m 0600 -o postgres /tls/postgres.key /tmp/postgres.key
+        exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/postgres.crt -c ssl_key_file=/tmp/postgres.key
     environment:
       POSTGRES_USER: munarium
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: munarium
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - {type: volume, source: tls, target: /tls/postgres.crt, read_only: true, volume: {subpath: set/postgres.crt}}
+      - {type: volume, source: tls, target: /tls/postgres.key, read_only: true, volume: {subpath: set/postgres.key}}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U munarium -d munarium"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "munarium", "-d", "munarium"]
       interval: 3s
       timeout: 3s
       retries: 20
 
   server:
-    image: iokaio/munarium@sha256:e19bbe4c8cb0851771d04b509be64769bb07b46c8b490b80dceabb72faa4c64f
+    image: *server-image
     depends_on:
+      tls-init: {condition: service_completed_successfully}
       postgres:
         condition: service_healthy
     environment:
       MUNARIUM_STORE: postgres
-      MUNARIUM_DATABASE_URL: "postgres://munarium:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/munarium"
+      MUNARIUM_DATABASE_URL: "postgres://munarium:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/munarium?sslmode=verify-full&sslrootcert=/tls/ca.crt"
       MUNARIUM_SOURCE_STORE: pg
       MUNARIUM_RETRIEVAL_MODE: postgres
       MUNARIUM_AUTH_MODE: static
       MUNARIUM_STATIC_TOKENS: "${MUNARIUM_RW_TOKEN:?Set MUNARIUM_RW_TOKEN in .env}:halvard-lab:rw,${MUNARIUM_MGMT_TOKEN:?Set MUNARIUM_MGMT_TOKEN in .env}:halvard-lab:mgmt"
       MUNARIUM_TOKEN_SECRET: ${MUNARIUM_TOKEN_SECRET:?Set MUNARIUM_TOKEN_SECRET in .env}
-      MUNARIUMCTL_URL: http://127.0.0.1:8080
+      MUNARIUM_TLS_CERT_FILE: /tls/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/server.key
+      MUNARIUM_CA_BUNDLE_FILE: /tls/ca.crt
+      MUNARIUMCTL_URL: https://127.0.0.1:8080
+      MUNARIUMCTL_CA_BUNDLE_FILE: /tls/ca.crt
       MUNARIUMCTL_TOKEN: ${MUNARIUM_RW_TOKEN}
       MUNARIUMCTL_UID: lab-operator
     volumes:
+      - {type: volume, source: tls, target: /tls/ca.crt, read_only: true, volume: {subpath: set/ca.crt}}
+      - {type: volume, source: tls, target: /tls/server.crt, read_only: true, volume: {subpath: set/server.crt}}
+      - {type: volume, source: tls, target: /tls/server.key, read_only: true, volume: {subpath: set/server.key}}
       - ./corpus:/corpus:ro
       - ./shape.yaml:/lab/shape.yaml:ro
       - ./runbook.yaml:/lab/runbook.yaml:ro
@@ -51,3 +74,4 @@ services:
 
 volumes:
   pgdata:
+  tls:

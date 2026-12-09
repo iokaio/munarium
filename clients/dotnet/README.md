@@ -16,14 +16,14 @@ ledger, and guides.
 
 ## Install
 
-The registry example pins the published **1.5.3** client, which supports
-Server 1.5 and 1.4.
+The registry example pins the published **1.6.0** client, which supports
+Server 1.6 and 1.5.
 
-Install [Ioka.Munarium.Client from NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.3)
+Install [Ioka.Munarium.Client from NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.6.0)
 in your .NET 10 application:
 
 ```console
-dotnet add package Ioka.Munarium.Client --version 1.5.3
+dotnet add package Ioka.Munarium.Client --version 1.6.0
 ```
 
 Or reference the project from a full checkout; adjust the path relative to your

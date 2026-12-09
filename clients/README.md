@@ -30,7 +30,7 @@ and is not supported is in [SUPPORT.md](../SUPPORT.md); conduct is the Contribut
 
 ## Server 1.6 clients
 
-The prepared client packages **1.6.0** target **Server 1.6.0** and declare support
+The client packages **1.6.0** target **Server 1.6.0** and declare support
 for Server minors **1.6 and 1.5**, as recorded in
 [`compatibility.json`](compatibility.json). Rust checkout builds use the 1.6.0
 wire crates from the adjacent Server tree.
@@ -43,23 +43,23 @@ Server 1.4/1.3 range. See the
 
 ## Installation and publication
 
-Registry availability for the **1.5.3** release, checked on **2026-12-07 UTC**.
+Registry availability for the **1.6.0** release, checked on **2026-12-09 UTC**.
 
-| Service | Language | Registry package | 1.5.3 status | Installation guide |
+| Service | Language | Registry package | 1.6.0 status | Installation guide |
 |---|---|---|---|---|
-| Server | Rust | [munarium-client on crates.io](https://crates.io/crates/munarium-client/1.5.3) | Verified | [Rust](rust/README.md#install) |
-| Server | Python | [munarium-client on PyPI](https://pypi.org/project/munarium-client/1.5.3/) | Verified | [Python](python/README.md#install) |
-| Server | .NET | [Ioka.Munarium.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.5.3) | Verified | [.NET](dotnet/README.md#install) |
-| Server | Java | [io.ioka.munarium:munarium-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.3) | Verified | [Java](java/README.md#install) |
-| Matrix | Python | [munarium-matrix on PyPI](https://pypi.org/project/munarium-matrix/1.5.3/) | Verified | |
-| Matrix | .NET | [Ioka.Munarium.Matrix.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Matrix.Client/1.5.3) | Verified | |
-| Matrix | Java | [io.ioka.munarium:munarium-matrix-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-matrix-client/1.5.3) | Verified | |
+| Server | Rust | [munarium-client on crates.io](https://crates.io/crates/munarium-client/1.6.0) | Verified | [Rust](rust/README.md#install) |
+| Server | Python | [munarium-client on PyPI](https://pypi.org/project/munarium-client/1.6.0/) | Verified | [Python](python/README.md#install) |
+| Server | .NET | [Ioka.Munarium.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.6.0) | Verified | [.NET](dotnet/README.md#install) |
+| Server | Java | [io.ioka.munarium:munarium-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.6.0) | Verified | [Java](java/README.md#install) |
+| Matrix | Python | [munarium-matrix on PyPI](https://pypi.org/project/munarium-matrix/1.6.0/) | Verified | |
+| Matrix | .NET | [Ioka.Munarium.Matrix.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Matrix.Client/1.6.0) | Verified | |
+| Matrix | Java | [io.ioka.munarium:munarium-matrix-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-matrix-client/1.6.0) | Verified | |
 
 The first public Server client release was **1.1.0** on 2026-09-15. The
 **1.1.1** release added the Rust package README, with no API changes.
 The Server Rust client's wire dependencies are published as
-[munarium-proto 1.5.3](https://crates.io/crates/munarium-proto/1.5.3) and
-[munarium-api-types 1.5.3](https://crates.io/crates/munarium-api-types/1.5.3).
+[munarium-proto 1.6.0](https://crates.io/crates/munarium-proto/1.6.0) and
+[munarium-api-types 1.6.0](https://crates.io/crates/munarium-api-types/1.6.0).
 [`compatibility.json`](compatibility.json) records source versions and supported services.
 Published 1.4.0 clients retain their Server 1.4/1.3 range. Historical 1.1.1
 clients retain Server 1.2/1.1 compatibility.
@@ -70,10 +70,10 @@ references, Rust path dependencies and Java Gradle composite builds); record the
 commit for reproducibility. Server client builds from a checkout need the
 sibling `server/` tree for wire types or protobufs.
 
-The `server-crates-v1.5.3` and `clients-v1.5.3` tags identify Server source
-`3518883efcede1edb07bdf4dbf94db9618cfad03`. Matrix clients use the
-[Matrix 1.5.3 source](https://github.com/iokaio/munarium-matrix/blob/a4ed51261e9fda6245c63afc926c819c59aefb8f/README.md)
-tagged `matrix-clients-v1.5.3`.
+The `server-crates-v1.6.0` and `clients-v1.6.0` tags identify Server source
+`958c8df42f5b599f53d9d729ab720c43bbe0c209`. Matrix clients use the
+[Matrix 1.6.0 source](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md)
+tagged `matrix-clients-v1.6.0`.
 
 Earlier 1.5.0 packages were published on 2026-12-05 through
 [iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish),

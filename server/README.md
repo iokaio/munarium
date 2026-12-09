@@ -40,7 +40,9 @@ and enrollment guide; inference is opt-in and Lens production qualification is p
 
 ## About this repository
 
-Server **1.5.3** is published for Linux AMD64 and ARM64. The
+Server **1.6.0** is published for Linux AMD64 and ARM64. The
+[1.6 upgrade guide](docs/guides/server-1.6.md) covers HTTPS defaults, the
+unified operator console, migrations and rollback. The
 [1.5 release and upgrade guide](docs/guides/server-1.5.md) covers opt-in
 inference, the MCP endpoint, scale-out build jobs and rollback by backup
 restore. The [1.4 release and upgrade guide](docs/guides/server-1.4.md) covers

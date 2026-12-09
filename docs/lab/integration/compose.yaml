@@ -1,5 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
+x-tls-file: &tls-file
+  type: volume
+  source: tls
+  read_only: true
+
 services:
+  tls-init:
+    image: &server-image ${LAB_SERVER_IMAGE:-docker.io/iokaio/munarium@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36}
+    command: [tls-init, --out, /home/nonroot/set, --keep-existing, --name, server, --name, matrix, --name, lens]
+    volumes: [tls:/home/nonroot]
   server-db:
     image: pgvector/pgvector:pg16
     environment:
@@ -44,10 +53,14 @@ services:
       timeout: 3s
       retries: 30
   server:
-    image: ${LAB_SERVER_IMAGE:-docker.io/iokaio/munarium@sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb}
+    image: *server-image
     depends_on:
+      tls-init: {condition: service_completed_successfully}
       server-db: {condition: service_healthy}
     environment:
+      MUNARIUM_TLS_CERT_FILE: /tls/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/server.key
+      MUNARIUM_CA_BUNDLE_FILE: /tls/ca.crt
       MUNARIUM_STORE: postgres
       MUNARIUM_DATABASE_URL: postgres://lab:${LAB_DB_PASSWORD}@server-db:5432/lab
       MUNARIUM_SOURCE_STORE: pg
@@ -57,41 +70,60 @@ services:
       MUNARIUM_TOKEN_SECRET: ${LAB_SERVER_SIGNING_SECRET:?set LAB_SERVER_SIGNING_SECRET}
       MUNARIUM_INFERENCE: enabled
       MUNARIUM_DATASTORE_BUILDER: enabled
-      MUNARIUMCTL_URL: http://127.0.0.1:8080
+      MUNARIUMCTL_CA_BUNDLE_FILE: /tls/ca.crt
+      MUNARIUMCTL_URL: https://127.0.0.1:8080
       MUNARIUMCTL_TOKEN: ${LAB_SERVER_RW}
       MUNARIUMCTL_UID: lab-operator
     volumes:
+      - {<<: *tls-file, target: /tls/server.crt, volume: {subpath: set/server.crt}}
+      - {<<: *tls-file, target: /tls/server.key, volume: {subpath: set/server.key}}
+      - {<<: *tls-file, target: /tls/ca.crt, volume: {subpath: set/ca.crt}}
       - ./shape.yaml:/lab/shape.yaml:ro
       - ./runbook.yaml:/lab/runbook.yaml:ro
       - ./governance.yaml:/lab/governance.yaml:ro
       - ../example/provider-ollama.yaml:/lab/provider-ollama.yaml:ro
     ports: ["127.0.0.1::8080"]
   matrix:
-    image: docker.io/iokaio/munarium-matrix@sha256:87f90cd6e427bc3fa136209ec796925295df48925a57d2cae09c27d7bdb93c2a
+    image: docker.io/iokaio/munarium-matrix@sha256:6f059876fd1a4a0a3d37315babd754dc022d693e9a45c1d5fa74275360090907
     depends_on:
+      tls-init: {condition: service_completed_successfully}
       matrix-db: {condition: service_healthy}
       source-db: {condition: service_healthy}
     environment:
+      MUNARIUM_MATRIX_TLS_CERT_FILE: /tls/matrix.crt
+      MUNARIUM_MATRIX_TLS_KEY_FILE: /tls/matrix.key
+      MUNARIUM_MATRIX_CA_BUNDLE_FILE: /tls/ca.crt
       MUNARIUM_MATRIX_ROLE: all
       MUNARIUM_MATRIX_DATABASE_URL: postgres://lab:${LAB_DB_PASSWORD}@matrix-db:5432/matrix
       MUNARIUM_MATRIX_AUTH_MODE: static
       MUNARIUM_MATRIX_STATIC_TOKENS: ${LAB_MATRIX_RW}:lens3fresh:rw,${LAB_MATRIX_MGMT}:lens3fresh:mgmt
-      MUNARIUM_MATRIX_SERVER_URL: http://server:8080
+      MUNARIUM_MATRIX_SERVER_URL: https://server:8080
       MUNARIUM_MATRIX_SERVER_TOKEN_REF: env:LAB_MATRIX_SERVER_TOKEN
       LAB_MATRIX_SERVER_TOKEN: ${LAB_SERVER_RW}
-      MUNARIUM_MATRIX_TARGET_SERVER_VERSION: 1.5.3
+      MUNARIUM_MATRIX_TARGET_SERVER_VERSION: 1.6.0
       MUNARIUM_MATRIX_SECRET_SOURCE_READER: postgres://reader:${LAB_SOURCE_READER_PASSWORD}@source-db:5432/source
       MUNARIUM_MATRIX_FILE_ROOT: /exports
     volumes:
+      - {<<: *tls-file, target: /tls/matrix.crt, volume: {subpath: set/matrix.crt}}
+      - {<<: *tls-file, target: /tls/matrix.key, volume: {subpath: set/matrix.key}}
+      - {<<: *tls-file, target: /tls/ca.crt, volume: {subpath: set/ca.crt}}
       - ${LAB_EXPORT_HOST_DIR:?set LAB_EXPORT_HOST_DIR}:/exports:ro
     ports: ["127.0.0.1::8180"]
   lens:
-    image: docker.io/iokaio/munarium-lens@sha256:b12cdc96cc9b84c29cc1fcf6a4b38b3b12295ad75037023484250e232a2382be
+    image: docker.io/iokaio/munarium-lens@sha256:05e14e421fd445adda773f3610aad97b27322aa4e2c34d5b49489f90eabd7990
+    depends_on:
+      tls-init: {condition: service_completed_successfully}
     environment:
+      LENS_TLS_CERT_FILE: /tls/lens.crt
+      LENS_TLS_KEY_FILE: /tls/lens.key
       LENS_HOST: 0.0.0.0
       LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK: "1"
+    volumes:
+      - {<<: *tls-file, target: /tls/lens.crt, volume: {subpath: set/lens.crt}}
+      - {<<: *tls-file, target: /tls/lens.key, volume: {subpath: set/lens.key}}
 
 volumes:
+  tls:
   server-data:
   matrix-data:
   source-data:

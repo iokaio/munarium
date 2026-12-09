@@ -28,6 +28,7 @@ import base64
 import hashlib
 import json
 import pathlib
+import ssl
 import sys
 import urllib.error
 import urllib.parse
@@ -38,10 +39,11 @@ MEDIA_TYPES = {".md": "text/markdown", ".txt": "text/plain", ".json": "applicati
 
 
 class Server:
-    def __init__(self, base_url: str, token: str, uid: str) -> None:
+    def __init__(self, base_url: str, token: str, uid: str, *, ca_file: str | None = None) -> None:
         self.base = base_url.rstrip("/")
         self.token = token
         self.uid = uid
+        self.context = ssl.create_default_context(cafile=ca_file) if ca_file else None
 
     def call(self, method: str, path: str, body=None, *, idempotent: bool = False, query=None):
         url = self.base + path
@@ -56,7 +58,7 @@ class Server:
             headers["Idempotency-Key"] = str(uuid.uuid4())
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=600) as resp:
+            with urllib.request.urlopen(req, timeout=600, context=self.context) as resp:
                 raw = resp.read()
         except urllib.error.HTTPError as err:
             detail = err.read().decode("utf-8", "replace")
@@ -65,7 +67,7 @@ class Server:
 
 
 def cmd_ingest(args: argparse.Namespace) -> int:
-    server = Server(args.base_url, args.rw_token, args.uid)
+    server = Server(args.base_url, args.rw_token, args.uid, ca_file=args.ca_file)
     root = pathlib.Path(args.corpus)
     files = sorted(p for p in root.rglob("*") if p.is_file())
     if not files:
@@ -100,7 +102,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 
 def cmd_extraction(args: argparse.Namespace) -> int:
-    server = Server(args.base_url, args.rw_token, args.uid)
+    server = Server(args.base_url, args.rw_token, args.uid, ca_file=args.ca_file)
     manifest = json.loads(pathlib.Path(args.manifest).read_text(encoding="utf-8"))
     problems = 0
     for row in manifest:
@@ -124,7 +126,7 @@ def cmd_extraction(args: argparse.Namespace) -> int:
 
 
 def cmd_ledger(args: argparse.Namespace) -> int:
-    server = Server(args.base_url, args.rw_token, args.uid)
+    server = Server(args.base_url, args.rw_token, args.uid, ca_file=args.ca_file)
     key = json.loads(pathlib.Path(args.key).read_text(encoding="utf-8"))["ledger"]
     subject, fact_key = key["subject"], key["key"]
 
@@ -200,7 +202,8 @@ def main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     def common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--base-url", default="http://127.0.0.1:8080")
+        p.add_argument("--base-url", default="https://127.0.0.1:8080")
+        p.add_argument("--ca-file", help="PEM CA certificate for Server HTTPS")
         p.add_argument("--rw-token", required=True, help="the static rw token")
         p.add_argument("--uid", default="lab-operator")
 

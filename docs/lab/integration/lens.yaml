@@ -4,7 +4,7 @@ kind: ProviderConfig
 metadata: {name: lens}
 spec:
   provider: openai-compatible
-  endpoint: http://lens:8787/v1
+  endpoint: https://lens:8787/v1
   models:
     embed: [gte-modernbert-base-int8]
     rerank: [gte-reranker-modernbert-base-int8]

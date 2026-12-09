@@ -1,7 +1,7 @@
 # Getting started with Munarium Server
 
-This guide uses the published **1.5.3** image. Before upgrading an older installation, follow
-the [1.5 release guide](server-1.5.md).
+This guide uses the published **1.6.0** image. Before upgrading an older installation, follow
+the [1.6 upgrade guide](server-1.6.md).
 
 This guide takes you from the Docker image to a small, persistent
 corpus application. You will write a fact through the API, define a shape and
@@ -31,8 +31,8 @@ optional completion asks a configured model to turn that evidence into an answer
 
 ## 2. Start a persistent local Server
 
-You need PowerShell 7.3 or later and Docker Desktop running Linux containers.
-The published `iokaio/munarium:1.5.3` image supports AMD64 and ARM64 and includes
+You need PowerShell 7.3 or later on Windows and Docker Desktop running Linux containers.
+The published `iokaio/munarium:1.6.0` image supports AMD64 and ARM64 and includes
 the Server and `/mmctl` CLI. Matrix and your application UI are separate
 deployments. No source checkout or Rust toolchain is required.
 
@@ -59,6 +59,11 @@ Save the following as `compose.yaml`:
 ```yaml
 name: munarium-start
 services:
+  tls-init:
+    image: iokaio/munarium:1.6.0
+    command: [tls-init, --out, /home/nonroot/set, --name, server, --keep-existing]
+    volumes: [tls:/home/nonroot]
+
   postgres:
     image: pgvector/pgvector:pg16
     environment:
@@ -73,11 +78,14 @@ services:
       timeout: 3s
       retries: 20
   server:
-    image: iokaio/munarium:1.5.3
+    image: iokaio/munarium:1.6.0
     depends_on:
+      tls-init: {condition: service_completed_successfully}
       postgres:
         condition: service_healthy
     environment:
+      MUNARIUM_TLS_CERT_FILE: /tls/set/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/set/server.key
       MUNARIUM_STORE: postgres
       MUNARIUM_DATABASE_URL: "postgres://munarium:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/munarium"
       MUNARIUM_SOURCE_STORE: pg
@@ -85,11 +93,13 @@ services:
       MUNARIUM_AUTH_MODE: static
       MUNARIUM_STATIC_TOKENS: devtoken:dev-tenant:rw
       MUNARIUM_TOKEN_SECRET: ${MUNARIUM_TOKEN_SECRET:?Set MUNARIUM_TOKEN_SECRET in .env}
+    volumes: [tls:/tls:ro]
     ports:
       - "127.0.0.1:18080:8080"
       - "127.0.0.1:15051:50051"
 volumes:
   pgdata:
+  tls:
 ```
 
 The example's `devtoken` is a public, local-only credential mapping to tenant
@@ -100,8 +110,9 @@ and access controls before offering the service remotely.
 Set both storage selectors explicitly. `MUNARIUM_STORE=postgres` selects the
 persistent ledger; `MUNARIUM_SOURCE_STORE=pg` stores raw documents in the same
 database. Omitting the latter with a PostgreSQL ledger selects the Azure Blob
-default and requires Azure configuration. This setup needs no Server data
-volume because persistence resides in PostgreSQL's `pgdata` volume.
+default and requires Azure configuration. Application data persists in
+PostgreSQL's `pgdata` volume. The separate `tls` volume holds the listener
+certificate, key and CA. The commands below trust that CA for the Windows user.
 
 ```powershell
 docker compose config --quiet
@@ -110,7 +121,11 @@ docker compose pull
 if ($LASTEXITCODE -ne 0) { throw 'Image pull failed' }
 docker compose up -d
 if ($LASTEXITCODE -ne 0) { throw 'Compose startup failed' }
-$base = 'http://127.0.0.1:18080'
+$base = 'https://127.0.0.1:18080'
+New-Item -ItemType Directory -Path munarium-tls -Force | Out-Null
+docker compose cp tls-init:/home/nonroot/set/ca.crt munarium-tls/ca.crt
+if ($LASTEXITCODE -ne 0) { throw 'Cannot export the local CA' }
+$labCa = Import-Certificate -FilePath (Resolve-Path munarium-tls/ca.crt) -CertStoreLocation Cert:\CurrentUser\Root
 function Wait-MunariumReady {
     $deadline = [DateTime]::UtcNow.AddMinutes(2)
     do {
@@ -126,12 +141,12 @@ Invoke-RestMethod "$base/version"
 ```
 
 The Server applies its embedded database migrations, including enabling
-pgvector, during startup. Open `http://localhost:18080/admin` for the dashboard
-and `http://localhost:18080/docs` for the API documentation. Direct gRPC is
+pgvector, during startup. Open `https://localhost:18080/admin` for the dashboard
+and `https://localhost:18080/docs` for the API documentation. Direct gRPC is
 available on port 15051; this walkthrough uses REST. If a host port is busy,
 change the left-hand port in Compose and update `$base` accordingly.
 
-`1.5.3` is immutable; `1.5` and `latest` can advance. For deployments you need
+`1.6.0` is immutable; `1.6` and `latest` can advance. For deployments you need
 to reproduce exactly, pin the verified image digest from the
 [publication record](../../CONTAINER.md#versions-and-verification).
 The [deployment walkthrough](dev-guide.md#deploy-the-published-docker-hub-image)
@@ -344,6 +359,9 @@ PostgreSQL database. `docker compose stop` pauses the stack, and
 `docker compose up -d` starts it again. `docker compose down` retains the named
 volume; **adding `-v` deletes the database volume**. Keep independent backups
 before loading documents you cannot afford to lose.
+
+When you finish with this local deployment, remove its CA from the Windows trust store
+with `Remove-Item "Cert:\CurrentUser\Root\$($labCa.Thumbprint)"`.
 
 ## 8. Add model-generated answers when you are ready
 

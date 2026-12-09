@@ -181,7 +181,7 @@ resuming work.
 
 The Matrix consumer wire contract is unchanged. For actions taken as an
 operator, Matrix takes the journal actor from the verified identity.
-[Matrix operator identity](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/security/operator-identity.md)
+[Matrix operator identity](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/security/operator-identity.md)
 
 The console enables Matrix writes according to the listener's advertised
 capabilities. Use matching 1.6 builds for reviewed writes, tenant checks
@@ -199,7 +199,7 @@ If a pending reviewed Matrix rollback has already sent corrections to Server,
 resume it with Matrix 1.6 and the original decision ID before restoring the
 pre-upgrade Matrix database. Corrections that Server has accepted remain in
 effect after the Matrix restore.
-[Matrix upgrade and rollback guide](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/ops/upgrade-1.6.md)
+[Matrix upgrade and rollback guide](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/ops/upgrade-1.6.md)
 
 To return to 1.5 after migrations, stop writes and restore the compatible
 pre-upgrade database and artifact/source backups before starting the

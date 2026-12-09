@@ -31,8 +31,8 @@ Matrix's ordinary REST bearer and query authorization. Configure each URL with
 the credential issued for that service and qualify the client against each
 protocol and authority profile it uses. ClearView's A5 gate requires Server's
 own exact-candidate receipts.
-[Matrix MCP implementation](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/src/munarium-matrix-server/src/mcp.rs) ·
-[Matrix serving roles](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/concepts/architecture.md#runtime-roles) ·
+[Matrix MCP implementation](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/src/munarium-matrix-server/src/mcp.rs) ·
+[Matrix serving roles](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/concepts/architecture.md#runtime-roles) ·
 [A5 release gate](../design/mcp-analysis.md#a5)
 
 ## What the endpoint serves

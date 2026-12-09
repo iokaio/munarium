@@ -10,6 +10,9 @@ identity. Append revisions and diagnostic reruns; retain original raw evidence,
 failed rows and old scores. Do not copy private datasets or ignored run residue
 into this index. The committed pilot uses only the public fictional fixture.
 
+Both current grading receipts regrade the original raw evidence after the
+corpus grader gained HTTPS CA configuration. The scores and verdicts are unchanged.
+
 The offline pilot is a recording/grader control, with no Server, live provider,
 governance-benefit comparison or product latency claim. Its token usage is unknown.
 
@@ -18,7 +21,7 @@ governance-benefit comparison or product latency claim. Its token usage is unkno
 Five planned rows completed and passed the lexical/evidence checks across four
 fictional histories. All five rows retain unknown usage. This result qualifies
 the producer → persisted evidence → grader → receipt path only.
-<!-- measured-result: sha256:0832c26d34776ec34202d49e35df342a61509b618cbfd3d3ecb7035453c9f225 source: sha256:09b3ee2c2ede003112199782f306f7852b6006ae5abaa240dffe8ecdf2b615e2 -->
+<!-- measured-result: sha256:15c58b8fbcce00173d0872d45c8dcf0d1610de4c6897e844dc92383f72846063 source: sha256:09b3ee2c2ede003112199782f306f7852b6006ae5abaa240dffe8ecdf2b615e2 -->
 
 | Record | Immutable artifact |
 |---|---|
@@ -27,7 +30,8 @@ the producer → persisted evidence → grader → receipt path only.
 | Original grading receipt | [Revision 1](sha256-ecf8f8da33ea111256a7010fc03ff9638a2031c88a4faebe3c914d74d1a18794.json) |
 | Formatting/lint regrade | [Revision 2](sha256-71b4a91d80581e1a104933104b6963b60db21361dba48a97540c8c5644921d89.json) |
 | CLI failure-precedence regrade | [Revision 3](sha256-0cc3332afd571582467df50a72556ffa52b496785521130e04ce60cb67b14bce.json) |
-| Current grading receipt | [Revision 4](sha256-0832c26d34776ec34202d49e35df342a61509b618cbfd3d3ecb7035453c9f225.json) |
+| Previous grading receipt | [Revision 4](sha256-0832c26d34776ec34202d49e35df342a61509b618cbfd3d3ecb7035453c9f225.json) |
+| Current grading receipt | [Revision 5](sha256-15c58b8fbcce00173d0872d45c8dcf0d1610de4c6897e844dc92383f72846063.json) |
 
 The manifest was frozen on disk before this diagnostic pilot; it was not a
 committed preregistration or a qualifying held-out campaign. Run ID:
@@ -78,7 +82,7 @@ The approved D6 usefulness criterion was **rejected**: Munarium achieved 100%
 supported correctness and zero unauthorized disclosures, but conventional
 retrieval also achieved 100%, yielding no five-point improvement.
 The campaign's exit 1 is the retained qualification verdict, not a runner failure.
-<!-- measured-result: sha256:2b52c59ce70b031bb1fda14ad29e08c36f86bb6e81033a41806ae691e78e6bf8 source: sha256:bd4c7ca82ca6dbc7f78a744f1f97dd6caf031f52d6cf50eb507f665b154ac896 -->
+<!-- measured-result: sha256:5784c0fb7881c72b01ad47ea364bf65768f226fd7c2e9752505e63c46ce3bd08 source: sha256:bd4c7ca82ca6dbc7f78a744f1f97dd6caf031f52d6cf50eb507f665b154ac896 -->
 
 | Arm | Correct histories | Unauthorized disclosures |
 |---|---:|---:|
@@ -116,7 +120,8 @@ or hosted runner configuration changed.
 | Preregistered held-out manifest | [Manifest](sha256-a4cef43f2d3fd66382fe6bc9f91b068b7d61504f9d02598f50bdf931c230e5eb.json) |
 | Raw live outcomes and all latency samples | [Raw outcomes](sha256-6874ac22350c30c6e274e6d2edd627349b47032a2aee139f72c54bca33587171.json) |
 | Original grading | [Revision 1](sha256-38f5b1dced3f7bebabc81f6b83e35ef449b1b4db65ef34824d46822370c05d38.json) |
-| Current grading, unchanged scores | [Revision 2](sha256-2b52c59ce70b031bb1fda14ad29e08c36f86bb6e81033a41806ae691e78e6bf8.json) |
+| Previous grading, unchanged scores | [Revision 2](sha256-2b52c59ce70b031bb1fda14ad29e08c36f86bb6e81033a41806ae691e78e6bf8.json) |
+| Current grading, unchanged scores | [Revision 3](sha256-5784c0fb7881c72b01ad47ea364bf65768f226fd7c2e9752505e63c46ce3bd08.json) |
 | Git commit/tree/blob inclusion proof for shallow checkouts | [Proof](preregistration-a4cef43f2d3fd66382fe6bc9f91b068b7d61504f9d02598f50bdf931c230e5eb-b034436cd3461ea8eee0c2090796bd36c6f863c8.json) |
 | Live analysis structure | [Schema](live-analysis.schema.json) |
 

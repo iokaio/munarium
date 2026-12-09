@@ -17,14 +17,14 @@ Python ≥ 3.11 · fully typed (`py.typed`, mypy --strict clean).
 
 ## Install
 
-The registry example below pins the published **1.5.3** client release, which
-supports Server 1.5 and 1.4. Published 1.4.0 retains its Server 1.4/1.3 range.
+The registry example below pins the published **1.6.0** client release, which
+supports Server 1.6 and 1.5. Published 1.4.0 retains its Server 1.4/1.3 range.
 
 Install [munarium-client from PyPI](https://pypi.org/project/munarium-client/)
 with Python 3.11+:
 
 ```console
-python -m pip install munarium-client==1.5.3
+python -m pip install munarium-client==1.6.0
 ```
 
 Or install from the repository root of a complete checkout:

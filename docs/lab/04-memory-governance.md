@@ -17,7 +17,7 @@ The helper deliberately proposes the ticket's reading before the bulletin's read
 [example/lab.py](example/lab.py) `ledger` runs the sequence and prints every response:
 
 ```console
-py example/lab.py ledger --base-url http://127.0.0.1:8080 --rw-token <rw> --key example/answer-key.json
+py example/lab.py ledger --base-url https://127.0.0.1:8080 --ca-file example/munarium-tls/ca.crt --rw-token <rw> --key example/answer-key.json
 ```
 
 1. **Create a lineage.** `POST /v1/versions` with an `Idempotency-Key`, as every core write
@@ -77,9 +77,9 @@ shape to that lineage. It exercises the ledger gates independently of the retrie
 
 ## Where to go next
 
-- [Dev-guide §18](../../server/docs/guides/dev-guide.md#18-beyond-rag-canonical-memory-over-the-corpus)
+- [Dev-guide `18](../../server/docs/guides/dev-guide.md#18-beyond-rag-canonical-memory-over-the-corpus)
   for canonical memory over a corpus: the five claim verbs, anchors, promises and digests.
-- [Dev-guide §21 step 6](../../server/docs/guides/dev-guide.md#step-6-the-red-flag-act-one-planted-conflict-caught)
+- [Dev-guide `21 step 6](../../server/docs/guides/dev-guide.md#step-6-the-red-flag-act-one-planted-conflict-caught)
   for the same sequence over a full data room, with the review queue as the application's
   product.
 - [Chronology rules](../../server/docs/api/rest.md) (`POST /v1/chronology-rules`) to arm the

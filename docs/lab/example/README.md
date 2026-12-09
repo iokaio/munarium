@@ -7,7 +7,7 @@ application: a disposable Server, twelve documents, a shape, a runbook, an answe
 scripts. The sequence below takes about fifteen minutes and needs no provider key; the last
 step adds a local model.
 
-Every command was run against the pinned 1.1.1 image while this page was written. The files:
+The rig uses the published Server 1.6.0 image, pinned by OCI index digest.
 
 | File | What it is |
 |---|---|
@@ -24,23 +24,25 @@ Every command was run against the pinned 1.1.1 image while this page was written
 
 ## 1. Bring up the rig
 
-The URLs below match the pinned 1.1.1 image. If you adapt the rig to
-Server 1.6, configure a certificate and key, change the URLs to HTTPS,
-and give the scripts and CLI the issuing CA. A loopback-only plaintext
-adaptation requires `MUNARIUM_TLS=disabled`. If the optional model
-endpoint still uses HTTP, Server also requires
-`MUNARIUM_OUTBOUND_TLS=optional`.
-[Transport security](../../../server/docs/guides/transport-security.md)
+Use Docker Compose with volume subpath support. The one-shot `tls-init` service
+generates a private CA and Server and PostgreSQL certificates for this project.
+Server verifies PostgreSQL with `sslmode=verify-full`, and the bundled `mmctl`
+trusts the CA via `MUNARIUMCTL_CA_BUNDLE_FILE`. Copy only `ca.crt` to the host.
 
 ```console
 cd docs/lab/example
-cp .env.example .env            # fill in four long random values; keep the file private
+cp .env.example .env            # if absent, then fill in four long random values
 docker compose -p halvard-lab config --quiet
 docker compose -p halvard-lab up -d
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/readyz     # 200 when ready
+mkdir munarium-tls
+docker compose -p halvard-lab cp tls-init:/home/nonroot/set/ca.crt munarium-tls/ca.crt
+curl --cacert munarium-tls/ca.crt -fsS https://127.0.0.1:8080/readyz
 ```
 
-`LAB_HOST_PORT` in `.env` moves the host port if 8080 is taken; every URL below changes with it.
+On Windows, use `curl.exe --ssl-revoke-best-effort` with `--cacert` if Schannel
+reports that the local CA has no revocation service. CA and hostname
+verification still apply. `LAB_HOST_PORT` changes the port in every host URL.
+[Transport security](../../../server/docs/guides/transport-security.md)
 
 ## 2. Apply the shape and the runbook
 
@@ -69,7 +71,7 @@ prepended to each path relative to `--dir`, so `/corpus/halvard` with prefix `ha
 `halvard/manuals/…`. If the mount is unreadable in your environment, the same upload from the host is:
 
 ```console
-py lab.py ingest --base-url http://127.0.0.1:8080 --rw-token <rw>
+py lab.py ingest --base-url https://127.0.0.1:8080 --ca-file munarium-tls/ca.crt --rw-token <rw>
 ```
 
 ## 4. Build and approve the index
@@ -93,8 +95,8 @@ the ingest first; over an already-loaded slice it uploads nothing and reports ev
 `existed`:
 
 ```console
-py lab.py ingest --base-url http://127.0.0.1:8080 --rw-token <rw>
-py lab.py extraction --base-url http://127.0.0.1:8080 --rw-token <rw>
+py lab.py ingest --base-url https://127.0.0.1:8080 --ca-file munarium-tls/ca.crt --rw-token <rw>
+py lab.py extraction --base-url https://127.0.0.1:8080 --ca-file munarium-tls/ca.crt --rw-token <rw>
 ```
 
 Every row reads `text`: Markdown sources carry no extraction fields on 1.1.1. A PDF or DOCX
@@ -103,7 +105,7 @@ source would show its status and method here, and `empty` would be the row to ac
 ## 5. Grade without a model
 
 ```console
-py grade.py --base-url http://127.0.0.1:8080 --mgmt-token <mgmt> --key answer-key.json --out results-keyless.json
+py grade.py --base-url https://127.0.0.1:8080 --ca-file munarium-tls/ca.crt --mgmt-token <mgmt> --key answer-key.json --out results-keyless.json
 ```
 
 Every evidence grade passes and the answer column reads `n/a`; the exit code is `0`. See
@@ -117,8 +119,8 @@ Now prove the grader fails closed. Copy the key, change case `q4`'s caller to le
 ## 6. Walk the ledger
 
 ```console
-py lab.py ledger --base-url http://127.0.0.1:8080 --rw-token <rw>
-py grade.py --base-url http://127.0.0.1:8080 --mgmt-token <mgmt> --rw-token <rw> --key answer-key.json --ledger --out results-ledger.json
+py lab.py ledger --base-url https://127.0.0.1:8080 --ca-file munarium-tls/ca.crt --rw-token <rw>
+py grade.py --base-url https://127.0.0.1:8080 --ca-file munarium-tls/ca.crt --mgmt-token <mgmt> --rw-token <rw> --key answer-key.json --ledger --out results-ledger.json
 ```
 
 The first prints the seven-step sequence from [04-memory-governance.md](../04-memory-governance.md):
@@ -135,18 +137,16 @@ py -m unittest discover -s scripts -p "test_*.py"
 
 ## 7. Grade with a local model (optional)
 
-Start Ollama on the host and pull the small model the provider file names:
+Start Ollama and pull `qwen3:1.7b`. Put it behind a private HTTPS proxy
+reachable from Docker. The provider file expects `https://host.docker.internal:11443`.
+Set `spec.endpoint` to the proxy URL if it differs. Use a certificate valid
+for that hostname and trusted by Server. For a separate private CA, mount
+a PEM bundle with both issuing certificates and point
+`MUNARIUM_CA_BUNDLE_FILE` at it. Recreate Server and apply the provider file
+again before requesting completions.
 
 ```console
-ollama pull qwen3:1.7b
-```
-
-(or `docker run -d --name lab-ollama -p 127.0.0.1:11434:11434 ollama/ollama` followed by
-`docker exec lab-ollama ollama pull qwen3:1.7b`). The provider file points at
-`host.docker.internal:11434`, which Docker Desktop resolves to the host. Then:
-
-```console
-py grade.py --base-url http://127.0.0.1:8080 --mgmt-token <mgmt> --key answer-key.json --complete --out results-fast.json
+py grade.py --base-url https://127.0.0.1:8080 --ca-file munarium-tls/ca.crt --mgmt-token <mgmt> --key answer-key.json --complete --out results-fast.json
 ```
 
 The answer column now carries grades. Read [expected-results.md](expected-results.md) for what
@@ -156,8 +156,9 @@ a small model does and does not pass, and why that is the measurement rather tha
 
 ```console
 docker compose -p halvard-lab down -v
-docker rm -f lab-ollama          # if you started one
 ```
+
+Remove the copied CA after teardown. A new Compose volume generates a new certificate set.
 
 ## What this example does not show
 
