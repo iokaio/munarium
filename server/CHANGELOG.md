@@ -5,7 +5,7 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
-## Unreleased
+## 1.6.0
 
 - Console OIDC discovery and key fetches preserve IPv4 and IPv6 DNS
   results for issuers with large address lists, including Entra on
@@ -23,8 +23,6 @@ for registry availability, digests and public signing instructions. The detailed
   behavior. `/admin/` serves the console overview, whose sign-in return
   path is `/admin`.
   [Proxy console sign-out](docs/guides/console-proxy-sign-on.md#sign-out-and-revocation)
-
-## 1.6.0
 
 - The release rehearsal uses the published 1.5.3 image as its upgrade baseline
   and checks migration 0100, the TLS startup default, and the explicit plaintext opt-out.
