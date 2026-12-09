@@ -87,3 +87,9 @@ export const plaintextPages = [
   ["plaintext-settings", path("settings?product=server"), /plain HTTP, TLS terminated upstream/i],
   ["plaintext-matrix", path("matrix"), /token is forwarded to Matrix without TLS/i],
 ];
+
+export const sessionRecoveryPages = {
+  stale: ["sign-in-refresh", path(), 401, "Your sign-in needs refreshing", false],
+  revoked: ["session-revoked", `${admin}/`, 401, "Session revoked"],
+  signedOut: ["signed-out", "/", 200, "Signed out"],
+};

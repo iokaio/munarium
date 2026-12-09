@@ -159,6 +159,8 @@ services:
 
   proxy:
     image: quay.io/oauth2-proxy/oauth2-proxy:v7.12.0
+    # Reuse the rehearsal proxy's nonce forwarding for deliberate re-entry.
+    command: [--alpha-config=/etc/oauth2-proxy/q01.yaml]
     user: "65532:65532"
     depends_on:
       tls-distribute: *certs-ready
@@ -167,27 +169,22 @@ services:
     restart: on-failure
     environment:
       SSL_CERT_FILE: /tls/ca.crt
-      OAUTH2_PROXY_PROVIDER: oidc
-      OAUTH2_PROXY_OIDC_ISSUER_URL: https://issuer:8443
-      OAUTH2_PROXY_CLIENT_ID: smoke-console
-      OAUTH2_PROXY_CLIENT_SECRET: ${SMOKE_OIDC_SECRET}
+      Q01_ISSUER: https://issuer:8443
+      Q01_CLIENT_ID: smoke-console
+      Q01_CLIENT_SECRET: ${SMOKE_OIDC_SECRET}
+      Q01_UPSTREAM: https://server:8080
       OAUTH2_PROXY_COOKIE_SECRET: ${SMOKE_COOKIE}
       OAUTH2_PROXY_REDIRECT_URL: https://proxy:4180/oauth2/callback
-      OAUTH2_PROXY_UPSTREAMS: https://server:8080
-      OAUTH2_PROXY_HTTP_ADDRESS: "-"
-      OAUTH2_PROXY_HTTPS_ADDRESS: 0.0.0.0:4180
-      OAUTH2_PROXY_TLS_CERT_FILE: /tls/proxy.crt
-      OAUTH2_PROXY_TLS_KEY_FILE: /tls/proxy.key
-      OAUTH2_PROXY_EMAIL_DOMAINS: example.test
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_SKIP_AUTH_ROUTES: GET=^/$
       OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
-      OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER: "true"
       OAUTH2_PROXY_REQUEST_LOGGING: "false"
       OAUTH2_PROXY_AUTH_LOGGING: "false"
-      OAUTH2_PROXY_CODE_CHALLENGE_METHOD: S256
     ports: ["127.0.0.1::4180"]
     volumes:
       - <<: *tls
         volume: {subpath: proxy}
+      - ../q01/proxy.yaml:/etc/oauth2-proxy/q01.yaml:ro
 
   browser:
     image: ${COMPOSE_PROJECT_NAME}-browser

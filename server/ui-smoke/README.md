@@ -26,10 +26,15 @@ On a fresh database the runner starts Server in token mode, enables
 console sessions with the fleet cutover command, then recreates Server
 in proxy mode before starting the browser tests.
 
-Each case in the [capture list](captures.mjs) requires a console page to
-respond with HTTP 200, render a heading and contain zero script elements.
-Browser console and page errors fail the run. The script checks visible text
-and control values for fixture credentials before writing each PNG.
+Each case in the [capture list](captures.mjs) checks the HTTP response,
+one `h1` heading and the absence of script elements. The revoked
+session and stale sign-in pages must return HTTP 401. The other captures
+require HTTP 200.
+The session recovery cases follow **Sign in again** and check that a new
+authorization restores console access. Browser errors fail the run apart
+from Chromium's resource diagnostic for the expected 401 response. Before
+writing each PNG, the script checks visible text and control values for
+fixture credentials, browser cookie values and sign-in challenges.
 
 The standard command requires all cases, then runs the plaintext variant
 to capture the transport notices. The full run seeds an enrolled collection,

@@ -183,6 +183,10 @@ headers have no effect on those decisions. HSTS is omitted for
 `localhost` and IP literals. The listener choice is independent of outbound
 issuer TLS.
 
+![Console overview with the TLS terminated upstream banner](../design/server-ui-1.6/screenshots/plaintext-overview-1440x900.png)
+
+*The banner identifies the plain HTTP hop even when the public console uses HTTPS.*
+
 ## First-run token sign-in
 
 Set `MUNARIUM_CONSOLE_BOOTSTRAP=enabled` to issue a temporary management
@@ -261,6 +265,10 @@ reuse IdP SSO and restores access immediately even if the IdP backdates
 `iat` and `nbf`. Refresh and plain page reloads cannot supply the nonce.
 If the link returns to the same refusal, check the proxy's nonce
 forwarding and the IdP's ID token configuration.
+
+![Session revoked page with the Sign in again link](../design/server-ui-1.6/screenshots/session-revoked-1440x900.png)
+
+*Choose **Sign in again** to open a replacement session.*
 
 Successful re-entry clears the pending end. Later expiry shows
 **Your sign-in needs refreshing**, and a fresh browser can sign in
