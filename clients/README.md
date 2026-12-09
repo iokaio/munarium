@@ -50,10 +50,10 @@ Registry availability for the **1.6.0** release, checked on **2026-12-09 UTC**.
 | Server | Rust | [munarium-client on crates.io](https://crates.io/crates/munarium-client/1.6.0) | Verified | [Rust](rust/README.md#install) |
 | Server | Python | [munarium-client on PyPI](https://pypi.org/project/munarium-client/1.6.0/) | Verified | [Python](python/README.md#install) |
 | Server | .NET | [Ioka.Munarium.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Client/1.6.0) | Verified | [.NET](dotnet/README.md#install) |
-| Server | Java | [io.ioka.munarium:munarium-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client) | Pending Portal publication | [Java](java/README.md#install) |
+| Server | Java | [io.ioka.munarium:munarium-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.6.0) | Verified | [Java](java/README.md#install) |
 | Matrix | Python | [munarium-matrix on PyPI](https://pypi.org/project/munarium-matrix/1.6.0/) | Verified | |
 | Matrix | .NET | [Ioka.Munarium.Matrix.Client on NuGet](https://www.nuget.org/packages/Ioka.Munarium.Matrix.Client/1.6.0) | Verified | |
-| Matrix | Java | [io.ioka.munarium:munarium-matrix-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-matrix-client) | Pending Portal publication | |
+| Matrix | Java | [io.ioka.munarium:munarium-matrix-client on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-matrix-client/1.6.0) | Verified | |
 
 The first public Server client release was **1.1.0** on 2026-09-15. The
 **1.1.1** release added the Rust package README, with no API changes.

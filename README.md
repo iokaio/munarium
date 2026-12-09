@@ -45,6 +45,15 @@ accounting, source retention, and provider controls. Read the detailed
 See the [container publication record](server/CONTAINER.md#last-published-image-160)
 for the signed Server digest and verification instructions.
 
+Server **1.6.0** adds one operator console for Server, Matrix and Lens, with
+Matrix sources, registry, operations and authoring workflows, plus Overview,
+Settings and Needs attention checks. Operators can sign in through an
+identity-aware proxy using OIDC via oauth2-proxy or use a break-glass token.
+Server owns the revocable sessions. Connections between the services use TLS
+by default, and every console write is reviewed and audited.
+[Console guide](server/docs/guides/console.md) ·
+[Proxy sign-on guide](server/docs/guides/console-proxy-sign-on.md)
+
 Server **1.5.0** adds opt-in semantic indexing and reranking through a self-hosted
 inference endpoint, an opt-in MCP endpoint, scale-out build jobs, format-specific
 citation locators and revocable console sessions. Server **1.4.0** added Haiku 5.5

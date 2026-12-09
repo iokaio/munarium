@@ -42,15 +42,15 @@ problem-slug registry, and the head-conflict write loop built in.
 
 ## Install
 
-While 1.6.0 awaits publication in Maven Central, the registry examples pin [**1.5.3** on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.5.3),
-which supports Server 1.5 and 1.4.
+The registry examples pin [**1.6.0** on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.6.0),
+which supports Server 1.6 and 1.5.
 
 Add the package to your application's Gradle build (Java 21+):
 
 ```kotlin
 // build.gradle.kts
 repositories { mavenCentral() }
-dependencies { implementation("io.ioka.munarium:munarium-client:1.5.3") }
+dependencies { implementation("io.ioka.munarium:munarium-client:1.6.0") }
 ```
 
 For Maven:
@@ -59,7 +59,7 @@ For Maven:
 <dependency>
   <groupId>io.ioka.munarium</groupId>
   <artifactId>munarium-client</artifactId>
-  <version>1.5.3</version>
+  <version>1.6.0</version>
 </dependency>
 ```
 

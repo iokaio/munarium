@@ -211,8 +211,8 @@ cosign verify --certificate-identity https://github.com/iokaio/munarium/.github/
 The [wire crates run](https://github.com/iokaio/munarium-clients-publish/actions/runs/48252686857)
 and [client packages run](https://github.com/iokaio/munarium-clients-publish/actions/runs/48253105238)
 used `server-crates-v1.6.0` and `clients-v1.6.0` on `958c8df42f5b599f53d9d729ab720c43bbe0c209`.
-See the [client registry status](../clients/README.md#installation-and-publication),
-including pending Maven Central publication.
+See the [client registry status](../clients/README.md#installation-and-publication)
+for the published 1.6.0 packages on crates.io, PyPI, NuGet and Maven Central.
 
 ## Historical release records
 
