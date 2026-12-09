@@ -2,15 +2,20 @@
 # Console screenshots
 
 The [browser tier](../../../../ui-smoke/README.md) captured these pages on
-8 December 2026. The local stack used Chromium 156.0.8078.129, Server
-`7265ad9` (release build), Matrix `07b91ec`, and Lens `5f6bca8` on its
+9 December 2026 with Chromium 156.0.8078.129. The local stack built Server
+1.6.0 from `a84cfbf`, Matrix 1.6.0 from
+`6c1a506859f5e3fb2a67d5980fef319e44c227fd`, and Lens from the runner's
+default revision, `5f6bca8d4dda0e29eac05e18777171854ea5aa07`, with its
 reference backend. The fixture data describe a fictional harbour.
 
 ## TLS
 
 | View | Desktop | Phone |
 |---|---|---|
-| Login | [1440 × 900](login-1440x900.png) | [390 × 844](login-390x844.png) |
+| Token sign-in | [1440 × 900](login-1440x900.png) | [390 × 844](login-390x844.png) |
+| Sign-in needs refreshing | [1440 × 900](sign-in-refresh-1440x900.png) | [390 × 844](sign-in-refresh-390x844.png) |
+| Signed out | [1440 × 900](signed-out-1440x900.png) | [390 × 844](signed-out-390x844.png) |
+| Session revoked | [1440 × 900](session-revoked-1440x900.png) | [390 × 844](session-revoked-390x844.png) |
 | Overview | [1440 × 900](overview-1440x900.png) | [390 × 844](overview-390x844.png) |
 | Needs attention | [1440 × 900](needs-attention-1440x900.png) | [390 × 844](needs-attention-390x844.png) |
 | Traffic | [1440 × 900](traffic-1440x900.png) | [390 × 844](traffic-390x844.png) |

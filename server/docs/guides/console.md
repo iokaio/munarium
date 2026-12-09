@@ -29,13 +29,26 @@ start a new authorization and restore access immediately. Reloading an
 ended session keeps it refused even if the proxy refreshes its ID token.
 [Proxy sign-on and recovery](console-proxy-sign-on.md#sign-out-and-revocation)
 
+![Console signed-out page with a Sign in again link](../design/server-ui-1.6/screenshots/signed-out-1440x900.png)
+
+*Choose **Sign in again** to start a new authorization after signing out.*
+
 ## Overview and needs attention
 
 Open **Overview** to see Server store readiness and live replicas, Matrix
 version compatibility and job counts, and inference readiness and attempts.
 The Matrix and inference tiles each have a two-second read budget.
+
+![Overview with Server, Matrix and inference status tiles](../design/server-ui-1.6/screenshots/overview-1440x900.png)
+
+*The harbour tenant has one run awaiting approval and two collections without an active index.*
+
 Choose **All attention items** to see the full list. A check marked
 **unavailable** could not finish or return usable data.
+
+![Needs attention page with grouped findings](../design/server-ui-1.6/screenshots/needs-attention-1440x900.png)
+
+*The red count marks recently failed Matrix jobs in the fixture.*
 
 Each alert links to the relevant page. **Settings** identifies plaintext
 listeners and optional outbound TLS. Check the affected Matrix or inference
@@ -43,6 +56,10 @@ page for a TLS failure reason. When Server's
 public URL uses HTTPS and its own listener serves HTTP, the alert says
 **TLS terminated upstream**. A stored HTTP inference endpoint under required
 outbound TLS has its own alert linking to the endpoint.
+
+![Overview banner reporting that TLS terminates upstream](../design/server-ui-1.6/screenshots/plaintext-overview-1440x900.png)
+
+*The banner flags the plain HTTP hop from the HTTPS proxy to Server.*
 
 Use **Matrix jobs** for recent failures, refusals, and long queues.
 Open a drifted asset's registry entry to compare versions. If Matrix omits
@@ -112,6 +129,10 @@ deployment. Server logs a startup warning when it finds that setting.
 | **Document sources** | Open a source and enter a vendor item ID to see its committed item status. Page through skips and pending denials. Open a query document to see the publication status of its slices. You can also run query documents from the console. |
 | **Jobs** | Filter by queue, state, or source. Open a job for its recorded failure or refusal reason. Choose **Refresh every 10 s** on a job or the unfiltered list. From a filtered list, **Refresh all jobs every 10 s** returns to the unfiltered list. Refreshing leaves the console session expiry in place. |
 
+![Matrix Sources list with the harbour fixture source](../design/server-ui-1.6/screenshots/matrix-sources-1440x900.png)
+
+*The harbour register shows a refused sync and no checkpoint yet.*
+
 Matrix 1.5.x shows an upgrade notice. A Matrix 1.6 operator uses Server's
 console or `mxctl`. During a Server outage, for example, enqueue a
 query-document slice with
@@ -145,6 +166,10 @@ page shows a transport notice. [Proxy sign-on and trust](console-proxy-sign-on.m
   version to read its numbered YAML and compare it with the previous stored
   version. The comparison includes three lines of surrounding context.
 
+![Matrix registry with stored asset versions](../design/server-ui-1.6/screenshots/matrix-registry-1440x900.png)
+
+*The registry groups asset versions by kind and records when each version was applied.*
+
 When Matrix supplies an asset kind in a drift entry, the registry flag applies
 to that kind and version. Older Matrix versions and legacy journal records
 can report drift with only a `name@version` reference. Every matching registry
@@ -152,6 +177,10 @@ asset then shows “drift reported for name@version; Matrix did not report the
 kind.”
 
 ### Run a Matrix action
+
+![Matrix Jobs page with queue and state filters](../design/server-ui-1.6/screenshots/matrix-jobs-1440x900.png)
+
+*The job list shows the reason for each failure, such as a missing PostgreSQL publication.*
 
 Open the source, document source, verification, or mapping page. Probe and
 introspect run when you submit their form. Sync, verification, mapping runs,
@@ -162,6 +191,10 @@ today in UTC. Confirm with **Run slice** after checking the reviewed
 document version and date. The submission queues the slice and records
 `matrix.querydoc.run` in **Console actions**.
 Follow **Query document slices** on the result to inspect publication.
+
+![Matrix source sync review with the target and confirmation control](../design/server-ui-1.6/screenshots/source-sync-review-1440x900.png)
+
+*Check the source named in the review before confirming a sync.*
 
 Reset, acknowledge, promote, demote, and rollback also ask you to type
 the reviewed target. Enter a decision ID and optionally a reason for mapping
@@ -223,6 +256,10 @@ load a stored asset version, or paste asset YAML. **Validate and diff**
 shows Matrix findings and compares the draft with the latest applied
 version. The editor accepts up to 256 KiB. Drafts travel with the form
 between steps, so save a local copy before leaving the page.
+
+![Matrix Author validation result and draft comparison](../design/server-ui-1.6/screenshots/matrix-author-validation-1440x900.png)
+
+*Validate the draft and check the diff against the applied version before exporting or applying it.*
 
 Seeding requires Matrix to have its Server URL configured. For the
 connection and trust settings, see [Transport security](transport-security.md).
@@ -313,6 +350,10 @@ effective configuration and its source alongside tenant records. Matrix
 settings depend on the configured Matrix control endpoint and its
 management capabilities. Inference shows Server's stored configuration
 and the information the endpoint reports during readiness checks.
+
+![Server Settings with effective values and configuration sources](../design/server-ui-1.6/screenshots/settings-server-1440x900.png)
+
+*Use the configuration source to locate the setting in your deployment.*
 
 Change environment-backed settings in the deployment and restart the
 service. Settings shows credential presence and file paths without

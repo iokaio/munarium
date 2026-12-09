@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { chromium } from "playwright";
 import { basename, join } from "node:path";
-import { pages, plaintextPages, reviews } from "./captures.mjs";
+import { pages, plaintextPages, reviews, sessionRecoveryPages } from "./captures.mjs";
 import { credentials, pierContract, proxy, seed, server, tls } from "./fixtures.mjs";
 
 const interim = process.env.SMOKE_INTERIM === "1";
@@ -16,12 +16,21 @@ function pending(name, unit) {
   return true;
 }
 
-async function visit(page, url, browserErrors) {
+async function visit(page, url, browserErrors, expectedStatus = 200) {
   browserErrors.length = 0;
   const response = await page.goto(url, { waitUntil: "load", timeout: 30_000 });
-  if (!response || response.status() !== 200) throw new Error(`HTTP ${response?.status() ?? "unavailable"}`);
+  if (!response || response.status() !== expectedStatus) {
+    throw new Error(`HTTP ${response?.status() ?? "unavailable"}, expected ${expectedStatus}`);
+  }
   const { pathname } = new URL(url);
   if (new URL(page.url()).pathname !== pathname) throw new Error("unexpected redirect");
+  if (expectedStatus === 401) {
+    // Chromium reports the expected main-document refusal as a resource error.
+    const unauthorized = /^Failed to load resource: the server responded with a status of 401(?: \((?:Unauthorized)?\))?$/;
+    const refusal = browserErrors.findIndex(({ url: source, message }) => source === url &&
+      unauthorized.test(message));
+    if (refusal !== -1) browserErrors.splice(refusal, 1);
+  }
   await requireSafePage(page, browserErrors);
 }
 
@@ -43,6 +52,13 @@ async function requireSafePage(page, browserErrors) {
   }
   if (/eyJ[\w-]{12,}\.eyJ[\w-]{12,}\.[\w-]{16,}/.test(`${body}\n${values}`)) {
     throw new Error("a token would be visible in the screenshot");
+  }
+  if (/\bmcs-[0-9a-f]{32}\b/.test(`${body}\n${values}`)) {
+    throw new Error("a sign-in challenge would be visible in the screenshot");
+  }
+  const cookies = await page.context().cookies();
+  if (cookies.some(({ value }) => value && (body.includes(value) || values.includes(value)))) {
+    throw new Error("a browser cookie would be visible in the screenshot");
   }
 }
 
@@ -69,7 +85,11 @@ async function newConsole(viewport, colorScheme = "light") {
   const context = await browser.newContext({ viewport, colorScheme });
   const page = await context.newPage();
   const errors = [];
-  page.on("console", (message) => { if (message.type() === "error") errors.push(message.type()); });
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      errors.push({ url: message.location().url, message: message.text() });
+    }
+  });
   page.on("pageerror", () => errors.push("pageerror"));
   try {
     await visit(page, `${proxy}/admin`, errors);
@@ -166,6 +186,81 @@ async function reviewUrl(page, source, label) {
   return review.href;
 }
 
+async function captureSessionRecovery(target, recovery, suffix) {
+  const { page, errors } = target;
+  const [name, path, status, heading, requiresNonce = true] = recovery;
+  await visit(page, proxy + path, errors, status);
+  if (!(await page.getByRole("heading", { name: heading, exact: true }).isVisible())) {
+    throw new Error("expected session recovery heading is missing");
+  }
+  const signIn = page.getByRole("link", { name: "Sign in again", exact: true });
+  const start = new URL(await signIn.getAttribute("href"), proxy);
+  const nonce = start.searchParams.get("nonce");
+  if (start.origin !== proxy || start.pathname !== "/oauth2/start" ||
+      start.searchParams.get("rd") !== "/admin" ||
+      (requiresNonce ? !/^mcs-[0-9a-f]{32}$/.test(nonce) : nonce !== null)) {
+    throw new Error("recovery link does not start a fresh console authorization");
+  }
+  await capture(page, name, suffix, errors);
+
+  errors.length = 0;
+  const [response] = await Promise.all([
+    page.waitForResponse((entry) => entry.url() === proxy + "/admin" && entry.request().isNavigationRequest()),
+    signIn.click(),
+  ]);
+  await page.waitForLoadState("load");
+  if (response.status() !== 200 ||
+      !(await page.locator("body").innerText()).includes("Harbour Operator")) {
+    throw new Error("deliberate sign-in did not restore console access");
+  }
+  await requireSafePage(page, errors);
+}
+
+async function captureSessionPages(viewport, suffix) {
+  const target = await newConsole(viewport);
+  try {
+    await check(`sign-in-refresh-${suffix}`, async () => {
+      // Simulate a stale Server session while keeping the proxy sign-in live.
+      await target.context.addCookies([{
+        name: "__Host-munarium_console",
+        value: `mcs1_${"0".repeat(64)}`,
+        url: proxy + "/",
+        httpOnly: true,
+        secure: true,
+      }]);
+      await captureSessionRecovery(target, sessionRecoveryPages.stale, suffix);
+    });
+    await check(`session-revoked-${suffix}`, async () => {
+      const operator = await newConsole(viewport);
+      try {
+        await visit(target.page, proxy + "/admin/console-sessions", target.errors);
+        const ownRow = target.page.getByRole("row").filter({ hasText: "this session" });
+        const review = await ownRow.locator('form[action$="/revoke"]').getAttribute("action");
+        const id = decodeURIComponent(review.split("/").at(-2));
+        await visit(operator.page, proxy + review, operator.errors);
+        await operator.page.getByRole("textbox", { name: /type the session id/i }).fill(id);
+        await submitForm(operator.page, operator.page.getByRole("button", { name: "revoke this session" }), operator.errors);
+        await captureSessionRecovery(target, sessionRecoveryPages.revoked, suffix);
+      } finally {
+        await operator.context.close();
+      }
+    });
+    await check(`signed-out-${suffix}`, async () => {
+      await visit(target.page, proxy + "/admin", target.errors);
+      const [landing] = await Promise.all([
+        target.page.waitForResponse((entry) => entry.url() === proxy + "/" && entry.request().isNavigationRequest()),
+        target.page.getByRole("button", { name: "sign out", exact: true }).click(),
+      ]);
+      if (landing.status() !== 200) throw new Error("sign-out did not reach the public landing page");
+      await target.page.waitForLoadState("load");
+      await requireSafePage(target.page, target.errors);
+      await captureSessionRecovery(target, sessionRecoveryPages.signedOut, suffix);
+    });
+  } finally {
+    await target.context.close();
+  }
+}
+
 try {
   console.log(`Chromium ${browser.version()}, ${tls ? "TLS" : "plaintext opt-out"} variant`);
   const ids = await seed(interim);
@@ -212,6 +307,12 @@ try {
     const dark = await newConsole(desktop, "dark");
     try { await check("overview-dark", () => capture(dark.page, "overview-dark", "1440x900", dark.errors)); }
     finally { await dark.context.close(); }
+    for (const viewport of [desktop, phone]) {
+      const suffix = `${viewport.width}x${viewport.height}`;
+      if (!pending(`session recovery-${suffix}`, "Q01-FIX2")) {
+        await captureSessionPages(viewport, suffix);
+      }
+    }
   }
 } catch (error) {
   failures.push("stack or sign-in");

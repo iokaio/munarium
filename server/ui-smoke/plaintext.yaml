@@ -25,7 +25,7 @@ services:
       LENS_TLS: disabled
   proxy:
     environment:
-      OAUTH2_PROXY_UPSTREAMS: http://server:8080
+      Q01_UPSTREAM: http://server:8080
   browser:
     environment:
       SMOKE_SCHEME: http

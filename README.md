@@ -54,6 +54,10 @@ by default, and every console write is reviewed and audited.
 [Console guide](server/docs/guides/console.md) ·
 [Proxy sign-on guide](server/docs/guides/console-proxy-sign-on.md)
 
+![Operator console overview with Server, Matrix and inference status](server/docs/design/server-ui-1.6/screenshots/overview-1440x900.png)
+
+*The Server 1.6.0 overview shows readiness and activity across the three services.*
+
 Server **1.5.0** adds opt-in semantic indexing and reranking through a self-hosted
 inference endpoint, an opt-in MCP endpoint, scale-out build jobs, format-specific
 citation locators and revocable console sessions. Server **1.4.0** added Haiku 5.5
