@@ -3,7 +3,7 @@
 
 The [browser tier](../../../../ui-smoke/README.md) captured these pages on
 9 December 2026 with Chromium 156.0.8078.129. The local stack built Server
-1.6.0 from `a84cfbf`, Matrix 1.6.0 from
+1.6.0 from `e851f70`, Matrix 1.6.0 from
 `6c1a506859f5e3fb2a67d5980fef319e44c227fd`, and Lens from the runner's
 default revision, `5f6bca8d4dda0e29eac05e18777171854ea5aa07`, with its
 reference backend. The fixture data describe a fictional harbour.

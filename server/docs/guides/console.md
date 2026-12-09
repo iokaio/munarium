@@ -46,7 +46,7 @@ The Matrix and inference tiles each have a two-second read budget.
 Choose **All attention items** to see the full list. A check marked
 **unavailable** could not finish or return usable data.
 
-![Needs attention page with grouped findings](../design/server-ui-1.6/screenshots/needs-attention-1440x900.png)
+![Needs attention page listing each check with its count](../design/server-ui-1.6/screenshots/needs-attention-1440x900.png)
 
 *The red count marks recently failed Matrix jobs in the fixture.*
 
