@@ -1428,7 +1428,11 @@ end to end: it generates the set with `tls-init` and sets no opt-out.
   listener without its opt-out, and forwarded-scheme headers ignored.
 - Both upgrade paths have been walked from a 1.5.3 stack and recorded.
 - No certificate or key is tracked in any repository, and no product,
-  client or example has a way to skip certificate verification.
+  client or example has a way to skip certificate verification on its own
+  product connections. Certificate settings inside an operator-supplied
+  source connection string are a user-determined override
+  ([Q23](#open-questions)), and the ops listeners stay plain HTTP
+  ([Q19](#open-questions)).
 - Required CI is green on the exact release commits, and the Server pin
   names a merged Matrix commit.
 - The upgrade guides are published in all three repositories, and each
@@ -1472,6 +1476,7 @@ their question numbers, because the transport text refers to them.
 | Q20 | Lens's `deny.toml` bans `rustls`, `rustls-webpki` and `ring`, so a TLS listener needs a change to its dependency policy. | **L-02 lifts exactly those three bans and keeps every other ban,** so Lens gains a listener and still has no HTTP client and no root store. L-02 is not held; it starts in wave 2 after L-01. |
 | Q21 | Does the outbound rule reach endpoints beyond Matrix, `openai-compatible` endpoints and the operator issuer: Ollama, S3-compatible object stores, Document Intelligence? | **Not in 1.6.0.** The outbound HTTPS rule does not cover Ollama, object stores or Document Intelligence. The settings page shows the scheme of each such address. |
 | Q22 | Should the console warn before a certificate expires? | **Not in 1.6.0.** `tls-init` prints the dates and an expired certificate has its own reason on the page. |
+| Q23 | May an operator turn off certificate verification inside a Matrix source connection string, such as SQL Server `TrustServerCertificate=true` or a warehouse driver's skip-verification setting? | **Yes, as a user-determined override.** Settled by the maintainer on 8 December 2026 after release check R-01. Matrix passes the operator's connection string to the driver unchanged and documents the setting as the operator's responsibility. Matrix's own product connections (Server and the operator issuer) still have no way to skip verification. |
 | T16 | Which plaintext runs remain besides the single integration variant (T15)? | **Two, both kept:** the Q-01 second pass on the load-balancer pattern, and the C-01 conformance run against a Server with the opt-out. |
 Three choices inside those decisions were left to this plan. Each is
 justified where it is specified, and the maintainer can change any of them

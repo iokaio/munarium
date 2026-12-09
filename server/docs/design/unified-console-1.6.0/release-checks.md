@@ -267,3 +267,19 @@ publication checks were outside R-01.
 **STATUS: BLOCKER.** Full metric-view coverage, the literal all-listener
 transport criterion, the Path B guide and the broad certificate-verification
 requirement remain open.
+
+## Coordinator triage (8 December 2026)
+
+The receipt above is kept as the agent recorded it. Each open item was then
+resolved as follows, and none needed a product code change:
+
+| Finding | Resolution |
+|---|---|
+| Metric-view verification refused (403, `metric_not_covered`) | Correct behaviour. The PostgreSQL adapter declares `metric_views: false`, so Matrix refuses to verify a metric view on it. The fixture asset is not supported by the reference source; data-view and contract verification passed. |
+| Operations listeners answer plain HTTP | Accepted boundary. Server 9090 and Matrix 9190 stay plain HTTP by the maintainer's decision [Q19](work-breakdown.md#open-questions), and the upgrade guide already says to keep 9090 probes on HTTP. |
+| Path B leaves the Matrix target Server version at 1.5.x | Fixed in the [upgrade guide](../../guides/server-1.6.md): update or remove `MUNARIUM_MATRIX_TARGET_SERVER_VERSION` and confirm `exact`. Matrix 1.6.0 also gains its own 1.6 upgrade guide. |
+| SQL Server `TrustServerCertificate` and warehouse skip-verification settings | Allowed. The maintainer decided they are a user-determined override inside an operator-supplied source connection string ([Q23](work-breakdown.md#open-questions)). Matrix's own product connections still verify certificates with no way to skip. |
+| CRLF migration bytes on Windows with `core.autocrlf=true` | Local build environment only. The published images are built on Linux from Git objects; no product change. |
+
+**Resolved status:** no open release blocker from R-01.
+
