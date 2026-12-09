@@ -1473,6 +1473,8 @@ mod tests {
                 true,
                 Some((&issuer.url, "s06-b")),
             );
+            // The old console session already cached Matrix's original grant.
+            let session = proxy_handle(&state, &issuer, issuer.claims("alice")).await;
             let count = stub.seen().len();
             for &path in MATRIX_PAGES {
                 let (status, body) = proxy_page(&state, path, &token, Some(&session)).await;
