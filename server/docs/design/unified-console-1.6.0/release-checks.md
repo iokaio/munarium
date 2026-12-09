@@ -282,4 +282,3 @@ resolved as follows, and none needed a product code change:
 | CRLF migration bytes on Windows with `core.autocrlf=true` | Local build environment only. The published images are built on Linux from Git objects; no product change. |
 
 **Resolved status:** no open release blocker from R-01.
-
