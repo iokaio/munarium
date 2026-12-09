@@ -13,10 +13,18 @@ address of that same Matrix.
 For 1.6, configure database data sources and document sources such as
 Confluence together in one Matrix deployment.
 
-## Service principal authentication for Matrix data sources
+## Cloud service principals for Matrix data sources
 
-Microsoft Entra service principal authentication is planned for 1.7,
-starting with Azure SQL and SQL Server, Azure Database for PostgreSQL,
+Matrix is planned to reach data sources as a specific cloud principal in
+1.7, chosen per source. Each source would name its principal through a
+Matrix credential reference, so separate sources can run under separate
+identities, each granted only the access its source needs. The
+principal's secret, certificate or token file stays out of the source
+definition.
+
+### Azure
+
+Microsoft Entra service principal authentication is planned first, for Azure SQL and SQL Server, Azure Database for PostgreSQL,
 and Azure Database for MySQL. The planned connection uses client
 credentials with a client secret or certificate supplied through a Matrix
 credential reference. Keep the credential out of the source definition.
@@ -39,6 +47,91 @@ For 1.6, use a database login with only the grants the source needs and
 supply its connection string through a Matrix credential reference.
 For Cosmos DB or Azure Blob document sources, use managed identity or
 workload identity.
+
+### AWS and Google Cloud
+
+The same per-source model is planned for AWS and Google Cloud:
+
+- **AWS.** A source would name an IAM role that Matrix assumes, starting
+  from its own workload identity. Planned uses are IAM database
+  authentication for Amazon RDS and Aurora PostgreSQL and MySQL, and S3
+  document sources.
+- **Google Cloud.** A source would name a service account that Matrix
+  impersonates, starting from its own workload identity. Planned uses are
+  IAM database authentication for Cloud SQL for PostgreSQL and MySQL, and
+  Cloud Storage document sources.
+
+**1.6 today.** The S3 document connector uses the identity of the Matrix
+process: web identity, ECS task credentials, EKS Pod Identity or the EC2
+instance role. Every S3 source in one Matrix deployment shares that
+identity. The Cloud Storage connector uses the metadata server, GKE
+Workload Identity Federation or a federated principal, and also accepts a
+service account key per source through an `env:` or `file:` reference.
+The database adapters use database logins.
+[Object-store document sources](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/document-object-stores.md)
+
+**Workaround.** Where S3 sources need separate access, run them in
+separate Matrix deployments, each with its own role. For Cloud Storage,
+give each source its own service account key reference.
+
+## Cloud identity for Server deployments
+
+Running Server on Azure, AWS or Google Cloud under a cloud identity is
+planned for 1.7. Server would authenticate as its workload identity or a
+named service principal, with no stored password or key, to:
+
+- its PostgreSQL database: Microsoft Entra authentication for Azure
+  Database for PostgreSQL, IAM database authentication for Amazon RDS and
+  Aurora PostgreSQL, and IAM database authentication for Cloud SQL for
+  PostgreSQL;
+- its source and artifact stores;
+- the model endpoint, when the endpoint accepts that identity (see
+  [Microsoft Foundry model access](#microsoft-foundry-model-access)).
+
+The identity can be a managed identity, Azure workload identity or an
+Entra service principal with a certificate or client secret on Azure; an
+IAM role through IRSA, EKS Pod Identity or an ECS task role on AWS; and a
+service account through GKE Workload Identity Federation on Google Cloud.
+Deployment guides and chart values for each cloud would accompany it.
+
+**1.6 today.** The source and artifact stores already use cloud identity:
+Azure Blob uses a system-assigned or user-assigned managed identity
+(`MUNARIUM_AZURE_CLIENT_ID`), S3 uses the standard AWS credential chain
+including IRSA and instance profiles, and Cloud Storage uses the metadata
+server or a service account key reference. The database uses the password
+in `MUNARIUM_DATABASE_URL`. Model endpoints use an optional bearer
+credential. The [example AKS deployment](../server/deploy/terraform/example-aks/README.md)
+uses workload identity for Blob storage; it is illustrative and has not
+been applied end to end.
+
+**Workaround.** Use a database login with only the grants Server needs,
+supplied from the cloud's secret store, and rotate it there.
+
+## Microsoft Foundry model access
+
+An optional integration with Microsoft Foundry (formerly Azure AI Foundry)
+for model access is planned for 1.7. Operators could point Server at
+embedding, rerank and completion models deployed in their own Foundry
+project. Server would authenticate with Microsoft Entra ID, using the
+identity described in [Cloud identity for Server
+deployments](#cloud-identity-for-server-deployments), or with a Foundry
+API key supplied through a credential reference.
+
+The integration would be off by default. Foundry embedding and rerank
+models would use the existing governed inference path, with the same
+enrolment, conformance probe, daily token budgets, outbound TLS rules and
+audit as any other inference endpoint. Foundry completion models would be
+a provider configuration like the existing hosted providers. Server would
+send nothing to Foundry unless an operator configures it.
+
+**1.6 today.** Server calls the operator's own model endpoints:
+Anthropic, OpenAI, OpenRouter, native Ollama and `openai-compatible`
+endpoints such as Lens. An `openai-compatible` endpoint accepts an
+optional static bearer credential, not an Entra token.
+[Inference endpoints](../server/docs/guides/inference-endpoints.md)
+
+**Workaround.** Use Lens or another `openai-compatible` endpoint inside
+your network.
 
 ## SAP connectors
 
