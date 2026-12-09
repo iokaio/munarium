@@ -112,8 +112,10 @@ working IPv4 address alongside 64 unreachable IPv6 addresses. The browser
 checks repeated viewer reloads after revocation and clears every proxy
 chunk at sign-out. It separately checks immediate deliberate sign-in
 after each end with ID tokens whose `iat` and `nbf` are backdated five
-minutes. With a five-second proxy refresh interval, it then checks that
-the ended browser state stays refused for each reason. For refresh only,
+minutes. With a five-second proxy refresh interval, it checks that
+each ended browser state stays refused while re-entry is pending. It
+also checks that ordinary sign-in in a fresh browser works after
+deliberate re-entry. For refresh only,
 the issuer advances its fixture clock so the replacement token's
 backdated `iat` is still later than the session end. The CDC check waits for the worker,
 whose fixture publication matches the source's projection and row policy.

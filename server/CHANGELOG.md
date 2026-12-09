@@ -19,7 +19,8 @@ for registry availability, digests and public signing instructions. The detailed
   `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL`. After sign-out or revocation,
   a refreshed proxy token cannot reopen the session. **Sign in again**
   starts a new OIDC authorization and accepts a backdated ID token
-  immediately. `/admin/` serves the console overview, whose sign-in return
+  immediately. Successful re-entry restores ordinary sign-in and expiry
+  behavior. `/admin/` serves the console overview, whose sign-in return
   path is `/admin`.
   [Proxy console sign-out](docs/guides/console-proxy-sign-on.md#sign-out-and-revocation)
 

@@ -26,10 +26,12 @@ diagnostics record a redacted reason such as `groups_overage`, separately
 from the API problem slugs in this registry. See the
 [proxy sign-on guide](../guides/console-proxy-sign-on.md).
 
-After an explicit session end, a proxy request without a live console
-handle or a verified ID token bearing the current one-time nonce gets an
-HTML HTTP 401. The audit records `signed_out` or `session_revoked` in
-`refusal_code`. **Sign in again** starts a new OIDC authorization.
+While an explicit session end is pending, a proxy request without a live
+console handle or a verified ID token bearing the current one-time nonce
+gets an HTML HTTP 401. The audit records `signed_out` or
+`session_revoked` in `refusal_code`. **Sign in again** starts a new OIDC
+authorization. Successful re-entry clears the pending end, and later
+expiry of the replacement session is reported as `session_required`.
 
 An expired or retired first-run token returns the console's invalid-token
 page, and a session issued from it must sign in again. If Server cannot read

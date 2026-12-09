@@ -403,7 +403,7 @@ impl ProxySessionEnd {
 
 pub(crate) enum SessionCreation {
     Created(String),
-    Blocked(ProxyReentry),
+    Blocked(Option<ProxyReentry>),
     Unavailable,
 }
 
@@ -426,11 +426,12 @@ const SESSION_TRANSACTION: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 pub(crate) struct ProxyReentry {
     pub(crate) end: Option<ProxySessionEnd>,
     pub(crate) nonce: String,
+    required: bool,
 }
 
 impl ProxyReentry {
     pub(crate) fn matches(&self, nonce: Option<&str>) -> bool {
-        nonce == Some(self.nonce.as_str())
+        nonce.is_some_and(|nonce| constant_time_eq(&self.nonce, nonce))
     }
 
     pub(crate) fn refusal_code(&self) -> &'static str {
@@ -443,6 +444,15 @@ fn new_reentry_nonce() -> String {
     format!("mcs-{}", uuid::Uuid::new_v4().simple())
 }
 
+pub(crate) fn is_reentry_nonce(nonce: &str) -> bool {
+    nonce.strip_prefix("mcs-").is_some_and(|digits| {
+        digits.len() == 32
+            && digits
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    })
+}
+
 impl MemSessions {
     fn reentry(&mut self, (tenant, issuer, subject): ProxyIdentity<'_>) -> &mut ProxyReentry {
         // A restart forgets every explicit end. Require a new authorization
@@ -452,6 +462,7 @@ impl MemSessions {
             .or_insert_with(|| ProxyReentry {
                 end: None,
                 nonce: new_reentry_nonce(),
+                required: true,
             })
     }
 }
@@ -462,7 +473,7 @@ async fn pg_reentry<'e>(
 ) -> Result<Option<ProxyReentry>> {
     sqlx::query_as::<_, (bool, String)>(
         "SELECT signed_out, reentry_nonce FROM console_proxy_session_watermarks
-          WHERE tenant_id = $1 AND issuer = $2 AND subject = $3",
+          WHERE tenant_id = $1 AND issuer = $2 AND subject = $3 AND reentry_pending",
     )
     .bind(tenant)
     .bind(issuer)
@@ -477,6 +488,7 @@ async fn pg_reentry<'e>(
                 ProxySessionEnd::Revoked
             }),
             nonce,
+            required: true,
         })
     })
     .map_err(storage)
@@ -513,7 +525,11 @@ pub(crate) async fn proxy_reentry(
     );
     match state.pg_pool() {
         Some(pool) => pg_reentry(pool, identity).await,
-        None => Ok(Some(state.console.lock().reentry(identity).clone())),
+        None => {
+            let mut mem = state.console.lock();
+            let reentry = mem.reentry(identity);
+            Ok(reentry.required.then(|| reentry.clone()))
+        }
     }
 }
 
@@ -821,12 +837,13 @@ async fn create_bound(
                 lock_proxy_identity(&mut tx, identity).await?;
                 if let Some(reentry) = pg_reentry(&mut *tx, identity).await? {
                     if !reentry.matches(nonce) {
-                        return Ok(SessionCreation::Blocked(reentry));
+                        return Ok(SessionCreation::Blocked(Some(reentry)));
                     }
                     // Rotate in the same transaction as the insert, so a
                     // concurrent request cannot redeem the same nonce.
                     sqlx::query(
-                        "UPDATE console_proxy_session_watermarks SET reentry_nonce = $4
+                        "UPDATE console_proxy_session_watermarks
+                            SET reentry_nonce = $4, reentry_pending = FALSE
                           WHERE tenant_id = $1 AND issuer = $2 AND subject = $3",
                     )
                     .bind(identity.0)
@@ -836,6 +853,8 @@ async fn create_bound(
                     .execute(&mut *tx)
                     .await
                     .map_err(storage)?;
+                } else if nonce.is_some_and(is_reentry_nonce) {
+                    return Ok(SessionCreation::Blocked(None));
                 }
             }
             let inserted = sqlx::query(
@@ -877,10 +896,18 @@ async fn create_bound(
             let mut mem = sessions.lock();
             if let Some((identity, nonce)) = proxy_check {
                 let reentry = mem.reentry(identity);
-                if !reentry.matches(nonce) {
-                    return Ok(SessionCreation::Blocked(reentry.clone()));
+                if reentry.required {
+                    if !reentry.matches(nonce) {
+                        return Ok(SessionCreation::Blocked(Some(reentry.clone())));
+                    }
+                    *reentry = ProxyReentry {
+                        end: None,
+                        nonce: new_reentry_nonce(),
+                        required: false,
+                    };
+                } else if nonce.is_some_and(is_reentry_nonce) {
+                    return Ok(SessionCreation::Blocked(None));
                 }
-                reentry.nonce = new_reentry_nonce();
             }
             mem.sessions.retain(|_, s| {
                 s.record.expires_at + chrono::Duration::days(PRUNE_AFTER_DAYS) >= now
@@ -1137,7 +1164,7 @@ async fn end_session(
                        FROM ended WHERE auth_kind = 'proxy'
                      ON CONFLICT (tenant_id, issuer, subject) DO UPDATE
                          SET ended_at = EXCLUDED.ended_at, signed_out = EXCLUDED.signed_out,
-                             reentry_nonce = EXCLUDED.reentry_nonce
+                             reentry_nonce = EXCLUDED.reentry_nonce, reentry_pending = TRUE
                  )
                  SELECT EXISTS (SELECT FROM ended)"
             ))
@@ -1176,6 +1203,7 @@ async fn end_session(
                     ProxyReentry {
                         end: Some(end),
                         nonce: nonce.clone(),
+                        required: true,
                     },
                 );
             }
@@ -1297,6 +1325,7 @@ mod tests {
             ProxyReentry {
                 end: Some(ProxySessionEnd::Revoked),
                 nonce: nonce.clone(),
+                required: true,
             },
         );
         let reentry = mem.reentry(("a", "issuer", "subject"));

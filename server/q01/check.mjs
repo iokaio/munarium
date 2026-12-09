@@ -117,15 +117,12 @@ async function signIn(browser, identity, path = "/admin") {
   page.setDefaultTimeout(10_000);
   page.setDefaultNavigationTimeout(15_000);
   await page.goto(`${proxy}/oauth2/start?rd=${encodeURIComponent(path)}`);
-  let [response] = await Promise.all([
+  const [response] = await Promise.all([
     page.waitForResponse((res) => new URL(res.url()).pathname === path &&
       res.url().startsWith(proxy) && res.status() >= 200 && res.status() < 500),
     page.getByRole("link", { name: identity, exact: true }).click(),
   ]);
   await page.waitForLoadState();
-  if (upstream && response.status() === 401) {
-    response = await signInAgain(page);
-  }
   return { page, response };
 }
 
@@ -289,6 +286,9 @@ async function exercise(browser) {
     await action.locator("button").click();
     await page.locator('input[name="confirm"]').fill(id);
     revokedCookies = await viewer.page.context().cookies(proxy);
+    // Age the saved proxy state before ending the session, so the very
+    // next request can exercise refresh without delaying deliberate re-entry.
+    await delay(6000);
     await page.getByRole("button", { name: "revoke this session" }).click();
     // Remove just the Server cookie to exercise session creation too.
     const first = (await viewer.page.goto(proxy + "/admin/")).status();
@@ -298,12 +298,12 @@ async function exercise(browser) {
     assert.equal(first, 401);
     assert.equal(await viewer.page.getByRole("heading", { name: "Session revoked" }).count(), 1);
   });
+  await check("F5 revoke: revoked browser stays refused after proxy refresh", () =>
+    expectRefreshRefusal(browser, revokedCookies, "Session revoked"));
   await check("F4 revoke: immediate deliberate sign-in accepts a backdated ID token", async () => {
     await signInAgain(viewer.page);
     assert.equal((await viewer.page.goto(proxy + "/admin/")).status(), 200);
   });
-  await check("F5 revoke: revoked browser stays refused after proxy refresh", () =>
-    expectRefreshRefusal(browser, revokedCookies, "Session revoked"));
 
   let signedOutCookies;
   await check("Sign-out clears IdP SSO and reopening the console requires sign-in", async () => {
@@ -311,6 +311,7 @@ async function exercise(browser) {
     await page.goto(proxy + "/admin");
     signedOutCookies = await page.context().cookies(proxy);
     const sessionCookies = signedOutCookies.filter((item) => proxyCookie.test(item.name));
+    await delay(6000);
     const provider = new URL(process.env.Q01_SIGN_OUT_URL);
     const [serverLogout, proxyLogout, providerLogout, landing] = await Promise.all([
       page.waitForResponse((response) => new URL(response.url()).pathname === "/admin/logout"),
@@ -329,16 +330,30 @@ async function exercise(browser) {
     assert.ok(sessionCookies.length >= 3 && sessionCookies.every(({ name }) => cleared.includes(name)));
     assert.equal(await providerLogout.headerValue("location"), proxy + "/");
     assert.equal(landing.status(), 200);
+    assert.equal(await landing.headerValue("cache-control"), "no-store");
+    assert.match(await landing.headerValue("vary"), /\bcookie\b/i);
     assert.equal(page.url(), proxy + "/");
     assert.equal(await page.getByRole("heading", { name: "Signed out", exact: true }).count(), 1);
     const cookies = await page.context().cookies(proxy);
     assert.equal(cookies.filter((item) => item.name === cookie || proxyCookie.test(item.name)).length, 0);
   });
-  await check("F4 sign-out: immediate deliberate sign-in accepts a backdated ID token", async () => {
-    await signInAgain(mgmt.page, "management");
-  });
   await check("F5 sign-out: signed-out browser stays refused after proxy refresh", () =>
     expectRefreshRefusal(browser, signedOutCookies, "Signed out"));
+  await check("F4 sign-out: immediate deliberate sign-in accepts a backdated ID token", async () => {
+    await signInAgain(mgmt.page, "management");
+    assert.ok(!(await mgmt.page.context().cookies(proxy)).some((item) => item.name === "__Host-munarium_reentry"));
+  });
+  await check("Ordinary fresh browser sign-in works after deliberate re-entry", async () => {
+    for (const identity of ["viewer", "management"]) {
+      const { page, response } = await signIn(browser, identity);
+      try {
+        assert.equal(response.status(), 200);
+        assert.ok((await page.context().cookies(proxy)).some((item) => item.name === cookie));
+      } finally {
+        await page.context().close();
+      }
+    }
+  });
 }
 
 try {

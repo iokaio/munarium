@@ -558,10 +558,11 @@ has no static credential to put in the legacy cookie.
   else is looked up as a static token.
 
 **Q-01 amendment.** Proxy sign-out and explicit revocation record the latest
-end time for the tenant, issuer and subject in migration 0101. A new
-session requires an ID token with an `iat` later than this time. Refusals
-are audited, and the recovery link clears the proxy session before
-starting sign-in on the console origin. When configured,
+end for the tenant, issuer and subject. While that end is pending, a new
+session requires a verified ID token that echoes the one-time nonce
+sent through **Sign in again**. Server audits refusals and consumes the
+nonce and clears the pending end when it creates the replacement session.
+When configured,
 `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL` sends the browser to the provider
 logout endpoint after clearing the proxy cookie. The provider SSO
 session survives console sign-out without this setting. See
