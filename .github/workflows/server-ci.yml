@@ -123,7 +123,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: iokaio/munarium-matrix
-          ref: 570f577a48676fbfcdc1784f99933b9846f17ca7 # Q-01 DNS qualification candidate; re-pin after Matrix merges
+          ref: 3cd27aee64954b9b799a0664513cde3c0f0ff1ef # Matrix Q-01 DNS fallback regression (PR #38)
           path: munarium-matrix-pin
           persist-credentials: false
       # The featured (vector-diskann) step below compiles a second
