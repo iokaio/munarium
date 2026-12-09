@@ -6793,6 +6793,7 @@ operators:
                 .chain([
                     ("/admin/login", "/admin/login"),
                     ("/admin?range=24h", "/admin?range=24h"),
+                    ("/admin/?refresh=1", "/admin"),
                     (
                         "/admin/shapes/example%401?tab=rules",
                         "/admin/shapes/example%401?tab=rules",

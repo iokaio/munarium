@@ -379,6 +379,12 @@ pub(crate) const PROXY_PREFIX: &str = "/oauth2/";
 /// The proxy's sign-in start, returning to a console page. Retain the
 /// query for valid paths and fall back to the overview for ambiguous ones.
 pub(super) fn proxy_sign_in_path(page: &str) -> String {
+    // A deliberate sign-in must return to an interactive request, even
+    // when an unattended page's passive refresh displayed the link.
+    let page = match page.split_once('?') {
+        Some((path, super::REFRESH_QUERY)) => path,
+        _ => page,
+    };
     let path = page.split('?').next().unwrap_or(page);
     let local = (path == "/admin" || path.starts_with("/admin/"))
         && !page.contains(['#', '\\'])
