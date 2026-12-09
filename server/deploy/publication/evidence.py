@@ -14,7 +14,7 @@ import sys
 import tarfile
 from pathlib import Path
 
-REQUIRED_CI = frozenset({'platform-authority', 'lint-test', 'embedded-datastore', 'cargo-deny', 'terraform', 'compatibility', 'rust', 'python', 'dotnet', 'java', 'conformance', 'private material, licences and notices'})
+REQUIRED_CI = frozenset({'platform-authority', 'lint-test', 'embedded-datastore', 'cargo-deny', 'terraform', 'compatibility', 'rust', 'python', 'dotnet', 'java', 'conformance (plaintext)', 'conformance (tls)', 'private material, licences and notices'})
 FIRST_TARGET = '1.6.0'
 BASELINE = 'docker.io/iokaio/munarium@sha256:35a04f7f35f78ff7748fa13a04b6fe1821d56911f7fef92d307b15f592f97beb'
 PLATFORM_CHECKS = frozenset({'oci-audit', 'readiness', 'version', 'rest-auth', 'grpc-auth', 'cli', 'persistence', 'vulnerabilities', 'secrets', 'ollama'})

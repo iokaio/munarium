@@ -26,6 +26,20 @@ class SourceTest(unittest.TestCase):
     def test_green(self):
         self.assertEqual(len(validate_checks(self.runs, self.revision)), len(REQUIRED))
 
+    def test_required_names_match_ci_job_names(self):
+        # GitHub names a matrix job "<job> (<value>)". The clients conformance
+        # job runs once per listener, so the release must require both runs.
+        root = Path(__file__).resolve().parents[3]
+        workflows = ''.join(p.read_text(encoding='utf-8')
+                            for p in (root / '.github' / 'workflows').glob('*.yml'))
+        self.assertIn('listener: [tls, plaintext]', workflows)
+        self.assertIn('conformance (plaintext)', REQUIRED)
+        self.assertIn('conformance (tls)', REQUIRED)
+        self.assertNotIn('conformance', REQUIRED)
+        runs = [run for run in self.runs if run['name'] != 'conformance (tls)']
+        with self.assertRaises(ValueError):
+            validate_checks(runs, self.revision)
+
     def test_missing_wrong_revision_and_later_failure(self):
         with self.assertRaises(ValueError):
             validate_checks(self.runs[:-1], self.revision)
