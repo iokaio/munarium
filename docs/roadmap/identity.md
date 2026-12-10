@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Cloud identity
+# 1.7 roadmap: Identity and access
 
 ## Cloud identity for Server deployments
 
@@ -94,3 +94,63 @@ The database adapters use database logins.
 **Workaround.** Where S3 sources need separate access, run them in
 separate Matrix deployments, each with its own role. For Cloud Storage,
 give each source its own service account key reference.
+
+## Direct sign-in for the console
+
+**1.6 today.** Operators sign in through an identity-aware proxy (OIDC
+through oauth2-proxy), or with the emergency break-glass token. Server
+verifies the proxy's ID token and maps it to an operator, tenant and role.
+
+**Proposal (M).**
+- OIDC sign-in built into Server, using the authorization code flow with
+  PKCE, so a deployment needs no separate proxy. The proxy route stays
+  supported.
+- Organizations that use SAML 2.0 connect through their identity
+  provider's OIDC support, for example Microsoft Entra ID, Okta or
+  Keycloak, rather than through SAML built into Server.
+
+## Directory provisioning
+
+**1.6 today.** Operators are mapped to tenants and roles in configuration.
+Nothing adds or removes them automatically when someone joins or leaves
+the organization.
+
+**Proposal (M).**
+- A SCIM 2.0 endpoint for users and groups. Removing a user ends their
+  console sessions at once and is audited.
+- Directory groups map to roles (see the next item).
+
+## Custom roles and two-person approval
+
+**1.6 today.** API credentials have one of three roles: `ro`, `rw` or
+`mgmt`. Console operators have a fixed role. Console writes are reviewed
+and bound to a decision ID, but one operator can approve their own
+change.
+
+**Proposal (M).**
+- Roles defined as named sets of permissions, with directory groups
+  mapped to them.
+- A setting that requires a second operator to approve destructive or
+  high-impact actions, with both approvals in the audit. Examples are
+  deleting a source, promoting an index and changing sign-in settings.
+
+## Application credential lifecycle
+
+**1.6 today.** Applications use one of two kinds of credential:
+- **Static tokens:** listed in `MUNARIUM_STATIC_TOKENS` or a file, with no
+  expiry.
+- **Capability tokens:** signed with a shared HS256 secret, valid for one
+  hour by default and 24 hours at most. Issuing one is audited.
+  Revocation is checked only when `MUNARIUM_TOKEN_REVOCATION_CHECK=true`,
+  and the default is off.
+
+**Proposal (M).**
+- Registered applications with scoped, expiring keys stored only as
+  hashes. Rotation allows an overlap period, and a last-used time is
+  recorded.
+- Capability tokens signed with asymmetric keys that have key IDs and can
+  be rotated.
+- Revocation checking on by default.
+- Applications that run in a cloud can sign in with their [workload
+  identity](#cloud-identity-for-server-deployments) instead of holding a
+  key.

@@ -27,3 +27,98 @@ resources. See [Cloud marketplace listings](../marketplaces.md).
 
 **1.6 today.** No listing exists. Install from the Docker Hub images and the
 Server and Matrix Helm charts in their repositories.
+
+## Lens Helm chart and a suite chart
+
+**1.6 today.** Server and Matrix each have a Helm chart in their
+repositories. The Matrix chart has a deployment and a service. Lens has no
+chart. Installing the suite means three separate installs with values
+copied between them.
+
+**Proposal.**
+- A Lens chart with CPU and GPU variants, model delivery, TLS and
+  readiness probes (M).
+- An umbrella chart that installs Server with Matrix and Lens as optional
+  components and wires their addresses, certificates and credentials
+  together (M). The [marketplace analysis](../marketplaces.md) lists both
+  as prerequisites for the listings.
+
+## Tested deployment designs
+
+Each supported target would have a reference design that has actually
+been deployed and tested.
+
+**1.6 today.** The [example AKS
+Terraform](../../server/deploy/terraform/example-aks/README.md) passes
+`terraform validate` but has never been applied end to end. No design
+exists for EKS, GKE, Kubernetes on-premises or a single virtual machine.
+
+**Proposal (L; cloud runs need approval of paid resources).** Reference
+designs, each with an install guide, a validated values file and a
+recorded test run:
+
+| Target | Design |
+|---|---|
+| AKS, EKS, GKE | Terraform or equivalent, managed PostgreSQL, the cloud's object store, workload identity |
+| Kubernetes on-premises | The umbrella chart, CloudNativePG, an S3-compatible store such as MinIO, cert-manager |
+| Single virtual machine | Docker Compose with PostgreSQL and a local file store, for small or evaluation deployments |
+
+## Installation without internet access
+
+Many on-premises and regulated sites have no outbound internet access.
+
+**1.6 today.** Images are pulled from Docker Hub and charts are read from
+GitHub. Lens needs its model files. No guide describes installing into a
+network that cannot reach the internet, and no test checks that the
+products make no unconfigured outbound calls.
+
+**Proposal (M).**
+- A release bundle listing every image digest and chart version, for
+  mirroring into a private registry.
+- Lens model bundles that can be copied in and verified against their
+  pinned manifests.
+- An install guide for air-gapped networks.
+- A CI test that runs the suite with outbound network access blocked and
+  fails on any connection attempt that was not configured.
+
+## OpenShift support
+
+**1.6 today.** Nothing in the three repositories mentions OpenShift.
+OpenShift's default security policy runs containers under arbitrary user
+IDs, without root and with a read-only root filesystem.
+
+**Proposal (M).** Make the images and charts work under OpenShift's
+restricted security policy. Add values for OpenShift Routes, and test on
+an OpenShift cluster (needs a test environment).
+
+## Production settings in the charts
+
+**1.6 today.** The Server chart's templates are the deployment, builder,
+CloudNativePG cell, gateway and MCP policy. Neither the Server nor the
+Matrix chart creates network policies, pod disruption budgets or
+autoscalers.
+
+**Proposal (S to M).** Add these to every chart, each enabled by a value:
+- network policies that allow only the cross-product calls the suite
+  makes;
+- pod disruption budgets;
+- autoscalers on CPU or request rate, respecting the replica rules in the
+  [clustering guide](../../server/docs/ops/clustering.md);
+- topology spread across zones;
+- documented resource requests and limits for each [reference
+  size](operations.md#sizing-guide-and-performance-baselines).
+
+## External database mode in the charts
+
+**1.6 today.** Server can use any PostgreSQL through
+`MUNARIUM_DATABASE_URL`, but its chart is built around a CloudNativePG cell
+that it creates. The [marketplace analysis](../marketplaces.md) lists an
+external database mode as a prerequisite for the listings.
+
+**Proposal (S to M).**
+- A chart mode for Server and Matrix that uses an existing database: Azure
+  Database for PostgreSQL, Amazon RDS or Aurora, Cloud SQL, or the
+  customer's own PostgreSQL.
+- Optional sign-in with [cloud identity](identity.md#cloud-identity-for-server-deployments).
+- A documented list of the database settings and extensions each product
+  needs.
