@@ -14,8 +14,7 @@ Nothing on this page is decided. Each proposal (`R1` to `R8`) states what
 implementation plan can take all of them or a selection.
 [Choosing a scope](#choosing-a-scope) gives example selections.
 
-The "1.6 today" statements were checked at Server `02b9e19` on
-`design/1.7roadmap` and Matrix
+The "1.6 today" statements were checked at Server `467e087` and Matrix
 [`6c8468c`](https://github.com/iokaio/munarium-matrix/tree/6c8468c50235b74212408c44ecb193dc8b8a7e1d).
 
 ## Summary
@@ -30,9 +29,9 @@ The "1.6 today" statements were checked at Server `02b9e19` on
 - **Direct reports.** Versioned report definitions combine sealed tables
   with cited narrative. They are rendered as HTML, PDF, Word and Excel,
   and published to fixed audiences on a schedule.
-- **BI tools.** A read-only, governed data service: an OData feed for live
-  queries, plus Parquet snapshots for lakehouses and warehouses. On top of
-  that sit:
+- **BI tools.** A read-only, governed data service: an OData (Open Data Protocol)
+  HTTP feed for live queries, plus Apache Parquet columnar snapshots for
+  lakehouses and warehouses. On top of that sit:
   - an "explain this number" API that BI tools call for cited
     commentary;
   - connectors and extensions for Power BI (with Fabric and Excel),
@@ -49,7 +48,7 @@ The "1.6 today" statements were checked at Server `02b9e19` on
 | Query documents | Matrix [query documents](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/guides/query-documents.md) | Run several reviewed contracts for a declared date and publish their sealed results as a dated Markdown document | Markdown only; no narrative, schedule or audience |
 | Sealed evidence | Server [REST reference](../../server/docs/api/rest.md) | `POST /v1/evidence` seals an artifact. `GET /v1/evidence/{id}/rows` returns up to 1,000 rows per call as canonical CSV, audited per call. Parquet is sealed but not decoded. Legal holds block purging | Paged CSV is too slow for BI refreshes |
 | Evidence hierarchy | Server [evidence hierarchy](../../server/docs/guides/evidence-hierarchy.md) | Answers combine document hits and complete tables in a declared order. Citations name sealed row IDs. Declared totals are recomputed from sealed cells | Per-answer only; no report object |
-| Reports API | Server REST reference | Management reports: `usage`, `audit`, `cost`, `budgets`, `money` and `timeseries` | Operational data about Munarium, not business reporting; JSON only |
+| Reports API | Server REST reference | Management reports such as `usage`, `audit`, `cost`, `budgets`, `money`, `timeseries`, `evidence` and `inference` | Operational data about Munarium, not business reporting; JSON only |
 | Console dashboards | Server [console guide](../../server/docs/guides/console.md) | Server-rendered dashboards over the reports API | Fixed views for operators |
 | Metrics | Server and Matrix `/metrics` | Prometheus text, which Grafana reads already | Operational only |
 | Office files as input | Server [citation locators](../../server/docs/reference/citation-locators.md) | XLSX, XLS, ODS and CSV are cited to the cell, and DOCX to the paragraph | Input only; no Office output |
@@ -73,7 +72,7 @@ No BI connector, OData feed, warehouse export or BI extension exists.
    service identity than the person or application using it.
 4. **Copies leaving the suite are governed exports.** A snapshot written
    to a warehouse is outside Munarium's control once written. Each
-   exported dataset is approved, labelled, recorded in the audit and
+   exported dataset is approved, labeled, recorded in the audit and
    limited to the data its destination is allowed to hold
    ([decision 2](#decisions-needed)).
 5. **Freshness and point in time are explicit.** Every dataset and report
@@ -112,7 +111,7 @@ reviewed contracts. Server has no report object.
 - **Report runs.** A run produces a report instance that records:
   - every evidence ID used;
   - the model and runbook versions;
-  - any sections that failed, which are labelled in the output rather
+  - any sections that failed, which are labeled in the output rather
     than left out silently.
 - **Disputes.** A disputed claim stays visible in the report.
 
@@ -269,7 +268,7 @@ destination is approved for that compartment (decision 2).
 **Identity.**
 - Feed callers sign in with the
   [application credentials](identity.md#application-credential-lifecycle)
-  or with OIDC.
+  or with OpenID Connect (OIDC).
 - Each feed request is authorized as that caller, so row and compartment
   rules apply per user.
 - Snapshots are written under the dataset's publication policy, and every
@@ -277,8 +276,9 @@ destination is approved for that compartment (decision 2).
 
 **Size.** L. The feed is M, snapshots M, and dataset publication S.
 
-**Depends on.** Identity work for OIDC and application credentials.
-Audit export for recording exports.
+**Depends on.** Identity work for
+[direct sign-in and application credentials](identity.md#direct-sign-in-for-the-console).
+[Audit export](compliance.md#audit-export-to-security-monitoring) for recording exports.
 
 ### R6 "Explain this number" API
 
@@ -319,7 +319,7 @@ queries against the BI tool's own query interface:
 
 | BI semantic layer | Proposed access |
 |---|---|
-| Power BI semantic models | The XMLA endpoint, with reviewed DAX queries |
+| Power BI semantic models | Power BI's XML for Analysis (XMLA) endpoint, with reviewed Data Analysis Expressions (DAX) queries |
 | Tableau published data sources | Tableau's data query API for published sources |
 | Looker models | Looker's query API, running saved LookML explores |
 
@@ -353,7 +353,7 @@ shows fixed dashboards. Grafana can read `/metrics`.
   - Superset dashboards;
   - Grafana dashboards, from the [telemetry](telemetry.md#6-operator-assets)
     work.
-- **Labelling.** Templates contain no data and are versioned with each
+- **Labeling.** Templates contain no data and are versioned with each
   release.
 
 **Size.** S to M.
@@ -389,7 +389,7 @@ packaging differs.
 |---|---|
 | Lineage | Every figure links: report or dataset → sealed evidence ID → reviewed query version → Matrix source → `as_of` |
 | Reproducibility | A report or dataset re-run for the same `as_of` returns the same numbers. A changed query definition produces a new version, never a silent change |
-| Freshness | Each dataset states its refresh schedule and last `as_of`. Stale datasets are labelled in the feed and in reports |
+| Freshness | Each dataset states its refresh schedule and last `as_of`. Stale datasets are labeled in the feed and in reports |
 | Classification | Datasets and reports carry the highest classification of their inputs. BI extensions show it |
 | Export record | Every snapshot write and every feed read of a classified dataset is audited, and flows to the [audit export](compliance.md#audit-export-to-security-monitoring) |
 | Revocation | Revoking a user's access stops feed reads at once. Copies already in a warehouse are outside Munarium's control, which is why snapshots need approved destinations |
@@ -408,10 +408,10 @@ packaging differs.
 | RP6 | OData v4 feed (R5) | Server | M | RP5 |
 | RP7 | Parquet snapshots to object stores (R5) | Server | M | RP5, cloud identity |
 | RP8 | Explain API (R6) | Server, clients | M | RP2, RP6 |
-| RP9 | Power BI connector, custom visual and Excel add-in | New integration package | M | RP6, RP8 |
-| RP10 | Tableau connector and dashboard extension | New integration package | M | RP6, RP8 |
-| RP11 | Looker LookML generator, Looker Studio connector, Qlik extension | New integration package | M | RP6, RP7, RP8 |
-| RP12 | Superset load scripts and templates; suite analytics pack (R8) | Server, integration package | S | RP6, RP7 |
+| RP9 | Power BI connector, custom visual and Excel add-in | New `munarium-bi` repository | M | RP6, RP8 |
+| RP10 | Tableau connector and dashboard extension | `munarium-bi` | M | RP6, RP8 |
+| RP11 | Looker LookML generator, Looker Studio connector, Qlik extension | `munarium-bi` | M | RP6, RP7, RP8 |
+| RP12 | Superset load scripts and templates; suite analytics pack (R8) | Server, `munarium-bi` | S | RP6, RP7 |
 | RP13 | Power BI semantic model adapter (R7) | Matrix | M | Matrix identity and transport crates |
 | RP14 | Tableau and Looker semantic layer adapters (R7) | Matrix | M each | RP13 |
 

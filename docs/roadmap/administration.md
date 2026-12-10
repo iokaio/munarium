@@ -29,9 +29,10 @@ Operators would keep sources, collections, runbooks, roles and limits in
 files under version control and apply them with review, instead of making
 changes one by one.
 
-**1.6 today.** Matrix assets are YAML documents applied through its API.
-Server shapes, runbooks and collections are created through the API or the
-console. Nothing compares a set of files with what is deployed.
+**1.6 today.** Matrix assets are YAML documents applied through its API or
+the console's Matrix editor. Server shapes, runbooks and collections are
+created through the API or `mmctl`, not in the console. Nothing compares a
+set of files with what is deployed.
 
 **Proposal.**
 1. A declarative bundle format covering Server and Matrix objects.
@@ -51,7 +52,7 @@ are ServiceNow, Microsoft Teams, Slack and deployment pipelines.
 **1.6 today.** No product sends notifications. The console's Needs
 attention list shows problems only to someone looking at it.
 
-**Proposal (M).** An event catalogue, using the `event.name` codes from
+**Proposal (M).** An event catalog, using the `event.name` codes from
 the [telemetry profile](telemetry.md#1-one-log-format):
 - ingest finished;
 - index built, approved or promoted;
@@ -61,7 +62,7 @@ the [telemetry profile](telemetry.md#1-one-log-format):
 - a new Needs attention entry.
 
 Events are delivered as CloudEvents to HTTPS endpoints:
-- each delivery is signed with HMAC;
+- each delivery is signed with an HMAC shared-secret signature;
 - failed deliveries are retried and then parked;
 - deliveries are audited.
 

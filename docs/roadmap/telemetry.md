@@ -10,7 +10,7 @@ This page proposes one telemetry standard for Server, Matrix and Lens:
 An operator would then follow a single request from the console through
 Server, Matrix and Lens with one ID, in one log query and one tracing tool.
 
-The current state below was read at Server `43813d1`, Matrix
+The current state below was read at Server `467e087`, Matrix
 [`6c8468c`](https://github.com/iokaio/munarium-matrix/tree/6c8468c50235b74212408c44ecb193dc8b8a7e1d)
 and Lens
 [`f004632`](https://github.com/iokaio/munarium-lens/tree/f0046322d45d6754eedec46d6a51ef80425da29e).
@@ -23,7 +23,7 @@ and Lens
 | Metrics | Hand-written Prometheus text at `/metrics` on the ops listener (port 9090). Durations in seconds | Hand-written Prometheus text at `/metrics` on the ops listener (port 9190). Durations in milliseconds | None |
 | Health | `/healthz`, `/readyz` on the ops listener | `/healthz`, `/readyz`, `/version` on the ops listener | `/healthz`, `/readyz` on the API listener |
 | Request ID | Generates `x-munarium-request-id` and returns it on every response. The console audit returns it as `x-request-id` | Accepts `x-munarium-request-id` from Server and records it in the journal | Neither accepts nor logs one. Server does not send one to Lens |
-| Traces | No export. The [architecture](../../server/docs/concepts/architecture.md) lists OpenTelemetry export as a non-goal for now | No export | No export |
+| Traces | No export. The [architecture](../../server/docs/concepts/architecture.md) lists OpenTelemetry export as not yet built, and the [developer guide](../../server/docs/guides/dev-guide.md) calls trace export a non-goal until a backend needs it | No export | No export |
 
 Server and Matrix share good rules that the proposal keeps:
 - **No tenant, user or instance labels on metrics.** Per-tenant analysis
@@ -60,9 +60,9 @@ The gaps:
    what. Telemetry may be sampled, dropped or switched off, and must never
    be the only record of an action.
 3. **Off by default, open standards when on.** Logs go to standard output
-   and metrics to Prometheus text, as today. Trace export uses OTLP and
-   only starts when an operator sets a collector endpoint. No vendor agent
-   or SDK ships in the images.
+   and metrics to Prometheus text, as today. Trace export uses OpenTelemetry
+   Protocol (OTLP) and only starts when an operator sets a collector endpoint.
+   No vendor agent or SDK ships in the images.
 4. **Telemetry fails open and stays bounded.** A missing or slow collector
    never stops startup or delays a request. Export queues have a fixed size
    and drop the oldest data first, and Server counts dropped spans in
@@ -105,7 +105,7 @@ log pipeline can parse them without per-product rules.
 | `tenant_id` | When the event belongs to a tenant and redaction is off |
 | `error.code` | The problem code a client would see, such as `inference-not-qualified` |
 
-Events that operators alert on get an entry in a generated event catalogue
+Events that operators alert on get an entry in a generated event catalog
 for each product: code, level, meaning and action. Server's error registry
 already works this way for API problem codes.
 
@@ -123,7 +123,7 @@ already works this way for API problem codes.
   Server still creates and forwards a trace ID, so logs from all three can
   be joined on `trace_id`.
 - **Untrusted callers.** An inbound `traceparent` from outside the
-  deployment is honoured only when `MUNARIUM_TRACE_TRUST_INBOUND=true`.
+  deployment is honored only when `MUNARIUM_TRACE_TRUST_INBOUND=true`.
   Otherwise Server starts a new trace and logs the caller's trace ID as a
   link, so outside callers cannot force sampling or join traces.
 
@@ -212,10 +212,9 @@ the profile version it implements:
 - **Headers:** check that requests propagate the request and trace
   headers.
 
-A shared Rust crate for the setup code is optional. The duplicated code is
-small, and a shared crate would be the first code dependency between the
-services. **Recommendation:** start with the profile and identical small
-modules, and revisit a shared crate if they drift.
+Each product keeps its own small setup module rather than sharing a Rust crate
+across repositories, which would create the first code dependency between the
+services (see [Decisions](#decisions)).
 
 ### 6. Operator assets
 
@@ -232,21 +231,22 @@ modules, and revisit a shared crate if they drift.
 
 ## Work units
 
-| Unit | Repositories | Size | Depends on |
-|---|---|---|---|
-| T1. Telemetry profile document and conformance tests | Server, Matrix, Lens | S | None |
-| T2. Lens: `tracing`, JSON logs, ops listener and metrics | Lens | M | T1 |
-| T3. Common log settings and fields, Matrix aliases, event catalogues | Server, Matrix | S | T1 |
-| T4. Request ID and `traceparent` propagation, console audit header | Server, Matrix, Lens | M | T1 |
-| T5. Metric renames, shared buckets, contract metrics | Server, Matrix | S | T1 |
-| T6. OTLP trace export behind a feature, spans, no-content test | Server, Matrix, Lens | M | T4 |
-| T7. Dashboards, alert rules, Helm values | Server, Matrix, Lens | M | T5, T6 |
+| Unit | What | Repositories | Size | Depends on |
+|---|---|---|---|---|
+| T1 | Telemetry profile document and conformance tests | Server, Matrix, Lens | S | None |
+| T2 | Lens: `tracing`, JSON logs, ops listener and metrics | Lens | M | T1 |
+| T3 | Common log settings and fields, Matrix aliases, event catalogs | Server, Matrix | S | T1 |
+| T4 | Request ID and `traceparent` propagation, console audit header | Server, Matrix, Lens | M | T1 |
+| T5 | Metric renames, shared buckets, contract metrics | Server, Matrix | S | T1 |
+| T6 | OTLP trace export behind a feature, spans, no-content test | Server, Matrix, Lens | M | T4 |
+| T7 | Dashboards, alert rules, Helm values | Server, Matrix, Lens | M | T5, T6 |
 
 T2 to T5 can run in parallel once T1 is merged. Together they give
 consistent logs, request IDs across all three products and comparable
 metrics, without any new export dependency. T6 is the only unit that adds
 dependencies. It reverses a documented non-goal, which decision 2 below
-approves, so T6 must also update Server's architecture document.
+approves, so T6 must also update Server's architecture document and
+developer guide.
 
 ## Decisions
 

@@ -21,7 +21,7 @@ depend on. [Section 7](#7-choosing-a-scope) gives the dependency table and
 three example scopes.
 
 **Sources.** The "1.6 today" facts were checked at these revisions:
-- Server `be39ab7` on `design/1.7roadmap`;
+- Server `467e087`;
 - Matrix at [`6c8468c`](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/README.md);
 - Lens at [`f004632`](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/README.md).
 
@@ -616,7 +616,7 @@ and do not exist in 1.6. Each phase uses one set of seven tools or fewer.
 | T2 Scheduled research and reports | Answer recurring questions across collections and Matrix views, and publish a cited brief. Schedule or request | Research: the six `research` tools. Data: `list_queries`, `describe_query`, `run_query` | A0 drafts; A1 publishes to a fixed audience; A2 for a reviewed recurring brief | AG-09, AG-13, core `analyst` set |
 | T3 Compliance and audit review | Compare a policy version with evidence. Policy change, review date or auditor request | Assess: `ask`, `get_evidence`, `audit_search`, `trace_answer`, `usage_report`, `memory_findings`. File: `file_finding` | A0 drafts an assessment; A1 files findings; A2 files bounded recurring findings but never marks a control as passed | AG-08, core `audit` and `memory` sets |
 | T4 Index and answer quality | Compare a candidate index, runbook or model with the current one. After an operator prepares a candidate, or when quality falls | `search`, `ask`, `get_session`, `get_evidence`, `report`, `list_work` | A0 recommends; an operator promotes in the console | AG-16, core `operator` set |
-| T5 Matrix source steward | Explain sync failures, schema changes and reconciliation refusals. Source event or health check | `status`, `attention`, `list_work`, `report`, `explain_problem` | A0 only. It cannot reset, sync, accept schema changes or promote mappings | AG-14, scoped Matrix journal reads (new) |
+| T5 Matrix source steward | Explain sync failures, schema changes and reconciliation refusals. Source event or health check | `status`, `attention`, `list_work`, `report`, `explain_problem` | A0 only. It cannot reset, sync, accept schema changes or promote mappings | AG-13 or AG-14, core `operator` set, scoped Matrix journal reads (new) |
 | T6 Console operations assistant | Triage new Needs attention entries or answer status questions. New entry or operator question | The five `operator` tools | A0 only. Fixes are made by people | AG-12, core `operator` set |
 | T7 Support desk assistant | Answer a signed-in user's product questions from a reviewed collection. User request | `search`, `ask`, `get_session`, `close_session`, `get_evidence`, `flag_answer` | A2 for cited answers to that user and feedback; anything unusual goes to review | AG-12 with user narrowing, core `curation` feedback |
 | T8 Contract and obligation assistant | Examine contracts and track obligations. Request or review date | Read: `search`, `ask`, `get_evidence`, `memory_read`, `memory_promises`. Record: `memory_propose`, `memory_promise` | A0 drafts; A1 records an approved claim or promise. Never signs, accepts terms or settles a disputed reading | AG-08, core `memory` set |
@@ -660,7 +660,7 @@ Every template also needs AG-01 to AG-07, AG-10, AG-11, AG-15 and AG-16.
 A plan can also take a single template. It takes that template's "Needs"
 column, the elements every template needs, and their dependencies.
 
-## 8. Conceptual Business Case Scenarios
+## 8. Conceptual business case scenarios
 
 These scenarios show where agents would be deployed and how they would
 use the suite. They are fictional and conceptual:
@@ -812,7 +812,7 @@ Runbook owners approve each update.
 - Runbooks updated after incidents.
 - Repeat incidents with a known fix.
 
-**Scope.** S1 for T5 and T6. S2 to add T1 at A1.
+**Scope.** S1 for on-demand T5 and T6; S2 to add scheduled T5 summaries and T1 at A1; S3 for event triggers.
 
 ### BC5 Claims guidelines at an insurer
 
@@ -951,13 +951,13 @@ connector.
 
 | Scenario | Templates | Scope | Planned items it depends on |
 |---|---|---|---|
-| BC1 Regulatory change | T1, T3 | S2 | Core `curation`, `audit` sets |
+| BC1 Regulatory change | T1, T3 | S2 (S3 for event triggers) | Core `curation`, `audit` and `memory` sets |
 | BC2 Supplier obligations | T8, T2 | S2 | SAP connector, core `memory` and `analyst` sets |
 | BC3 Clinical procedures | T7, T1 | S1, then S3 | Core `curation` set |
-| BC4 IT operations | T6, T5, T1 | S1, then S2 | Core `operator` set, events |
-| BC5 Claims guidelines | T7, T4 | S1, then S3 | Core `operator` set |
+| BC4 IT operations | T6, T5, T1 | S1, then S2 (S3 for events) | Core `operator` and `curation` sets, scoped Matrix journal reads, events |
+| BC5 Claims guidelines | T7, T4 | S1, then S3 | Core `operator` set, core `curation` feedback |
 | BC6 Account research | T2 | S3 | Dynamics 365 connector, core `analyst` set |
-| BC7 Quality audit readiness | T3, T1 | S1, then S2 | Core `audit` set, legal hold |
+| BC7 Quality audit readiness | T3, T1 | S1, then S2 | Core `audit`, `memory` and `curation` sets, legal hold |
 | BC8 Support knowledge | T1, T7 | S2, then S3 | Dynamics 365 connector, core `curation` set |
 
 Most scenarios start at S1 or S2 and move to higher autonomy only after

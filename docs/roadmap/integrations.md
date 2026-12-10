@@ -29,7 +29,9 @@ covered separately in [Model access](models.md).
 **What.** Small packages that let developers use Munarium as the memory
 and retrieval layer in popular agent frameworks, with a few lines of code.
 
-**Design.** Each package wraps the existing SDK for its language.
+**Design.** Python and .NET packages wrap the existing SDKs; JavaScript
+and TypeScript packages call the REST API or MCP directly, because 1.6 ships
+SDKs for Rust, Python, .NET and Java only.
 
 | Framework | Language | Munarium provides |
 |---|---|---|
@@ -62,7 +64,8 @@ assistants.
   permissions. Copilot Studio agents can use it as a knowledge source or
   an action.
 - **Foundry Agent Service.** Register Munarium's MCP tool sets as tools for
-  agents built in Microsoft Foundry.
+  agents built in Microsoft Foundry, with one set of at most seven tools per
+  endpoint.
 - **Microsoft Graph connectors.** Not proposed. Pushing Munarium content
   into Microsoft's index would copy it outside Munarium's governance.
   Munarium is queried live instead.
@@ -101,7 +104,7 @@ Munarium's lineage back to the catalog.
 **Design.**
 - **Microsoft Purview.**
   - Read the sensitivity label on each document from SharePoint, OneDrive
-    and files labelled by Microsoft Information Protection.
+    and files labeled by Microsoft Information Protection.
   - Map labels to Server access levels and compartments through a reviewed
     mapping, for example "Confidential – Finance" to an access level and a
     compartment.
@@ -124,14 +127,14 @@ work for documents, and the Matrix identity crate.
 
 | Unit | What | Repositories | Size | Depends on |
 |---|---|---|---|---|
-| IN1 | LangChain and LlamaIndex packages (I1) | New `munarium-integrations` repository | M | None for retrieval; core `memory` set for memory |
-| IN2 | Semantic Kernel and Microsoft Agent Framework packages (I1) | `munarium-integrations` | M | As IN1 |
+| IN1 | LangChain, LangGraph and LlamaIndex packages (I1) | New `munarium-integrations` repository | M | None for retrieval; core C3 (`memory` set) for memory |
+| IN2 | Semantic Kernel, Microsoft Agent Framework, OpenAI Agents SDK and Claude Agent SDK packages (I1) | `munarium-integrations` | M | As IN1 |
 | IN3 | OAuth gateway and broker example | `munarium-integrations` | S | Core decision 6 |
 | IN4 | Copilot Studio and Microsoft 365 Copilot connector (I2) | `munarium-integrations` | M | IN3, identity work |
-| IN5 | Foundry Agent Service tool registration (I2) | `munarium-integrations` | S | IN3, core tool sets |
+| IN5 | Foundry Agent Service tool registration (I2) | `munarium-integrations` | S | IN3, core C1 (tool sets) |
 | IN6 | A2A inbound and outbound (I3) | Server | M | Agents AG-01 to AG-05 |
 | IN7 | Purview sensitivity labels to access classes (I4) | Matrix, Server | M | Source permissions |
-| IN8 | Lineage to Purview, Collibra and Alation (I4) | Matrix, `munarium-integrations` | M | IN7 |
+| IN8 | Lineage to Purview, Collibra and Alation (I4) | Matrix, Server, `munarium-integrations` | M | IN7 |
 
 ## Decisions needed
 

@@ -3,9 +3,9 @@
 
 ## SAP connectors
 
-SAP OData is the only SAP connector planned for Matrix in 1.7.
+SAP OData (Open Data Protocol) is the only SAP connector planned for Matrix in 1.7.
 SAP HANA and legacy SAP ECC are follow-on options.
-[Matrix SAP connector design](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/design/sap-connectors.md)
+[Matrix SAP connector design](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/design/sap-connectors.md)
 
 | Connector | Stage | Scope |
 |---|---|---|
@@ -14,9 +14,9 @@ SAP HANA and legacy SAP ECC are follow-on options.
 | Legacy SAP ECC | Follow-on option | Use approved Gateway/OData services where available. Scope an RFC/BAPI connector only for a demonstrated requirement and operations verified as read-only. |
 
 **1.6 today.** Matrix has no SAP connector at `iokaio/munarium-matrix`
-revision `3cd27ae`. The `msgraph` connector uses OData for Microsoft Graph.
-[Matrix adapter coverage](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/adapters/build-matrix.md) ·
-[Microsoft Graph connector](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/adapters/msgraph.md)
+revision `6c8468c`. The `msgraph` connector uses OData for Microsoft Graph.
+[Matrix adapter coverage](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/build-matrix.md) ·
+[Microsoft Graph connector](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/msgraph.md)
 
 **Workaround.** Where an existing adapter applies, use the landing
 adapter for extracts or a supported database adapter to read from a replica.

@@ -15,7 +15,7 @@ Nothing streams them out.
 
 **Proposal (M).** An audit export in Server and Matrix that delivers
 records at least once, from a stored cursor, to one or more destinations:
-- OTLP logs;
+- OpenTelemetry Protocol (OTLP) logs;
 - syslog over TLS (RFC 5424);
 - an HTTPS endpoint.
 
@@ -49,13 +49,16 @@ penetration test and no mapping to a control framework.
 ## Supply chain assurance
 
 **1.6 today.** The release workflows of all three products sign their
-images with cosign and produce SBOMs. Helm charts are installed from the
-repositories and are not published as signed packages. No SLSA build
-provenance level is stated. [SECURITY.md](../../SECURITY.md) gives a
-private reporting route but no response targets.
+images with cosign and produce software bills of materials (SBOMs), and CI
+checks Rust dependencies with `cargo-deny`. Helm charts are installed from
+the repositories and are not published as signed packages. No Supply-chain
+Levels for Software Artifacts (SLSA) build provenance level is stated.
+[SECURITY.md](../../SECURITY.md) gives a private reporting route but no
+response targets.
 
 **Proposal.**
-- Publish the Server, Matrix and Lens charts as signed OCI artifacts (S).
+- Publish the Server, Matrix and Lens charts as signed Open Container
+  Initiative (OCI) artifacts (S).
 - Attach SLSA build provenance attestations to every image and chart, and
   state the level reached (S to M).
 - Scan each release candidate for known security issues, with a written

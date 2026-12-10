@@ -13,7 +13,7 @@ API key supplied through a credential reference.
 
 The integration would be off by default. Foundry embedding and rerank
 models would use the existing governed inference path, with the same
-enrolment, conformance probe, daily token budgets, outbound TLS rules and
+enrollment, conformance probe, daily token budgets, outbound TLS rules and
 audit as any other inference endpoint. Foundry completion models would be
 a provider configuration like the existing hosted providers. Server would
 send nothing to Foundry unless an operator configures it.

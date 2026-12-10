@@ -31,9 +31,9 @@ Server and Matrix Helm charts in their repositories.
 ## Lens Helm chart and a suite chart
 
 **1.6 today.** Server and Matrix each have a Helm chart in their
-repositories. The Matrix chart has a deployment and a service. Lens has no
-chart. Installing the suite means three separate installs with values
-copied between them.
+repositories. The Matrix chart has Deployment and Service templates (one pair
+per enabled Matrix role). Lens has no chart. Installing the suite means three
+separate installs with values copied between them.
 
 **Proposal.**
 - A Lens chart with CPU and GPU variants, model delivery, TLS and
@@ -60,7 +60,7 @@ recorded test run:
 | Target | Design |
 |---|---|
 | AKS, EKS, GKE | Terraform or equivalent, managed PostgreSQL, the cloud's object store, workload identity |
-| Kubernetes on-premises | The umbrella chart, CloudNativePG, an S3-compatible store such as MinIO, cert-manager |
+| Kubernetes on-premises | The umbrella chart, CloudNativePG (a PostgreSQL operator for Kubernetes), an S3-compatible store such as MinIO, cert-manager |
 | Single virtual machine | Docker Compose with PostgreSQL and a local file store, for small or evaluation deployments |
 
 ## Installation without internet access
@@ -110,14 +110,16 @@ autoscalers.
 
 ## External database mode in the charts
 
-**1.6 today.** Server can use any PostgreSQL through
-`MUNARIUM_DATABASE_URL`, but its chart is built around a CloudNativePG cell
-that it creates. The [marketplace analysis](../marketplaces.md) lists an
-external database mode as a prerequisite for the listings.
+**1.6 today.** Server can use any PostgreSQL through `MUNARIUM_DATABASE_URL`,
+and the Matrix chart already reads its database URL from an existing Kubernetes
+Secret without creating a database. However, the Server chart always creates an
+in-cluster CloudNativePG cell. The [marketplace analysis](../marketplaces.md)
+lists an external database mode in the Server chart as a prerequisite for the
+listings.
 
 **Proposal (S to M).**
-- A chart mode for Server and Matrix that uses an existing database: Azure
-  Database for PostgreSQL, Amazon RDS or Aurora, Cloud SQL, or the
+- An external database mode in the Server chart (matching the Matrix chart) for
+  Azure Database for PostgreSQL, Amazon RDS or Aurora, Cloud SQL, or the
   customer's own PostgreSQL.
 - Optional sign-in with [cloud identity](identity.md#cloud-identity-for-server-deployments).
 - A documented list of the database settings and extensions each product

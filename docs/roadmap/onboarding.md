@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: First value and setup
+# 1.7 roadmap: First-value onboarding
 
 Buyers judge a product in its first hour. Today a new team must:
 - deploy Server, and Matrix and Lens if it needs them;
@@ -28,8 +28,9 @@ Nothing on this page is decided.
   collection, upload documents or author a runbook: "Use the API or
   `mmctl` to create collections, ingest documents, or apply Server
   definitions."
-- **Certificates.** TLS is required by default since 1.6.0. A trial needs
-  either certificates or the explicit plaintext opt-out.
+- **Certificates.** TLS is required by default since 1.6.0.
+  `munarium-server tls-init` can generate local certificates, or a trial
+  must supply certificates or set the explicit plaintext opt-out.
 
 ## Proposals
 
@@ -76,7 +77,8 @@ the wizard is special. The wizard can also export what it created as a
 
 **Size.** M.
 
-**Depends on.** O3 and O4.
+**Depends on.** O3 (collection creation and upload, OB3) and O4 (template
+library, OB2).
 
 ### O3 Authoring in the console
 
@@ -138,7 +140,7 @@ data, without installing anything. See [hosted trial](lifecycle.md#hosted-trial-
 
 | Unit | What | Repositories | Size | Depends on |
 |---|---|---|---|---|
-| OB1 | Trial bundle with sample corpus and trial certificates (O1) | Server, Matrix, Lens | M | None |
+| OB1 | Trial bundle with sample corpus and trial certificates (O1) | Server (uses published Matrix and Lens images) | M | None |
 | OB2 | Template library format and first ten templates (O4) | Server | M | None |
 | OB3 | Console collection creation and upload (O3) | Server | M | None |
 | OB4 | Console shape and runbook editors (O3) | Server | L | OB2 |
@@ -147,7 +149,7 @@ data, without installing anything. See [hosted trial](lifecycle.md#hosted-trial-
 ## Decisions needed
 
 1. **Sample corpus.** **Recommendation:** fictional, generated content
-   with a published licence, shipped as a separate image so production
+   with a published license, shipped as a separate image so production
    images stay lean.
 2. **Trial certificates.** **Recommendation:** a trial-only certificate
    authority generated at first start, never reused, and refused outside

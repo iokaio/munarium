@@ -93,10 +93,10 @@ only to the generated text.
 
 | Unit | What | Repositories | Size | Depends on |
 |---|---|---|---|---|
-| CT1 | Multilingual Lens model family (C1) | Lens | M | Lens model catalog |
+| CT1 | Multilingual Lens model family (C1) | Lens | M | [Lens model catalog](architecture.md#3-the-model-family-is-wired-in) |
 | CT2 | Language detection, multilingual answers and vocabularies (C1) | Server | M | CT1 |
 | CT3 | Table and form extraction with cell citations (C3) | Server | M | None |
-| CT4 | Transcript ingestion with speaker and time citations (C2) | Server, Matrix | M | Source permissions |
+| CT4 | Transcript ingestion with speaker and time citations (C2) | Server, Matrix | M | [Source permissions](connectors.md#source-permissions-carried-into-server) |
 | CT5 | Image description and citations (C4) | Server | M | None |
 
 ## Decisions needed

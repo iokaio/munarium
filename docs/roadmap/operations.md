@@ -94,8 +94,9 @@ others.
 
 **1.6 today.**
 - **Server:** limits concurrent requests per process through
-  [admission](../../server/docs/ops/admission.md), and model use through
-  daily token budgets in each inference provider configuration.
+  [admission](../../server/docs/ops/admission.md), and bounds model use through
+  per-call output token ceilings, daily token caps on provider configurations
+  and per-collection MCP generation policies.
 - **Request limits:** nothing limits requests per tenant or per
   credential.
 - **Ingest and storage:** no quotas.

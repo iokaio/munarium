@@ -163,13 +163,13 @@ path as people's claims.
 
 | Unit | What | Repositories | Size | Depends on |
 |---|---|---|---|---|
-| LR1 | Growing evaluation sets (L1) | Server | M | Core answer feedback |
+| LR1 | Growing evaluation sets (L1) | Server | M | Core C5 (answer feedback) |
 | LR2 | Certified answers (L5) | Server | M | None |
-| LR3 | Vocabulary learning (L3) | Server | M | Core `curation` set |
-| LR4 | Content gap loop (L4) | Server | S | Usage U5 |
+| LR3 | Vocabulary learning (L3) | Server | M | Core C6 (`curation` set) |
+| LR4 | Content gap loop (L4) | Server | S | Usage UR7 (U5) |
 | LR5 | Self-tuning retrieval (L2) | Server | L | LR1 |
-| LR6 | Domain-tuned Lens models (L6) | Lens, Server | L | LR1, Lens model catalog |
-| LR7 | Agent memory consolidation (L7) | Server | M | Agents, core `memory` set |
+| LR6 | Domain-tuned Lens models (L6) | Lens, Server | L | LR1, [Lens model catalog](architecture.md#3-the-model-family-is-wired-in) |
+| LR7 | Agent memory consolidation (L7) | Server | M | Agents AG-01 to AG-05, core C3 (`memory` set) |
 
 ## Decisions needed
 

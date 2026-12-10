@@ -66,7 +66,7 @@ the roadmap:
 | Unit | What | Repositories | Size | Depends on |
 |---|---|---|---|---|
 | SP1 | Pack format and installer | Server | S | Configuration as code |
-| SP2 | First two packs: financial services compliance and IT operations | New `munarium-solutions` repository | M each | SP1, template library, agent templates |
+| SP2 | First two packs: financial services compliance and IT operations | New `munarium-solutions` repository | M each | SP1, onboarding OB2 (template library), agent templates |
 | SP3 | Further packs | `munarium-solutions` | M each | SP2 |
 
 ## Decisions needed

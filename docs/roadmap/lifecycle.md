@@ -6,10 +6,11 @@
 Enterprises plan around how long a version is supported and how much
 notice a change gets.
 
-**1.6 today.** [SUPPORT.md](../../SUPPORT.md) states that there is no
-support commitment, no supported-version window and no long-term support
-line. Compatibility between Server, Matrix, Lens and the clients is stated
-in several places in each repository.
+**1.6 today.** [SUPPORT.md](../../SUPPORT.md) states that the Apache-2.0
+open edition includes no support commitment, no supported-version window and
+no long-term support branch, reserving production support for a separate
+Munarium Enterprise subscription. Compatibility between Server, Matrix, Lens
+and the clients is stated in several places in each repository.
 
 **Proposal (S; needs a maintainer and business decision).**
 - Publish a release cadence and a supported-version window, for example
@@ -22,16 +23,18 @@ in several places in each repository.
 
 ## Edition and licensing boundary
 
-**1.6 today.** Everything is Apache-2.0. The [marketplace
-analysis](../marketplaces.md) recommends a free open edition for the 1.7
-listings. Matrix has an adapter registry intended for adapters outside its
-repository, but in-tree adapters bypass it (see [Matrix item
+**1.6 today.** Everything in the public repositories is Apache-2.0, while
+[SUPPORT.md](../../SUPPORT.md) names a separate proprietary Munarium
+Enterprise subscription. The [marketplace analysis](../marketplaces.md)
+recommends a free open edition for the 1.7 listings. Matrix has an adapter
+registry intended for adapters outside its repository, but in-tree adapters
+bypass it (see [Matrix item
 3](architecture.md#3-adapter-kinds-are-a-closed-list-hard-coded-in-the-server)).
 
 **Proposal (S; business decision).** A decision record that states:
 - what stays in the Apache-2.0 open edition;
 - what, if anything, would be offered separately, and under which
-  licence;
+  license;
 - how separately offered connectors or features plug in without forking
   the open code.
 
@@ -49,8 +52,9 @@ is English, written in the code.
 **Proposal.**
 1. Add automated accessibility checks to the existing browser test tier
    (`server/ui-smoke`), and fix what they find (M).
-2. Commission a WCAG 2.2 AA review (needs a budget).
-3. Move console text into message catalogues so it can be translated (M,
+2. Commission a Web Content Accessibility Guidelines (WCAG) 2.2 level AA
+   review (needs a budget).
+3. Move console text into message catalogs so it can be translated (M,
    easier after [Server item
    9](architecture.md#9-the-console-is-html-strings-inside-the-server-binary)
    adds templates).
@@ -65,7 +69,7 @@ time (see [Lens item
 4](architecture.md#4-concurrency-limits-overstate-real-parallelism)).
 
 **Proposal.**
-1. Licence review of the CUDA base image (S; maintainer decision).
+1. License review of the CUDA base image (S; maintainer decision).
 2. A session pool and batching so a GPU is used fully (M).
 3. Qualification on one cloud GPU node type and one on-premises GPU, with
    published throughput (M; needs approval of paid resources).

@@ -4,11 +4,11 @@
 This page lists the code-organization problems in Server, Matrix and Lens
 that make changes slower or riskier than they need to be. It proposes a
 change for each one. These are refactors: none of them changes product
-behaviour, wire formats or stored data unless the entry says so. The
+behavior, wire formats or stored data unless the entry says so. The
 section [Where 1.7 features live](#where-17-features-live) then places
 every feature from the other roadmap pages in that target layout.
 
-The review read Server at `43813d1`, Matrix at
+The review read Server at `467e087`, Matrix at
 [`6c8468c`](https://github.com/iokaio/munarium-matrix/tree/6c8468c50235b74212408c44ecb193dc8b8a7e1d)
 and Lens at
 [`f004632`](https://github.com/iokaio/munarium-lens/tree/f0046322d45d6754eedec46d6a51ef80425da29e).
@@ -22,8 +22,8 @@ change" lines and the sizes (S, M, L) are judgments.
 | Contracts between products are prose, not tests | Parses Lens replies by hand; holds hand-written Matrix management types | Console headers and journal vocabulary are outside its versioned contract | Wire profile is a proposed document only |
 | One module holds most of the feature | `munarium-server` binary crate | `server/src/rest.rs` | `src/lib.rs` |
 | Settings are strings read anywhere | 188 setting names, 78 in `config.rs` | 36 setting names, read in about 20 modules | Acceptable |
-| The release version is copied by hand | `1.6.0` in 103 files | Same pattern | `1.6.0` 87 times in 15 files |
-| Database tests are chosen by name in CI | 37 ignored tests selected by flags | 89 ignored tests selected by about 10 name filters | Not applicable |
+| The release version is copied by hand | `1.6.0` in 94 files under `server/` (142 across the repository) | Same pattern | `1.6.0` 91 times in 19 files |
+| Database tests are chosen by name in CI | 37 ignored tests selected by flags | 89 ignored tests in `src/` (plus 56 in `conformance/`), selected by 10 CI commands | Not applicable |
 
 Two of these cross product boundaries and should be planned together:
 
@@ -40,7 +40,7 @@ Two of these cross product boundaries and should be planned together:
 ## Server
 
 Server has about 128,500 production lines and 92,400 test lines of Rust in
-21 crates. The `munarium-server` crate holds about 51% of the production
+21 crates under `server/src/` (plus `conformance`). The `munarium-server` crate holds about 51% of the production
 code.
 
 ### 1. The product lives in one binary crate
@@ -86,7 +86,7 @@ of tenant isolation.
 
 ### 3. `AppState` holds everything, and startup is two very long functions
 
-**Evidence.** `AppState` (`state.rs`) has about 37 fields: registries,
+**Evidence.** `AppState` (`state.rs`) has 36 fields: registries,
 stores, the inference runtime, metrics, the Matrix client and circuit
 breaker, admission, console sessions, fleet and MCP. Some fields exist only
 for memory mode, and several are filled after construction through
@@ -123,8 +123,8 @@ generated Rust client (S).
 **Evidence.** The Rust code reads 188 distinct `MUNARIUM_*` names.
 `config.rs` mentions 78. Other files read the environment 98 times, with 18
 reads in `dashboard/mod.rs` alone, and the console settings page lists 19
-names again. No reference page lists every setting. Roles are compared as
-strings (`role == "rw"`) in two places.
+names again. No reference page lists every setting. Server roles are compared as
+strings (`self.role == "rw"`) in two places, and Matrix roles in two more.
 
 **Proposal.** A typed settings registry: name, type, default, whether it is
 secret, whether it needs a restart, and its description. That registry
@@ -143,14 +143,14 @@ one JSON value type. There are no dependency cycles, and `munarium-core`
 and `munarium-datastore` are clean.
 
 **Proposal.** Move the JSON value type into core or a small shared crate,
-check every row of the architecture's crate table with `cargo tree` in CI,
-and either route the server through the retrieval trait or drop the claim
+and check every row of the architecture's crate table with `cargo tree` in CI.
+Either route the server through the retrieval trait or drop the claim
 that retrieval is pluggable (S).
 
 ### 7. Repinning Matrix requires a governed CI baseline edit
 
 **Evidence.** `server/tools/check_gate_equivalence.py` hashes all of
-`server-ci.yml` outside the catalog steps. Nine of the 13 audit notes in
+`server-ci.yml` outside the catalog steps. Nine of the 12 top-level audit notes in
 `gate-ci-baseline.json` (617 lines) record that the only workflow change
 was a new Matrix revision. The baseline changed in 10 commits.
 
@@ -167,13 +167,13 @@ queries. Test files include `clearview_c1_tests.rs`, `clearview_r11_tests.rs`
 and `v12_tests.rs`.
 
 **Proposal.** After item 1, move tests into each feature crate, name them
-by behaviour, and seed data through the store layer with a shared fixture
+by behavior, and seed data through the store layer with a shared fixture
 builder instead of raw SQL (M).
 
 ### 9. The console is HTML strings inside the Server binary
 
-**Evidence.** `dashboard/` is 32 files and about 35,000 lines including
-tests. It builds HTML with `format!` and 130 raw string literals in
+**Evidence.** `dashboard/` is 32 files and about 32,000 lines including
+tests. It builds HTML with `format!` and about 130 raw string literals in
 `mod.rs`, without a template engine. `matrix_mgmt/dto.rs` holds 715
 hand-written lines of Matrix management types. The 1.6.0 console commit
 `b260682b` touched 323 files.
@@ -287,8 +287,9 @@ the shared section, and consider generating clients from OpenAPI (M).
 
 ### 8. CI runs database tests by name and no emulator tiers
 
-**Evidence.** CI runs the 89 ignored database tests with about 10
-hand-written name filters and two different database URL variables. MySQL,
+**Evidence.** Matrix has 89 ignored tests in `src/` and 56 in
+`conformance/`. CI runs the PostgreSQL ones through 10 hand-written test
+commands and two different database URL variables. MySQL,
 SQL Server, Cosmos emulator, Azurite, MinIO and Google Cloud Storage
 emulator tests run only through local scripts. `conformance/src/scenarios.rs`
 is one 5,207-line file.
@@ -341,7 +342,7 @@ stage instead of a third copy (M; alongside item 1).
 ### 3. The model family is wired in
 
 **Evidence.** The device-to-precision rule is written twice, the
-dimension `768` appears five times in `gte.rs`, and the pinned manifests
+dimension `768` appears five times in `gte.rs` production code (eight including tests), and the pinned manifests
 compile in from `docs/design/gte-manifests`, so both Dockerfiles copy
 `docs/`. Replacing Qwen3 with gte touched 57 files.
 
@@ -399,7 +400,8 @@ layout below, so a feature does not add to the structures that items 1 to
  ┌───────────────────────────────── Server ──────────────────────────────────┐
  │ munarium-server (thin process: wiring, routes, auth)                      │
  │   feature crates: console · mcp · inference · evidence · sessions ·       │
- │   runbooks · agents* · reports* · usage* · learning* · intake*            │
+ │   runbooks · agents* · reports* · usage* · learning* · intake* ·          │
+ │   admin* · review*                                                        │
  │ munarium-core (no I/O) · munarium-access · munarium-retrieval(-pg) ·      │
  │ munarium-extract · munarium-providers · store traits + store-pg/-mem      │
  │ agent-worker* (optional process, same repository, MCP + run API only)     │
@@ -446,12 +448,13 @@ Rules for every feature below:
 | [Identity](identity.md) | Service principals for Matrix sources | Matrix | *New* `munarium-matrix-identity` ([Matrix item 1](#1-no-shared-cloud-identity-layer-and-identity-is-per-process)) | Adapters receive a resolver, never raw environment |
 | [Identity](identity.md) | Direct sign-in, provisioning, custom roles, credential lifecycle | Server | `munarium-access` for roles and policy; *new* `auth` feature module for OIDC sign-in and SCIM | Every decision goes through `munarium-access` |
 | [Data protection](data-protection.md) | Secret stores, customer-managed keys | Server, Matrix | A `SecretSource` trait and a `KeyProvider` trait next to the identity provider trait in each product | Secrets never cross the wire contract |
-| [Data protection](data-protection.md) | Residency, legal hold, erasure | Server | Hold and erasure rules in `munarium-core`; execution in the evidence feature crate and the stores | Erasure is recorded in the ledger, never a silent delete |
+| [Data protection](data-protection.md) | Residency, legal hold, erasure | Server | Hold and erasure rules in `munarium-core`; execution in `munarium-evidence` and the stores | Erasure is recorded in the ledger, never a silent delete |
 | [Data protection](data-protection.md) | FIPS 140 | All three | A build feature selecting the FIPS crypto provider in each product | One build switch per product |
 | [Operations](operations.md) | HA and DR qualification, upgrades, regions, sizing | Server, with each product | Test plans and scripts under each repository's `deploy/` and `tools/`; no product code beyond readiness and drain hooks | Qualification runs only when authorized |
 | [Operations](operations.md) | Rate limits and quotas | Server | A `quota` module in `munarium-access` with counters behind a store trait | Applied once in the shared API service |
-| [Compliance](compliance.md) | Audit export, compliance mapping, supply chain | Server; all three for supply chain | Audit exporter in the evidence feature crate; mapping documents in `docs/`; release workflows for supply chain | Exports read the audit store; they never write to it |
-| [Administration](administration.md) | Tenant lifecycle, configuration as code, events and webhooks | Server | *New* `admin` feature crate; configuration bundles parsed in `munarium-authoring`; an outbound event dispatcher with a delivery table | Bundles go through normal validation and approval |
+| [Scaling](scaling.md) | Replica coordination, read routing, tenant placement, bounded workers, Lens session pools and batching, capacity signals, autoscaling | Server, Matrix, Lens | Server store traits in `munarium-store-pg` and `munarium-retrieval-pg`; Matrix `roles.rs`, queue store and adapter factory; Lens stage pipeline and `gte.rs`; load scenarios in `munarium-bench`; policies in each product's chart | Scaling never relaxes tenant isolation, ledger ordering, point-in-time reads or access checks |
+| [Compliance](compliance.md) | Audit export, compliance mapping, supply chain | Server, Matrix; all three for supply chain | Audit exporter in `munarium-evidence` (Server) and Matrix's journal store; mapping documents in `docs/`; release workflows for supply chain | Exports read the audit store; they never write to it |
+| [Administration](administration.md) | Tenant lifecycle, configuration as code, events and webhooks | Server | *New* `munarium-admin` feature crate; configuration bundles parsed in `munarium-authoring`; an outbound event dispatcher with a delivery table | Bundles go through normal validation and approval |
 | [Lifecycle](lifecycle.md) | Support policy, edition boundary, handbook, hosted trial | All three | Documents; the one version source per repository; a separate operations repository for any hosted trial | The hosted trial runs published images unchanged |
 | [Lifecycle](lifecycle.md) | Console accessibility and translation | Server | Templates and message catalogs in `munarium-console` | Strings live in catalogs, not in Rust |
 | [Lifecycle](lifecycle.md) | Lens on GPUs | Lens | The execution target from [Lens item 4](#4-concurrency-limits-overstate-real-parallelism) and the CUDA image | Qualification only when authorized |
@@ -467,7 +470,7 @@ Rules for every feature below:
 | [Connectors](connectors.md) | Ship Graph, Drive and Box | Matrix | Existing connector crates; registration only ([Matrix item 6](#6-three-connectors-are-built-and-tested-but-not-shipped)) | Same registry as above |
 | [Connectors](connectors.md) | Source permissions carried into Server | Matrix, Server | Permission mapping in each connector crate to the contract's access classes; Server applies them in `munarium-access` | Mapping travels in the wire contract; unmapped permissions are held back |
 | [Connectors](connectors.md) | Mail and messages | Matrix | Connector crates as above, with opt-in scope settings | Personal data is opt-in per mailbox or channel |
-| [Content](content.md) | Multilingual retrieval | Lens, Server | A model family row in the Lens model catalog; language detection in `munarium-extract`; answer language in the answering feature crate | Each language needs frozen cases before it is listed |
+| [Content](content.md) | Multilingual retrieval | Lens, Server | A model family row in the Lens model catalog; language detection in `munarium-extract`; answer language in `munarium-sessions` | Each language needs frozen cases before it is listed |
 | [Content](content.md) | Tables, forms, transcripts, images | Server | Extractors in `munarium-extract` behind its extractor trait; paid or remote steps in `munarium-providers` | Generated text is marked as generated |
 
 ### Answering and governance pages
@@ -475,14 +478,14 @@ Rules for every feature below:
 | Page | Feature | Owner | Code location | Boundary |
 |---|---|---|---|---|
 | [Core](core.md) | MCP tool sets and the seven-tool rule | Server, Matrix | Set definitions in `munarium-core`; the set registry and listing in the `munarium-mcp` feature crate; the editor in `munarium-console`; Matrix serves its `analyst` tools through its own MCP module | The seven-tool limit is checked where a listing is built |
-| [Core](core.md) | Statement support, turn-time parameters, review queue, feedback, filters | Server | Rules in `munarium-core`; the review queue in a *new* `review` feature crate shared with agents and reports; retrieval filters in `munarium-retrieval` | One review queue for all proposals |
+| [Core](core.md) | Statement support, turn-time parameters, review queue, feedback, filters | Server | Rules in `munarium-core`; the review queue in a *new* `munarium-review` feature crate shared with agents and reports; retrieval filters in `munarium-retrieval` | One review queue for all proposals |
 | [Agents](agentic.md) | Registry, run controller, credential broker, approvals, scheduler, evaluation | Server | *New* `munarium-agents` feature crate, with run state behind store traits | Authority is the intersection from D3, checked in `munarium-access` |
 | [Agents](agentic.md) | Agent worker | Server repository, separate process | *New* `agent-worker` binary in the Server workspace with no dependency on `munarium-server` | Reaches the suite only through MCP and the run API |
 | [Reporting](reporting.md) | Report definitions, narrative, outputs, explain API, data service | Server | *New* `munarium-reports` feature crate; OData feed in its own module of that crate; renderers behind a trait | Numbers come only from sealed Matrix results |
 | [Reporting](reporting.md) | BI connectors, custom visuals, analytics pack | `munarium-bi` (*new* repository) | One package per BI tool | Public OData and explain APIs only |
 | [Reporting](reporting.md) | BI semantic layers as Matrix sources | Matrix | Adapter crates as for connectors | Same registry |
 | [Usage](usage.md) | Usage store, rollups, scorecard, timings, advisor, privacy | Server | *New* `munarium-usage` feature crate, with rollups behind a store trait; Matrix and Lens send figures through their existing report and metrics interfaces | Usage data follows its own retention and privacy settings |
-| [Learning](learning.md) | Growing evaluation sets, certified answers, vocabulary learning, gap loop, self-tuning | Server | *New* `munarium-learning` feature crate that produces candidates; promotion reuses the existing cutover and approval code | Learning never promotes its own candidates |
+| [Learning](learning.md) | Growing evaluation sets, certified answers, vocabulary learning, gap loop, self-tuning, memory consolidation | Server | *New* `munarium-learning` feature crate that produces candidates; promotion reuses the existing cutover and approval code | Learning never promotes its own candidates |
 | [Learning](learning.md) | Domain-tuned Lens models | Lens | A training tool outside the serving binary, producing a manifest for the model catalog | The serving binary never trains |
 | [Quality](quality.md) | Customer evaluation kit | Server | Frozen evaluation code, a console page and an `mmctl` command | Answer keys stay outside searchable prefixes |
 | [Quality](quality.md) | Public benchmark | `munarium-bench` (*new* repository) | Corpora, grader, baseline pipeline and results | Runs against published releases only |
@@ -495,23 +498,23 @@ Rules for every feature below:
 | [Onboarding](onboarding.md) | Setup wizard, console authoring, template library | Server | Wizard and editors in `munarium-console`; template format and validation in `munarium-authoring` | Editors save through the same validation as the API |
 | [Integrations](integrations.md) | Framework packages, Microsoft 365, Foundry, OAuth gateway | `munarium-integrations` (*new* repository) | One package per framework or product | Public APIs and MCP only |
 | [Integrations](integrations.md) | A2A inbound and outbound | Server | A module in the `munarium-agents` crate | Uses agent authority rules |
-| [Integrations](integrations.md) | Sensitivity labels and lineage | Matrix, Server | Label mapping in connector crates; lineage export in Matrix; catalog clients in `munarium-integrations` | Unmapped labels are held back |
+| [Integrations](integrations.md) | Sensitivity labels and lineage | Matrix, Server, `munarium-integrations` | Label mapping in connector crates; lineage export in Matrix; catalog clients in `munarium-integrations` | Unmapped labels are held back |
 | [Solutions](solutions.md) | Pack format and installer | Server | Pack parsing in `munarium-authoring`, installation through configuration as code | A pack creates ordinary definitions |
 | [Solutions](solutions.md) | Industry packs | `munarium-solutions` (*new* repository) | One folder per pack | Fictional or openly licensed content only |
-| [User experience](askthefilesux.md) | Originals, page locators, intake review, multi-collection answers, answer details, shape changes | Server | Originals and locators in the evidence feature crate and `munarium-extract`; intake review in a *new* `intake` feature crate using the review queue; the rest in the answering crate and `munarium-runbooks` | Every read is checked and audited like evidence |
+| [User experience](askthefilesux.md) | Originals, page locators, intake review, multi-collection answers, answer details, shape changes | Server | Originals and locators in `munarium-evidence` and `munarium-extract`; intake review in a *new* `munarium-intake` feature crate using the review queue; the rest in `munarium-sessions` and `munarium-runbooks` | Every read is checked and audited like evidence |
 | [User experience](askthefilesux.md) | Munarium Ask, components, Teams and Slack apps, Office add-ins | `munarium-ask` (*new* repository); Office add-ins in `munarium-integrations` | Web front end and components; chat apps as separate packages | Signed-in user's token only; no service-wide credential |
 
 ### New repositories
 
 | Repository | Holds | Depends on |
 |---|---|---|
-| `munarium-ask` | Reference web application, embeddable components, Teams and Slack apps | Server public API and SDKs |
+| `munarium-ask` | Reference web application, embeddable components, Teams and Slack apps | Server public API and SDKs; OAuth gateway in `munarium-integrations` for Teams and Slack |
 | `munarium-integrations` | Agent framework packages, Microsoft 365 and Foundry registrations, OAuth gateway, Office add-ins, catalog clients | Server and Matrix public APIs, MCP |
 | `munarium-bi` | BI connectors, custom visuals, analytics pack | Server OData and explain APIs |
 | `munarium-bench` | Public benchmark corpora, grader and results | Published releases |
 | `munarium-solutions` | Industry solution packs | Pack format, published releases |
 
-Each new repository has its own release cycle, licence check and CI, and
+Each new repository has its own release cycle, license check and CI, and
 states the suite versions it was tested with. None of them is needed to
 build or test Server, Matrix or Lens.
 

@@ -59,7 +59,7 @@ make every Munarium application simpler, AskTheFiles included.
 |---|---|---|
 | Showing originals | Store originals themselves and map citations back to pages | [U1 original documents and page locators](#u1-original-documents-and-page-locators) |
 | Document intake review | Build quarantine, OCR, page review and approval themselves | [U2 intake review](#u2-intake-review) |
-| Questions across collections | Make one call per collection and show results separately | [U3 multi-collection answers](#u3-multi-collection-answers) |
+| Questions across collections | Require a fixed runbook, or pre-filter unreadable collections and require identical provider settings on `POST /v1.2/query`, or query collections separately | [U3 multi-collection answers](#u3-multi-collection-answers) |
 | Answer details | Cannot show the expanded query terms or separate retrieval and model time | [U4 answer details](#u4-answer-details-and-progress) |
 | Streaming progress | Stream their own stage names, not Server's | U4 |
 | Changing a collection's shape | Create a new collection for each shape version | [U5 shape changes without new collections](#u5-shape-changes-without-new-collections) |
@@ -75,6 +75,11 @@ make every Munarium application simpler, AskTheFiles included.
 **What.** Server serves the original file of each cited document version,
 and citations carry page coordinates an application can highlight.
 
+**1.6 today.** `GET /v1.2/collections/{id}/publications/{publication_id}`
+checks whether a caller may open a retained original and
+`GET /v1/sources/{source_id}` returns source metadata, while the application
+stores and serves the original file bytes itself.
+
 **Design.**
 - **Retrieval.** `GET` the original bytes of a document version, checked
   against the caller's access like any evidence read, and audited.
@@ -82,7 +87,7 @@ and citations carry page coordinates an application can highlight.
   number and a region, as well as the existing paragraph or cell locator
   ([citation locators](../../server/docs/reference/citation-locators.md)).
 - **Retention.** When retention removes the bytes, the original is no
-  longer served, matching evidence purge behaviour.
+  longer served, matching evidence purge behavior.
 
 **Size.** M.
 
@@ -107,6 +112,12 @@ Server.
 
 **What.** One question answered across several collections, with each
 statement's citations showing which collection it came from.
+
+**1.6 today.** Runbook sessions search permitted collections and skip
+unreadable ones, while `POST /v1.2/query` queries up to 32 collections that
+share a provider and tier and refuses the call if any named collection is
+unreadable. Neither attributes statements by collection or reports conflicts
+between collections.
 
 **Design.**
 - **Permissions.** Each collection is searched under the caller's own
@@ -158,15 +169,15 @@ cited answers, built only on public Server APIs.
 **Design.**
 - **Features:**
   - the patterns above;
-  - sign-in through OIDC;
+  - sign-in through OpenID Connect (OIDC);
   - a collection picker;
   - an as-of date;
   - answer beside evidence, with the original document view from U1;
   - feedback and review requests;
   - personal history;
   - role-aware help.
-- **Access and design.** It is accessible to WCAG 2.2 AA and works on
-  laptops and phones.
+- **Access and design.** It is accessible to Web Content Accessibility
+  Guidelines (WCAG) 2.2 level AA and works on laptops and phones.
 - **Purpose.** It is a reference and a starting point. It is not intended
   to match a full commercial application.
 
@@ -218,7 +229,7 @@ Covered in [Integrations](integrations.md#i2-microsoft-365-copilot-copilot-studi
 ## Relationship with AskTheFiles
 
 AskTheFiles is a commercial application with its own scope, editions and
-licence. This roadmap proposes:
+license. This roadmap proposes:
 - **Open Server capabilities (U1 to U5).** Every application on Munarium
   benefits, including AskTheFiles.
 - **An open reference application and components (E1 to E4).** These show
@@ -232,14 +243,14 @@ are licensing, editions, deep industry content and delivery tooling.
 | Unit | What | Repositories | Size | Depends on |
 |---|---|---|---|---|
 | UX1 | Original documents and page locators (U1) | Server, clients | M | None |
-| UX2 | Answer details and progress events (U4) | Server, clients | S to M | Usage U4 for timings |
+| UX2 | Answer details and progress events (U4) | Server, clients | S to M | Usage UR5 (U4) for timings |
 | UX3 | Multi-collection answers (U3) | Server | M | Core C11 |
 | UX4 | Intake review (U2) | Server | M to L | None |
 | UX5 | Shape changes without new collections (U5) | Server | M to L | None |
 | UX6 | Munarium Ask reference application (E1) | New `munarium-ask` repository | L | UX1, UX2, direct sign-in |
 | UX7 | Embeddable components (E2) | `munarium-ask` | M | UX6 |
-| UX8 | Teams and Slack apps (E3) | `munarium-ask` or `munarium-integrations` | M each | IN3 gateway |
-| UX9 | Word and Outlook add-ins (E4) | `munarium-integrations` | M | IN3 gateway |
+| UX8 | Teams and Slack apps (E3) | `munarium-ask` | M each | Integrations IN3 (OAuth gateway) |
+| UX9 | Word and Outlook add-ins (E4) | `munarium-integrations` | M | Integrations IN3 (OAuth gateway) |
 
 ## Decisions needed
 

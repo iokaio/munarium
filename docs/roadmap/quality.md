@@ -16,9 +16,9 @@ Nothing on this page is decided.
   ([frozen evaluation](../../server/docs/guides/frozen-evaluation.md)).
 - **Governance lab.** A runnable lab builds a disposable Server, a corpus
   slice and an answer key held by a grader ([lab](../lab/README.md)).
-- **Integration pilot.** The Matrix, Server and Lens pilot compares hash
-  and Lens retrieval with a [recorded run](../lab/integration/RECORDED-RUN.md),
-  and states its limits.
+- **Integration pilot.** The Matrix, Server and Lens pilot compares
+  Server's built-in local embedder and Lens semantic retrieval with a
+  [recorded run](../lab/integration/RECORDED-RUN.md), and states its limits.
 - **Nothing published.** No public benchmark, comparison with other
   approaches or customer evaluation kit exists.
 
@@ -100,8 +100,8 @@ is monitored after the trial, not only measured once.
 ## Decisions needed
 
 1. **Where the benchmark lives.** **Recommendation:** a separate public
-   repository, so its corpora and results do not enlarge the product
-   repositories, and so others can contribute systems to compare.
+   `munarium-bench` repository, so its corpora and results do not enlarge the
+   product repositories, and so others can contribute systems to compare.
 2. **Comparison with named products.** **Recommendation:** compare only
    with a documented baseline pipeline, not with named commercial
    products.

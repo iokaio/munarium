@@ -8,7 +8,7 @@ enterprise use cases the suite could serve, and proposes the features that
 close the gaps. Most of the weight is on MCP, because that is how agents
 reach the suite.
 
-Revisions read: this repository on `design/1.7roadmap`, Matrix at
+Revisions read: Server at `467e087`, Matrix at
 `6c8468c50235b74212408c44ecb193dc8b8a7e1d` and Lens at
 `f0046322d45d6754eedec46d6a51ef80425da29e`. Statements under "1.6 today"
 were checked against the linked files. Everything under "Proposal" is new.
@@ -469,8 +469,9 @@ exists.
 ### Statement-level answer support
 
 **Today.** Server checks that each quotation is exact and comes from the
-pinned index. The guide states that this "does not prove every narrative
-claim is semantically correct".
+pinned index. The
+[collection vocabularies guide](../../server/docs/guides/collection-vocabularies.md)
+states that this "does not prove every narrative claim is semantically correct".
 
 **Proposal (M, priority 1).** After generation, score each answer sentence
 against its cited passages with the enrolled reranker, or with an
@@ -541,7 +542,8 @@ semantic indexes are not served in datastore mode
 - **Lens long inputs and models.** The default input limit is 512 tokens
   and one model family is built in
   ([Lens overview](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/docs/ai/overview.md)).
-  Qualify a larger limit and add a multilingual pair once the
+  Qualify a larger limit and add a multilingual pair
+  ([content CT1](content.md#work-units)) once the
   [model family is configurable](architecture.md#3-the-model-family-is-wired-in)
   (M, priority 2).
 - **Lens support-check stage.** A third stage for the statement check
@@ -567,6 +569,7 @@ semantic indexes are not served in datastore mode
 | C13 | Metadata filters | Server, clients | M | None |
 | C14 | Approximate semantic index | Server | L | Pending retrieval measurements |
 | C15 | Client qualification for each new set on both revisions | Server, Matrix | M | C3, C4, C6, C8, C9 |
+| C16 | Semantic indexes in datastore mode | Server | L | C14 |
 
 Suggested order: C1, C1a, C2 and C5 first; then C3 and C4 in parallel; then C6,
 C7 and C8; then the rest.

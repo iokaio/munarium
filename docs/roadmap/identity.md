@@ -15,19 +15,25 @@ named service principal, with no stored password or key, to:
 - the model endpoint, when the endpoint accepts that identity (see
   [Microsoft Foundry model access](models.md#microsoft-foundry-model-access)).
 
-The identity can be a managed identity, Azure workload identity or an
-Entra service principal with a certificate or client secret on Azure; an
-IAM role through IRSA, EKS Pod Identity or an ECS task role on AWS; and a
-service account through GKE Workload Identity Federation on Google Cloud.
+Supported cloud identities per platform:
+- **Azure:** a managed identity, Azure workload identity or an Entra service
+  principal with a certificate or client secret.
+- **AWS:** an IAM role through IAM Roles for Service Accounts (IRSA), EKS Pod
+  Identity or an ECS task role.
+- **Google Cloud:** a service account through GKE Workload Identity Federation.
+
 Deployment guides and chart values for each cloud would accompany it.
 
 **1.6 today.** The source and artifact stores already use cloud identity:
-Azure Blob uses a system-assigned or user-assigned managed identity
-(`MUNARIUM_AZURE_CLIENT_ID`), S3 uses the standard AWS credential chain
-including IRSA and instance profiles, and Cloud Storage uses the metadata
-server or a service account key reference. The database uses the password
-in `MUNARIUM_DATABASE_URL`. Model endpoints use an optional bearer
-credential. The [example AKS deployment](../../server/deploy/terraform/example-aks/README.md)
+- **Azure Blob:** system-assigned or user-assigned managed identity
+  (`MUNARIUM_AZURE_CLIENT_ID`).
+- **Amazon S3:** the standard AWS credential chain, including web-identity
+  federation (IRSA) and instance profiles.
+- **Google Cloud Storage:** the metadata server or a service account key
+  reference.
+
+The database uses the password in `MUNARIUM_DATABASE_URL`, and model endpoints
+use an optional bearer credential. The [example AKS deployment](../../server/deploy/terraform/example-aks/README.md)
 uses workload identity for Blob storage; it is illustrative and has not
 been applied end to end.
 
@@ -53,16 +59,16 @@ credential reference. Keep the credential out of the source definition.
 In 1.6, the SQL Server adapter uses the SQL login in an ADO.NET or JDBC
 connection string. The PostgreSQL and MySQL adapters use the database
 login in their connection URLs.
-[SQL Server adapter](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/src/munarium-matrix-adapter-sqlserver/src/lib.rs#L173-L194) ·
-[PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/src/munarium-matrix-adapter-postgres/src/lib.rs#L56-L67) ·
-[MySQL adapter](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/src/munarium-matrix-adapter-mysql/src/lib.rs#L61-L73)
+[SQL Server adapter](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-adapter-sqlserver/src/lib.rs#L173-L194) ·
+[PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-adapter-postgres/src/lib.rs#L56-L67) ·
+[MySQL adapter](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-adapter-mysql/src/lib.rs#L61-L73)
 
 The Cosmos DB adapter and Azure Blob document connector support managed
 identity and workload identity. Their connector authentication modes
 have no option for a service principal secret or certificate.
-[Cosmos DB identity](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/adapters/cosmos.md#identity-and-egress) ·
-[Azure Blob document sources](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/docs/adapters/document-object-stores.md#L73-L86) ·
-[Azure Blob document connector authentication](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/src/munarium-matrix-docsource-objstore/src/auth/azure.rs#L13-L62)
+[Cosmos DB identity](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/cosmos.md#identity-and-egress) ·
+[Azure Blob document sources](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/document-object-stores.md#L73-L86) ·
+[Azure Blob document connector authentication](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-docsource-objstore/src/auth/azure.rs#L13-L62)
 
 For 1.6, use a database login with only the grants the source needs and
 supply its connection string through a Matrix credential reference.
@@ -97,17 +103,19 @@ give each source its own service account key reference.
 
 ## Direct sign-in for the console
 
-**1.6 today.** Operators sign in through an identity-aware proxy (OIDC
-through oauth2-proxy), or with the emergency break-glass token. Server
-verifies the proxy's ID token and maps it to an operator, tenant and role.
+**1.6 today.** Operators sign in through an identity-aware proxy
+(OpenID Connect (OIDC) through oauth2-proxy), or with the emergency
+break-glass token. Server verifies the proxy's ID token and maps it to an
+operator, tenant and role.
 
 **Proposal (M).**
 - OIDC sign-in built into Server, using the authorization code flow with
-  PKCE, so a deployment needs no separate proxy. The proxy route stays
-  supported.
-- Organizations that use SAML 2.0 connect through their identity
-  provider's OIDC support, for example Microsoft Entra ID, Okta or
-  Keycloak, rather than through SAML built into Server.
+  Proof Key for Code Exchange (PKCE), so a deployment needs no separate
+  proxy. The proxy route stays supported.
+- Organizations that use Security Assertion Markup Language (SAML) 2.0
+  connect through their identity provider's OIDC support, for example
+  Microsoft Entra ID, Okta or Keycloak, rather than through SAML built into
+  Server.
 
 ## Directory provisioning
 
@@ -116,8 +124,9 @@ Nothing adds or removes them automatically when someone joins or leaves
 the organization.
 
 **Proposal (M).**
-- A SCIM 2.0 endpoint for users and groups. Removing a user ends their
-  console sessions at once and is audited.
+- A System for Cross-domain Identity Management (SCIM) 2.0 endpoint for users
+  and groups. Removing a user ends their console sessions at once and is
+  audited.
 - Directory groups map to roles (see the next item).
 
 ## Custom roles and two-person approval
@@ -139,10 +148,10 @@ change.
 **1.6 today.** Applications use one of two kinds of credential:
 - **Static tokens:** listed in `MUNARIUM_STATIC_TOKENS` or a file, with no
   expiry.
-- **Capability tokens:** signed with a shared HS256 secret, valid for one
-  hour by default and 24 hours at most. Issuing one is audited.
-  Revocation is checked only when `MUNARIUM_TOKEN_REVOCATION_CHECK=true`,
-  and the default is off.
+- **Capability tokens:** signed with a shared HMAC-SHA256 (HS256) secret,
+  valid for one hour by default and 24 hours at most. Issuing one is
+  audited. Revocation is checked only when
+  `MUNARIUM_TOKEN_REVOCATION_CHECK=true`, and the default is off.
 
 **Proposal (M).**
 - Registered applications with scoped, expiring keys stored only as

@@ -13,8 +13,7 @@ covered in [Reporting and business intelligence](reporting.md).
 
 Nothing on this page is decided. Each proposal (`U1` to `U11`) states the
 design, its size and its dependencies, so a plan can take all of them or a
-selection. The "1.6 today" statements were checked at Server `4152349` on
-`design/1.7roadmap` and Matrix
+selection. The "1.6 today" statements were checked at Server `467e087` and Matrix
 [`6c8468c`](https://github.com/iokaio/munarium-matrix/tree/6c8468c50235b74212408c44ecb193dc8b8a7e1d).
 
 ## The questions this answers
@@ -46,10 +45,11 @@ plane, route, status, latency and capped request and response bodies
 | `/v1/reports/endpoints` | Busy or failing routes, by route template |
 | `/v1/reports/runbooks`, `/v1/reports/sessions` | Runbook and session activity |
 | `/v1/reports/evidence` | Turns, refusals, completeness and latency per evidence layer. Shows which layer is quietly refusing while answers still return 200 |
-| `/v1/reports/cost`, `/v1/reports/budgets`, `/v1/reports/money` | Token cost, today's spending against caps, and optional monetary accounting |
+| `/v1/reports/inference` | Inference availability, stage latency and fallback counts |
+| `/v1/reports/cost`, `/v1/reports/budgets`, `/v1/reports/budget-usage`, `/v1/reports/money` | Token cost, today's spending against caps, and optional monetary accounting |
 | `/v1/reports/matrix` | Whether Matrix is configured, the circuit-breaker state and declared data views |
 | `/v1/reports/scale` | The answering replica's pools, admission slots, build backlog and live replica membership. Each replica answers only for itself |
-| `/v1/reports/audit` | The audit trail |
+| `/v1/reports/audit`, `/v1/reports/console-actions` | The interaction audit trail and reviewed console writes |
 
 Other views:
 - **Console.** Shows Traffic, Endpoints, Usage, Health and Matrix Status
@@ -84,7 +84,7 @@ metrics ([telemetry](telemetry.md#16-today)).
 |---|---|
 | No suite-wide view | Server, Matrix and Lens are reported separately, and replica diagnostics are per pod |
 | Short windows, no rollups | The longest window is 30 days, computed from raw rows. No trends over quarters, and raw rows hold request bodies that should not be kept that long |
-| No business dimensions | Use is grouped by uid, collection or runbook, not by team, application, cost centre or use case |
+| No business dimensions | Use is grouped by uid, collection or runbook, not by team, application, cost center or use case |
 | No usefulness measures | Nothing records whether answers were supported, followed up, rated or left unanswered |
 | No time breakdown | p95 latency is known per plane, not where the time went: waiting, retrieval, reranking, Matrix, model generation |
 | No capacity view | Limits are visible one at a time. Nothing forecasts when they will be reached or recommends what to scale |
@@ -147,7 +147,7 @@ Server, Matrix and Lens.
   - citations and support results.
 - **Retention.** Hourly rows are kept for 90 days and daily rows for
   three years, both configurable.
-- **Rollup behaviour.** Rollups can be re-run for a window. Their results
+- **Rollup behavior.** Rollups can be re-run for a window. Their results
   are the same each time, so a late Matrix report or a replica outage can
   be filled in afterwards.
 - **Fleet view.** This replaces per-replica reading for trends. The live
@@ -163,11 +163,11 @@ Server, Matrix and Lens.
 
 **Design.**
 - **Labels.** Administrators attach labels to applications (credentials),
-  collections, runbooks and agents: business unit, cost centre, use case,
+  collections, runbooks and agents: business unit, cost center, use case,
   environment (production or test). Labels come from a short list each
   tenant defines.
 - **Grouping.** Reports group and filter by any label.
-- **Unlabelled use.** Shown as "unlabelled", never hidden.
+- **Unlabeled use.** Shown as "unlabeled", never hidden.
 - **Where they are set.** In the console, or through
   [configuration as code](administration.md#configuration-as-code).
 
@@ -339,7 +339,7 @@ them, and what to change.
   with unpriced use shown separately, never as zero.
 - **Infrastructure cost.** Administrators enter unit costs, such as cost
   per Server replica-hour, Lens GPU-hour or GB of storage. The suite
-  combines them with measured use. Entered costs are labelled as
+  combines them with measured use. Entered costs are labeled as
   estimates.
 - **Cost views:**
   - cost per answer, per collection, per runbook, per agent and per
@@ -441,7 +441,7 @@ privacy rules.
 | UR9 | Capacity advisor (U7) | Server | M | UR1, UR5 |
 | UR10 | Cost and value (U8) | Server | M | UR1, UR4 |
 | UR11 | Console Usage section and monthly report (U9) | Server | M | UR1 to UR10 as available; reporting RP1, RP4 |
-| UR12 | Usage datasets and templates (U10) | Server, BI package | S | UR1, reporting RP6, RP12 |
+| UR12 | Usage datasets and templates (U10) | Server, `munarium-bi` | S | UR1, reporting RP6, RP12 |
 | UR13 | Privacy controls (U11) | Server | S | UR1 |
 
 ## Choosing a scope

@@ -10,9 +10,9 @@ rotated secret without a restart.
 **1.6 today.** Secrets come from environment variables or files. For
 example, Server takes `MUNARIUM_TOKEN_SECRET_FILE` and references such as
 `MUNARIUM_S3_SECRET_KEY_REF=file:/path`, and Matrix credential references
-take `env:` or `file:`. The Kubernetes Secrets Store CSI driver can already
-mount a cloud secret as a file, but no guide describes it and a rotated
-file is read only at the next start.
+take `env:` or `file:`. The Kubernetes Secrets Store Container Storage
+Interface (CSI) driver can already mount a cloud secret as a file, but no
+guide describes it and a rotated file is read only at the next start.
 
 **Proposal.**
 1. Document the CSI driver route for each cloud and for Vault as a
@@ -32,10 +32,12 @@ dependency.
 Customers would control the keys that protect their stored data, and could
 rotate or revoke them.
 
-**1.6 today.** Server and Matrix rely on the encryption of the platform
-underneath them: the object store and the PostgreSQL service. Neither adds
-its own encryption layer for stored documents, index artifacts or secret
-columns.
+**1.6 today.** Server and Matrix rely on the encryption of the underlying
+object store and PostgreSQL service for documents, index artifacts and database
+tables. Matrix encrypts stored Confluence OAuth tokens with AES-256-GCM using a
+local secret, but neither product integrates with an external key-management
+service (KMS) or adds envelope encryption for stored documents and index
+artifacts.
 
 **Proposal.**
 1. Document how to use each cloud's customer-managed keys for Azure Blob,
@@ -58,8 +60,10 @@ legal hold is in force, and erase a person's or tenant's data on request.
 their stores. The [retention inventory](../../server/docs/ops/retention-inventory.md)
 and [source retention](../../server/docs/ops/source-retention.md) guides
 describe what is kept and for how long. The ledger is append-only by
-design: facts are corrected by supersession, never overwritten. No legal
-hold or erasure workflow exists.
+design: facts are corrected by supersession, never overwritten. Sealed
+evidence artifacts support a legal hold flag
+(`POST /v1/evidence/{id}/legal-hold`) that blocks purging, but no legal hold
+exists for tenants, collections or sources, and no erasure workflow exists.
 
 **Proposal.**
 1. **Residency (S).** Document residency as a property of where each
@@ -82,7 +86,7 @@ hold or erasure workflow exists.
 ## FIPS 140 cryptography
 
 Some government and regulated customers require cryptography validated
-under FIPS 140.
+under FIPS 140, the US and Canadian government cryptographic standard.
 
 **1.6 today.** Server and Matrix use rustls with the `ring` provider, which
 is not FIPS-validated. Matrix's DynamoDB adapter can select AWS FIPS
@@ -95,5 +99,6 @@ FIPS-validated.
   separate image tag (M).
 - Document which algorithms each product uses, and refuse to start in FIPS
   mode if a configuration needs an algorithm outside the approved set. For
-  example, HS256 tokens would move to a FIPS-approved alternative.
+  example, HMAC-SHA256 (HS256) tokens would move to a FIPS-approved
+  alternative.
 - Lens depends on ONNX Runtime, so its FIPS scope covers TLS only.
