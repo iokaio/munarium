@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # 1.7 roadmap: Core capabilities and MCP tool sets
 
-This page is a proposal. Nothing in it is decided. It reviews what Server,
+This page is a proposal. Its open questions were decided on 9 December
+2026 (see [Decisions](#decisions)). It reviews what Server,
 Matrix and Lens do for an end user and for an agent in 1.6, lists the
 enterprise use cases the suite could serve, and proposes the features that
 close the gaps. Most of the weight is on MCP, because that is how agents
@@ -20,10 +21,13 @@ were checked against the linked files. Everything under "Proposal" is new.
 - **Matrix has its own MCP endpoint** with one tool per reviewed query. It
   uses an older protocol revision than Server and its listing has no size
   bound.
-- **Proposal: six tool sets**, each for one kind of work: research, agent
-  memory, structured-data analysis, curation, audit and operations. Each
-  set has at most seven tools. A credential names the sets it may use, and
-  each MCP URL lists one set.
+- **Proposal: configurable tool sets.** The tool catalog may hold any
+  number of tools, but an agent is never offered more than seven at once.
+  Operators group tools into sets in the admin console, starting from six
+  built-in sets: research, agent memory, structured-data analysis,
+  curation, audit and operations. A set may have fewer than seven tools,
+  and operators may group tools differently for their own use cases. A
+  credential names the sets it may use, and each MCP URL lists one set.
 - **Every set keeps the 1.5 rules:** the caller's own authority on every
   call, a closed compiled tool table, a durable audit record before
   anything runs, and operator opt-in.
@@ -112,6 +116,9 @@ earlier eleven. The 1.5 catalog shipped with six
 The same decision said governed-memory reads would be folded in. They were
 not: the six-tool catalog has none, and the design still lists them as
 [deferred](../../server/docs/design/mcp-analysis.md#111-governed-memory-tools).
+On 9 December 2026 the maintainer refined the ceiling for 1.7: it applies
+to what one agent is offered at any time, not to the catalog (see
+[decision 1](#decisions)).
 
 ### Matrix MCP tools
 
@@ -150,8 +157,32 @@ Lens has no MCP endpoint and needs none. Only Server calls it.
 
 ### Design
 
-A tool set is a named, compiled group of at most seven tools for one kind
-of work. Six are proposed:
+The design separates three things:
+
+- **The tool catalog.** Every tool is compiled into Server or Matrix, with
+  a fixed name, description, schema and dispatch route. The catalog may
+  hold more than seven tools in total.
+- **Tool sets.** A tool set is a named group of at most seven tools from
+  the catalog, for one kind of use or one kind of solution. Operators
+  define and edit sets in the admin console. A set may hold fewer than
+  seven tools, and different deployments may group the same tools
+  differently.
+- **Listings.** When an agent calls `tools/list`, Server computes the
+  listing at that moment from one set, filtered by the caller's scopes and
+  the collection policy. A listing therefore never exceeds seven tools, and
+  is often smaller.
+
+**The seven-tool ceiling.** No agent or prompt is ever offered more than
+seven tools to choose from. Server enforces this in two places:
+- the console refuses to save a set with more than seven tools;
+- the listing code refuses to return more than seven, as a second check.
+
+Each set is listed at its own URL, so a client that connects to two sets
+gets two separate listings, never one merged list of more than seven.
+
+**Built-in sets.** Server ships six sets as starting templates. Operators
+can use them as they are, copy and change them, or create sets of their
+own.
 
 | Set | For | Tools | Writes | Host |
 |---|---|---|---|---|
@@ -162,22 +193,35 @@ of work. Six are proposed:
 | `audit` | Read-only governance and audit | 6 | None | Server |
 | `operator` | Read-only operational status | 5 | None | Server |
 
-**Why sets add enterprise value.** An agent that sees many tools picks
+Examples of operator-defined sets: a `support-desk` set with `search`,
+`ask`, `get_evidence` and `flag_answer`; or a `contract-review` set that
+combines `research` reads with the `curation` proposal tool.
+
+**Configuring sets in the admin console.** A new Tool sets page in the
+console:
+- lists the catalog, showing each tool's description, whether it reads or
+  writes, and the scope it requires;
+- lets an operator create, copy, edit, enable, disable and retire a set;
+- shows a preview of exactly what a given credential would see on each
+  set's URL;
+- records the version of each set.
+
+Saving a set is a reviewed console write, bound to a decision ID and
+audited, like other console writes. Changes take effect at the next
+listing with no restart, and each `mcp_invocations` row records the set
+name and version that the call used.
+
+**Why sets add enterprise value.** An agent that sees many tools chooses
 worse and can do more than it should. A set gives each agent the least
-authority for its job, and gives a reviewer a short, fixed list to approve.
+authority for its job, and gives a reviewer a short list to approve.
+Because sets are configured rather than compiled, each organization can
+fit them to its own use cases without a release.
 
-**How sets respect the seven-tool decision.** Each set is its own listing:
-
-- `POST /mcp` serves `research`, exactly as today.
-- `POST /mcp/{set}` serves one other set.
-- `tools/list` on a URL returns only that set's tools, filtered by the
-  caller's scopes as today.
+**Routes.**
+- `POST /mcp` serves the set named `research`, exactly as today.
+- `POST /mcp/{set}` serves any other enabled set.
 - A token carries a new claim that lists the sets it may enter. A token
   without the claim may enter `research` only.
-
-So no client listing exceeds seven. The total across sets does. Whether
-the ceiling applies to each listing or to the whole catalog is
-[decision 1](#decisions-needed).
 
 **Fewer tools, not more arguments.** Sets follow the 1.5 pattern of a
 `kind` argument for closely related reads, as `list` does today. A tool
@@ -195,8 +239,10 @@ applied without change:
    handler. No set has a privileged path.
 2. **Three checks.** The `mcp` scope, the set claim and the operation scope
    are each required on the listing and on a direct call.
-3. **Closed table.** Each set is compiled. A unit test checks every form
-   against a separately maintained route allowlist, per set.
+3. **Closed catalog.** Every tool is compiled. A set can only select tools
+   from the catalog. It cannot define a tool, change a tool's description
+   or schema, or widen a tool's dispatch. A unit test checks every tool
+   form against a separately maintained route allowlist.
 4. **Durable admission first.** One `mcp_invocations` row, now carrying the
    set name, is committed before any tool reads or writes.
 5. **Writes are keyed.** Every write takes an operation key and returns a
@@ -214,7 +260,7 @@ applied without change:
 
 | Level | Control | Default |
 |---|---|---|
-| Deployment | A setting lists the sets this deployment serves. A set that is not listed has no route. | `research` only, when MCP is enabled |
+| Deployment | The console's Tool sets page enables or disables each set. A disabled set has no route. A deployment setting can lock the page and load sets from a file instead, for configuration as code. | `research` only, when MCP is enabled |
 | Credential | The broker requests sets when it calls `POST /v1/access-tokens`. The console token form and `/admin/mcp` show them. | No claim, so `research` only |
 | Collection or lineage | A trusted policy, deployed like the generation policy file, lists which sets may read or write each collection. Memory tokens list the lineages they may reach. | Read by `research` as today. No writes. |
 
@@ -416,7 +462,7 @@ exists.
 - With the new setting unset, no new route exists.
 - Matrix per-asset tool names keep working for one release.
 - Clients that only do OAuth still need a gateway in front of Server. See
-  [decision 6](#decisions-needed).
+  [decision 6](#decisions).
 
 ## Other core features
 
@@ -505,58 +551,49 @@ semantic indexes are not served in datastore mode
 
 | Unit | What | Repositories | Size | Depends on |
 |---|---|---|---|---|
-| C1 | Tool-set framework: routes, set claim, deployment setting, per-set allowlist test, set in audit rows and console | Server, clients | M | Decisions 1 and 2, shared decision record |
+| C1 | Tool catalog and configurable sets: set store with versions, routes, set claim, seven-tool checks at save and listing, allowlist test, set name and version in audit rows | Server, clients | M | Shared decision record |
+| C1a | Console Tool sets page: catalog view, set editor, preview per credential, reviewed and audited saves, file-based mode | Server | M | C1 |
 | C2 | Collection and lineage set policy | Server | S | C1 |
-| C3 | `memory` set and capability tokens on ledger handlers | Server, clients | L | C1, C2, decision 3 |
-| C4 | `analyst` set, class-filtered paged listing, protocol revisions | Matrix | M | Decision 4 |
+| C3 | `memory` set and capability tokens on ledger handlers | Server, clients | L | C1, C2 |
+| C4 | `analyst` set, class-filtered paged listing, protocol revisions | Matrix | M | None |
 | C5 | Feedback and proposal records, REST routes | Server, clients | S | None |
 | C6 | `curation` set | Server | M | C1, C2, C5 |
 | C7 | Review queue in the console | Server | M | C5 |
 | C8 | `audit_read` scope and `audit` set, answer trace | Server | M | C1 |
 | C9 | `ops_read` scope and `operator` set | Server | S | C1 |
-| C10 | Fixed prompts and resources | Server, Matrix | S | C1, decision 5 |
+| C10 | Fixed prompts and resources | Server, Matrix | S | C1 |
 | C11 | Statement-level support check | Server, Lens | M | None |
 | C12 | Turn-time data view parameters and number checks | Server | M | None |
 | C13 | Metadata filters | Server, clients | M | None |
 | C14 | Approximate semantic index | Server | L | Pending retrieval measurements |
 | C15 | Client qualification for each new set on both revisions | Server, Matrix | M | C3, C4, C6, C8, C9 |
 
-Suggested order: C1, C2 and C5 first; then C3 and C4 in parallel; then C6,
+Suggested order: C1, C1a, C2 and C5 first; then C3 and C4 in parallel; then C6,
 C7 and C8; then the rest.
 
-## Decisions needed
+## Decisions
 
-1. **Scope of the seven-tool ceiling.** Does it apply to the whole catalog
-   or to each listing a client sees? **Recommendation:** each listing. A
-   set never exceeds seven, a URL serves one set, and operators are
-   advised to give an agent one or two sets.
-2. **How a client selects a set.** A URL path per set, or one URL where
-   the token's claim decides. **Recommendation:** a path per set plus the
-   claim. Clients configure servers by URL, and a token may hold two sets
-   without merging their listings.
-3. **Memory authority.** Accept capability tokens with a lineage list on
-   the native ledger routes, or keep MCP memory behind a separate path.
-   **Recommendation:** accept them on the native routes, so there is one
-   authority check and REST clients gain least-privilege ledger access too.
-4. **Matrix tool model.** Keep one tool per asset, or move to the fixed
-   three-tool set. **Recommendation:** add the fixed set, keep per-asset
-   as the default for one release with paging and class filtering, then
-   make the fixed set the default.
-5. **Prompts and resources.** Offer them or stay tools-only.
-   **Recommendation:** fixed prompts and fixed reference resources only,
-   after the sets ship.
-6. **Sign-in for clients that only do OAuth.** Server issues its own
-   capability tokens and has no OAuth issuer. **Recommendation:** do not
-   add an issuer. Publish a tested gateway and broker example, and revisit
-   after the
+The maintainer decided these on 9 December 2026.
+
+1. **The seven-tool ceiling applies to each listing, not to the catalog.**
+   The catalog may define more tools, but no agent or prompt is offered
+   more than seven at any time. Sets are dynamic, may have fewer tools and
+   may group tools differently for different use cases. They are designed
+   up front and configured in the admin console.
+2. **Set selection.** A URL path per set, plus the set claim in the token.
+3. **Memory authority.** The native ledger routes accept capability tokens
+   with a lineage list, so there is one authority check.
+4. **Matrix tool model.** Add the fixed `analyst` set. Keep one tool per
+   asset as the default for one release, with paging and class filtering,
+   then make the fixed set the default.
+5. **Prompts and resources.** Fixed prompts and fixed reference resources
+   only, after the sets ship.
+6. **Clients that only do OAuth.** Server does not add an OAuth issuer.
+   Publish a tested gateway and broker example, and revisit after the
    [credential lifecycle](identity.md#application-credential-lifecycle)
    work adds asymmetric signing.
-7. **Curation writes.** Should `submit_document` be in the first release
-   of the set, or proposals and flags only? **Recommendation:** include
-   it, because index build and cutover approval already gate what readers
-   see.
-8. **Operator writes.** Should any operator action be reachable over MCP?
-   **Recommendation:** not in 1.7.
-9. **Statement support check.** Use the enrolled reranker or add a Lens
-   stage? **Recommendation:** measure the reranker first on a frozen
-   evaluation set, and add a stage only if it falls short.
+7. **Curation writes.** `submit_document` is in the first release of the
+   `curation` set.
+8. **Operator writes.** No operator action is reachable over MCP in 1.7.
+9. **Statement support check.** Measure the enrolled reranker first on a
+   frozen evaluation set, and add a Lens stage only if it falls short.
