@@ -93,3 +93,32 @@ time (see [Lens item
   - certificate expiry;
   - storage full;
   - a failed index build.
+
+## Hosted trial and sandbox
+
+Many evaluators decide whether to go further before they install anything.
+A hosted sandbox lets them ask questions of sample data and see cited
+answers, verified numbers and the console in a few minutes.
+
+**1.6 today.** There is no hosted trial. Evaluators install the suite
+themselves, following the [getting-started guide](../../server/docs/guides/getting-started.md)
+or the [governance lab](../lab/README.md).
+
+**Proposal (M; business decision).**
+- **What it is.** A shared, hosted deployment of Server, Matrix and Lens
+  built from the same published images and the [trial
+  bundle](onboarding.md#o1-trial-bundle), with a fictional sample corpus
+  and a small sample database.
+- **What it is not.** It never accepts customer data. Uploads and new
+  Matrix connections are turned off. Each evaluator gets a short-lived,
+  isolated tenant that is deleted on expiry.
+- **Limits.** Per-tenant quotas from [rate limits and
+  quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application)
+  and a fixed model budget. Answers use a small hosted model, and the page
+  says so.
+- **Moving on.** Each sandbox page links to the trial bundle and the
+  [customer evaluation kit](quality.md#q2-customer-evaluation-kit), so
+  the next step is the evaluator's own documents in their own environment.
+- **Decisions needed.** Whether to run a hosted service at all, who
+  operates and pays for it, and its terms of use. These are business
+  decisions, separate from the open-source code.
