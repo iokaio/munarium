@@ -6,6 +6,7 @@ change, what 1.6 does today and a workaround for 1.6 where one exists.
 
 | Category | Scope | Items |
 |---|---|---|
+| [Code organization](architecture.md) | Structural changes in Server, Matrix and Lens that make later changes easier. | [Shared problems](architecture.md#problems-shared-by-all-three) · [Server](architecture.md#server) · [Matrix](architecture.md#matrix) · [Lens](architecture.md#lens) |
 | [Deployment and distribution](deployment.md) | How Server, Matrix and Lens are deployed and obtained. | [Several Matrix deployments per Server](deployment.md#several-matrix-deployments-per-server) · [Cloud marketplace listings](deployment.md#cloud-marketplace-listings) |
 | [Cloud identity](identity.md) | How Server and Matrix authenticate to cloud resources. | [Cloud identity for Server deployments](identity.md#cloud-identity-for-server-deployments) · [Cloud service principals for Matrix data sources](identity.md#cloud-service-principals-for-matrix-data-sources) |
 | [Model access](models.md) | How Server reaches AI models. | [Microsoft Foundry model access](models.md#microsoft-foundry-model-access) |
