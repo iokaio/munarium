@@ -334,7 +334,7 @@ splits roles, `MUNARIUM_MATRIX_CONTROL_URL` to its control address.
 The same Matrix can hold both database data sources and document sources
 such as Confluence. Support for separate Matrix deployments, such as
 one for databases and another for Confluence, is planned for 1.7.
-[1.7 roadmap](../docs/roadmap.md#several-matrix-deployments-per-server)
+[1.7 roadmap](../docs/roadmap/deployment.md#several-matrix-deployments-per-server)
 
 ## Workspace layout
 
