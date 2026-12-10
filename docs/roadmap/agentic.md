@@ -660,7 +660,311 @@ Every template also needs AG-01 to AG-07, AG-10, AG-11, AG-15 and AG-16.
 A plan can also take a single template. It takes that template's "Needs"
 column, the elements every template needs, and their dependencies.
 
-## 8. Risks and limits
+## 8. Conceptual Business Case Scenarios
+
+These scenarios show where agents would be deployed and how they would
+use the suite. They are fictional and conceptual:
+- the organizations are invented;
+- no scenario has been piloted;
+- the value measures say what to measure, not results anyone has
+  observed.
+
+Scenarios that depend on connectors planned for 1.7 say so. Each one names
+the templates and the [scope](#example-scopes) it needs.
+
+Every scenario follows the same pattern:
+- agents read and suggest freely within their owner's authority;
+- writes go through review;
+- operator changes stay with people;
+- each output cites its evidence.
+
+### BC1 Regulatory change at a retail bank
+
+**Situation.** A regional bank receives several regulatory updates each
+month. Today, compliance analysts read each update, search internal
+policies by hand, and assemble evidence for control owners in
+spreadsheets. Reviews take weeks and the evidence trail is hard to audit.
+
+**Deployment.**
+- **Knowledge curation (T1, A1).** Starts when a new regulatory update is
+  indexed. It finds the internal policies and procedures the update
+  affects, and files findings where a policy conflicts with the new text.
+- **Compliance and audit review (T3, A1).** For each affected control, it
+  drafts a control-to-evidence assessment. Evidence comes from:
+  - policy collections in Server;
+  - control test results that Matrix reads from the bank's governance
+    database through the SQL Server adapter.
+
+**People.** Compliance analysts approve each finding. Control owners
+receive the assessment as a protected brief. Missing evidence is reported
+as "unverified", never as "passed".
+
+**Suite.**
+- Server: policy and regulation collections, the ledger for findings,
+  point-in-time reads to show which policy version applied on a date.
+- Matrix: control test results.
+- Lens: semantic matching of regulatory text to internal policy wording.
+
+**Value to measure.**
+- Days from publication of an update to a reviewed impact assessment.
+- Analyst hours per update.
+- Share of findings accepted by reviewers.
+- Audit requests answered from the record without rework.
+
+**Scope.** S2.
+
+### BC2 Supplier contract obligations at a manufacturer
+
+**Situation.** A manufacturer has thousands of supplier contracts, with
+price, volume and service-level terms. Purchase orders live in SAP.
+Mismatches between contract terms and what is ordered or invoiced are
+found late, usually at audit.
+
+**Deployment.**
+- **Contract and obligation assistant (T8, A1).**
+  - Reads new and amended contracts.
+  - Drafts obligation candidates: price schedules, minimum volumes,
+    renewal notice dates.
+  - Records each approved obligation as a promise in the ledger.
+- **Scheduled research and reports (T2, A1).** Each week, compares
+  recorded obligations with purchase order data that Matrix reads from
+  SAP. It publishes a cited exceptions brief to the procurement team.
+
+**People.** Procurement specialists approve each obligation before it is
+recorded and decide what to do about each exception. The agent never
+contacts suppliers or changes orders.
+
+**Suite.**
+- Server: contract collection, ledger promises with effective dates and
+  supersession when contracts are amended.
+- Matrix: the [SAP OData connector](connectors.md#sap-connectors), planned
+  for 1.7.
+
+**Value to measure.**
+- Exceptions found before payment rather than at audit.
+- Renewal notice dates missed.
+- Time to answer "what are we committed to with this supplier?".
+
+**Scope.** S2. Depends on the planned SAP connector.
+
+### BC3 Clinical procedure knowledge in a hospital network
+
+**Situation.** Nurses and clinicians across several hospitals look up
+procedures, policies and equipment guidance during shifts. Documents are
+duplicated across sites, and outdated versions stay in circulation.
+
+**Deployment.**
+- **Support desk assistant (T7, A2).** Answers staff questions with
+  citations to the current approved procedure. Each answer uses the
+  signed-in person's own access level, so site-restricted documents stay
+  restricted. Unclear or high-risk questions are flagged for a clinical
+  educator rather than answered.
+- **Knowledge curation (T1, A1).**
+  - Runs weekly.
+  - Finds procedures that contradict each other across sites, or that a
+    newer version has superseded.
+  - Files findings for the document owners.
+
+**People.** Clinical educators own the collection. They review findings
+and approve changes, and they review the answers staff flag.
+
+**Suite.**
+- Server: procedure collections with compartments per site, supersession
+  to retire old versions, disputed findings kept visible until resolved.
+- Patient records are out of scope for this deployment.
+
+**Value to measure.**
+- Share of answers citing the current version.
+- Outdated documents retired per quarter.
+- Questions escalated, and time to resolution.
+
+**Scope.** S3 for T7 at A2. A first phase at S1 is possible with T7
+limited to A0, where answers are reviewed before release.
+
+### BC4 IT operations knowledge at a software company
+
+**Situation.** A software company's operations team keeps runbooks and
+incident write-ups in Confluence. After each incident, the lessons rarely
+make it back into the runbooks. On-call engineers spend time working out
+which Munarium alerts matter.
+
+**Deployment.**
+- **Console operations assistant (T6, A0).** Triages new Needs attention
+  entries. Each triage explains the likely cause, links to evidence and
+  points to the console page where an engineer can act.
+- **Matrix source steward (T5, A0).** Groups nightly sync failures and
+  schema changes across the company's Matrix sources into one morning
+  summary.
+- **Knowledge curation (T1, A1).** After an incident review is
+  published, drafts updates to the affected runbooks, with citations to
+  the incident write-up, and submits them for the runbook owner.
+
+**People.** Engineers make every operational change in the console.
+Runbook owners approve each update.
+
+**Suite.**
+- Server: the console, Needs attention.
+- Matrix: the Confluence connector and source health.
+- The [telemetry](telemetry.md) work for traces.
+
+**Value to measure.**
+- Time from an alert to a correct triage.
+- Runbooks updated after incidents.
+- Repeat incidents with a known fix.
+
+**Scope.** S1 for T5 and T6. S2 to add T1 at A1.
+
+### BC5 Claims guidelines at an insurer
+
+**Situation.** Claims adjusters apply detailed guidelines that change each
+quarter. Adjusters ask senior staff when unsure, and guideline updates
+sometimes change answers without anyone noticing.
+
+**Deployment.**
+- **Support desk assistant (T7, A2).** Answers adjusters' guideline
+  questions with citations, within each adjuster's line of business.
+- **Index and answer quality (T4, A0).** Runs when the guidelines team
+  prepares a new guideline index. It:
+  - replays a frozen set of real adjuster questions against the candidate
+    index and the current one;
+  - reports which answers changed and why;
+  - recommends whether to promote the new index.
+
+**People.** The guidelines team decides whether to promote the index, in
+the console. Adjusters flag answers they disagree with, and those flags
+feed the next evaluation set.
+
+**Suite.**
+- Server: collections per line of business, index candidates with shadow
+  comparison, cutover approval, frozen evaluation.
+- Lens: reranking.
+
+**Value to measure.**
+- Questions answered without escalation.
+- Answer changes caught before promotion.
+- Disagreement rate on flagged answers.
+
+**Scope.** S1 for T4. S3 for T7 at A2.
+
+### BC6 Account research at a professional services firm
+
+**Situation.** Account teams prepare for client meetings by gathering past
+engagement documents, proposals and relationship history from the CRM.
+Preparation is inconsistent and takes hours per meeting.
+
+**Deployment.**
+- **Scheduled research and reports (T2, A2).** Before each scheduled
+  client meeting, publishes a cited account brief to that account's team
+  only. The brief covers:
+  - recent engagements;
+  - open proposals;
+  - commitments made;
+  - unresolved issues.
+
+  It combines internal documents in Server with opportunity and case data
+  that Matrix reads from Dynamics 365 Sales.
+
+**People.** The account lead owns the agent definition and its standing
+policy: which accounts, which audience, which sources. Anything outside
+that policy goes to review.
+
+**Suite.**
+- Server: engagement collections with compartments per client.
+- Matrix: the [Dynamics 365 Dataverse connector](connectors.md#microsoft-dynamics-365-connectors),
+  planned for 1.7.
+
+**Value to measure.**
+- Preparation time per meeting.
+- Briefs used versus ignored.
+- Commitments missed.
+
+**Scope.** S3, because a recurring brief at A2 needs a reviewed standing
+policy. Depends on the planned Dynamics 365 connector.
+
+### BC7 Audit readiness for pharmaceutical quality
+
+**Situation.** A pharmaceutical company's quality team must show
+inspectors which version of each standard operating procedure was in
+force on a given date, and that training and deviations were handled
+under it. Preparing an inspection binder takes weeks.
+
+**Deployment.**
+- **Compliance and audit review (T3, A0).** On an inspector's request or
+  before a scheduled inspection, assembles an evidence binder:
+  - the procedure versions effective on each requested date, using
+    point-in-time reads;
+  - related deviation and training records that Matrix reads from the
+    quality system's database;
+  - citations for every statement.
+- **Knowledge curation (T1, A1).** Flags procedures that reference
+  superseded documents, and files findings for the quality owners.
+
+**People.** Quality assurance reviews every binder before it reaches an
+inspector. The agent never sends anything outside the company. Legal
+holds block deletion of anything in the binder's scope.
+
+**Suite.**
+- Server: append-only ledger, point-in-time reads, provenance,
+  [legal hold](data-protection.md#data-residency-legal-hold-and-erasure).
+- Matrix: the quality system's database.
+
+**Value to measure.**
+- Binder preparation time.
+- Inspector follow-up requests caused by missing or wrong evidence.
+
+**Scope.** S1 for T3 at A0. S2 to add T1.
+
+### BC8 Support knowledge from resolved cases at a retailer
+
+**Situation.** A retailer's support agents resolve many cases with the
+same fixes, but the knowledge base lags behind. New support staff repeat
+investigations that others have already solved.
+
+**Deployment.**
+- **Knowledge curation (T1, A1).** Runs nightly. It:
+  - reads resolved cases that Matrix brings in from Dynamics 365 Customer
+    Service;
+  - groups repeated resolutions;
+  - drafts knowledge articles with citations to the cases;
+  - submits the drafts for the knowledge team.
+- **Support desk assistant (T7, A2).** Helps support staff find the
+  approved article for a new case.
+
+**People.** The knowledge team approves, edits or rejects each draft
+article. Customer personal data in cases is excluded from article drafts
+by the collection's policy and checked in review.
+
+**Suite.**
+- Server: knowledge collections, document submission through the core
+  `curation` set.
+- Matrix: the planned Dynamics 365 connector.
+
+**Value to measure.**
+- Articles published from case patterns.
+- Repeat investigations.
+- Time to resolve cases that a published article covers.
+
+**Scope.** S2 for T1. S3 for T7 at A2. Depends on the planned Dynamics 365
+connector.
+
+### Summary
+
+| Scenario | Templates | Scope | Planned items it depends on |
+|---|---|---|---|
+| BC1 Regulatory change | T1, T3 | S2 | Core `curation`, `audit` sets |
+| BC2 Supplier obligations | T8, T2 | S2 | SAP connector, core `memory` and `analyst` sets |
+| BC3 Clinical procedures | T7, T1 | S1, then S3 | Core `curation` set |
+| BC4 IT operations | T6, T5, T1 | S1, then S2 | Core `operator` set, events |
+| BC5 Claims guidelines | T7, T4 | S1, then S3 | Core `operator` set |
+| BC6 Account research | T2 | S3 | Dynamics 365 connector, core `analyst` set |
+| BC7 Quality audit readiness | T3, T1 | S1, then S2 | Core `audit` set, legal hold |
+| BC8 Support knowledge | T1, T7 | S2, then S3 | Dynamics 365 connector, core `curation` set |
+
+Most scenarios start at S1 or S2 and move to higher autonomy only after
+the evaluation in [AG-16](#ag-16-dry-runs-and-evaluation-before-enabling).
+That matches decision D2.
+
+## 9. Risks and limits
 
 - **Not yet verified.** This page checks the existing foundations in the
   sources. It does not show that the worker can be built at the sizes
