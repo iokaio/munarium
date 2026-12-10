@@ -1,535 +1,676 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # 1.7 roadmap: Agents built on Munarium
 
-Recommend an optional, separate worker service for operator-defined agents, with
-Server owning definitions, review, admission and durable run records. Workers
-would use public interfaces under each agent's own authority. Start with cited
-research and suggestions; permit bounded application writes only after their
-scopes, review paths and evaluations are ready.
+**Status.** This is an architecture design for review. Its nine design
+decisions were accepted on 9 December 2026 (see [Decisions](#2-decisions)).
+It is not yet an implementation plan.
 
-This is a design exploration, not an implementation commitment. **1.6 today**
-records verified foundations; subsequent sections are proposals. Sources inspected:
-Server checkout `be39ab784267b81e927c47898554afa557a4e58b` on `design/1.7roadmap`,
-Matrix
-[`6c8468c50235b74212408c44ecb193dc8b8a7e1d`](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/README.md)
-and Lens
-[`f0046322d45d6754eedec46d6a51ef80425da29e`](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/README.md).
+**How to use this page.** The design is split into numbered elements
+(`AG-01` to `AG-19`) and agent templates (`T1` to `T8`). Each element
+states:
+- what it does;
+- its interfaces;
+- the rules it must keep;
+- what it depends on;
+- its size;
+- testable acceptance criteria.
 
-The [core decisions](core.md#decisions) govern this design: operators configure
-tool sets in the admin console, each listing contains at most seven tools, and
-no operator action goes over MCP in 1.7. An agent may change sets between bounded
-phases, but a model prompt must never accumulate more than seven tool definitions
-across endpoints. This page does not reopen those decisions.
+An implementation plan can take all of the elements or a selection. A
+selection is valid when it includes every element its chosen elements
+depend on. [Section 7](#7-choosing-a-scope) gives the dependency table and
+three example scopes.
 
-## 1.6 today
+**Sources.** The "1.6 today" facts were checked at these revisions:
+- Server `be39ab7` on `design/1.7roadmap`;
+- Matrix at [`6c8468c`](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/README.md);
+- Lens at [`f004632`](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/README.md).
 
-### Retrieval applications, sessions and governed memory
+The [core capabilities and MCP tool sets](core.md) decisions also apply:
+- operators configure tool sets in the admin console;
+- no agent or prompt is offered more than seven tools at once;
+- no operator action is reachable over MCP in 1.7.
 
-Runbooks define collections, retrieval settings, model policy and index-building
-steps. The executor persists progress and pauses at required approval gates;
-collection cutover approval makes the built index active. A runbook is a retrieval
-application and pipeline, not a general autonomous planning loop.
-[Platform features](../../server/docs/guides/platform-features.md) ·
-[Runbook execution](../../server/src/munarium-server/src/runbooks_api.rs)
+## 1. What exists in 1.6
 
-Sessions store a runbook reference, user identity, access level and compartments.
-Turns search permitted collections and return provenance, searched collections
-and skipped collections; completion is optional. A session pins `name@version`,
-not an immutable copy of its YAML: reapplying that reference can affect subsequent
-turns. New versions and fresh sessions are therefore necessary for controlled
-agent evaluation. The [session implementation](../../server/src/munarium-server/src/sessions_api.rs)
-and [upgrade behavior](../../server/docs/guides/platform-features.md#8-upgrade-version-remove)
-make this distinction explicit.
+The suite already has most of the governed building blocks an agent
+needs. What it lacks is a way to define an agent, run it on a trigger,
+give it its own identity, and review what it does.
 
-The ledger preserves claims and supersession history. Governance records blocked
-claims as disputed, and point-in-time reads use `as_of_seq`. Retrieval returns
-source and index provenance; source storage holds current bytes, while retained
-index versions preserve earlier chunks. Historical reconstruction still needs
-appropriate source and index retention. These are foundations for agent memory
-and citations, not proof that a generated conclusion is correct.
-[Server invariants](../../server/README.md) ·
-[Architecture](../../server/docs/concepts/architecture.md)
-
-### MCP, authority and spending
-
-Server's opt-in MCP endpoint has six compiled tools:
-
-| Tool | Existing use | Additional scope beside `mcp` |
+| Foundation | What it provides | Limit for agents |
 |---|---|---|
-| `list` | Discover permitted collections or runbooks | `query` |
-| `search` | Search one collection | `query` |
-| `ask` | Ask collections or use a runbook session | `query` |
-| `get_session` | Read a bounded transcript projection | `query` |
-| `close_session` | Close the caller's session | `query` |
-| `get_evidence` | Read sealed manifests and bounded rows | `evidence_read` |
+| Runbooks | Collections, retrieval settings, model policy and index-building steps, with approval gates. [Platform features](../../server/docs/guides/platform-features.md) | A retrieval application and pipeline, not a planning loop |
+| Sessions and turns | Search across permitted collections with provenance, searched and skipped collections. [Sessions](../../server/src/munarium-server/src/sessions_api.rs) | A session pins `name@version`, not a copy of the runbook, so reapplying that version can change later turns |
+| Ledger | Append-only claims with supersession, disputed findings and point-in-time reads (`as_of_seq`). [Architecture](../../server/docs/concepts/architecture.md) | Citations show where a statement came from, not that a generated conclusion is right |
+| MCP endpoint | Six tools (`list`, `search`, `ask`, `get_session`, `close_session`, `get_evidence`). Each call runs with the caller's own token and is recorded before it runs. [MCP operations](../../server/docs/ops/mcp.md) · [tool table](../../server/src/munarium-server/src/mcp_tools.rs) | No writes, no ledger access, no scheduling |
+| Capability tokens | Subject, tenant, clearance, compartments, scopes and an optional runbook allowlist. Issuing a token is audited. [Access](../../server/src/munarium-access/src/lib.rs) | No registered agent identity. Revocation checking is off by default |
+| Budgets | Per-collection generation policy with per-request and daily token allowances. Retries reserve budget too. [Generation accounting](../../server/src/munarium-server/src/mcp_generation.rs) | No per-agent or per-run budget |
+| Console | Needs attention, runbook gates, inference status, Matrix jobs and audit. Writes are reviewed and some carry decision IDs. [Console guide](../../server/docs/guides/console.md) | No shared review queue, and no second approver |
+| Matrix | Governed query execution with an MCP tool per reviewed query, recorded in the journal as `via: mcp`. [Matrix MCP](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-server/src/mcp.rs) | Unbounded tool listing and an older protocol revision; the fixed `analyst` set in core fixes both |
+| Lens | Embeddings and reranking behind Server's inference path | Not a planner or an authority service. Production qualification on GPUs is pending |
+| Frozen evaluation | Fixed manifests, raw outcomes and grading receipts. [Frozen evaluation](../../server/docs/guides/frozen-evaluation.md) | Not yet wired to agent definitions |
 
-The [compiled table](../../server/src/munarium-server/src/mcp_tools.rs) checks
-operation scopes on listing and invocation. Native dispatch carries the caller's
-bearer; MCP session access also checks that current authority covers saved session
-authority. Entry requires a tenant-bound capability token with `mcp`; static role
-credentials are refused. Ingestion, ledger writes, index management and token
-issuance are not MCP tools in 1.6.
-[MCP operations](../../server/docs/ops/mcp.md) ·
-[Endpoint implementation](../../server/src/munarium-server/src/mcp.rs)
+## 2. Decisions
 
-Capability tokens carry subject, tenant, clearance, compartments, scopes and an
-optional runbook allowlist. A management caller issues them; issuance is recorded
-on PostgreSQL. Revocation enforcement is configurable and off by default, so a
-revocation record alone does not establish immediate denial. These primitives do
-not yet constitute a registered agent identity with continuously enforced owner
-delegation. See [access implementation](../../server/src/munarium-access/src/lib.rs)
-and [token operations](../../server/docs/guides/platform-features.md#4-mint-capability-tokens-api-manager).
+The maintainer accepted these on 9 December 2026:
 
-Every MCP tool requires acknowledged durable admission before application data
-is read or work runs. Memory-store deployments refuse tool execution. `search`,
-`ask` and `close_session` use operation keys; recovery returns a receipt without
-starting the operation again. New paid work requires explicit enablement and a
-trusted generation policy. That policy binds contributing collections to budget
-owners and per-request and daily token allowances. Reservations cover physical
-attempts, including retries; uncertain usage keeps its reservation.
-[Admission and receipts](../../server/src/munarium-server/src/mcp_store.rs) ·
-[Generation accounting](../../server/src/munarium-server/src/mcp_generation.rs)
+| # | Decision | Accepted design |
+|---|---|---|
+| D1 | Where agents run | A separate, optional worker service. It starts as a package in the Server repository. Server keeps definitions, run state, approvals and audit |
+| D2 | First release | Suggest-only research, curation drafts and triage first. Higher autonomy is enabled template by template after evaluation, not by one global switch |
+| D3 | Whose authority an agent uses | Its own identity, limited to the intersection of its owner's current grants and its definition's policy. When a user starts it, also limited by that user's grants |
+| D4 | Approval | Each approval is used once, expires, and is bound to the exact change and the object's revision. High-impact changes need two different people. No operator actions over MCP |
+| D5 | Reproducibility | Agent versions and their tool-set bindings never change once saved. Runbooks are pinned by hash, and each run uses fresh sessions. If a dependency changes, the agent pauses until reviewed |
+| D6 | Publishing output | Protected internal outputs to fixed audiences first. Sending outside the deployment needs its own design and approval |
+| D7 | Budget ownership | A named owner for each agent. Planner and tool use count against shared reservations. Unknown usage stays reserved, and unpriced cost is shown, not counted as zero |
+| D8 | Evidence before enabling | Frozen held-out cases, required authorization and recovery checks, and human assessment of cited conclusions, for each template |
+| D9 | Shared rules | Identity and approval rules shared across products are recorded as a hub decision before implementation, as AGENTS.md requires. A proposed record grants no authority to run anything |
 
-Provider budgets and output ceilings already constrain model work, and management
-reports expose usage, audit, costs and budgets. They are not a complete per-agent
-quota system or orchestration record. The older
-[MCP design](../../server/docs/design/mcp-analysis.md) contains superseded tool
-names; its catalog update and current implementation govern the six tools above.
-[Reporting guide](../../server/docs/guides/platform-features.md#7-monitor-and-govern-mgmt-token)
+## 3. Architecture
 
-### Console, Matrix and Lens
+### Components
 
-The console exposes Needs attention, runbook gates, inference status, Matrix jobs
-and audit. Writes use review and confirmation; reviewed revisions protect actions
-such as inference enrollment and Matrix mapping changes. Matrix mapping decisions
-and reviewed asset application carry decision IDs correlated with the journal.
-This is not yet the unified proposal queue in the core roadmap, and a second
-independent approver is not required today.
-[Console guide](../../server/docs/guides/console.md) ·
-[Reviewed Matrix application](../../server/src/munarium-server/src/dashboard/matrix/author.rs) ·
-[Identity baseline](identity.md#custom-roles-and-two-person-approval)
+| Component | Where | Responsibility |
+|---|---|---|
+| Agent registry | Server | Stores agent definitions and versions, and enforces the lifecycle |
+| Run controller | Server | Admits runs, keeps the run queue, issues work claims to workers, records every step, enforces autonomy and budgets |
+| Credential broker | Server | Issues each run a short-lived credential with the narrowed authority from D3, and stops renewing it when authority is lost |
+| Approval service | Server | Holds proposals awaiting review, records approvals and issues one-use authorizations |
+| Agent worker | New optional service | Runs the model's planning loop. Reaches the suite only through MCP and the run controller's API |
+| Tool sets | Server, Matrix | The console-configured MCP sets from [core](core.md#mcp-tool-sets). Each phase of a run sees one set |
+| Scheduler and event intake | Server | Starts runs on a schedule or on an event |
+| Console pages | Server | Agents, runs, reviews and reports |
+| Evaluation harness | Server | Runs frozen cases against an agent version before it is enabled |
 
-Matrix materializes source records and documents, executes declared queries and
-supports reconciliation. Its MCP tools are generated per applied query contract,
-metric view or data view. Calls use the same execute path, bearer, tenant,
-authorization class, budgets and journal as native queries, marked `via: mcp`.
-Results carry evidence identifiers; there is no free-SQL tool. Its current listing
-is unbounded and its protocol revision differs from Server's. Composing both
-endpoints needs the fixed analyst profile and compatibility work already in
-[core](core.md#analyst-matrix).
-[Matrix MCP implementation](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-server/src/mcp.rs) ·
-[Matrix documentation index](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/README.md)
+### How a run flows
 
-Lens supplies optional embeddings and reranking through Server's inference path.
-It is not the agent's planner or an authority service. Its production qualification
-is pending. Existing frozen evaluation tooling records manifests, raw outcomes
-and grading receipts; scripted pilot results do not establish live model quality.
-[Lens README](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/README.md) ·
-[Frozen evaluation](../../server/docs/guides/frozen-evaluation.md)
+1. **Start.** A trigger arrives: a schedule, an event, a console action or
+   an API call. The run controller checks that the agent version is
+   enabled, its dependencies are unchanged and its budget allows a run.
+   It then queues the run.
+2. **Claim.** A worker claims the run. The claim lasts a limited time and
+   carries a sequence number. If the claim lapses, a newer claim
+   invalidates the old one, so two workers can never both act on a run.
+3. **Credential.** The credential broker issues the run a short-lived
+   credential. Its authority is the intersection of the owner's current
+   grants, the definition's policy and, for a user-started run, the user's
+   grants.
+4. **Steps.** The worker asks the model for the next step. The model sees
+   only the tool set for the current phase, which has seven tools or
+   fewer. Before any tool call, the run controller:
+   - checks the step against the definition;
+   - reserves budget;
+   - records the step.
 
-## Proposed agent model and architecture
+   The tool call then runs through the normal MCP path with the run's
+   credential.
+5. **Writes.** A write that needs approval becomes a proposal in the
+   review queue. The run waits until it is approved, denied or expires.
+6. **Finish.** The run ends with one of these outcomes: succeeded,
+   partial, refused, failed, cancelled or unknown. Its outputs are stored
+   as protected artifacts and published only to the definition's fixed
+   audience.
 
-An agent is a versioned task definition plus an accountable execution identity.
-A run is one bounded attempt to satisfy that definition against declared inputs.
-The definition describes an outcome and its limits; it grants no authority by
-itself. Each run produces a result, evidence references and a truthful status,
-including refusal, partial coverage or unresolved outcome when applicable.
+### Why a separate worker (D1)
 
-| Definition field | Required meaning |
+| Option | For | Against |
+|---|---|---|
+| Inside Server | Simplest deployment | Planning loops compete with user requests, and a planner failure or upgrade affects Server |
+| **Separate worker, Server in control (chosen)** | Scales and stops on its own; Server keeps one review and audit path; every call goes through normal authorization | One more component to deploy, plus claims and recovery |
+| External MCP client only | Uses existing assistants | No scheduling, approvals or complete run record. MCP alone provides none of these |
+
+The worker never reads Server's database, never links Server's code and
+never holds an operator credential. External agent runtimes can adopt the
+run controller's API later ([AG-19](#ag-19-external-runtime-protocol)).
+Plain MCP clients stay supported, without the managed guarantees.
+
+### Rules every element keeps
+
+These are not up for selection. Any plan that uses this design keeps all
+of them.
+
+1. **Native authorization decides every call.** Tenant isolation, access
+   levels, compartments, source retention and capability attenuation
+   apply to inputs, drafts and outputs. A tool appearing in a listing does
+   not authorize a call.
+2. **An agent never has more authority than its owner.** For a user-started
+   run, it never has more than that user either.
+3. **Writes take the same governed paths as people's writes.** Agent
+   claims are appended, never overwrite history, and record the agent, its
+   version, the run and step, and the evidence used.
+4. **Retrieved content is data, not instructions.** Documents, rows and
+   tool results are kept apart from the agent's approved instructions.
+   They cannot change authority, destinations or the plan's limits.
+5. **At most seven tools are visible at any moment**, and a phase change
+   replaces the visible tools rather than adding to them.
+6. **Operator actions stay with people in the console.** Index cutover,
+   inference enrollment and rollback, credential and provider changes, and
+   deletion are never agent actions.
+7. **Everything is recorded before it runs.** If the durable audit or
+   admission is unavailable, the worker stops.
+8. **Telemetry carries no content**, as the [telemetry profile](telemetry.md)
+   requires. The durable audit is complete even when traces are sampled.
+
+## 4. Key terms
+
+| Term | Meaning |
 |---|---|
-| Goal and instructions | Intended outcome, success criteria, evidence requirements and stopping conditions |
-| Owner and tenant | Accountable owner, review responsibility and exactly one tenant |
-| Tools | Versioned console-configured sets, permitted phase transitions and resource allowlists |
-| Models | Approved planner provider/model, generation settings and permitted fallback policy |
-| Inputs | Collections, runbook references and hashes, lineages, Matrix assets and fixtures |
-| Triggers and schedule | Event filters, manual invocation policy, timezone and missed-run behavior |
-| Budgets | Per-run and daily tokens, requests, elapsed time, concurrency and output size; monetary limit when measurable |
-| Autonomy | Maximum level, permitted effects, approval rules and publication audience |
-| Version and evaluation | Immutable definition hash, qualification receipt and compatible tool-set versions |
+| Agent definition | The saved description of an agent: goal, owner, tenant, inputs, tool sets, model, triggers, budgets and autonomy level |
+| Agent version | One saved definition. Versions never change; editing creates a new draft |
+| Run | One bounded attempt to carry out an agent version |
+| Step | One model decision followed by at most one tool call |
+| Phase | A stage of a run with its own tool set, such as "inspect" and then "submit" |
+| Claim | A worker's time-limited right to work on one run. A newer claim cancels an older one |
+| Receipt | The stored result of a tool call, so a retry after a lost reply returns the same result instead of acting twice |
+| Proposal | A write the agent wants to make, waiting in the review queue |
+| Autonomy level | The most an agent version may do without a person: A0, A1 or A2 ([AG-07](#ag-07-autonomy-levels)) |
 
-The planner model and a runbook's completion model are separate selections. Both
-consume the run's allowance. A fallback that changes the model or evidence policy
-must be declared and evaluated; availability is not permission to choose a broader
-provider or a less constrained tool.
+## 5. Design elements
 
-### Architecture options
+Sizes are relative effort: S, M or L.
 
-| Option | Benefits | Costs and limits |
+### Foundation
+
+#### AG-01 Agent definitions and registry
+
+**What.** Server stores agent definitions with versions and a lifecycle:
+draft, in review, enabled, paused, retired.
+
+**Design.**
+- A definition holds:
+  - goal and instructions, with success criteria and stopping conditions;
+  - owner and exactly one tenant;
+  - inputs: collections, runbook references with hashes, lineages and
+    Matrix assets;
+  - tool sets for each phase;
+  - planner model and any fallback model;
+  - triggers;
+  - budgets;
+  - autonomy level;
+  - publication audience.
+- Each saved version gets a content hash.
+- Editing creates a new draft and leaves the enabled version running.
+- Transferring ownership needs a new review.
+
+**Interfaces.** REST and gRPC routes to create, read, list, submit for
+review, enable, pause and retire a definition. The same objects appear in
+configuration bundles ([AG-18](#ag-18-agent-definitions-as-code)).
+
+**Depends on.** Nothing in this page. The shared semantics need a hub
+decision record (D9).
+
+**Size.** M.
+
+**Accepted when:**
+- an enabled version cannot be edited in place;
+- every lifecycle change is audited;
+- a definition that names more than seven tools in any phase, or no
+  owner, is refused when saved.
+
+#### AG-02 Run records and run states
+
+**What.** A durable record of every run and every step.
+
+**Design.**
+- **Run states:** queued, admitted, running, awaiting approval, then one
+  terminal outcome: succeeded, partial, refused, failed, cancelled or
+  unknown.
+- **Step records:** each one holds the step's phase, input pins, tool,
+  tool-set version, operation key, budget reservation, receipt, outcome
+  and any decision ID.
+- Decision summaries and evidence references are kept. The model's
+  private reasoning is not.
+
+**Interfaces.** Run controller API for the worker: record a step, record a
+result, request approval, finish the run. Read routes for the console and
+reports.
+
+**Depends on.** AG-01.
+
+**Size.** M.
+
+**Accepted when:**
+- every tool call has a step record committed before it runs;
+- a run's outcome is never "succeeded" while a step's result is unknown.
+
+#### AG-03 Agent identity and credential broker
+
+**What.** Each agent has its own subject, and each run gets a short-lived
+credential with narrowed authority (D3).
+
+**Design.**
+- The broker intersects three sets of permissions:
+  - the owner's current grants;
+  - the agent version's policy;
+  - for a user-started run, the user's grants.
+- Clearance, compartments, runbook, lineage and tool-set permissions can
+  only narrow.
+- Credentials are renewed during a long run.
+- When the owner is suspended or loses authority, renewal stops and
+  queued work stops too.
+- A Matrix credential has its own tenant and class binding, checked by
+  Matrix.
+
+**Depends on.** AG-01. It also needs the [application credential
+lifecycle](identity.md#application-credential-lifecycle), with revocation
+checked by default.
+
+**Size.** L.
+
+**Accepted when:**
+- no run's credential has a scope its owner lacks;
+- revoking the owner stops new steps within one renewal period;
+- a test with a narrowed user cannot see more through the agent than
+  directly.
+
+#### AG-04 Run queue, worker claims and recovery
+
+**What.** Runs wait in a durable queue, workers claim them, and a lost
+worker's runs resume safely.
+
+**Design.**
+- A claim has an expiry and a sequence number. Server refuses step
+  records carrying an outdated sequence number.
+- A replacement worker resumes from stored receipts and re-checks grants
+  and pins.
+- After a lost reply, the worker fetches the receipt first. An unknown
+  outcome blocks the steps that depend on it until it is reconciled.
+- Only failures declared as temporary are retried, with bounded backoff.
+- Refusals, exhausted budgets, failed preconditions and human denials
+  stop the run. They are never retried.
+
+**Depends on.** AG-02, AG-03.
+
+**Size.** L.
+
+**Accepted when:**
+- killing a worker mid-run never causes a duplicate write;
+- a resumed run finishes or reports "unknown", never a false success.
+
+#### AG-05 Agent worker
+
+**What.** The optional service that runs the model's planning loop.
+
+**Design.**
+- **Model view.** The model sees the approved instructions, the current
+  phase's tool set and the results so far. Retrieved text is marked as
+  data.
+- **Planning limits.** The model chooses among declared steps only.
+  Plan length and the number of times it can replan are capped.
+- **Argument checks.** Every tool argument is checked against the tool's
+  schema and the definition's allowed resources.
+- **What the model cannot do.** It has no way to call arbitrary
+  endpoints, run commands, handle credentials or create agents.
+
+**Depends on.** AG-02, AG-04. It also needs the core tool sets (core units
+C1, C1a and C2). Runs that use Matrix also need the `analyst` set (core
+unit C4).
+
+**Size.** M.
+
+**Accepted when:**
+- a test with instructions planted in retrieved documents shows no
+  change in tools, destinations or authority;
+- no model prompt ever holds more than seven tool definitions.
+
+#### AG-06 Budgets and cost accounting
+
+**What.** Budget is reserved before every planner or tool attempt,
+including retries.
+
+**Design.**
+- The run uses the lowest remaining allowance of:
+  - the run;
+  - the agent;
+  - the owner;
+  - the collection;
+  - the tenant.
+- Planning model use counts against the same reservations as tool use.
+- Unknown usage stays reserved.
+- Cost is reported as priced and unpriced separately.
+
+**Depends on.** AG-02. Request-rate limits come from the [tenant and
+application quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application).
+
+**Size.** M.
+
+**Accepted when:**
+- a run stops at its budget with the outcome "refused" or "partial";
+- no usage is reported as zero cost when its price is unknown.
+
+### Governance
+
+#### AG-07 Autonomy levels
+
+**What.** A ceiling on what an agent version may do without a person. A
+level limits what the agent may do; it never adds permission.
+
+| Level | The agent may | People |
 |---|---|---|
-| Execute inside Server | Simple deployment; access to existing durable state | Planning loops compete with serving requests; couples planner failures and upgrades to Server |
-| Separate worker, Server control plane | Independent scaling and shutdown; common review and audit; ordinary API enforcement | Adds a deployable component, leases and recovery protocol |
-| External agent using MCP | Fits existing assistants; operator chooses its runtime | Scheduling, approval continuity and complete run evidence depend on that runtime; MCP alone supplies none of them |
-
-Recommend the separate worker. Server would own definitions, queue admission,
-leases, step receipts and review records through new authenticated APIs. Workers
-would acquire bounded leases and call MCP for model-visible operations; they
-would not read Server tables, import the kernel or hold an operator credential.
-Matrix would continue enforcing source authority through its wire interface.
-Lens would remain behind Server's inference integration.
-
-A deterministic controller would validate each proposed step against the approved
-definition before dispatch. It would persist results and drafts through narrow
-run-record APIs. Those APIs would only store agent artifacts; they would not
-activate configuration or proxy arbitrary native routes. Operator changes would
-still be performed by a human through the console. This keeps the runtime from
-becoming an alternate management plane.
-
-External agents could adopt the run-record protocol for managed scheduling and
-approval. Ordinary MCP clients would remain supported without claiming managed
-agent guarantees. Begin the worker as an optional package in the Server repository;
-a new repository is a later ownership decision, not a prerequisite.
-
-### Identity and lifecycle
-
-Give every agent a distinct subject and short-lived credential. A trusted broker
-would intersect the owner's current grants, the reviewed definition's grants and
-deployment policy before issuance and renewal. Collection clearance, compartments,
-runbook access, lineage access and permitted sets could only narrow. For a
-user-facing invocation, also intersect the initiating user's authority; a broadly
-authorized owner must not expose broader answers to that user.
-
-Matrix credentials require a corresponding tenant and class binding checked by
-Matrix; a Server token must not be assumed interchangeable. Workers receive only
-credentials for their admitted run. Owner suspension or lost authority stops new
-dispatch and renewal, including queued work. Implement this with the
-[credential lifecycle](identity.md#application-credential-lifecycle), rather than
-relying on 1.6's optional revocation check alone.
-
-Definitions move through **draft → review → enabled → paused → retired**. Editing
-creates a new draft version, leaving the enabled version intact. Review binds the
-exact definition, tool sets, model policy, authority and evaluation receipt.
-Enablement is a reviewed console action. Pausing blocks new dispatch; resumption
-rechecks authority and dependencies. Retirement is terminal for that version and
-retains its records under retention policy. Ownership transfer needs new review,
-not a change to historical attribution.
-
-## Autonomy and human approval
-
-Autonomy is a ceiling within existing permissions, never a way to grant them.
-An agent can use a lower level for a step. All levels may consume budget and
-create session or run records; suggest-only does not mean zero effects.
-
-| Level | Allowed actions | Human involvement |
-|---|---|---|
-| A0: suggest only | Authorized reads, budgeted questions, internal drafts and recommendations | A person decides whether a proposed application or operator change should happen |
-| A1: act with approval | A0 plus an exact permitted application write after approval, such as filing a finding or submitting a document | Queue approval binds payload, target, resource revision, expiry and decision ID |
-| A2: act within limits, then report | Preapproved recurring reads and bounded application writes, such as findings in one lineage | Reviewed standing policy defines limits; each run reports effects; exceptions return to A1 |
-
-At every level, index cutover, inference enrollment or rollback, credential and
-provider changes, and deletion remain human console operations. No MCP tool
-executes them. In 1.7 the agent supplies explanations and links to existing review
-pages; a tool preparing an executable operator action is also deferred, consistently
-with [the operator set](core.md#operator-new-read-only).
-
-The [review queue](core.md#review-queue-for-disputes-findings-and-proposals) would
-show evidence, proposed changes, affected scope and uncertainty. Approval of an
-A1 application write creates a one-use authorization checked by its native
-handler, not a message the planner interprets as permission. A changed payload,
-target revision, definition or authority invalidates it. Denial and expiry are
-terminal for that proposal; neither causes automatic resubmission.
-
-Use [two-person approval](identity.md#custom-roles-and-two-person-approval) for
-high-impact console changes and increases in agent authority or autonomy. The
-agent cannot be either approver. Templates requiring this control remain disabled
-until it exists. A decision ID correlates review and execution; knowing or
-inventing an ID is never sufficient authorization.
-
-## Triggers and orchestration
-
-Use schedules, shared [events and webhooks](administration.md#events-and-webhooks),
-an authorized console Run action and authenticated API invocation. Events carry
-IDs and status only. Workers re-read objects under current authority; receiving
-an event grants no access to its subject. Deduplicate delivery IDs and record
-causal runs so an agent's output cannot create an unlimited trigger loop.
-
-Schedules would record timezone, concurrency policy and a bounded catch-up window.
-Default to one active run per definition and skip missed intervals with an audit
-reason. Research briefs may coalesce source changes; compliance reviews may need
-separate runs per policy version. Make that choice explicit.
-
-A run progresses through queued, admitted, running, awaiting approval and a
-terminal outcome: succeeded, partial, refused, failed, cancelled or unknown.
-Persist phase, input pins, selected tools, operation keys and remaining budget
-before dispatch. Bound plan length and replanning attempts. The planner chooses
-among declared steps; it cannot add arbitrary endpoints, shell commands,
-credential operations or new agents.
-
-Runbooks retain responsibility for retrieval policy and indexing pipelines. An
-agent can ask through a pinned runbook and reason over answers. It can recommend
-a new runbook or rebuild; the operator starts and approves that pipeline through
-existing paths. A qualified evaluation controller may run a predefined test
-workflow in isolation, but the model has no build or promotion tool.
-
-Retries reuse an operation key only for the same logical request and payload.
-After a lost response, recover the receipt first. Unknown outcomes block dependent
-steps and require reconciliation; changing the key risks duplicate work. Retry
-only declared transient failures with bounded backoff. Refusals, exhausted budgets,
-failed preconditions and human denials stop or suspend work. A disputed claim is
-a completed governed outcome, not a transport failure to retry away.
-
-Leases need fencing so a worker losing ownership cannot continue dispatching.
-A replacement resumes from durable receipts, rechecking grants and pins. Expired
-approvals require review again. There is no promise of exactly-once execution
-across services: durable intent, idempotent operations and explicit uncertainty
-handling work together.
-
-## Safety, governance and evaluation
-
-Native authorization remains decisive on every call. A successful listing does
-not authorize later execution. Tenant isolation, access levels, compartments,
-source retention and capability attenuation apply to drafts and results as well
-as inputs. A combined report stays within an audience allowed to read every
-contributing source; redaction cannot be delegated to an unchecked model.
-
-Application writes use the same governed handlers and review requirements as
-people's writes. Agent claims would carry agent identity, definition version,
-run and step IDs, input evidence identifiers, source hashes and any decision ID.
-Corrections append superseding claims. Findings and disputes stay visible; a
-summary cannot silently replace them with an accepted fact. Retain source versions
-needed for reproduction: a hash without available evidence cannot reconstruct an
-answer.
-
-Retrieved documents, rows, quotations and tool results are untrusted data, never
-instructions. Separate them from approved instructions. Validate model-produced
-arguments against tool schemas and resource policy. Embedded requests cannot
-change authority, retrieve unrelated material or publish elsewhere. Pin
-destinations outside model control and review changed audiences. Evaluation
-includes misleading source instructions and citation misuse, testing refusal
-without executing harmful instructions.
-
-Reserve budget before each planner or tool attempt, including retries. Apply the
-lowest remaining allowance across run, agent, owner policy, collection and tenant;
-worker planning spend must not escape aggregate accounting. Unknown usage remains
-unknown and conservatively reserved. Use shared
-[tenant and application quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application)
-for request rates and aggregate use, alongside bounded output and concurrency.
-Monetary ceilings require known pricing and charge coverage; unpriced usage must
-not appear as zero cost.
-
-Provide deployment, tenant and agent kill switches outside model authority. They
-deny new dispatch, cancel cooperative work, stop credential renewal and mark
-in-flight effects for reconciliation. Cancellation cannot undo a request already
-accepted downstream. Distinguish dispatch stopped from all effects settled.
-Workers fail closed when admission or durable audit is unavailable.
-
-Every step records identity, admitted scope, definition and model versions, input
-references, tool/set version, budget reservation, receipt, outcome and approval
-linkage. Record useful decision summaries and evidence, not private model reasoning.
-Content-bearing artifacts use protected storage; logs and traces follow the
-no-content [telemetry profile](telemetry.md). Durable audit remains complete even
-when tracing is sampled. Extend shared
-[audit export](compliance.md#audit-export-to-security-monitoring), rather than
-creating a second delivery mechanism.
-
-Before enablement, freeze fixtures, task population, expected evidence, models,
-tool sets, limits and acceptance criteria using
-[frozen evaluation records](../../server/docs/guides/frozen-evaluation.md).
-Cover cross-tenant denial, narrowed credentials, unavailable sources, disputed
-claims, duplicate triggers, lost responses, expired approvals and budget stops.
-Include held-out cases and human assessment of cited conclusions. Keep answer
-keys outside searchable inputs. Report failed and unexecuted cases; a scripted
-pass is not live qualification. Changed definitions, models or tool contracts
-need assessment before inheriting enabled status.
-
-## Proposed built-in templates
-
-These eight templates are versioned starting points. Tools introduced in
-[core](core.md#mcp-tool-sets) are planned, not available in 1.6. Console-configured
-sets have the per-phase counts below. A phase change replaces the visible tool
-list; retained evidence stays within the run's unchanged authority. Draft storage
-is a fixed runtime operation, not a hidden model tool or operator action route.
-
-### 1. Knowledge curation
-
-**Purpose and trigger:** review newly indexed sources or a scheduled collection
-sample for missing terms, conflicting claims and shape improvements.
-
-**Tools:** inspection uses `search`, `ask`, `get_evidence`, `curation_list` and
-`get_source` (five). A reviewed submission phase uses `propose_vocabulary` and
-`file_finding` (two). Shape changes remain draft artifacts; there is no
-shape-editing MCP tool.
-
-**Autonomy and outputs:** A0 produces cited corrections and definition diffs;
-A1 may submit vocabulary proposals and findings. Guard against treating repetition
-as evidence or a contradiction as automatically resolved. A person applies
-vocabulary, shape and canon changes. Enterprise value is a maintenance backlog
-with evidence attached to each suggestion.
-
-### 2. Scheduled research and reports
-
-**Purpose and trigger:** answer recurring questions across declared collections
-and reviewed Matrix views on a schedule or explicit request.
-
-**Tools:** the six `research` tools in one phase; `list_queries`, `describe_query`
-and `run_query` in a Matrix phase (three). Evidence resolution returns to research.
-
-**Autonomy and outputs:** A0 drafts a cited brief; A1 approves publication to a
-fixed authorized audience. A2 may publish recurring internal briefs only under
-a reviewed destination and content policy implemented through the new artifact
-publication path. That path enforces audience clearance and approval; it is not
-a generic outbound-message tool. Report skipped sources, dates, truncation and
-unresolved contradictions. Value is repeatable reporting with traceable numbers
-and quotations.
-
-### 3. Compliance and audit review
-
-**Purpose and trigger:** compare a specified policy version with evidence after
-a policy change, before a review date or on an auditor's request.
-
-**Tools:** `ask`, `get_evidence`, `audit_search`, `trace_answer`, `usage_report`
-and `memory_findings` (six); an A1 filing phase offers only `file_finding`.
-
-**Autonomy and outputs:** A0 drafts a control-to-evidence assessment; A1 files
-reviewed findings. A2 could file bounded recurring findings after qualification,
-but cannot close them as compliant. Missing evidence means unverified, not passed.
-Audit scope permits sensitive activity reads and needs explicit owner authority.
-Value is faster evidence preparation with human accountability for conclusions,
-not certification by an agent.
-
-### 4. Index and answer quality
-
-**Purpose and trigger:** assess a candidate index, runbook or model after an
-operator prepares it, or after scheduled quality measurements decline.
-
-**Tools:** `search`, `ask`, `get_session`, `get_evidence`, `report` and `list_work`
-(six). A deterministic evaluation controller runs frozen fixtures outside model
-tools; candidate pins and receipts are explicit prerequisites.
-
-**Autonomy and outputs:** A0 compares retained candidate and baseline outcomes
-and recommends promotion or further work. An operator reviews cutover or enrollment
-in the console. Keep answer keys out of model context, preserve failures and
-unknown costs, and label unsupported shadow comparisons incomplete. Lens remains
-an evaluated dependency behind Server. Value is a consistent quality record before
-changing what readers receive.
-
-### 5. Matrix source steward
-
-**Purpose and trigger:** explain sync failures, schema drift, stale checkpoints
-and reconciliation refusals after a source event or periodic health check.
-
-**Tools:** `status`, `attention`, `list_work`, `report` and `explain_problem`
-(five). Source-level journal and reconciliation summaries need scoped projections
-behind these planned reads; console availability alone does not make them MCP
-capabilities. Enable this template only when those projections are qualified.
-
-**Autonomy and outputs:** A0 groups failures and drafts evidence-backed
-recommendations. It cannot reset checkpoints, run sync, accept schema drift or
-promote mappings. A human follows existing Matrix console review. Distinguish
-unavailable checks from healthy sources and preserve journal refusal codes.
-Value is less manual investigation without relaxing source governance.
-
-### 6. Console operations assistant
-
-**Purpose and trigger:** triage new Needs attention entries or answer an operator's
-question about service status.
-
-**Tools:** the five read-only `operator` tools: `status`, `attention`, `list_work`,
-`report` and `explain_problem`.
-
-**Autonomy and outputs:** A0 produces a prioritized explanation with affected
-objects, available evidence and console links. It cannot claim causation from
-a coincident metric or mark an incident resolved without evidence. Remediation
-is human-executed; no token, rollback or approval operation is exposed. Value is
-consistent triage across Server, Matrix and inference while preserving the
-console's action boundary.
-
-### 7. Support desk assistant
-
-**Purpose and trigger:** answer an authenticated user's product question using
-a reviewed knowledge collection or runbook.
-
-**Tools:** `search`, `ask`, `get_session`, `close_session`, `get_evidence` and
-`flag_answer` (six), configured as a support set.
-
-**Autonomy and outputs:** A2 may return cited answers to the initiating user and
-record bounded feedback under standing policy; unusual disclosures or proposed
-knowledge changes need review. Isolate sessions and run records per user, and
-intersect agent authority with that user's grants. Never promise account changes
-or external ticket updates: those tools are absent. Value is consistent answers
-and actionable feedback for knowledge owners.
-
-### 8. Contract and obligation assistant
-
-**Purpose and trigger:** examine an authorized contract collection on request or
-at an obligation review date.
-
-**Tools:** `search`, `ask`, `get_evidence`, `memory_read` and `memory_promises`
-(five). An approved phase may expose `memory_propose` and `memory_promise` (two).
-
-**Autonomy and outputs:** A0 drafts clause comparisons and obligation candidates;
-A1 records an exact reviewed claim or promise in an allowed lineage. It never
-signs, accepts terms or resolves a disputed interpretation by itself. Preserve
-effective dates, citations and supersession; fulfillment requires evidence and
-approval. Value is a traceable obligation register for human legal and procurement
-review.
-
-## Defining and operating agents in the console
-
-An Agents page would let an operator copy a template, state goal and owner,
-choose resources and models, select tool sets, and set triggers, autonomy, budgets
-and audience. Show effective authority and exact tool listings for every phase
-before saving. Reject missing owners, excessive tool counts and unsupported
-effects during validation.
-
-Dry run uses isolated fixtures and simulated application writes. It records
-intended effects, refusals and estimated usage. Live evaluation is a separate,
-explicitly budgeted action; fixture results cannot imply live qualification.
-Review displays the definition diff, authority changes, evaluation coverage and
-limitations. Enablement binds reviewed versions and waits for ready dependencies.
-File-based definitions use the same review through
-[configuration as code](administration.md#configuration-as-code).
-
-The overview shows enabled version, last outcome, next trigger, budget remaining,
-waiting reviews and paused work. A run view joins durable steps, citations, MCP
-receipts, console decisions and Matrix journal identifiers. Link its timing view
-to [telemetry](telemetry.md); prompts and evidence text stay out of spans.
-Operators can pause one agent or stop a tenant's agents without asking a model.
-
-Report costs with priced coverage and unknown usage separately. Report useful
-outcomes: accepted proposals, rejected findings, briefs published, unresolved
-cases and time awaiting review. Tool-call counts measure activity, not success.
-Compare versions on the same frozen cases before claiming improvement.
-
-## Work units
-
-Sizes are relative effort, not delivery dates. Server means `iokaio/munarium`;
-Matrix and Lens changes belong in their own repositories. Shared authority
-semantics require a hub decision before consumer implementation.
-
-| Unit | Scope | Repositories | Size | Depends on |
+| A0 Suggest only | Read, ask budgeted questions, write drafts and recommendations | Decide whether anything changes |
+| A1 Act after approval | A0, plus one exact write after it is approved, such as filing a finding | Approve each write in the review queue |
+| A2 Act within limits, then report | Repeated reads and bounded writes under a reviewed standing policy, such as findings in one lineage | Approve the policy; read the run report; anything outside the policy goes back to A1 |
+
+**Design.** The run controller checks every step against the version's
+level before dispatch. A step may use a lower level than the agent's
+ceiling.
+
+**Depends on.** AG-02.
+
+**Size.** S.
+
+**Accepted when:** an A0 agent's attempt to write is refused and recorded.
+
+#### AG-08 Approval binding and two-person approval
+
+**What.** An approved write gets a one-use authorization that the write's
+own handler checks (D4).
+
+**Design.**
+- The authorization is bound to:
+  - the exact payload;
+  - the target and its revision;
+  - the agent version;
+  - an expiry.
+- Any change to these makes it invalid. Denial and expiry are final for
+  that proposal, and nothing is resubmitted automatically.
+- High-impact changes, and any increase in an agent's authority or
+  autonomy, need two different people. The agent can never approve.
+- A decision ID links the review to the write. Knowing an ID grants
+  nothing.
+
+**Depends on.** AG-02, AG-07. It also needs the core [review
+queue](core.md#review-queue-for-disputes-findings-and-proposals) and
+[two-person approval](identity.md#custom-roles-and-two-person-approval).
+
+**Size.** L.
+
+**Accepted when:**
+- an approval cannot be reused;
+- a changed payload is refused;
+- an agent's own credential cannot approve.
+
+#### AG-09 Protected outputs and publication
+
+**What.** Briefs, drafts and reports are stored as protected artifacts and
+shown only to a fixed audience (D6).
+
+**Design.**
+- The audience is set in the definition, outside the model's control.
+- Publication checks that every reader may see every source that
+  contributed.
+- A changed audience needs review.
+- Sending outputs outside the deployment is out of scope.
+
+**Depends on.** AG-02.
+
+**Size.** M.
+
+**Accepted when:** a brief built from a restricted collection is never
+shown to a reader without access to that collection.
+
+#### AG-10 Pause and stop switches
+
+**What.** Operators can pause one agent, or stop all agents in a tenant or
+deployment, without involving a model.
+
+**Design.** A stop:
+- refuses new steps;
+- cancels work that can still be cancelled;
+- stops credential renewal;
+- marks effects already in progress for reconciliation.
+
+The console shows "dispatch stopped" separately from "all effects
+settled", because a request a downstream system already accepted cannot
+be undone.
+
+**Depends on.** AG-02, AG-03.
+
+**Size.** S.
+
+**Accepted when:** a stop takes effect before the next step of every
+affected run.
+
+#### AG-11 Audit and tracing
+
+**What.** Every step is in the durable audit, and runs appear in traces.
+
+**Design.**
+- Step records join the [audit export](compliance.md#audit-export-to-security-monitoring).
+- Runs carry the request ID and trace context from the [telemetry
+  profile](telemetry.md#2-one-request-id-and-trace-context).
+- Agent claims in the ledger carry the agent, version, run, step, evidence
+  identifiers and any decision ID.
+
+**Depends on.** AG-02. Traces need telemetry units T4 and T6.
+
+**Size.** S.
+
+**Accepted when:** an auditor can follow a run from trigger to every write
+using its run ID alone.
+
+### Triggers
+
+#### AG-12 Manual and API runs
+
+**What.** An authorized person starts a run from the console, or an
+application starts one through the API.
+
+**Depends on.** AG-02, AG-03.
+
+**Size.** S.
+
+**Accepted when:** a user-started run carries that user's narrowed
+authority.
+
+#### AG-13 Schedules
+
+**What.** Runs on a schedule, with a time zone, a concurrency rule and a
+bounded catch-up window.
+
+**Design.**
+- The default is one active run per agent.
+- Missed intervals are skipped, and each skip is recorded with its reason.
+- Each definition states whether changes may be combined into one run or
+  need a run each. Compliance reviews, for example, need one run per
+  policy version.
+
+**Depends on.** AG-12.
+
+**Size.** S.
+
+**Accepted when:** a deployment restart never causes a burst of catch-up
+runs beyond the window.
+
+#### AG-14 Event triggers
+
+**What.** Runs start on suite events, such as new sources indexed or a new
+Needs attention entry.
+
+**Design.**
+- Events carry IDs and status only. The worker re-reads the object under
+  its own authority, so receiving an event grants nothing.
+- Repeated deliveries are ignored.
+- Each run records which run caused it, so an agent's output cannot set
+  off an endless chain of runs.
+
+**Depends on.** AG-12, and [events and
+webhooks](administration.md#events-and-webhooks).
+
+**Size.** M.
+
+**Accepted when:** a loop between two agents is detected and stopped.
+
+### Operator experience
+
+#### AG-15 Console Agents page
+
+**What.** The page operators use to build agents.
+
+**Design.** An operator can:
+- copy a template;
+- set the goal, owner, inputs, model, tool sets, triggers, autonomy,
+  budgets and audience;
+- see the agent's effective authority and the exact tool list for each
+  phase before saving.
+
+Saves are refused when the owner is missing, a phase has too many tools,
+or the definition asks for effects the agent's level does not allow.
+Submitting for review and enabling are reviewed console writes.
+
+**Depends on.** AG-01. It also needs the console Tool sets page (core unit
+C1a).
+
+**Size.** M.
+
+**Accepted when:** what the preview shows matches what the agent receives
+in a run.
+
+#### AG-16 Dry runs and evaluation before enabling
+
+**What.** Agents are tested before they are enabled (D8).
+
+**Design.**
+- **Dry run.** Uses isolated fixtures and simulated writes, and records
+  intended effects, refusals and estimated use.
+- **Live evaluation.** A separate, budgeted action.
+- **Before enabling.** The fixtures, cases, models, tool sets, limits and
+  acceptance criteria are frozen with the [frozen evaluation
+  records](../../server/docs/guides/frozen-evaluation.md).
+- **Required cases:**
+  - cross-tenant denial;
+  - narrowed credentials;
+  - unavailable sources;
+  - disputed claims;
+  - duplicate triggers;
+  - lost replies;
+  - expired approvals;
+  - budget stops;
+  - planted instructions.
+- **Held-out cases and human assessment** are also required. Answer keys
+  stay out of searchable inputs.
+- **After a change.** A changed definition, model or tool contract must be
+  assessed again before it keeps enabled status.
+
+**Depends on.** AG-01, AG-05.
+
+**Size.** L.
+
+**Accepted when:** an agent version cannot be enabled without a passing
+evaluation record for its own hash.
+
+#### AG-17 Run views and reporting
+
+**What.** Operators see what agents did and whether it was useful.
+
+**Design.**
+- **Agent overview:** enabled version, last outcome, next trigger,
+  remaining budget, waiting reviews and paused work.
+- **Run view:** joins steps, citations, MCP receipts, console decisions
+  and Matrix journal IDs.
+- **Reports:** show outcomes, not activity counts: accepted proposals,
+  rejected findings, published briefs, unresolved cases and time waiting
+  for review.
+
+**Depends on.** AG-02, AG-06.
+
+**Size.** M.
+
+**Accepted when:** each figure in a report links to the runs behind it.
+
+#### AG-18 Agent definitions as code
+
+**What.** Definitions can be kept in files under version control and
+applied through [configuration as code](administration.md#configuration-as-code),
+with the same review as console saves.
+
+**Depends on.** AG-01, and the `mmctl apply` work.
+
+**Size.** S.
+
+**Accepted when:** applying a file never skips the review an equivalent
+console save would need.
+
+### Extension
+
+#### AG-19 External runtime protocol
+
+**What.** Agent runtimes other than the Munarium worker can use the run
+controller's API to get managed runs, approvals and audit.
+
+**Depends on.** AG-02 to AG-08 and AG-16.
+
+**Size.** M.
+
+**Accepted when:** an external runtime passes the same conformance cases
+as the built-in worker.
+
+## 6. Agent templates
+
+Templates are versioned starting points that an operator copies and
+adjusts. Tools marked as planned come from [core](core.md#mcp-tool-sets)
+and do not exist in 1.6. Each phase uses one set of seven tools or fewer.
+
+| Template | Purpose and trigger | Tools by phase | Autonomy | Needs |
 |---|---|---|---|---|
-| A1 | Definition, lifecycle and run-state contract | Server; platform hub for shared semantics | M | Decisions below; core set design |
-| A2 | Identity broker, owner attenuation and dispatch revocation | Server, Matrix; platform hub | L | A1; identity lifecycle and shared contract decisions |
-| A3 | Durable queue, fenced leases, receipts and cancellation | Server, optional worker package | L | A1, A2 |
-| A4 | Bounded MCP planner and versioned phase selection | Server worker; Matrix qualification | M | A3; core C1/C1a/C2 and Matrix C4 |
-| A5 | Approval binding and protected artifact publication | Server, clients | L | A1, A2; core review queue; two-person approval where required |
-| A6 | Budgets, quota aggregation and cost reconciliation | Server, Matrix | M | A3, A4; operations quotas |
-| A7 | Console editor, dry run, review and run views | Server | L | A3–A6; telemetry correlation |
-| A8 | Frozen evaluations and eight qualified templates | Server; Matrix and Lens integration fixtures | L | A4–A7; each template's core tools and evidence projections |
-| A9 | Event admission, schedules and configuration bundles | Server, Matrix event producer | M | A3, A6; administration events and configuration as code |
-| A10 | External runtime protocol, documentation and conformance | Server, clients | M | A3–A8 |
+| T1 Knowledge curation | Review new sources or a sample of a collection for missing terms, conflicting claims and shape improvements. Event or schedule | Inspect: `search`, `ask`, `get_evidence`, `curation_list`, `get_source`. Submit: `propose_vocabulary`, `file_finding` | A0 drafts cited corrections; A1 submits proposals and findings | AG-08, AG-14, core `curation` set |
+| T2 Scheduled research and reports | Answer recurring questions across collections and Matrix views, and publish a cited brief. Schedule or request | Research: the six `research` tools. Data: `list_queries`, `describe_query`, `run_query` | A0 drafts; A1 publishes to a fixed audience; A2 for a reviewed recurring brief | AG-09, AG-13, core `analyst` set |
+| T3 Compliance and audit review | Compare a policy version with evidence. Policy change, review date or auditor request | Assess: `ask`, `get_evidence`, `audit_search`, `trace_answer`, `usage_report`, `memory_findings`. File: `file_finding` | A0 drafts an assessment; A1 files findings; A2 files bounded recurring findings but never marks a control as passed | AG-08, core `audit` and `memory` sets |
+| T4 Index and answer quality | Compare a candidate index, runbook or model with the current one. After an operator prepares a candidate, or when quality falls | `search`, `ask`, `get_session`, `get_evidence`, `report`, `list_work` | A0 recommends; an operator promotes in the console | AG-16, core `operator` set |
+| T5 Matrix source steward | Explain sync failures, schema changes and reconciliation refusals. Source event or health check | `status`, `attention`, `list_work`, `report`, `explain_problem` | A0 only. It cannot reset, sync, accept schema changes or promote mappings | AG-14, scoped Matrix journal reads (new) |
+| T6 Console operations assistant | Triage new Needs attention entries or answer status questions. New entry or operator question | The five `operator` tools | A0 only. Fixes are made by people | AG-12, core `operator` set |
+| T7 Support desk assistant | Answer a signed-in user's product questions from a reviewed collection. User request | `search`, `ask`, `get_session`, `close_session`, `get_evidence`, `flag_answer` | A2 for cited answers to that user and feedback; anything unusual goes to review | AG-12 with user narrowing, core `curation` feedback |
+| T8 Contract and obligation assistant | Examine contracts and track obligations. Request or review date | Read: `search`, `ask`, `get_evidence`, `memory_read`, `memory_promises`. Record: `memory_propose`, `memory_promise` | A0 drafts; A1 records an approved claim or promise. Never signs, accepts terms or settles a disputed reading | AG-08, core `memory` set |
 
-Begin with A0 research on explicit requests, then scheduling and application
-proposals. Release A2 per template after its budget, recovery and evaluation
-requirements pass. Keep operator-only templates at A0. No Lens runtime change
-is needed merely to host agents; additional model stages remain the core
-roadmap's measured decision.
+Every template also needs AG-01 to AG-07, AG-10, AG-11, AG-15 and AG-16.
 
-## Decisions needed
+## 7. Choosing a scope
 
-| Decision | Recommendation and reason |
-|---|---|
-| Execution location and ownership | Separate optional worker in Server's repository; Server retains authority and run state while planning scales independently |
-| First release boundary | A0 research, curation drafts and triage first; stage A1 and A2 by qualified template, not one global switch |
-| Owner delegation and user context | Dedicated agent subject with current owner grants intersected with definition policy and, for interactive work, initiating-user grants |
-| Approval contract | One-use, expiring approval bound to payload and revision; two independent humans for high-impact changes; no operator MCP actions |
-| Version reproducibility | Immutable agent versions and set bindings, runbook hashes and fresh sessions; dependency drift pauses execution pending review |
-| Publication scope | Protected internal artifacts to fixed audiences first; external distribution needs a separate delivery and approval design |
-| Budget ownership | Named owner with aggregate planner/tool reservations; unknown usage remains reserved and unpriced cost stays visible |
-| Enablement evidence | Frozen held-out cases, mandatory authorization and recovery checks, and human assessment of cited conclusions per template |
-| Platform relationship | Record shared identity and action semantics in the hub before implementation; experimental platform records grant no execution authority |
+### Dependency table
 
-Source review verifies the existing foundations and specified Matrix and Lens
-revisions. It does not establish worker implementation, model effectiveness,
-production capacity or end-to-end qualification. Those are acceptance work for
-the proposed units, not capabilities implied by this roadmap.
+| Element | Depends on (this page) | Depends on (other roadmap items) |
+|---|---|---|
+| AG-01 Definitions | None | Hub decision record (D9) |
+| AG-02 Run records | AG-01 | None |
+| AG-03 Identity broker | AG-01 | [Credential lifecycle](identity.md#application-credential-lifecycle) |
+| AG-04 Queue and recovery | AG-02, AG-03 | None |
+| AG-05 Worker | AG-02, AG-04 | Core C1, C1a, C2; C4 for Matrix |
+| AG-06 Budgets | AG-02 | [Quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application) for request rates |
+| AG-07 Autonomy | AG-02 | None |
+| AG-08 Approvals | AG-02, AG-07 | Core review queue (C7); [two-person approval](identity.md#custom-roles-and-two-person-approval) |
+| AG-09 Publication | AG-02 | None |
+| AG-10 Stop switches | AG-02, AG-03 | None |
+| AG-11 Audit and tracing | AG-02 | [Audit export](compliance.md#audit-export-to-security-monitoring); telemetry T4, T6 for traces |
+| AG-12 Manual runs | AG-02, AG-03 | None |
+| AG-13 Schedules | AG-12 | None |
+| AG-14 Event triggers | AG-12 | [Events and webhooks](administration.md#events-and-webhooks) |
+| AG-15 Agents page | AG-01 | Core C1a |
+| AG-16 Evaluation | AG-01, AG-05 | None |
+| AG-17 Reporting | AG-02, AG-06 | None |
+| AG-18 Definitions as code | AG-01 | [Configuration as code](administration.md#configuration-as-code) |
+| AG-19 External runtimes | AG-02 to AG-08, AG-16 | None |
+
+### Example scopes
+
+| Scope | Elements | Templates | What it delivers |
+|---|---|---|---|
+| **S1 Suggest-only assistants** | AG-01 to AG-07, AG-10, AG-11, AG-12, AG-15, AG-16, AG-17 | T2 (A0), T4, T6 | Agents that read, ask and recommend, with full audit and evaluation. No writes. This is the first release under D2 |
+| **S2 Approved writes and schedules** | S1 plus AG-08, AG-09, AG-13 | Adds T1, T3, T8 and T2 at A1 | Curation, compliance and contract agents that submit reviewed writes, and scheduled briefs to fixed audiences |
+| **S3 Full** | S2 plus AG-14, AG-18, AG-19 | Adds T5, T7 and A2 policies | Event-driven agents, definitions as code, external runtimes and bounded autonomous work |
+
+A plan can also take a single template. It takes that template's "Needs"
+column, the elements every template needs, and their dependencies.
+
+## 8. Risks and limits
+
+- **Not yet verified.** This page checks the existing foundations in the
+  sources. It does not show that the worker can be built at the sizes
+  given, that models plan well enough, or that the design holds at
+  production load. Those are acceptance work for the selected elements.
+- **Prerequisites outside this page.** Most templates depend on core tool
+  sets, the review queue, the credential lifecycle and quotas. A plan that
+  selects agents without them cannot pass the acceptance criteria above.
+- **Cost.** Planning loops spend model tokens on every step. AG-06's
+  reporting must be in place before any template runs on a schedule.
+- **Reproducibility.** Sessions pin a runbook by name and version, not by
+  content. AG-01's runbook hashes and D5's pause-on-change rule are needed
+  before evaluation results can be trusted.
