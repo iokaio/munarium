@@ -300,7 +300,7 @@ Confluence together.
 
 Support for managing several separate Matrix deployments, such as one
 for databases and another for Confluence, is planned for 1.7.
-[1.7 roadmap](../../../docs/roadmap.md#several-matrix-deployments-per-server)
+[1.7 roadmap](../../../docs/roadmap/deployment.md#several-matrix-deployments-per-server)
 
 ## Inference
 
