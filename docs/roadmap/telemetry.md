@@ -245,17 +245,18 @@ modules, and revisit a shared crate if they drift.
 T2 to T5 can run in parallel once T1 is merged. Together they give
 consistent logs, request IDs across all three products and comparable
 metrics, without any new export dependency. T6 is the only unit that adds
-dependencies and changes a documented non-goal, so it needs a maintainer
-decision before it starts.
+dependencies. It reverses a documented non-goal, which decision 2 below
+approves, so T6 must also update Server's architecture document.
 
-## Decisions needed
+## Decisions
 
-1. Should published images default to JSON logs? Recommended: yes, since
-   most container log pipelines expect JSON.
-2. Should Server's architecture non-goal be reversed for OpenTelemetry
-   trace export? Recommended: yes, for traces only, off by default.
-3. Should tenant IDs appear in logs and spans by default? Recommended:
-   yes, with `MUNARIUM_LOG_REDACT_TENANT` for deployments that need
-   pseudonymous logs.
-4. Should the setup code be a shared crate or a profile with identical
-   modules? Recommended: a profile with identical modules for 1.7.
+The maintainer accepted these on 9 December 2026:
+
+1. Published images log JSON by default.
+2. Server's architecture non-goal is reversed for OpenTelemetry trace
+   export only. Export stays off by default, and metrics stay
+   Prometheus text.
+3. Tenant IDs appear in logs and spans by default.
+   `MUNARIUM_LOG_REDACT_TENANT` gives deployments pseudonymous logs.
+4. For 1.7 the shared standard is a profile document with identical small
+   modules in each product, not a shared crate.
