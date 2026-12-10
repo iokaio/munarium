@@ -20,7 +20,7 @@ where people already work.
 | Page | Summary |
 |---|---|
 | [Core capabilities and MCP tool sets](core.md) | Use cases, MCP tool sets grouped by type of work (no more than seven tools per listing, configured in the console), statement-level answer support, a review queue, answer feedback and retrieval scale. |
-| [User-facing experience](askthefilesux.md) | Server capabilities that every end-user application needs: original documents with page locators, intake review, multi-collection answers, answer details and progress. Also proposes a reference web app, embeddable components, Teams and Slack apps, and Office add-ins. |
+| [User-facing experience](askthefilesux.md) | Server capabilities that every end-user application needs: original documents with page locators, intake review, multi-collection answers, answer details and progress, and permission-checked result sharing with evidence, audit logging, configurable expiry (30 days by default) and chat updates. Also proposes a reference web app, embeddable components, Teams and Slack apps, and Office add-ins. |
 | [Languages and content types](content.md) | Multilingual retrieval and answers, meeting transcripts with speaker and time citations, tables and forms with cell citations, and images. |
 
 ## 2. Connecting enterprise data and AI platforms

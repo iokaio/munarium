@@ -13,7 +13,9 @@ Server. The page describes only its product-level patterns and the gaps
 it had to work around in Server. It contains none of its code or
 commercial details.
 
-Nothing on this page is decided.
+The shared-result requirements in U6 were requested on 10 December 2026.
+They describe planned behavior, not a shipped feature. The other items
+remain proposals; U6's implementation design is proposed below.
 
 ## 1.6 today
 
@@ -45,6 +47,7 @@ in any Munarium user experience.
 | Suggested questions | Drawn only from approved examples |
 | Feedback and review | Mark an answer useful or wrong, request a human review with a reference number, and confirm "I checked the sources" |
 | Personal history | My questions, my review requests and notifications, kept for a configurable time |
+| Shared results | A link to a saved answer and its evidence for users with sufficient permissions, an expiry date, and an option to ask for an update in chat |
 | Role-aware help | Help on every page that matches the user's role, and never reveals hidden content |
 | Not measured is not zero | Reports label missing values instead of showing zero, and hide small groups |
 | Templates with review | A template library with preview, customize, validate, approve and switch over, and drafting a definition from sample files for a person to approve |
@@ -159,6 +162,80 @@ available for point-in-time reads.
 
 **Size.** M to L.
 
+### U6 Shared results with evidence and chat updates
+
+**What.** A user chooses **Share result** to create a link that another
+authorized user can open in the user UI to review the answer and its
+evidence. Every sharing action and every review is logged. Links expire
+30 days after creation by default; an administrator can configure a
+different lifetime. A recipient can ask for an update in chat to obtain
+the latest results for the same query.
+
+**Design.**
+- **Saved result.** Share one immutable result: the question, answer,
+  query scope and filters, answer status, generation time, as-of date,
+  citations and evidence/version references. Show these together so the
+  recipient knows what was asked and what supported the answer. Sharing
+  does not expose the sender's other questions or full conversation.
+- **Link access.** The link requires sign-in and grants no permissions
+  itself. Any user in the same tenant with access to the user UI may
+  review it if their current privileges equal or exceed the sharer's
+  relevant privileges recorded when sharing. This means at least the
+  access level, all required compartments and the applicable resource
+  and operation permissions; a higher role or access level alone is
+  insufficient. The recipient must also currently be authorized to read
+  every source and evidence item supporting the saved answer. Check on
+  every opening and evidence read, not just when creating the link.
+  Deny the whole answer when these checks fail, without revealing
+  restricted content or whether it exists.
+- **Current authority.** Sharing cannot preserve access after it has been
+  withdrawn. Recheck that the sharer remains authorized to share the
+  result, and that source retention and denial policies still permit
+  access. An unavailable or removed evidence version is labelled as
+  such, never silently replaced with current evidence. Retaining a link
+  does not override [retention and legal holds](data-protection.md#data-residency-legal-hold-and-erasure).
+- **Expiry and revocation.** Store an explicit expiry at creation using
+  the tenant's admin-configured lifetime, initially 30 days. Show it to
+  the sender and recipient. Opening or updating a result does not extend
+  the link's lifetime. Proposed policy: lifetime changes affect new
+  links; existing links retain their expiry unless explicitly changed
+  by an administrator. The sender or an administrator may revoke a link
+  early. Expired or revoked links serve neither the saved result nor
+  its evidence through the sharing route. Audit retention is separate
+  from link expiry.
+- **Audit.** Durably record link creation, re-sharing/link-copy actions
+  in the UI, revocation, expiry and administrator lifetime changes.
+  Record every opening, evidence review and explicit review confirmation,
+  including repeat visits and denied attempts. An opening records access,
+  not a claim that the person checked the sources. Records identify the
+  tenant, actor, share and result IDs, action, time and outcome, with
+  request correlation. Sharing or serving a review requires a durable
+  audit record; sampled telemetry is insufficient. Do not put answer
+  text, evidence content or access credentials into logs. Use the shared
+  [audit export](compliance.md#audit-export-to-security-monitoring).
+- **Update in chat.** An **Ask for an update** action opens a separate
+  chat for the recipient, with the original query and scope visible.
+  Run retrieval again against the latest available approved sources and
+  indexes under the recipient's current identity, permissions and
+  budgets. Never reuse the sender's credential or overwrite the shared
+  snapshot. For a historical as-of query, make the change to the current
+  date explicit before submission. Preserve the other query parameters;
+  do not silently add collections because the recipient has more access.
+  If the original scope is no longer accessible, explain that an update
+  cannot cover it without naming restricted resources. Show the new
+  answer, evidence and generation time separately, and allow follow-up
+  chat. Log the update request and outcome with a link to the shared
+  result. Sharing the new answer is a separate audited action with its
+  own expiry; it does not alter the original link.
+
+**Validation.** Cover equal and higher privileges, a higher access level
+without a required compartment, cross-tenant access, withdrawn grants,
+repeated reviews, audit failure, default and configured expiry, revocation,
+unavailable evidence, and chat updates after source changes. Confirm that
+updates preserve the original snapshot and use the recipient's authority.
+
+**Size.** M to L for Server and clients, plus integration into E1.
+
 ## End-user surfaces
 
 ### E1 Munarium Ask: an open reference web application
@@ -175,6 +252,8 @@ cited answers, built only on public Server APIs.
   - answer beside evidence, with the original document view from U1;
   - feedback and review requests;
   - personal history;
+  - shared-result links, evidence review and **Ask for an update** chat
+    from U6, with visible expiry and access checks;
   - role-aware help.
 - **Access and design.** It is accessible to Web Content Accessibility
   Guidelines (WCAG) 2.2 level AA and works on laptops and phones.
@@ -230,7 +309,7 @@ Covered in [Integrations](integrations.md#i2-microsoft-365-copilot-copilot-studi
 
 AskTheFiles is a commercial application with its own scope, editions and
 license. This roadmap proposes:
-- **Open Server capabilities (U1 to U5).** Every application on Munarium
+- **Open Server capabilities (U1 to U6).** Every application on Munarium
   benefits, including AskTheFiles.
 - **An open reference application and components (E1 to E4).** These show
   the patterns and let teams start quickly.
@@ -247,10 +326,11 @@ are licensing, editions, deep industry content and delivery tooling.
 | UX3 | Multi-collection answers (U3) | Server | M | Core C11 |
 | UX4 | Intake review (U2) | Server | M to L | None |
 | UX5 | Shape changes without new collections (U5) | Server | M to L | None |
-| UX6 | Munarium Ask reference application (E1) | New `munarium-ask` repository | L | UX1, UX2, direct sign-in |
+| UX6 | Munarium Ask reference application (E1), including shared-result review and chat updates | New `munarium-ask` repository | L | UX1, UX2, UX10, direct sign-in |
 | UX7 | Embeddable components (E2) | `munarium-ask` | M | UX6 |
 | UX8 | Teams and Slack apps (E3) | `munarium-ask` | M each | Integrations IN3 (OAuth gateway) |
 | UX9 | Word and Outlook add-ins (E4) | `munarium-integrations` | M | Integrations IN3 (OAuth gateway) |
+| UX10 | Shared-result snapshots, authorization, audit, configurable expiry and update linkage (U6) | Server, clients | M to L | Existing query and evidence APIs; user identity and durable audit |
 
 ## Decisions needed
 
@@ -258,9 +338,13 @@ are licensing, editions, deep industry content and delivery tooling.
    web application? **Recommendation:** yes, as a small open reference
    (E1) with embeddable components. Full-featured commercial applications
    remain separate products.
-2. **Server gaps first.** Should U1 to U5 come before the reference
+2. **Server gaps first.** Should U1 to U6 come before the reference
    application? **Recommendation:** yes. They benefit every application on
-   Munarium, and E1 depends on U1 and U4.
+   Munarium, and E1 depends on U1, U4 and U6.
 3. **Where user-facing code lives.** **Recommendation:** a new
    `munarium-ask` repository, so web front-end tooling stays out of the
    Rust repositories.
+4. **Lifetime policy changes.** Should an administrator's new default
+   change existing shares? **Recommendation:** apply it to new links;
+   require an explicit, audited action to change an existing expiry.
+   The 30-day default and administrator configurability are requirements.
