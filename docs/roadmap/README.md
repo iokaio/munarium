@@ -12,6 +12,12 @@ does not set delivery order: [Code organization](architecture.md) sets the
 order of the refactors, and each page lists the dependencies of its work
 units.
 
+[Priorities and build sequence](PRIORITIES.md) turns all of these pages
+into one recommended build order. It groups every work unit into
+milestones and steps, with at most two features built at the same time,
+and shows the critical path and the open decisions that would change the
+order.
+
 ## 1. Answers people trust and use
 
 This is the reason to buy Munarium: cited, verified answers, delivered
