@@ -211,7 +211,7 @@ Munarium's own store.
 
 ## Work units
 
-| Unit | What | Repositories | Size | Depends on |
+| Unit | What | Components | Size | Depends on |
 |---|---|---|---|---|
 | DB1 | Qualify and document managed PostgreSQL services (family 1) | Server, Matrix | S each | External database mode in the charts |
 | DB2 | Guarantee traits and conformance suite for ordered appends, locks, job claims and immutability | Server | M | Architecture Server item 2 |

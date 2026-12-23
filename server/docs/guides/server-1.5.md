@@ -174,12 +174,12 @@ the retention journal before serving.
 
 Matrix 1.5.3 replaces declaration-order selection for interactive Mode B with
 a refusal when two or more permitted authorization classes tie at the highest
-access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium-matrix/blob/3cd27aee64954b9b799a0664513cde3c0f0ff1ef/CHANGELOG.md#153--released-2026-12-07)
+access level. Use [Matrix 1.5.3](https://github.com/iokaio/munarium/blob/main/matrix/CHANGELOG.md#153--released-2026-12-07)
 with Server 1.5.3.
 
 ## Server 1.5.2
 
-[Munarium Lens](https://github.com/iokaio/munarium-lens/blob/5e307039832d7e8dd0353ef61bd45b938d0f8859/README.md)
+[Munarium Lens](../../../lens/README.md)
 is the recommended companion for semantic search; see the [Lens guide](lens.md).
 
 To switch a collection to gte, configure and probe the 768-dimension endpoint,

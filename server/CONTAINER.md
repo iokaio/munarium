@@ -46,7 +46,7 @@ as Docker Hub images; production qualification remains pending.
 The [integration pilot](../docs/lab/integration/README.md) runs pinned Server,
 Matrix and Lens images with a generated CA on a disposable local stack.
 For service deployments, provision a Lens bearer and a trusted TLS certificate.
-[Lens serving guide](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/docs/operations/serving.md)
+[Lens serving guide](https://github.com/iokaio/munarium/blob/135199593f62f088300d819e358b1b96af0a1a6d/lens/docs/operations/serving.md)
 
 ## Persistent deployment
 

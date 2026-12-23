@@ -161,7 +161,7 @@ path as people's claims.
 
 ## Work units
 
-| Unit | What | Repositories | Size | Depends on |
+| Unit | What | Components | Size | Depends on |
 |---|---|---|---|---|
 | LR1 | Growing evaluation sets (L1) | Server | M | Core C5 (answer feedback) |
 | LR2 | Certified answers (L5) | Server | M | None |

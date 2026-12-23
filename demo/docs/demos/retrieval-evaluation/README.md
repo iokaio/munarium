@@ -65,7 +65,7 @@ The runbooks configure no query expansion. Named model overrides are restricted 
 
 ## Online qualification
 
-Use the existing ignored root `.env.local`, preserving its values. If absent, copy `.env.local.sample` and supply the three online keys and model names. Use `KEY=value` dotenv assignments and quote values containing spaces, `#` or `$`. Keys are passed only to Server; bootstrap receives model names and references Server's secret environment through named provider configurations.
+Use the existing ignored `demo/.env.local`, preserving its values. If absent, copy `demo/.env.local.sample` and supply the three online keys and model names. Use `KEY=value` dotenv assignments and quote values containing spaces, `#` or `$`. Keys are passed only to Server; bootstrap receives model names and references Server's secret environment through named provider configurations.
 
 | Provider | Preferred model | Cases | Fresh completions |
 |---|---|---|---:|

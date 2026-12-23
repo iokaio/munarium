@@ -32,8 +32,8 @@ Two of these cross product boundaries and should be planned together:
   code. Matrix should publish the console management headers and the
   journal `via` values as a versioned consumer profile, next to its
   existing Server consumer contract. A wire change then fails a test in
-  the other repository instead of an integration run.
-- **One version source per repository.** Each repository keeps the release
+  the consuming component before an integration run.
+- **One version source per product.** Each product keeps the release
   version and compatibility matrix in one file, and a repository check
   verifies or templates the other mentions.
 
@@ -219,7 +219,7 @@ connectors use it, and the database adapters cannot because it lives in the
 document-source crate. Cosmos (874 lines), DynamoDB (1,720), Microsoft
 Graph (363), Box and Confluence each have their own transport. Egress is
 checked three different ways. The
-[SAP design](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/design/sap-connectors.md)
+[SAP design](../../matrix/docs/design/sap-connectors.md)
 budgets a unit to build a transport again.
 
 **Proposal.** Move `http.rs` into a `munarium-matrix-transport` crate that
@@ -315,7 +315,7 @@ ones and cheap to fix now. Its runtime is ONNX Runtime (`ort`).
 ### 1. The wire profile has no machine-checked contract
 
 **Evidence.** The
-[endpoint profile](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/docs/reference/endpoint-profile.md)
+[endpoint profile](../../lens/docs/reference/endpoint-profile.md)
 is marked proposed. Lens defines its wire types as private structs in
 `src/lib.rs`, and Server parses the replies by hand in
 `munarium-providers/src/openai_compatible.rs`. The two already differ on
@@ -382,7 +382,7 @@ failure category kept on the failed stage for `/readyz` (S).
 ## Where 1.7 features live
 
 The refactors above make room for the 1.7 features. This section shows,
-for every page of the roadmap, which repository owns each feature, which
+for every page of the roadmap, which component owns each feature, which
 crate, module or service holds its code, and the boundary it must keep.
 Names marked *new* do not exist yet. Feature placement follows the target
 layout below, so a feature does not add to the structures that items 1 to
@@ -441,8 +441,8 @@ Rules for every feature below:
 
 | Page | Feature | Owner | Code location | Boundary |
 |---|---|---|---|---|
-| [Telemetry](telemetry.md) | Log format, request ID, metrics, optional traces | All three | A `telemetry` module in each product (Server: in `munarium-server` startup, later a small `munarium-telemetry` crate inside the Server workspace); profile document plus conformance test in each repository | No shared crate across repositories, as decided |
-| [Deployment](deployment.md) | Charts, suite chart, offline install, OpenShift, deployment designs | Server (suite chart), each product (own chart) | `deploy/helm/` in each repository; the suite chart in Server's `server/deploy/` depending on published product charts | Charts consume published images only |
+| [Telemetry](telemetry.md) | Log format, request ID, metrics, optional traces | All three | A `telemetry` module in each product (Server: in `munarium-server` startup, later a small `munarium-telemetry` crate inside the Server workspace); profile document plus conformance test in each workspace | No shared crate across workspaces, as decided |
+| [Deployment](deployment.md) | Charts, suite chart, offline install, OpenShift, deployment designs | Server (suite chart), each product (own chart) | `deploy/helm/` under each product directory; the suite chart in Server's `server/deploy/` depending on published product charts | Charts consume published images only |
 | [Deployment](deployment.md) | Several Matrix deployments per Server | Server | Matrix connection registry in the console crate's admin API and a store table; the Matrix client keyed by deployment ID | One contract version per connection |
 | [Identity](identity.md) | Cloud identity for Server | Server | `munarium-platform-identity` grows a provider trait with Azure, AWS and Google Cloud implementations; `munarium-azure-auth` becomes one implementation | Feature crates ask for a token by purpose, never by provider |
 | [Identity](identity.md) | Service principals for Matrix sources | Matrix | *New* `munarium-matrix-identity` ([Matrix item 1](#1-no-shared-cloud-identity-layer-and-identity-is-per-process)) | Adapters receive a resolver, never raw environment |
@@ -450,14 +450,14 @@ Rules for every feature below:
 | [Data protection](data-protection.md) | Secret stores, customer-managed keys | Server, Matrix | A `SecretSource` trait and a `KeyProvider` trait next to the identity provider trait in each product | Secrets never cross the wire contract |
 | [Data protection](data-protection.md) | Residency, legal hold, erasure | Server | Hold and erasure rules in `munarium-core`; execution in `munarium-evidence` and the stores | Erasure is recorded in the ledger, never a silent delete |
 | [Data protection](data-protection.md) | FIPS 140 | All three | A build feature selecting the FIPS crypto provider in each product | One build switch per product |
-| [Operations](operations.md) | HA and DR qualification, upgrades, regions, sizing | Server, with each product | Test plans and scripts under each repository's `deploy/` and `tools/`; no product code beyond readiness and drain hooks | Qualification runs only when authorized |
+| [Operations](operations.md) | HA and DR qualification, upgrades, regions, sizing | Server, with each product | Test plans and scripts under each product's `deploy/` and `tools/`; no product code beyond readiness and drain hooks | Qualification runs only when authorized |
 | [Operations](operations.md) | Rate limits and quotas | Server | A `quota` module in `munarium-access` with counters behind a store trait | Applied once in the shared API service |
 | [Scaling](scaling.md) | Replica coordination, read routing, tenant placement, bounded workers, Lens session pools and batching, capacity signals, autoscaling | Server, Matrix, Lens | Server store traits in `munarium-store-pg` and `munarium-retrieval-pg`; Matrix `roles.rs`, queue store and adapter factory; Lens stage pipeline and `gte.rs`; load scenarios in `munarium-bench`; policies in each product's chart | Scaling never relaxes tenant isolation, ledger ordering, point-in-time reads or access checks |
 | [Alternative databases](alt-db.md) | Managed PostgreSQL qualification; a second store backend | Server, then Matrix | Guarantee traits and a conformance suite beside the store traits; one crate per engine, such as `munarium-store-mssql`, with its own migrations | PostgreSQL stays the reference; a backend is supported only when it passes the same conformance and frozen evaluations |
 | [ONNX Runtime or Candle](onnx-v-candle.md) | A Candle backend for Lens on CUDA | Lens | A Candle backend behind the existing embedding and rerank traits in `src/backend.rs`, with runtime, storage and compute precision as model catalog fields; selected by build feature | No silent fallback between runtimes; a changed embedding needs a new model identity and a re-index |
 | [Compliance](compliance.md) | Audit export, compliance mapping, supply chain | Server, Matrix; all three for supply chain | Audit exporter in `munarium-evidence` (Server) and Matrix's journal store; mapping documents in `docs/`; release workflows for supply chain | Exports read the audit store; they never write to it |
 | [Administration](administration.md) | Tenant lifecycle, configuration as code, events and webhooks | Server | *New* `munarium-admin` feature crate; configuration bundles parsed in `munarium-authoring`; an outbound event dispatcher with a delivery table | Bundles go through normal validation and approval |
-| [Lifecycle](lifecycle.md) | Support policy, edition boundary, handbook, hosted trial | All three | Documents; the one version source per repository; a separate operations repository for any hosted trial | The hosted trial runs published images unchanged |
+| [Lifecycle](lifecycle.md) | Support policy, edition boundary, handbook, hosted trial | All three | Documents; the one version source per product; a separate operations repository for any hosted trial | The hosted trial runs published images unchanged |
 | [Lifecycle](lifecycle.md) | Console accessibility and translation | Server | Templates and message catalogs in `munarium-console` | Strings live in catalogs, not in Rust |
 | [Lifecycle](lifecycle.md) | Lens on GPUs | Lens | The execution target from [Lens item 4](#4-concurrency-limits-overstate-real-parallelism) and the CUDA image | Qualification only when authorized |
 | [Models](models.md) | Microsoft Foundry model access | Server | A provider in `munarium-providers` using the identity provider trait | Same provider interface as other models |
@@ -482,7 +482,7 @@ Rules for every feature below:
 | [Core](core.md) | MCP tool sets and the seven-tool rule | Server, Matrix | Set definitions in `munarium-core`; the set registry and listing in the `munarium-mcp` feature crate; the editor in `munarium-console`; Matrix serves its `analyst` tools through its own MCP module | The seven-tool limit is checked where a listing is built |
 | [Core](core.md) | Statement support, turn-time parameters, review queue, feedback, filters | Server | Rules in `munarium-core`; the review queue in a *new* `munarium-review` feature crate shared with agents and reports; retrieval filters in `munarium-retrieval` | One review queue for all proposals |
 | [Agents](agentic.md) | Registry, run controller, credential broker, approvals, scheduler, evaluation | Server | *New* `munarium-agents` feature crate, with run state behind store traits | Authority is the intersection from D3, checked in `munarium-access` |
-| [Agents](agentic.md) | Agent worker | Server repository, separate process | *New* `agent-worker` binary in the Server workspace with no dependency on `munarium-server` | Reaches the suite only through MCP and the run API |
+| [Agents](agentic.md) | Agent worker | Server workspace, separate process | *New* `agent-worker` binary in the Server workspace with no dependency on `munarium-server` | Reaches the suite only through MCP and the run API |
 | [Reporting](reporting.md) | Report definitions, narrative, outputs, explain API, data service | Server | *New* `munarium-reports` feature crate; OData feed in its own module of that crate; renderers behind a trait | Numbers come only from sealed Matrix results |
 | [Reporting](reporting.md) | BI connectors, custom visuals, analytics pack | `munarium-bi` (*new* repository) | One package per BI tool | Public OData and explain APIs only |
 | [Reporting](reporting.md) | BI semantic layers as Matrix sources | Matrix | Adapter crates as for connectors | Same registry |
@@ -538,7 +538,7 @@ build or test Server, Matrix or Lens.
 
 1. **Quick wins (S):**
    - Server: items 5, 6 and 7, and the SQL ratchet from item 2.
-   - Version sources in all three repositories.
+   - Version sources in all three product directories.
    - Matrix item 6.
    - Lens items 5 and 6.
 2. **Before the 1.7 connectors and cloud identity work:**

@@ -261,7 +261,7 @@ Use the following repository-relative locations. The application folders below c
 | 12 | `src/retrieval-evaluation/` | `docs/demos/retrieval-evaluation/README.md` |
 | 13 | `src/inventory-replenishment/` | `docs/demos/inventory-replenishment/README.md` |
 
-Each source folder owns its `Dockerfile`, `.dockerignore`, `compose.yaml`, optional `compose.cloud.yaml`, dependency locks, `tests/`, `local.ps1`, and `local.sh`. Write generated exports, journals, manifests, and test reports under ignored `artifacts/<demo-name>/`; keep private oracle and capability mounts separate from those reviewable outputs. Share the repository-root `.env.local` and [`.env.local.sample`](../../.env.local.sample) across demos. Exclude secrets and generated artifacts from build contexts. Add each completed walkthrough to the [demo index](README.md), and keep commands runnable from the repository root. Write prose paragraphs on single physical lines.
+Each source folder owns its `Dockerfile`, `.dockerignore`, `compose.yaml`, optional `compose.cloud.yaml`, dependency locks, `tests/`, `local.ps1`, and `local.sh`. Write generated exports, journals, manifests, and test reports under ignored `artifacts/<demo-name>/`; keep private oracle and capability mounts separate from those reviewable outputs. Share the `demo/.env.local` and [`demo/.env.local.sample`](../../.env.local.sample) across demos. Exclude secrets and generated artifacts from build contexts. Add each completed walkthrough to the [demo index](README.md), and keep commands runnable from `demo/`. Write prose paragraphs on single physical lines.
 
 ### Application rendering for every demo
 
@@ -349,7 +349,7 @@ For proposal 2, run application logic, view-model, and headless control/input te
 
 ### Local AI-provider key files
 
-The invoice implementation established repository-root `.env.local` and [`.env.local.sample`](../../.env.local.sample), with an explicit `/.env.local` ignore rule and an exception allowing the sample to be committed. Reuse this shared configuration for subsequent demos, preserving existing local keys and model preferences. The sample documents the format and contains empty key placeholders; credentials belong only in the ignored local file. Before the first credentialed run, stop for the developer to fill missing required keys. When the keys are already supplied, continue with the authorized tests without asking for them again.
+The invoice implementation established `demo/.env.local` and [`demo/.env.local.sample`](../../.env.local.sample), with an explicit `/.env.local` ignore rule and an exception allowing the sample to be committed. Reuse this shared configuration for subsequent demos, preserving existing local keys and model preferences. The sample documents the format and contains empty key placeholders; credentials belong only in the ignored local file. Before the first credentialed run, stop for the developer to fill missing required keys. When the keys are already supplied, continue with the authorized tests without asking for them again.
 
 The sample must use UTF-8 dotenv text with one `KEY=value` assignment per line, comments on their own lines beginning with `#`, and no shell `export` prefix. Empty values mean the optional provider is unconfigured. Document single-quoting values that contain spaces, `#`, or `$` so the Compose environment-file parser treats them literally. Include the following sample content; keep real AI test provider coverage limited to these three online providers:
 
@@ -372,7 +372,7 @@ OPENROUTER_API_KEY=
 OPENROUTER_MODEL=qwen/qwen3.8-flash
 ```
 
-Document copying the sample from the repository root with `Copy-Item .env.local.sample .env.local` in PowerShell or `cp .env.local.sample .env.local` in a POSIX shell, only when the destination does not already exist. Explain how each optional provider configuration maps its variable to a Server-resolved `credentialRef`. The sample must contain no working credentials.
+Document copying the sample from `demo/` with `Copy-Item .env.local.sample .env.local` in PowerShell or `cp .env.local.sample .env.local` in a POSIX shell, only when the destination does not already exist. Explain how each optional provider configuration maps its variable to a Server-resolved `credentialRef`. The sample must contain no working credentials.
 
 Configure preferred models through `OPENAI_MODEL`, `ANTHROPIC_MODEL`, and `OPENROUTER_MODEL`, using the defaults above. Each demo that uses cloud completion must assign at least two independently asserted business scenarios to each provider. Allocate additional cases to OpenAI and Anthropic, keeping OpenRouter at two cases to reduce rate-limit exposure; an eight-case suite should use a 3/3/2 split. Distinct assignments are sufficient; repeating the full corpus on every provider is optional. Keep the complete controlled corpus as the regression baseline. The invoice-specific `INVOICE_PROVIDER` and `INVOICE_MODEL` settings in the sample support manual single-provider bootstrap; the distributed suite uses the three provider model variables. Add documented, namespaced settings only when another demo needs an equivalent manual selection.
 
@@ -401,7 +401,7 @@ Set `complete: true` when sending a nonempty session `model_override`, allow its
 
 Provide the following separate actions with equivalent PowerShell and POSIX entry points. Use the invoice commands below as the naming contract for subsequent demos, substituting their source folder. Run documentation/static checks alongside the applicable profiles when changing code or paths. Execute language conformance suites serially when they share a Server, and isolate mutable state between demo acceptance runs.
 
-| Action | PowerShell from repository root | POSIX from repository root | Coverage and prerequisites |
+| Action | PowerShell from `demo/` | POSIX from `demo/` | Coverage and prerequisites |
 |---|---|---|---|
 | `test` | `./src/invoice-exception/local.ps1 -Action test` | `sh src/invoice-exception/local.sh test` | Keyless build, lint/unit checks, generated fixtures, real-Server controlled integrations, chosen SDK conformance, failure recovery, and the complete business acceptance corpus |
 | `cloud` | `./src/invoice-exception/local.ps1 -Action cloud` | `sh src/invoice-exception/local.sh cloud` | Explicit real-AI qualification using all three configured online providers, preferred models, and at least two business tests per provider |
@@ -439,7 +439,7 @@ Build wave 1 to establish all four language entry points. In wave 2, build recor
 
 ## Munarium source references for implementation
 
-These paths are relative to the reviewed `munarium` repository, not this demo repository. They are the implementation references to revisit when selecting the exact source revision; API names in this plan are not a replacement for the wire contract.
+These paths start at the [Munarium repository root](../../../README.md), one level above `demo/`. They are the implementation references to revisit when selecting the exact source revision; API names in this plan are not a replacement for the wire contract.
 
 | Concern | Source reference |
 |---|---|

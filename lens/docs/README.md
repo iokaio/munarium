@@ -1,14 +1,15 @@
 # Lens documentation
 
 Munarium Lens is the optional self-hosted embedding and reranking endpoint for
-Munarium Server. This index lists every document by section. AI agents should
-start at the [AI-readable docs](ai/README.md).
+Munarium Server. Paths and commands start in `lens/` unless stated otherwise.
+See the [Munarium documentation index](https://github.com/iokaio/munarium/blob/main/docs/README.md)
+for other components. AI agents should start at the [AI-readable docs](ai/README.md).
 
 ## Start here
 
 | Reader | Read in this order |
 |---|---|
-| Evaluator | [Repository README](../README.md), [Server compatibility and evaluation walkthrough](../README.md#using-lens-with-munarium-server), [Docker Hub README](../DOCKERHUB.md), [model runtime and model pair](design/model-runtime.md), [reranker evaluation](design/reranker-eval.md) |
+| Evaluator | [Lens README](../README.md), [Server compatibility and evaluation walkthrough](../README.md#using-lens-with-munarium-server), [Docker Hub README](../DOCKERHUB.md), [model runtime and model pair](design/model-runtime.md), [reranker evaluation](design/reranker-eval.md) |
 | Operator | [Serving and diagnosis](operations/serving.md), [environment variables](guides/local-development.md#reference-backend), [scaling and rollback](operations/scaling.md), [verifying an image](guides/release.md#verify-an-image) |
 | Developer or integrator | [Endpoint profile](reference/endpoint-profile.md), [Server provider configuration and binding](../README.md#using-lens-with-munarium-server), [local development](guides/local-development.md), [design plan](design/design-plan.md), [Contributing](../CONTRIBUTING.md) |
 | Security reviewer | [Security policy](../SECURITY.md), [service authentication](operations/serving.md#service-authentication), [artifacts and offline serving](design/artifacts-and-serving.md), [replica membership and admission](design/replication.md), [third-party notices](../THIRD_PARTY_NOTICES.md) |
@@ -18,7 +19,7 @@ start at the [AI-readable docs](ai/README.md).
 
 The quick start lives outside `docs/`, in the files that GitHub and Docker Hub display.
 
-- [Repository README](../README.md): what Lens is, a one-command local container, and model facts
+- [Lens README](../README.md): what Lens is, a one-command local container, and model facts
 - [Using Lens with Munarium Server](../README.md#using-lens-with-munarium-server): which Server versions work with Lens 1.6.0, a two-container Docker Hub evaluation, and the Server provider configuration and collection binding
 - [Docker Hub README](../DOCKERHUB.md): image variants, service configuration, signature verification and the Server versions each stage requires
 

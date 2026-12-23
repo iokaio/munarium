@@ -1,7 +1,7 @@
 # Munarium Lens
 
 Munarium Lens is the optional self-hosted embedding and reranking endpoint for
-[Munarium Server](https://github.com/iokaio/munarium). The default build includes
+[Munarium Server](https://github.com/iokaio/munarium/blob/main/server/README.md). The default build includes
 the gte ModernBERT pair through ONNX Runtime and the
 synthetic reference backend. Release artifacts enable both stages from bundled
 models. The listener is loopback-only by default and, from 1.6.0, serves HTTPS.

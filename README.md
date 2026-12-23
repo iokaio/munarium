@@ -33,10 +33,10 @@ Server **1.6.0** is published on Docker Hub. See the
 [1.6.0 client registry status](clients/README.md#installation-and-publication).
 Inference is opt-in and defaults to disabled.
 
-[Matrix **1.6.0**](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md)
+[Matrix **1.6.0**](matrix/README.md)
 is published separately as `docker.io/iokaio/munarium-matrix:1.6.0`, `:1.6` and
 `:latest` for AMD64 and ARM64. Its signed OCI index digest is `sha256:6f059876fd1a4a0a3d37315babd754dc022d693e9a45c1d5fa74275360090907`.
-[Lens **1.6.0**](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md)
+[Lens **1.6.0**](lens/README.md)
 is published as `docker.io/iokaio/munarium-lens:1.6.0` (CPU) and `:1.6.0-cuda`.
 The Lens OCI index digests are `sha256:05e14e421fd445adda773f3610aad97b27322aa4e2c34d5b49489f90eabd7990`
 for CPU and `sha256:8776a2b0cc6099ec470937032026ac047864266dfef4e98f182a79987d3f72c5` for CUDA.
@@ -72,7 +72,7 @@ compatibility and experimental Governance Platform support; see the
 ## Semantic search with Lens
 
 For questions that use different words from the source material, add
-[Munarium Lens](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md), the recommended
+[Munarium Lens](lens/README.md), the recommended
 self-hosted embedding and reranking companion. Server combines its semantic matches with
 lexical search, then can rerank the candidates so useful evidence is more
 likely to reach the top results. The [Lens guide](server/docs/guides/lens.md)

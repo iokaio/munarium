@@ -91,7 +91,7 @@ only to the generated text.
 
 ## Work units
 
-| Unit | What | Repositories | Size | Depends on |
+| Unit | What | Components | Size | Depends on |
 |---|---|---|---|---|
 | CT1 | Multilingual Lens model family (C1) | Lens | M | [Lens model catalog](architecture.md#3-the-model-family-is-wired-in) |
 | CT2 | Language detection, multilingual answers and vocabularies (C1) | Server | M | CT1 |

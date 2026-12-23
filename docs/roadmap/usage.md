@@ -428,7 +428,7 @@ privacy rules.
 
 ## Work units
 
-| Unit | What | Repositories | Size | Depends on |
+| Unit | What | Components | Size | Depends on |
 |---|---|---|---|---|
 | UR1 | Usage store, rollup job, retention (U1) | Server | M | None |
 | UR2 | Matrix report intake into rollups (U1) | Server, Matrix | S | UR1 |

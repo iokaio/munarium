@@ -55,7 +55,7 @@ The maintainer accepted these on 9 December 2026:
 
 | # | Decision | Accepted design |
 |---|---|---|
-| D1 | Where agents run | A separate, optional worker service. It starts as a package in the Server repository. Server keeps definitions, run state, approvals and audit |
+| D1 | Where agents run | A separate, optional worker service. It starts as a package in the [Server workspace](../../server/README.md). Server keeps definitions, run state, approvals and audit |
 | D2 | First release | Suggest-only research, curation drafts and triage first. Higher autonomy is enabled template by template after evaluation, not by one global switch |
 | D3 | Whose authority an agent uses | Its own identity, limited to the intersection of its owner's current grants and its definition's policy. When a user starts it, also limited by that user's grants |
 | D4 | Approval | Each approval is used once, expires, and is bound to the exact change and the object's revision. High-impact changes need two different people. No operator actions over MCP |

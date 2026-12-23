@@ -11,7 +11,8 @@
 These pages are written for an AI agent that must use Matrix from another
 project or change Matrix. They are short, factual and cite the file
 each claim comes from. Where a page and the code disagree, the code is right;
-report the difference.
+report the difference. Paths and commands start in [matrix/](../../README.md)
+unless stated otherwise.
 
 **Versions.** These pages describe Matrix **1.6.0**, published on 2026-12-09
 from [`main` at `6c1a506`](https://github.com/iokaio/munarium-matrix/commit/6c1a506859f5e3fb2a67d5980fef319e44c227fd).

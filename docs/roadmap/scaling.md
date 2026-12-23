@@ -30,7 +30,7 @@ their implementation.
 | [Architecture: Server 1–9, Matrix 1–9, Lens 1–6](architecture.md) | Feature boundaries, store traits, typed settings, adapter identity and transport, Lens pipeline and session pools. Use the target crates in [Where 1.7 features live](architecture.md#where-17-features-live); names marked new there remain proposed |
 | [Operations](operations.md) | HA/DR qualification, zero-downtime upgrades, active-passive regions, sizing baselines and tenant/application quotas |
 | [Deployment](deployment.md) | Product and suite charts, external databases, several Matrix deployments, resource settings and autoscaler packaging |
-| [Telemetry](telemetry.md) | The accepted profile, bounded metric labels, request propagation and optional traces. No new cross-repository telemetry crate |
+| [Telemetry](telemetry.md) | The accepted profile, bounded metric labels, request propagation and optional traces. No new cross-workspace telemetry crate |
 | [Usage U7](usage.md#u7-capacity-and-scaling-advisor) and [U8](usage.md#u8-cost-and-value) | Capacity advice and cost reporting. Scaling measurements feed these features; the advisor does not apply changes |
 | [Core retrieval scale](core.md#retrieval-filters-and-scale) | Metadata filters, approximate semantic search and semantic Datastore serving |
 | [Agent design](agentic.md#2-decisions) | Accepted D1–D9, especially separate workers, fenced claims and shared budget reservations. The accepted [MCP tool-set decisions](core.md#decisions) are unchanged |
@@ -167,7 +167,7 @@ a lost reply. No retry may double-publish or bypass approval.
 
 | Area | Current behavior and scaling boundary | Evidence |
 |---|---|---|
-| Processes | One binary selects `all`, `control`, `query`, `sync` or `reconcile`. Role-specific routes and loops allow separate deployments. Every role requires the Matrix PostgreSQL store, including query for journaling | [Architecture](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/concepts/architecture.md), [configuration](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-server/src/config.rs) |
+| Processes | One binary selects `all`, `control`, `query`, `sync` or `reconcile`. Role-specific routes and loops allow separate deployments. Every role requires the Matrix PostgreSQL store, including query for journaling | [Architecture](../../matrix/docs/concepts/architecture.md), [configuration](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-server/src/config.rs) |
 | Queues and workers | Sync and reconcile use separate PostgreSQL job tables and `FOR UPDATE SKIP LOCKED` claims. Each process starts one serial loop per enabled background role. Idle loops poll every two seconds. Folder polling is also scheduled. Interactive queries execute directly rather than joining those queues | [Role loops](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-server/src/roles.rs), [queue store](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-store/src/queue.rs) |
 | Limits | Source limits default to 10,000 rows, 8 MiB and an 8,000 ms statement timeout. Hourly source budgets are optional, with durable reservations serialized per tenant/source. `MUNARIUM_MATRIX_MAX_CONCURRENCY` is parsed and reported, but the inspected runtime does not use it to size a worker pool or query admission semaphore | [Asset limits](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-types/src/assets.rs), [budget store](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-store/src/budget.rs), [configuration](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-server/src/config.rs), [query execution](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-server/src/execute.rs) |
 | Pools and cache | The Matrix store pool defaults to 10. The adapter factory opens an adapter per unit of work; it has no shared per-source pool cache. Its PostgreSQL adapter pool is capped at the smaller of the configured pool maximum and four. Concurrent work can therefore create several source pools | [Configuration](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-server/src/config.rs), [adapter factory](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-server/src/runtime.rs) |
@@ -203,7 +203,7 @@ uniform recovery guarantees for every job kind.
   point a source at an approved reporting replica or landing export;
   verify its schema, identity and freshness as a new source configuration.
   A replica does not create historical replay support. See [asset grammar](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-types/src/assets.rs)
-  and [adapter coverage](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/build-matrix.md).
+  and [adapter coverage](../../matrix/docs/adapters/build-matrix.md).
 - For role-split integration, configure Server's
   `MUNARIUM_MATRIX_BASE_URL` and `MUNARIUM_MATRIX_CONTROL_URL` for the
   query and control endpoints of that one deployment. Keep folder mounts
@@ -265,11 +265,11 @@ contract compatibility and migration without duplicate materialization.
 
 | Area | Current behavior and scaling boundary | Evidence |
 |---|---|---|
-| Process and state | A service process loads verified model artifacts and keeps stage state and admission in memory. The request path has no database, durable work queue or result cache. Restart reloads models; readiness depends on startup probes | [Service](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/src/lib.rs), [serving guide](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/docs/operations/serving.md) |
+| Process and state | A service process loads verified model artifacts and keeps stage state and admission in memory. The request path has no database, durable work queue or result cache. Restart reloads models; readiness depends on startup probes | [Service](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/src/lib.rs), [serving guide](../../lens/docs/operations/serving.md) |
 | Real execution | Each gte stage owns one ONNX Runtime session behind a mutex. Embedding inputs and rerank pairs run one at a time, with tensor batch size one. Several admitted requests do not mean several simultaneous model executions within that stage | [gte backend](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/src/gte.rs) |
 | Bounds | Defaults are 256 KiB request body, 64 items, 512 tokens per input/pair, 16,384 tokens per request, four in flight and 16 waiting per stage, with a one-second admission wait. Both stages receive the same limit configuration. A permit remains held while blocking work finishes, even after caller disconnection | [Configuration](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/src/config.rs), [admission](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/src/admission.rs), [handlers](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/src/lib.rs) |
-| Device and identity | CPU uses INT8; CUDA uses FP16 when available in the CUDA build. Auto mode can select CPU. Model/precision identity changes require a new semantic index. CUDA has a single-host pilot, while production qualification remains pending | [README](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/README.md), [device selection](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/src/config.rs) |
-| Replicas | Independent processes can sit behind an endpoint, but each must advertise the enrolled stage identity and pass readiness. Each replica needs model memory and load time. There is no capacity metric endpoint in the inspected router | [Serving rules](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/docs/operations/serving.md), [router](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/src/lib.rs) |
+| Device and identity | CPU uses INT8; CUDA uses FP16 when available in the CUDA build. Auto mode can select CPU. Model/precision identity changes require a new semantic index. CUDA has a single-host pilot, while production qualification remains pending | [README](../../lens/README.md), [device selection](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/src/config.rs) |
+| Replicas | Independent processes can sit behind an endpoint, but each must advertise the enrolled stage identity and pass readiness. Each replica needs model memory and load time. There is no capacity metric endpoint in the inspected router | [Serving rules](../../lens/docs/operations/serving.md), [router](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/src/lib.rs) |
 
 **Likely bottlenecks, to measure:** serialized model execution, tokenization,
 CPU thread contention, model memory and GPU memory. A larger queue absorbs a
@@ -281,7 +281,7 @@ burst but can increase tail latency without increasing throughput.
   Verify exact stage/model identity and authenticated readiness on every
   replica. Keep CPU and CUDA identities in separate pools; `LENS_DEVICE=auto`
   must not silently mix them behind one enrollment. Use the
-  [serving guide](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/docs/operations/serving.md)
+  [serving guide](../../lens/docs/operations/serving.md)
   and [Server enrollment](../../server/docs/guides/inference-endpoints.md).
 - Tune `LENS_MAX_IN_FLIGHT`, `LENS_MAX_QUEUE`, `LENS_QUEUE_TIMEOUT_MS`,
   `LENS_MAX_ITEMS`, `LENS_MAX_INPUT_TOKENS` and `LENS_MAX_BATCH_TOKENS`
@@ -367,7 +367,7 @@ during work and a slow dependency without an endless scale-out response.
 [active-passive region plan](operations.md#multi-region-active-passive-deployment)
 after [HA/DR](operations.md#qualified-high-availability-and-disaster-recovery)
 and [upgrade qualification](operations.md#zero-downtime-upgrades). Use each
-repository's `deploy/` and `tools/` plus readiness/drain hooks. Size the
+product's `deploy/` and `tools/` plus readiness/drain hooks. Size the
 standby for the accepted failover load, database replication lag, object
 replication and cold caches/models. Fence the former writer before promotion;
 keep one primary for each ordered ledger. Recovery must include Matrix
@@ -417,7 +417,7 @@ S means a bounded local change, M a coordinated feature, and L a storage,
 consistency or cross-product change. Sizes exclude the separately linked
 refactors and qualification infrastructure.
 
-| Unit | What | Repositories | Size | Depends on |
+| Unit | What | Components | Size | Depends on |
 |---|---|---|---|---|
 | SC1 | Replica state inventory, shared rate reservations and rollout coordination | Server | M | SC12 initial baseline; architecture Server 1, 3, 5 |
 | SC2 | Read routing with freshness checks and connection budgets | Server | L | SC1, SC12; architecture Server 2 store traits |
@@ -478,6 +478,7 @@ Source inspection establishes the mechanisms above, not their production
 capacity. Maximum safe pool sizes, tenant/source counts, partition counts,
 approximate-index thresholds, cache budgets, session-pool sizes and GPU
 economics remain unmeasured here. Connector behavior varies by adapter;
-the pinned [Matrix coverage record](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/build-matrix.md)
-owns which modes and environments are qualified. No new connector, cloud,
+see the [Matrix coverage record](../../matrix/docs/adapters/build-matrix.md)
+for current qualifications and the [reviewed snapshot](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/build-matrix.md)
+for the modes and environments covered by this review. No new connector, cloud,
 multi-region or mixed-version qualification is claimed by this plan.

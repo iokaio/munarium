@@ -84,7 +84,7 @@ sequenceDiagram
 ## Native local-folder source in Matrix 1.6.0
 
 Use this path for a OneDrive-synced folder or another local folder. The Matrix
-[folder-source guide](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/adapters/local-folder.md)
+[folder-source guide](../../../matrix/docs/adapters/local-folder.md)
 describes confinement, offline availability, polling and the absence of
 per-file ACL mapping. Make synced files available offline. The mounted folder
 must contain only the fictional corpus and must not contain the answer key.
@@ -250,8 +250,8 @@ docker compose -p lens3-lab exec -T matrix-db psql -U lab -d matrix -c 'SELECT s
 The source reader has `SELECT` and `REPLICATION`, no DML or table ownership.
 Its publication row filter mirrors its row-security policy because logical
 decoding bypasses RLS. A deletion is rendered as a tombstone at the row path,
-not an absence. Refer to the [Matrix Mode A guide](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/guides/mode-a-materialize.md)
-and [PostgreSQL adapter](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/adapters/build-matrix.md#postgres).
+not an absence. Refer to the [Matrix Mode A guide](../../../matrix/docs/guides/mode-a-materialize.md)
+and [PostgreSQL adapter](../../../matrix/docs/adapters/build-matrix.md#postgres).
 
 Build and approve the initial hash indexes **before** changing the source. The
 run stops at each cutover; inspect the build and verify results and use the
@@ -396,8 +396,8 @@ python grade.py --base-url $server --pause 1 --out results-lens.json
 
 Matrix 1.6.0 can render reviewed query results as dated documents, with a
 separate sealed evidence ID for each section. Follow the
-[query-document guide](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/guides/query-documents.md)
-and the [PostgreSQL fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/fixtures/query-documents/README.md).
+[query-document guide](../../../matrix/docs/guides/query-documents.md)
+and the [PostgreSQL fixture walkthrough](../../../matrix/fixtures/query-documents/README.md).
 The fixture has an append-only event history and a joined account table. Run
 its first capture, add the second event, and capture the later slice. Build and
 approve the Server index, then search for `fictional event amounts`. Both
@@ -415,7 +415,7 @@ before execution. A history declaration alone does not establish that source
 rows were retained or that the query reconstructs a past state.
 
 For capture-now NoSQL results, follow the
-[DynamoDB fixture walkthrough](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/fixtures/dynamodb-query-document/README.md).
+[DynamoDB fixture walkthrough](../../../matrix/fixtures/dynamodb-query-document/README.md).
 It seeds two fictional balances, captures, changes one balance and captures
 again under a second document name. Check both paths, their distinct evidence
 IDs and the before/after rows. Backfill without declared history must be
@@ -428,7 +428,7 @@ Rust and Docker prerequisites apply. The candidate run used the actual Matrix
 service image and put the pinned DynamoDB Local and Cosmos Linux emulator
 containers in its network namespace, allowing their supported loopback endpoints
 to be reached without publishing emulator ports. The
-[Cosmos fixture](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/fixtures/cosmos-query/README.md)
+[Cosmos fixture](../../../matrix/fixtures/cosmos-query/README.md)
 explains its capture semantics. See [RECORDED-RUN.md](RECORDED-RUN.md) for the
 scope and limitations of the observed run.
 

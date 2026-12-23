@@ -1,8 +1,8 @@
 # Munarium Matrix documentation
 
-This index lists every document in the repository, grouped by what a reader
-needs it for. The [repository README](../README.md) says what Matrix is and how
-to run it; start there if you have not read it.
+Start with the [Matrix README](../README.md) to run Matrix. Paths and commands
+in these guides start in `matrix/` unless stated otherwise. See the
+[Munarium documentation index](../../docs/README.md) for other components.
 
 **AI agents:** read [ai/README.md](ai/README.md). It is a short, structured
 description of how Matrix works, why it exists and how to run its Docker image
@@ -87,7 +87,7 @@ Exact behaviour: APIs, adapters, refusals, the contract and the tested scenarios
 | Document | What it covers |
 |---|---|
 | [Refusal registry](errors.md) | The six closed classes, every code, and which refusals spend budget. Kept honest by a test. |
-| [Wire contract](../contract/README.md) | The cross-repository contract, its versioning rule, and how the Server vendors it. |
+| [Wire contract](../contract/README.md) | The Matrix wire contract, its versioning rule, and how the Server vendors it. |
 | [Conformance scenarios](../conformance/SCENARIOS.md) | Every scenario, its tier, and the guarantee it proves. Generated; a test fails if it drifts. |
 | [Client libraries](../clients/README.md) | The Python, .NET and Java clients, their packages and compatibility. Per language: [Python](../clients/python/README.md), [.NET](../clients/dotnet/README.md), [Java](../clients/java/README.md). |
 
@@ -116,7 +116,7 @@ Running, upgrading and recovering a deployment.
 | [Runbooks](ops/runbooks.md) | Direct Matrix commands, resnapshotting, retention and legal holds, and the circuit breaker. |
 | [Upgrade from 1.5 to 1.6](ops/upgrade-1.6.md) | TLS by default, Server lockstep, database migrations, and the move to Server's console. |
 | [Upgrade from 1.0 to 1.5](ops/upgrade-1.5.md) | Migrations, pool sizing, Server lockstep, Confluence key rotation and operational changes. |
-| [Environment variables](../README.md#environment) | The configuration table in the repository README. |
+| [Environment variables](../README.md#environment) | The configuration table in the Matrix README. |
 
 ## Security
 

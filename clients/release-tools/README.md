@@ -1,11 +1,10 @@
 # Client package publishing tools
 
 **This is a copy of the source, not the live publisher.** It was imported from
-[iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish)
-on 22 December 2026. That repository, called *the publishing repository* below,
-still runs the workflow and holds the `release` environment, the secrets and the
-trusted-publisher registrations. The workflow file under this directory does not
-run, and nothing can be published from here. See
+`iokaio/munarium-clients-publish` on 22 December 2026. That repository, called
+*the publishing repository* below, still runs the workflow and holds the
+`release` environment, the secrets and the trusted-publisher registrations.
+The workflow file under this directory is inactive. See
 [migration status](../../docs/monorepo.md#what-has-not-moved-yet).
 
 The publishing repository is the one place Munarium client packages are built for
@@ -14,11 +13,11 @@ service they speak to; the publishing repository holds only the publishing workf
 and the credentials, so moving a client between repositories never moves a trusted
 publisher or a secret.
 
-| Source | Family | Packages | Tag |
+| Release source | Family | Packages | Tag |
 |---|---|---|---|
 | [iokaio/munarium](https://github.com/iokaio/munarium) | `server-crates` | `munarium-proto`, `munarium-api-types` (crates.io) | `server-crates-v<version>` |
 | [iokaio/munarium](https://github.com/iokaio/munarium) | `server-clients` | `Ioka.Munarium.Client` (NuGet), `munarium-client` (PyPI, crates.io), `io.ioka.munarium:munarium-client` (Maven Central) | `clients-v<version>` |
-| [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix) | `matrix-clients` | `Ioka.Munarium.Matrix.Client` (NuGet), `munarium-matrix` (PyPI), `io.ioka.munarium:munarium-matrix-client` (Maven Central) | `matrix-clients-v<version>` |
+| `iokaio/munarium-matrix` | `matrix-clients` | `Ioka.Munarium.Matrix.Client` (NuGet), `munarium-matrix` (PyPI), `io.ioka.munarium:munarium-matrix-client` (Maven Central) | `matrix-clients-v<version>` |
 
 [`sources.json`](sources.json) is the allowlist: which source repositories may
 be published from and which families each may publish. Each source describes
@@ -136,11 +135,12 @@ From this directory, `python3 -m unittest discover -s scripts -p 'test_*.py'` ru
 the planner's tests; the other gates (licence, private material, documentation
 links, secrets) are in [CONTRIBUTING.md](CONTRIBUTING.md).
 `scripts/plan.py --offline` plans a release against a local checkout
-without asking the registries:
+without asking the registries. For the [Matrix clients](../../matrix/clients/README.md),
+use the local Matrix directory. The source identifier must match `sources.json`.
 
 ```console
 python3 scripts/plan.py --source iokaio/munarium-matrix --family matrix-clients \
-  --tag matrix-clients-v1.2.0 --src <munarium-matrix checkout> --offline
+  --tag matrix-clients-v1.6.0 --src ../../matrix --offline
 ```
 
 ## Where these tools sit
@@ -161,11 +161,12 @@ The platform plan expects Munarium Harness to publish client bindings that ident
 digest they were generated from. Whether those packages publish through the publishing repository is decided
 when they exist, as a change to `sources.json` reviewed like any other release setting.
 
-| Repository | Plane | Role |
+| Source | Plane | Role |
 |---|---|---|
 | [iokaio/munarium-platform](https://github.com/iokaio/munarium-platform) | hub | Architecture, normative contracts, decision records, roadmap and composition evidence for the whole platform |
-| [iokaio/munarium](https://github.com/iokaio/munarium) | foundation (mediation) | Munarium Server: governed memory, the append-only ledger, and the Server client libraries. Since 22 December 2026 it also holds the imported Matrix, Lens, Demo and publishing-tool sources |
-| [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix) | foundation (mediation) | Munarium Matrix: governed, read-only structured evidence from enterprise data sources |
+| [server/](../../server/README.md) | foundation (mediation) | Governed memory, the append-only ledger and [Server clients](../README.md) |
+| [matrix/](../../matrix/README.md) | foundation (mediation) | Governed, read-only structured evidence from enterprise data sources |
+| [lens/](../../lens/README.md) | foundation (mediation) | Optional embedding and reranking endpoint for Server |
 | [iokaio/munarium-registry](https://github.com/iokaio/munarium-registry) | authority | Inventory of agents, tools, manifests, and policy bundles |
 | [iokaio/munarium-harness](https://github.com/iokaio/munarium-harness) | agent | SDKs that make the governed path easy for honest agents |
 | [iokaio/munarium-warden](https://github.com/iokaio/munarium-warden) | authority | Workload identity, delegation, just-in-time credentials, kill switches |
@@ -175,8 +176,8 @@ when they exist, as a change to `sources.json` reviewed like any other release s
 | [iokaio/munarium-sentinel](https://github.com/iokaio/munarium-sentinel) | assurance | Telemetry, anomaly detection, circuit breakers, incident replay |
 | [iokaio/munarium-assure](https://github.com/iokaio/munarium-assure) | assurance | Control-framework mapping and evidence packs |
 | [iokaio/munarium-console](https://github.com/iokaio/munarium-console) | assurance | One interface for approvers, operators, and auditors |
-| [iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish) | tooling | The one place Munarium client packages are built for release and published from |
-| [iokaio/munarium-demo](https://github.com/iokaio/munarium-demo) | examples | Munarium Demo: working applications and bundled datasets for evaluating the foundation |
+| [clients/release-tools/](./) | tooling | Client release planner and workflow source. [Publishing still runs separately](../../docs/monorepo.md#what-has-not-moved-yet) |
+| [demo/](../../demo/README.md) | examples | Munarium Demo: working applications and bundled datasets for evaluating the foundation |
 
 The development tool VCP ([iokaio/vcp](https://github.com/iokaio/vcp)) is separate: not one of the
 nine components and not a runtime dependency for adopters. Ioka's private repositories hold

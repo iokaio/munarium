@@ -1,6 +1,6 @@
 # Demo applications
 
-Each demo has its own code, Docker setup, and tests under `src/<demo-name>/`. Each `docs/demos/<demo-name>/` folder contains a `README.md` walkthrough and validation notes. Every walkthrough begins with a business case explaining why a company might build a similar solution.
+Run the examples from [demo/](../../README.md) unless a walkthrough specifies another directory. Each demo has its own code, Docker setup, and tests under `src/<demo-name>/`. Each `docs/demos/<demo-name>/` folder contains a `README.md` walkthrough and validation notes. Every walkthrough begins with a business case explaining why a company might build a similar solution.
 
 The thirteen original stacks pin Server and the official clients to **1.6.0**.
 The three Java applications use Maven Central. The other ten build their

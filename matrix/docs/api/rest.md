@@ -3,8 +3,8 @@
 Port **8180**. The machine-readable spec is
 [`openapi.json`](openapi.json), generated from the code and checked against it
 on every run of `test.ps1` and in CI — `openapi --check` compares the binary's
-own document against the committed copy and exits 1 on drift. From the repository
-root, check or regenerate the file with the server binary.
+own document against the committed copy and exits 1 on drift. From `matrix/`,
+check or regenerate the file with the server binary.
 
 ```powershell
 cargo run -q -p munarium-matrix-server --bin munarium-matrix -- openapi --check docs/api/openapi.json

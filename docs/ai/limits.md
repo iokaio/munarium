@@ -55,7 +55,7 @@ maintainer's direction. Source:
 
 - Interactive Matrix Mode B returns `class_selection_ambiguous` when permitted classes tie
   at the highest access level. See the
-  [Matrix 1.5.3 changelog](https://github.com/iokaio/munarium-matrix/blob/9d41986c6b69e88879a93896c2b8513cf1737983/CHANGELOG.md#153--released-2026-12-07).
+  [Matrix 1.5.3 changelog](../../matrix/CHANGELOG.md#153--released-2026-12-07).
 - Inference accepts semantic dimensions from 64 through 4,096, one per index version, and
   serves semantic indexes from PostgreSQL only. The vector search is an exact scan, so its cost
   grows with the dimension and the number of chunks. Lens is the only endpoint tested. Source:

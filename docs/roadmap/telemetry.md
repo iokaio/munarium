@@ -67,8 +67,8 @@ The gaps:
    never stops startup or delays a request. Export queues have a fixed size
    and drop the oldest data first, and Server counts dropped spans in
    `/metrics`.
-5. **One written profile, tested in each repository.** The standard is a
-   versioned telemetry profile document with checks in each repository's
+5. **One written profile, tested in each workspace.** The standard is a
+   versioned telemetry profile document with checks in each component's
    CI, the same way the products share wire contracts. It does not create a
    code dependency between the services.
 
@@ -185,7 +185,7 @@ architecture:
 | Lens | Inbound request, admission wait, tokenization, model run, output validation |
 
 Span attributes follow the same no-content rule as logs: counts, sizes,
-durations, codes and kinds, never values. A test in each repository runs a
+durations, codes and kinds, never values. A test in each workspace runs a
 representative request with an in-memory exporter. It fails if any
 attribute value matches the request's own content, such as query text,
 document text or a credential.
@@ -205,7 +205,7 @@ repository, states:
 - the span names.
 
 Matrix and Lens link to it at a pinned revision, the same way they link
-to the wire contracts. Each repository carries a test that checks against
+to the wire contracts. Each workspace carries a test that checks against
 the profile version it implements:
 - **Log lines:** parse a line and check its field names.
 - **Metric names:** check the names and units in `/metrics`.
@@ -213,13 +213,13 @@ the profile version it implements:
   headers.
 
 Each product keeps its own small setup module rather than sharing a Rust crate
-across repositories, which would create the first code dependency between the
+across workspaces, which would create the first code dependency between the
 services (see [Decisions](#decisions)).
 
 ### 6. Operator assets
 
 - **Grafana dashboards.** One JSON dashboard per product, plus one
-  cross-product request view, under each repository's deploy folder. They
+  cross-product request view, under each component's deploy folder. They
   are built only from the profile's metric names.
 - **Alerts.** Example Prometheus alert rules for readiness, error rate,
   admission shedding, telemetry queue drops and audit write failures.
@@ -231,7 +231,7 @@ services (see [Decisions](#decisions)).
 
 ## Work units
 
-| Unit | What | Repositories | Size | Depends on |
+| Unit | What | Components | Size | Depends on |
 |---|---|---|---|---|
 | T1 | Telemetry profile document and conformance tests | Server, Matrix, Lens | S | None |
 | T2 | Lens: `tracing`, JSON logs, ops listener and metrics | Lens | M | T1 |

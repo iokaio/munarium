@@ -72,7 +72,7 @@ If a capability expires, rerun bootstrap to mint a fresh capability for the same
 
 ## Real AI-provider tests and local keys
 
-The repository's [`.env.local.sample`](../../../.env.local.sample) documents the dotenv format, provider-key placeholders, and explicit provider/model selection. Copy it to `.env.local` only if that local file does not exist:
+[`demo/.env.local.sample`](../../../.env.local.sample) documents the dotenv format, provider-key placeholders, and explicit provider/model selection. From `demo/`, copy it to `.env.local` only if that local file does not exist.
 
 ```powershell
 if (-not (Test-Path .env.local)) { Copy-Item .env.local.sample .env.local }

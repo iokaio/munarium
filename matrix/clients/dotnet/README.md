@@ -28,7 +28,7 @@ its project file:
 
 ```xml
 <ItemGroup>
-  <ProjectReference Include="path/to/munarium-matrix/clients/dotnet/src/Ioka.Munarium.Matrix.Client/Ioka.Munarium.Matrix.Client.csproj" />
+  <ProjectReference Include="path/to/munarium/matrix/clients/dotnet/src/Ioka.Munarium.Matrix.Client/Ioka.Munarium.Matrix.Client.csproj" />
 </ItemGroup>
 ```
 

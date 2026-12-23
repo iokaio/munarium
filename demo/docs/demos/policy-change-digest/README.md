@@ -56,7 +56,7 @@ The generator uses seed 8091, versioned templates and an explicit UTC logical da
 
 Each business case checks independent candidate IDs, status, old/new rules, source identity, provenance and non-exhaustive reporting. The integration suite checks revision-only retrieval without completion, scoped access, expiry, duplicate scheduling, changed revision pairs, irrelevant citations, provider outage, dropped streams, process exit before checkpointing and Server restart. JSON quality files, JUnit XML, SDK reports, source manifests, progress events and raw completions remain in each run bundle. Missing suites, failures and unexpected skips fail qualification.
 
-For online runs, use the ignored root `.env.local`. Preserve an existing file; if absent, copy `.env.local.sample` and supply the three provider keys and preferred models. Use `KEY=value` assignments, quoting values containing spaces, `#` or `$`. Compose passes secrets only to Server and model names to bootstrap; named provider configurations resolve keys through `credentialRef` environment variables.
+For online runs, use the ignored `demo/.env.local`. Preserve an existing file; if absent, copy `demo/.env.local.sample` and supply the three provider keys and preferred models. Use `KEY=value` assignments, quoting values containing spaces, `#` or `$`. Compose passes secrets only to Server and model names to bootstrap; named provider configurations resolve keys through `credentialRef` environment variables.
 
 | Provider | Preferred model | Independent cases |
 |---|---|---|

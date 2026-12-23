@@ -50,8 +50,9 @@ penetration test and no mapping to a control framework.
 
 **1.6 today.** The release workflows of all three products sign their
 images with cosign and produce software bills of materials (SBOMs), and CI
-checks Rust dependencies with `cargo-deny`. Helm charts are installed from
-the repositories and are not published as signed packages. No Supply-chain
+checks Rust dependencies with `cargo-deny`. The [Server](../../server/deploy/helm/munarium/README.md)
+and [Matrix](../../matrix/deploy/helm/munarium-matrix/README.md) Helm charts
+are installed from source and have no signed packages. No Supply-chain
 Levels for Software Artifacts (SLSA) build provenance level is stated.
 [SECURITY.md](../../SECURITY.md) gives a private reporting route but no
 response targets.

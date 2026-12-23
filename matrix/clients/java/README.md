@@ -34,7 +34,7 @@ Or use a composite build, adjusting the path for your checkout:
 
 ```kotlin
 // settings.gradle.kts
-includeBuild("path/to/munarium-matrix/clients/java")
+includeBuild("path/to/munarium/matrix/clients/java")
 // build.gradle.kts
 dependencies { implementation("io.ioka.munarium:munarium-matrix-client:1.6.0") }
 ```

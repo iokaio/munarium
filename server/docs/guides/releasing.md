@@ -2,9 +2,9 @@
 # Releasing a Server image
 
 The maintainer releases from `main` with the **Server release** workflow after
-source CI passes on the tagged commit. Client packages continue to use
-[iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish).
-This workflow does not create tags, release notes, or a GitHub release.
+source CI passes on the tagged commit. The Server workflow does not create tags,
+release notes, or a GitHub release. The [client publishing tools](../../../clients/release-tools/README.md)
+describe the separate workflow that still runs in `iokaio/munarium-clients-publish`.
 
 ## Before dispatch
 
