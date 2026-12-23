@@ -1,0 +1,10 @@
+Alibaba-NLP/gte-modernbert-base
+https://huggingface.co/Alibaba-NLP/gte-modernbert-base/tree/e7f32e3c00f91d699e8c43b53106206bcc72bb22
+
+Alibaba-NLP/gte-reranker-modernbert-base
+https://huggingface.co/Alibaba-NLP/gte-reranker-modernbert-base/tree/f7481e6055501a30fb19d090657df9ec1f79ab2c
+
+Both model cards declare Apache-2.0. Upstream repositories contain no LICENSE
+file; the Apache-2.0 licence text is included beside this attribution. The
+training-data provenance review is pending; the maintainer accepted shipping
+before that review.

@@ -1,0 +1,39 @@
+{
+  "format": "munarium-lens-manifest/0",
+  "stage": "embedding",
+  "backend": "gte",
+  "served_model": "gte-modernbert-base-f16",
+  "precision": "f16",
+  "dimensions": 768,
+  "upstream": {
+    "repository": "Alibaba-NLP/gte-modernbert-base",
+    "revision": "e7f32e3c00f91d699e8c43b53106206bcc72bb22"
+  },
+  "files": [
+    {
+      "path": "config.json",
+      "size": 1184,
+      "sha256": "8ba54dc3d35d7194f5178a4194b649f146753e02dabd22bdca5c5cbac15069ed"
+    },
+    {
+      "path": "tokenizer.json",
+      "size": 3583228,
+      "sha256": "6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30"
+    },
+    {
+      "path": "onnx/model_fp16.onnx",
+      "size": 298363618,
+      "sha256": "4e4d6c757d5f8c2c6147cf07b8900e9250cbbc1db3dcf961516dfa5b2b562ae5"
+    },
+    {
+      "path": "modules.json",
+      "size": 229,
+      "sha256": "8f4b264b80206c830bebbdcae377e137925650a433b689343a63bdc9b3145460"
+    },
+    {
+      "path": "1_Pooling/config.json",
+      "size": 297,
+      "sha256": "4bf279dd9204db673304cab6e7db8448f427412a0d87f04c3e19f1de55dd98cd"
+    }
+  ]
+}

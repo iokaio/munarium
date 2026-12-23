@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1
+# SPDX-License-Identifier: Apache-2.0
+# Linux x86_64 CUDA image with verified FP16 and INT8 models.
+# Rust builder: sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
+# CUDA 13.1.1 cuDNN runtime: sha256:bcc2ddb358d2a64ee3379b184ea3bc46a0926f1b1ec63df136ba61cd4d85f30d
+# Ubuntu packages: snapshot.ubuntu.com at 20261205T000000Z.
+FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
+ENV RUSTUP_TOOLCHAIN=1.100.1
+RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*
+ARG TARGETARCH
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY docs/design/gte-manifests ./docs/design/gte-manifests
+COPY scripts/onnxruntime_package.py ./scripts/onnxruntime_package.py
+COPY ort-package.nupkg /tmp/ort-package.nupkg
+RUN test "$TARGETARCH" = amd64 \
+ && cargo build --locked --release --features cuda \
+ && python3 scripts/onnxruntime_package.py --kind cuda --platform linux-x64 --output /out --package /tmp/ort-package.nupkg \
+ && cp target/release/munarium-lens /out/munarium-lens
+
+FROM nvidia/cuda:13.1.1-cudnn-runtime-ubuntu24.04@sha256:bcc2ddb358d2a64ee3379b184ea3bc46a0926f1b1ec63df136ba61cd4d85f30d
+RUN rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources \
+ && printf '%s\n' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261205T000000Z noble main restricted universe multiverse' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261205T000000Z noble-updates main restricted universe multiverse' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261205T000000Z noble-security main restricted universe multiverse' > /etc/apt/sources.list \
+ && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/*
+ARG SOURCE_REVISION="unknown"
+LABEL org.opencontainers.image.source="https://github.com/iokaio/munarium-lens" \
+      org.opencontainers.image.revision=$SOURCE_REVISION \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.title="Munarium Lens CUDA" \
+      org.opencontainers.image.description="Lens ONNX Runtime CUDA with verified FP16 and INT8 models."
+COPY --from=builder /out/munarium-lens /munarium-lens
+COPY --from=builder /out/libonnxruntime.so /libonnxruntime.so
+COPY --from=builder /out/libonnxruntime_providers_shared.so /libonnxruntime_providers_shared.so
+COPY --from=builder /out/libonnxruntime_providers_cuda.so /libonnxruntime_providers_cuda.so
+COPY --from=builder /out/ONNXRUNTIME_LICENSE /out/ThirdPartyNotices.txt /usr/share/licenses/onnxruntime/
+COPY --from=lens-models /gte-modernbert-base-int8 /models/gte-modernbert-base-int8
+COPY --from=lens-models /gte-reranker-modernbert-base-int8 /models/gte-reranker-modernbert-base-int8
+COPY --from=lens-models /gte-modernbert-base-f16 /models/gte-modernbert-base-f16
+COPY --from=lens-models /gte-reranker-modernbert-base-f16 /models/gte-reranker-modernbert-base-f16
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/licenses/munarium-lens/
+COPY scripts/model_attribution.txt /usr/share/licenses/munarium-lens/MODEL_ATTRIBUTION.txt
+ENV LENS_EMBEDDING_BACKEND=gte LENS_RERANKING_BACKEND=gte
+USER 65532:65532
+EXPOSE 8787
+ENTRYPOINT ["/munarium-lens"]

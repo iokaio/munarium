@@ -1,0 +1,34 @@
+[package]
+name = "munarium-lens"
+version = "1.6.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+description = "Munarium inference endpoint with a deterministic reference backend"
+repository = "https://github.com/iokaio/munarium-lens"
+publish = false
+
+[dependencies]
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+subtle = { version = "=2.6.1", default-features = false }
+tokio = { version = "=1.53.3", features = ["macros", "net", "rt", "signal", "sync", "time"] }
+# The TLS listener: rustls with the ring provider only, never aws-lc-rs or OpenSSL.
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+
+# ONNX Runtime is loaded from a separately verified native library at startup.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"], optional = true }
+serde_json = { version = "=1.0.157", optional = true }
+sha2 = { version = "=0.11.1", optional = true }
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"], optional = true }
+
+[features]
+default = ["gte"]
+gte = ["dep:ort", "dep:serde_json", "dep:sha2", "dep:tokenizers"]
+cuda = ["gte", "ort/cuda"]
+
+[dev-dependencies]
+# Generates a certificate set per test run; nothing is committed.
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
+serde_json = "=1.0.157"
+tokio = { version = "=1.53.3", features = ["io-util", "sync", "time"] }

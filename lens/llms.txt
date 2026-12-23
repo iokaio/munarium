@@ -1,0 +1,34 @@
+# Munarium Lens
+
+> Munarium Lens is an optional self-hosted HTTP service that computes text
+> embeddings and reranks passages for Munarium Server. It ships as the container
+> image docker.io/iokaio/munarium-lens with verified models inside and makes no
+> downloads when serving. Production qualification is pending.
+
+The pages below are written for AI agents and cite the source files behind each
+statement. Agents changing this repository must read AGENTS.md first.
+
+## AI-readable docs
+
+- [Index](docs/ai/README.md): scope, version described and status
+- [Overview](docs/ai/overview.md): purpose, architecture, data flow, invariants, limits and known gaps
+- [Docker image](docs/ai/docker.md): image tags, compose example, ports, volumes, health checks and authentication
+- [HTTP API](docs/ai/api.md): routes, request and response shapes, refusal codes
+- [Configuration](docs/ai/configuration.md): every LENS_* environment variable with default and range
+- [Integration](docs/ai/integration.md): Munarium Server versions and binding, Munarium Matrix and client libraries
+- [Development](docs/ai/development.md): build, test and check commands, and a source map
+
+## Authoritative references
+
+- [Using Lens with Munarium Server](README.md#using-lens-with-munarium-server): Server compatibility table, two-container evaluation, provider configuration and binding
+- [Endpoint profile](docs/reference/endpoint-profile.md): full wire behaviour
+- [Local development guide](docs/guides/local-development.md): maintained environment variable table and model details
+- [Serving and diagnosis](docs/operations/serving.md): service authentication and startup diagnosis
+- [Release guide](docs/guides/release.md): release process and image verification
+- [Decision register](docs/design/decisions.md): accepted, superseded and open decisions
+
+## Optional
+
+- [Documentation index](docs/README.md): every document by section
+- [History](docs/HISTORY.md): releases and significant changes
+- [Changelog](CHANGELOG.md)
