@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+services:
+  walkthrough:
+    build: ./rust
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /trust
+        read_only: true
+        volume: {subpath: trust}

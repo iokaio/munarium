@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+services:
+  tls-prepare:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    entrypoint: [install, -d, -m, "0700", -o, "65532", /tls/generated]
+    volumes: [demo-tls:/tls]
+
+  tls-init:
+    image: docker.io/iokaio/munarium:1.6.0@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36
+    depends_on:
+      tls-prepare: {condition: service_completed_successfully}
+    command:
+      - tls-init
+      - --out
+      - /tls/generated
+      - --keep-existing
+      - --name
+      - server
+      - --name
+      - matrix
+      - --name
+      - lens
+      - --name
+      - demo-web
+      - --name
+      - proxy
+      - --name
+      - issuer
+      - --name
+      - tls-bridge
+      - --san
+      - dynamodb
+      - --san
+      - issuer.localhost
+    volumes: [demo-tls:/tls]
+
+  tls-distribute:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    depends_on:
+      tls-init: {condition: service_completed_successfully}
+    entrypoint: [sh, /fixtures/distribute.sh]
+    environment:
+      DEMO_TLS_CUSTOM_DIR: ${DEMO_TLS_CERT_DIR:+/corporate}
+    volumes:
+      - demo-tls:/tls
+      - ./distribute.sh:/fixtures/distribute.sh:ro
+      - type: bind
+        source: ${DEMO_TLS_CERT_DIR:-.}
+        target: /corporate
+        read_only: true
+        bind: {create_host_path: false}
+
+  tls-bridge:
+    image: python:3.12-slim@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1ac9b536e184ea
+    user: "65532:65532"
+    depends_on:
+      tls-distribute: {condition: service_completed_successfully}
+    command: [python, /fixtures/bridge.py]
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: tls-bridge}
+      - ./bridge.py:/fixtures/bridge.py:ro
+
+volumes:
+  demo-tls:

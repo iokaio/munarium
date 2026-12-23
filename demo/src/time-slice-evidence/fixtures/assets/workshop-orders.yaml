@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: QueryContract
+metadata: {name: workshop-orders, version: 1}
+spec:
+  source: workshop-postgres
+  description: Fictional Juniper Workshop production through the selected date.
+  history:
+    preservesHistory: true
+    effectiveTimeFields: {work_orders: effective_on}
+  parameters:
+    as_of: {type: date, required: true}
+  statementByDialect:
+    postgres:
+      inline: >-
+        SELECT o.order_id, o.units FROM work_orders o
+        WHERE o.effective_on <= :as_of ORDER BY o.order_id
+  reads:
+    tables: [work_orders]
+    columns: [order_id, units, effective_on]
+  result:
+    columns:
+      order_id: {type: int64, key: true}
+      units: {type: int64}
+    columnOrder: [order_id, units]
+    orderBy: [order_id]
+  policy: {deniedColumns: []}

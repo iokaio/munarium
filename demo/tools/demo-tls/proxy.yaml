@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+providers:
+  - id: demo
+    provider: oidc
+    clientID: demo-console
+    clientSecret: "${DEMO_PROXY_CLIENT_SECRET}"
+    scope: openid email profile
+    code_challenge_method: S256
+    oidcConfig:
+      issuerURL: "${DEMO_ISSUER_URL}"
+      emailClaim: preferred_username
+      userIDClaim: email
+      groupsClaim: groups
+      audienceClaims: [aud]
+      insecureAllowUnverifiedEmail: true
+      insecureSkipNonce: true
+    loginURLParameters:
+      - name: nonce
+        allow:
+          - pattern: '^mcs-[0-9a-f]{32}$'
+injectRequestHeaders:
+  - name: Authorization
+    values:
+      - claim: id_token
+        prefix: 'Bearer '
+upstreamConfig:
+  upstreams:
+    - id: server
+      path: /
+      uri: https://server:8080
+      passHostHeader: true
+server:
+  SecureBindAddress: 0.0.0.0:4180
+  TLS:
+    Cert: {fromFile: /tls/proxy.crt}
+    Key: {fromFile: /tls/proxy.key}

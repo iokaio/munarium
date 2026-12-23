@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: Apache-2.0
+include:
+  - ../../tools/demo-tls/compose.yaml
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    environment:
+      POSTGRES_USER: lens_demo
+      POSTGRES_PASSWORD: lens-demo-local-only
+      POSTGRES_DB: lens_demo
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./shadow.sql:/shadow.sql:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, lens_demo, -d, lens_demo]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+      start_period: 45s
+  lens:
+    image: docker.io/iokaio/munarium-lens:1.6.0@sha256:05e14e421fd445adda773f3610aad97b27322aa4e2c34d5b49489f90eabd7990
+    depends_on:
+      tls-distribute: {condition: service_completed_successfully}
+    environment:
+      LENS_TLS_CERT_FILE: /tls/lens.crt
+      LENS_TLS_KEY_FILE: /tls/lens.key
+      # Server reaches Lens across the private Compose network; no port is published.
+      LENS_HOST: 0.0.0.0
+      LENS_PORT: '8081'
+      LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK: '1'
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: lens}
+  server:
+    image: docker.io/iokaio/munarium:1.6.0@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36
+    depends_on:
+      tls-bridge: {condition: service_started}
+      tls-distribute: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      lens: {condition: service_started}
+    environment:
+      MUNARIUM_TLS_CERT_FILE: /tls/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/server.key
+      MUNARIUM_CA_BUNDLE_FILE: /tls/ca.crt
+      MUNARIUM_STORE: postgres
+      MUNARIUM_SOURCE_STORE: pg
+      MUNARIUM_RETRIEVAL_MODE: postgres
+      MUNARIUM_DATASTORE_BUILDER: enabled
+      MUNARIUM_DATASTORE_LOCAL_ROOT: /home/nonroot/datastore
+      MUNARIUM_DATABASE_URL: postgres://lens_demo:lens-demo-local-only@postgres:5432/lens_demo
+      MUNARIUM_INFERENCE: enabled
+      MUNARIUM_AUTH_MODE: static
+      MUNARIUM_STATIC_TOKENS: demo-lens-rw:lens-demo:rw,demo-lens-mgmt:lens-demo:mgmt
+      MUNARIUM_TOKEN_SECRET: lens-demo-local-only-signing-secret-at-least-32-bytes
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: server}
+      - datastore:/home/nonroot
+  python:
+    image: ${COMPOSE_PROJECT_NAME}-python
+    build: ./python
+    profiles: [runners]
+    environment: &client
+      MUNARIUM_REST_URL: https://server:8080
+      MUNARIUM_CA_BUNDLE_FILE: /trust/ca.crt
+      SSL_CERT_FILE: /trust/ca.crt
+      MUNARIUM_TEST_CA_BUNDLE_FILE: /trust/ca.crt
+      MUNARIUM_TOKEN: demo-lens-rw
+      MUNARIUM_MGMT_TOKEN: demo-lens-mgmt
+    volumes: &inputs
+      - type: volume
+        source: demo-tls
+        target: /trust
+        read_only: true
+        volume: {subpath: trust}
+      - ./fixtures/corpus.tsv:/fixtures/corpus.tsv:ro
+      - ./fixtures/questions.tsv:/fixtures/questions.tsv:ro
+      - ./fixtures/provider.yaml:/fixtures/provider.yaml:ro
+      - ./fixtures/shape.yaml:/fixtures/shape.yaml:ro
+    command: [run]
+  dotnet:
+    image: ${COMPOSE_PROJECT_NAME}-dotnet
+    build: ./dotnet
+    profiles: [runners]
+    environment: *client
+    volumes: *inputs
+    command: [run]
+  rust:
+    image: ${COMPOSE_PROJECT_NAME}-rust
+    build: ./rust
+    profiles: [runners]
+    environment: *client
+    volumes: *inputs
+    command: [run]
+  score-python: &score
+    image: ${COMPOSE_PROJECT_NAME}-python
+    profiles: [scorers]
+    pull_policy: never
+    network_mode: none
+    volumes: [./fixtures/answers.tsv:/oracle/answers.tsv:ro]
+    command: [score]
+  score-dotnet:
+    <<: *score
+    image: ${COMPOSE_PROJECT_NAME}-dotnet
+  score-rust:
+    <<: *score
+    image: ${COMPOSE_PROJECT_NAME}-rust
+networks:
+  default:
+    internal: true
+volumes:
+  database:
+  datastore:

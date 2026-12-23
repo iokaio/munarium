@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: ProviderConfig
+metadata: {name: support-lens}
+spec:
+  provider: openai-compatible
+  endpoint: https://lens:8081/v1
+  models:
+    embed: [gte-modernbert-base-int8]
+    rerank: [gte-reranker-modernbert-base-int8]
+  inference:
+    embedDimensions: 768
+    maxBatch: 16
+    maxRequestBytes: 16384
+    maxAttempts: 1
+  budgets:
+    dailyTotalTokens: 2000000
+    shadowDailyTokens: 250000

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+*
+!Dockerfile
+!requirements.lock
+!demo.py
+!scoring.py
+!test_scoring.py
+!ruff.toml

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata: {name: workshop-postgres, version: 1}
+spec:
+  adapter: postgres
+  connection: {host: source-db, schema: workshop}
+  credentialRef: env:DEMO_SOURCE_READER
+  egress: {allowHosts: [source-db], allowPrivateRanges: true}
+  authorization:
+    strategy: source_native
+    classes:
+      - {name: readers, accessLevel: 0, compartments: []}

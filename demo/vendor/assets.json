@@ -1,0 +1,68 @@
+{
+  "files": [
+    {
+      "path": "vendor/providers/demo-anthropic.yaml",
+      "sha256": "4ca1795f31dfa984656c6fc813deb798326ea090be2bdd7aff1b3790d3821187"
+    },
+    {
+      "path": "vendor/providers/demo-ollama.yaml",
+      "sha256": "cc7d930b4ab77adaffb6e17f8397e5133ccec9e629b42c0d7db8f07a6221152f"
+    },
+    {
+      "path": "vendor/providers/demo-openai.yaml",
+      "sha256": "eb9b196ed3980f5252f7897f5a538e8b6816b53e4fe86fb387158de7f7ac0737"
+    },
+    {
+      "path": "vendor/providers/demo-openrouter.yaml",
+      "sha256": "dab2f78173d943704450e2ecfc8724a7717024605a8a40d94b1fcdef4082c759"
+    },
+    {
+      "path": "vendor/runbooks/advisory-records.yaml",
+      "sha256": "d6838e17acda97ab4a92fe701a3b9fba8f4f34331a348c7ffa23fc7643368ae1"
+    },
+    {
+      "path": "vendor/runbooks/archival-documents.yaml",
+      "sha256": "f283f636ae0b76b46d133c24393ff68900f3f34a16524ab9bb83ce5583260ce9"
+    },
+    {
+      "path": "vendor/runbooks/dataroom-documents.yaml",
+      "sha256": "4c46c5e54de790c00e19ce5169c6df4e04d29a60d62109c1843021b9dce80cd8"
+    },
+    {
+      "path": "vendor/runbooks/due-diligence.yaml",
+      "sha256": "7b95ba37dce6fb9eab9d0ddfe1fb9f59bb87f1740e155a497feacf0cb967f715"
+    },
+    {
+      "path": "vendor/runbooks/financial-advisory.yaml",
+      "sha256": "998030c3354a5bc3031a10195de55b0f534618f6cdd354da38290cf92519a93c"
+    },
+    {
+      "path": "vendor/runbooks/history-revolution.yaml",
+      "sha256": "38df5d11a7266453c7dc7716e425a40fc4907971ce62d144907d28efb5279f81"
+    },
+    {
+      "path": "vendor/runbooks/knowledge-sources.yaml",
+      "sha256": "860a559375e734e71c2a65aeeeb2c3da691d3fed0d954998879bfb1c9dc3d7f6"
+    },
+    {
+      "path": "vendor/runbooks/patent-analysis.yaml",
+      "sha256": "ef90a4daa1a683402e28ce8c5779939bd52528dcfd98801a3bb31d36489321d6"
+    },
+    {
+      "path": "vendor/runbooks/patent-documents.yaml",
+      "sha256": "0598233891b424576d2b842714bc9a75571ba888cdf777eac9aa663e2980b6dd"
+    },
+    {
+      "path": "vendor/runbooks/support-knowledge.yaml",
+      "sha256": "2d1bf3dd3bf059859e67169c0cb7b6ae11ee10435250d3e286241bb28402ea2b"
+    },
+    {
+      "path": "vendor/runbooks/threat-intelligence.yaml",
+      "sha256": "aa658eced6d6ef117a290cda84e6e6a643cc51a2d9c9fc183edc84f4b321bcab"
+    },
+    {
+      "path": "vendor/runbooks/threat-reports.yaml",
+      "sha256": "1272f0ba16d2a423ce15e8d869893159b9131dcfd5442b15c08f5baecf2e62b2"
+    }
+  ]
+}

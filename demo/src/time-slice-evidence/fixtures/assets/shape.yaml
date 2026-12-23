@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: Shape
+metadata: {name: workshop-evidence, version: 1}
+spec:
+  fact:
+    schema:
+      type: object
+      properties:
+        subject: {type: string}
+        key: {type: string}
+        value: {type: string}
+      required: [subject, key, value]
+    supersession: {identity: [subject, key]}
+  chunking: {max_chars: 800}
+  indexing: {rrf_k: 60, candidate_n: 100}

@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: Apache-2.0
+x-postgres: &postgres pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+x-health: &postgres-health
+  test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+  interval: 2s
+  timeout: 2s
+  retries: 40
+
+include:
+  - ../../tools/demo-tls/compose.yaml
+
+services:
+  server-db:
+    image: *postgres
+    environment:
+      POSTGRES_USER: server
+      POSTGRES_DB: server
+      POSTGRES_PASSWORD: ${DEMO_SERVER_DB_PASSWORD:?generate the demo .env}
+    volumes: [server-db:/var/lib/postgresql/data]
+    healthcheck: *postgres-health
+  matrix-db:
+    image: *postgres
+    environment:
+      POSTGRES_USER: matrix
+      POSTGRES_DB: matrix
+      POSTGRES_PASSWORD: ${DEMO_MATRIX_DB_PASSWORD:?generate the demo .env}
+      DEMO_MATRIX_OWNER_PASSWORD: ${DEMO_MATRIX_OWNER_PASSWORD:?generate the demo .env}
+    volumes:
+      - matrix-db:/var/lib/postgresql/data
+      - ./fixtures/postgres/matrix-init.sh:/docker-entrypoint-initdb.d/10-matrix.sh:ro
+    healthcheck: *postgres-health
+  source-db:
+    image: *postgres
+    environment:
+      POSTGRES_USER: source_admin
+      POSTGRES_DB: orders
+      POSTGRES_PASSWORD: ${DEMO_SOURCE_DB_PASSWORD:?generate the demo .env}
+      DEMO_SOURCE_READER_PASSWORD: ${DEMO_SOURCE_READER_PASSWORD:?generate the demo .env}
+    ports: ['127.0.0.1:${DEMO_SOURCE_PORT:-18304}:5432']
+    volumes:
+      - source-db:/var/lib/postgresql/data
+      - ./fixtures/postgres/source-init.sh:/docker-entrypoint-initdb.d/10-source.sh:ro
+      - ./fixtures/postgres:/fixture:ro
+    healthcheck: *postgres-health
+  server:
+    image: docker.io/iokaio/munarium:1.6.0@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36
+    depends_on:
+      tls-bridge: {condition: service_started}
+      tls-distribute: {condition: service_completed_successfully}
+      server-db: {condition: service_healthy}
+    environment:
+      MUNARIUM_TLS_CERT_FILE: /tls/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/server.key
+      MUNARIUM_CA_BUNDLE_FILE: /tls/ca.crt
+      MUNARIUMCTL_CA_BUNDLE_FILE: /tls/ca.crt
+      MUNARIUM_HTTP_ADDR: 0.0.0.0:8080
+      MUNARIUM_CONSOLE_SESSIONS: enabled
+      MUNARIUM_MATRIX_BASE_URL: https://dynamodb:8180
+      MUNARIUM_MATRIX_CONTROL_URL: https://dynamodb:8180
+      MUNARIUM_MATRIX_CONSOLE_TOKEN_REF: DEMO_MATRIX_MGMT
+      DEMO_MATRIX_MGMT: ${DEMO_MATRIX_MGMT}
+      MUNARIUM_GRPC_ADDR: disabled
+      MUNARIUM_STORE: postgres
+      MUNARIUM_SOURCE_STORE: pg
+      MUNARIUM_RETRIEVAL_MODE: postgres
+      MUNARIUM_DATABASE_URL: postgres://server:${DEMO_SERVER_DB_PASSWORD}@server-db:5432/server
+      MUNARIUM_AUTH_MODE: static
+      MUNARIUM_STATIC_TOKENS: ${DEMO_SERVER_RW}:slices:rw,${DEMO_SERVER_MGMT}:slices:mgmt
+      MUNARIUM_TOKEN_SECRET: ${DEMO_SERVER_TOKEN_SECRET:?generate the demo .env}
+      MUNARIUM_REQUIRE_UID: 'true'
+      MUNARIUM_INFERENCE: enabled
+      MUNARIUM_DATASTORE_BUILDER: enabled
+      MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS: '0'
+      MUNARIUMCTL_URL: https://127.0.0.1:8080
+      MUNARIUMCTL_TOKEN: ${DEMO_SERVER_RW}
+      MUNARIUMCTL_UID: slice-demo
+    ports: ['127.0.0.1:${DEMO_SERVER_PORT:-18300}:8080']
+    healthcheck:
+      test: [CMD, /mmctl, runbook, list]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: server}
+  lens:
+    image: docker.io/iokaio/munarium-lens:1.6.0@sha256:05e14e421fd445adda773f3610aad97b27322aa4e2c34d5b49489f90eabd7990
+    depends_on:
+      tls-distribute: {condition: service_completed_successfully}
+    environment:
+      LENS_TLS_CERT_FILE: /tls/lens.crt
+      LENS_TLS_KEY_FILE: /tls/lens.key
+      LENS_HOST: 0.0.0.0
+      LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK: '1'
+    ports: ['127.0.0.1:${DEMO_LENS_PORT:-18302}:8787']
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: lens}
+  dynamodb:
+    image: docker.io/amazon/dynamodb-local:3.1.0@sha256:7ef4a2c45b58c2901e70a4f28e0953a422c2c631baaaf5e2c15e0805740c7752
+    command: [-jar, DynamoDBLocal.jar, -sharedDb, -inMemory]
+  matrix:
+    image: docker.io/iokaio/munarium-matrix:1.6.0@sha256:6f059876fd1a4a0a3d37315babd754dc022d693e9a45c1d5fa74275360090907
+    network_mode: service:dynamodb
+    depends_on:
+      tls-distribute: {condition: service_completed_successfully}
+      matrix-db: {condition: service_healthy}
+      source-db: {condition: service_healthy}
+      server: {condition: service_healthy}
+    environment:
+      MUNARIUM_MATRIX_TLS_CERT_FILE: /tls/matrix.crt
+      MUNARIUM_MATRIX_TLS_KEY_FILE: /tls/matrix.key
+      MUNARIUM_MATRIX_CA_BUNDLE_FILE: /tls/ca.crt
+      MUNARIUM_MATRIX_ROLE: all
+      MUNARIUM_MATRIX_HTTP_ADDR: 0.0.0.0:8180
+      MUNARIUM_MATRIX_GRPC_ADDR: disabled
+      MUNARIUM_MATRIX_DATABASE_URL: postgres://matrix_owner:${DEMO_MATRIX_OWNER_PASSWORD}@matrix-db:5432/matrix
+      MUNARIUM_MATRIX_AUTH_MODE: static
+      MUNARIUM_MATRIX_STATIC_TOKENS: ${DEMO_MATRIX_RW}:slices:rw,${DEMO_MATRIX_MGMT}:slices:mgmt
+      MUNARIUM_MATRIX_TARGET_SERVER_VERSION: '1.6.0'
+      MUNARIUM_MATRIX_DYNAMODB_LOCAL: '1'
+      MUNARIUM_MATRIX_FOLDER_ROOT: /folder-root
+      MUNARIUM_MATRIX_SERVER_URL: https://server:8080
+      MUNARIUM_MATRIX_SERVER_TOKEN_REF: env:DEMO_SERVER_RW
+      DEMO_SERVER_RW: ${DEMO_SERVER_RW}
+      DEMO_SOURCE_READER: postgres://slice_reader:${DEMO_SOURCE_READER_PASSWORD}@source-db:5432/orders
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: matrix}
+      - ${DEMO_FOLDER_ROOT:?set the project folder root}:/folder-root:ro
+
+
+  dotnet:
+    build: ./dotnet
+    command: [/fixtures, /folder]
+    profiles: [runners]
+    environment:
+      DEMO_SERVER_RW: ${DEMO_SERVER_RW}
+      DEMO_SERVER_MGMT: ${DEMO_SERVER_MGMT}
+      DEMO_MATRIX_RW: ${DEMO_MATRIX_RW}
+      DEMO_MATRIX_MGMT: ${DEMO_MATRIX_MGMT}
+      DEMO_SOURCE_DB_PASSWORD: ${DEMO_SOURCE_DB_PASSWORD}
+      DEMO_SOURCE_HOST: source-db
+      DEMO_SOURCE_PORT: "5432"
+      DEMO_DYNAMO_URL: https://tls-bridge:8000
+      MUNARIUM_CA_BUNDLE_FILE: /trust/ca.crt
+      SSL_CERT_FILE: /trust/ca.crt
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /trust
+        read_only: true
+        volume: {subpath: trust}
+      - ./fixtures:/fixtures:ro
+      - ${DEMO_FOLDER_ROOT:?set the project folder root}:/folder
+
+volumes:
+  server-db:
+  matrix-db:
+  source-db:

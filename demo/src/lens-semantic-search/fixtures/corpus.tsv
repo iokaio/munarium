@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Fictional Copper Finch support knowledge. One source per row: filename, passage.
+offline-scans.txt	When a handheld loses connectivity on the warehouse floor, scans enter its local queue. Leave the app open until the antenna indicator is green. Use Sync Now to transmit the backlog. Signing out before transmission discards the queue.
+shared-device.txt	When lending a dispatch tablet to another operator, close the active route and use Switch Operator. It preserves completed deliveries while requiring the incoming operator to authenticate with their own badge.
+access-recovery.txt	For expired enrollment links, ask the workspace administrator to issue a fresh activation invitation. The original link becomes invalid when it is redeemed or when 24 hours have elapsed.
+damaged-parcel.txt	Photograph the torn packaging and record the shipment reference before moving the contents. In the incident form, choose Packaging Damage. Retain the carton until the carrier completes its inspection.
+label-reprint.txt	Use Shipment History and choose Reissue Label on the existing dispatch record. This preserves the tracking barcode. Creating another dispatch allocates a different tracking number and can generate a second charge.
+export-window.txt	The activity export uses the warehouse time zone. The start day is included from midnight and the end day is included through its final second. Scheduled exports become available in the Reports inbox.
+duplicate-charge.txt	If the ledger shows two settled payments for a single consignment, open a billing dispute with both transaction references. A pending card authorization can appear alongside settlement and usually disappears within five business days.
+maintenance-mode.txt	The Dock Console displays CF-217 while maintenance mode is enabled. Finish pending dock assignments and ask the shift lead to clear the maintenance flag. Reconnecting the scanner does not change the flag.
+printer-calibration.txt	When a thermal printer drifts across successive labels, lift the print head and align the media guides to the roll. Run Calibrate Media from the control panel, then print a test label.
+delivery-correction.txt	To fix an incorrect delivery photo, open the completed stop and choose Add Evidence Correction. Attach the replacement and a reason. The initial record remains visible in the history.
+cold-chain.txt	After a cold shipment exceeds its allowed temperature, isolate the container and open a Temperature Excursion ticket. Record the maximum measurement and how long the excursion lasted before contacting quality control.
+pickup-window.txt	Customers can change a collection appointment until the courier starts their route. In Pickup Details, choose Reschedule and select an available slot. A route already in progress needs dispatcher approval.
+signature-policy.txt	High-value consignments require the recipient to acknowledge handover in person. A photograph of the doorstep or the driver's own signature does not satisfy proof of delivery.
+billing-export.txt	The monthly billing file includes one row for each posted adjustment or charge. Use the statement identifier as the reconciliation key. It does not contain pending authorizations.

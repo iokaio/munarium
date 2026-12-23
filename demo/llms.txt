@@ -1,0 +1,36 @@
+# Munarium Demo
+
+> Example applications for the Munarium services: one ASP.NET Core web application over six bundled datasets, and 15 additional applications in Python, C#, Java and Rust that use Munarium Server, Matrix and Lens. This repository demonstrates the services. It does not implement them.
+
+Paths are relative to the repository root. The code, Compose files and lockfiles are authoritative where a page disagrees with them. The web stack pins Server 1.5.3. Additional demos use Server, Matrix and Lens 1.5.3.
+
+## Start here
+
+- [Agent documentation index](docs/ai/README.md): what the repository is, the three services, and the rules for every task
+- [AGENTS.md](AGENTS.md): authoritative contributor instructions for agents
+- [Documentation index](docs/README.md): every documentation page, grouped by purpose
+
+## How it works
+
+- [How the web application works](docs/ai/web-app.md): request path, scoped capabilities, gates and operating constraints
+- [The additional demos](docs/ai/demos.md): what each of the 15 applications teaches and where its code is
+- [Using the Server, Matrix and Lens images](docs/ai/service-images.md): Compose patterns, pins, credentials and clients to reuse in new code
+
+## Reference
+
+- [Architecture](docs/architecture.md): web application components and data flow
+- [Configuration reference](docs/configuration.md): every web setting and its default
+- [Security boundaries](docs/security.md): credentials, visitor and operator gates, persona model
+- [Compatibility](docs/releases/README.md): service versions and image digests pinned by each stack
+- [1.5.3 compatibility record](docs/releases/server-1.5.3.md): image identities, client sources and validation for the additional demos
+- [Development](docs/guides/development.md): build, lint and test commands
+- [Demo qualification](docs/demos/qualification.md): fixture profiles, capacity preflight and platform limits
+- [Time-slice evidence contract](src/time-slice-evidence/CONTRACT.md): the stack, fixtures and exact output shared by three implementations
+
+## Optional
+
+- [Repository history](docs/HISTORY.md): structure of the code and documentation, and each significant effort
+- [Demo plan](docs/demos/plan.md): design rules for the additional applications
+- [Corpus loading and recovery](docs/ops/corpus-loading.md): loading, interrupted runs and verification
+- [Data rights](data/RIGHTS.md): provenance and rights of the bundled datasets
+- [Contributing](CONTRIBUTING.md): sign-off, disclosures and required checks

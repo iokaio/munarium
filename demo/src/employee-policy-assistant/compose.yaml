@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: Apache-2.0
+x-trust: &trust
+  type: volume
+  source: demo-tls
+  target: /trust
+  read_only: true
+  volume: {subpath: trust}
+
+x-runner: &runner
+  image: ${COMPOSE_PROJECT_NAME}-policy-runner
+  build: .
+  environment: &runtime
+    MUNARIUM_REST_URL: https://server:8080
+    MUNARIUM_CA_BUNDLE_FILE: /trust/ca.crt
+    SSL_CERT_FILE: /trust/ca.crt
+    MUNARIUM_TEST_CA_BUNDLE_FILE: /trust/ca.crt
+  volumes:
+    - *trust
+    - credentials:/credentials:ro
+    - ../../artifacts/employee-policy-assistant:/work
+include:
+  - ../../tools/demo-tls/compose.yaml
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    environment: { POSTGRES_USER: policy, POSTGRES_PASSWORD: policy-local-only, POSTGRES_DB: policy }
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U policy -d policy']
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  server:
+    image: iokaio/munarium:1.6.0@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36
+    depends_on:
+      tls-bridge: {condition: service_started}
+      tls-distribute: {condition: service_completed_successfully}
+      postgres: { condition: service_healthy }
+    environment:
+      MUNARIUM_TLS_CERT_FILE: /tls/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/server.key
+      MUNARIUM_CA_BUNDLE_FILE: /tls/ca.crt
+      MUNARIUM_STORE: postgres
+      MUNARIUM_SOURCE_STORE: pg
+      MUNARIUM_RETRIEVAL_MODE: postgres
+      MUNARIUM_DATABASE_URL: postgres://policy:policy-local-only@postgres:5432/policy
+      MUNARIUM_AUTH_MODE: static
+      MUNARIUM_STATIC_TOKENS: policy-rw:policy:rw,policy-mgmt:policy:mgmt
+      MUNARIUM_TOKEN_SECRET: policy-local-only-signing-secret-at-least-32-bytes
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: server}
+  provider-fixture:
+    <<: *runner
+    environment:
+      SSL_CERT_FILE: /trust/ca.crt
+    volumes:
+      - *trust
+    command: [provider]
+  generator:
+    <<: *runner
+    environment: {DEMO_PROFILE: '${DEMO_PROFILE:-default}'}
+    network_mode: none
+    volumes: [inputs:/inputs, oracle:/oracle]
+    command: [generate]
+  bootstrap:
+    <<: *runner
+    environment:
+      <<: *runtime
+      MUNARIUM_TOKEN: policy-rw
+      MUNARIUM_MGMT_TOKEN: policy-mgmt
+    volumes:
+      - *trust
+      - inputs:/inputs:ro
+      - credentials:/credentials
+      - ../../artifacts/employee-policy-assistant:/work
+    command: [bootstrap, fixture, --approve]
+  tests:
+    <<: *runner
+    environment:
+      <<: *runtime
+      MUNARIUM_GRPC_URL: https://server:50051
+      MUNARIUM_TOKEN: policy-rw
+      MUNARIUM_MGMT_TOKEN: policy-mgmt
+    volumes:
+      - *trust
+      - inputs:/inputs:ro
+      - oracle:/oracle:ro
+      - credentials:/credentials:ro
+      - ../../artifacts/employee-policy-assistant:/work
+    entrypoint: [sh, /app/coordinator.sh]
+    command: [test]
+volumes:
+  inputs:
+  oracle:
+  credentials:
+  database:

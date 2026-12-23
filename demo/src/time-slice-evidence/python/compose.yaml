@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+services:
+  walkthrough:
+    build: ./python
+    environment:
+      DEMO_SERVER_RW: ${DEMO_SERVER_RW}
+      DEMO_SERVER_MGMT: ${DEMO_SERVER_MGMT}
+      DEMO_MATRIX_RW: ${DEMO_MATRIX_RW}
+      DEMO_MATRIX_MGMT: ${DEMO_MATRIX_MGMT}
+      DEMO_SOURCE_DB_PASSWORD: ${DEMO_SOURCE_DB_PASSWORD}
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /trust
+        read_only: true
+        volume: {subpath: trust}
+      - ./fixtures:/fixtures:ro
+      - ./python/fixture.py:/fixture.py:ro
+      - ${DEMO_FOLDER_ROOT}/policies:/policies

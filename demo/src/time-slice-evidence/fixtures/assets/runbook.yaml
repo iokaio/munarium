@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: Runbook
+metadata: {name: workshop-evidence, version: 1}
+spec:
+  collections:
+    - name: workshop-evidence
+      shape: workshop-evidence@1
+      accessLevel: 0
+      sources:
+        filenamePrefix: workshop/slices/
+        contentHashes:
+          - ec3a2d7bdb345d737054a6542ba232544d3b5cbcee2b97ac3f382357de891c5f
+          - c626c8cfb659f65fa2c8b95de75f879a301380ac2107eb7041fe01a9521de990
+  steps:
+    - resolveSources: {}
+    - buildIndex: {}
+    - verify: {}
+    - cutover: {approval: required}

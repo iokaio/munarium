@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: Apache-2.0
+x-trust: &trust
+  type: volume
+  source: demo-tls
+  target: /trust
+  read_only: true
+  volume: {subpath: trust}
+
+x-runner: &runner
+  image: ${COMPOSE_PROJECT_NAME}-inventory-runner
+  build: .
+  environment: &runtime
+    MUNARIUM_REST_URL: https://server:8080
+    MUNARIUM_CA_BUNDLE_FILE: /trust/ca.crt
+    MUNARIUM_MATRIX_CA_BUNDLE_FILE: /trust/ca.crt
+    SSL_CERT_FILE: /trust/ca.crt
+    MUNARIUM_TEST_CA_BUNDLE_FILE: /trust/ca.crt
+    GRPC_DEFAULT_SSL_ROOTS_FILE_PATH: /trust/ca.crt
+  volumes:
+    - *trust
+    - inputs:/inputs:ro
+    - credentials:/credentials:ro
+    - ../../artifacts/inventory-replenishment:/work
+
+include:
+  - ../../tools/demo-tls/compose.yaml
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    environment:
+      POSTGRES_USER: inventory
+      POSTGRES_PASSWORD: inventory-local-only
+      POSTGRES_DB: inventory
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U inventory -d inventory"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  server:
+    image: iokaio/munarium:1.6.0@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36
+    depends_on:
+      tls-bridge: {condition: service_started}
+      tls-distribute: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+    environment:
+      MUNARIUM_TLS_CERT_FILE: /tls/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/server.key
+      MUNARIUM_CA_BUNDLE_FILE: /tls/ca.crt
+      MUNARIUM_STORE: postgres
+      MUNARIUM_INFERENCE: enabled
+      MUNARIUM_SOURCE_STORE: pg
+      MUNARIUM_RETRIEVAL_MODE: postgres
+      MUNARIUM_DATABASE_URL: postgres://inventory:inventory-local-only@postgres:5432/inventory
+      MUNARIUM_AUTH_MODE: static
+      MUNARIUM_STATIC_TOKENS: inventory-rw:inventory:rw,inventory-mgmt:inventory:mgmt
+      MUNARIUM_TOKEN_SECRET: inventory-local-only-signing-secret-at-least-32-bytes
+      MUNARIUM_MATRIX_BASE_URL: https://matrix:8180
+      MUNARIUM_MATRIX_CONTROL_URL: https://matrix:8180
+      MUNARIUM_MATRIX_CONSOLE_TOKEN_REF: INVENTORY_MATRIX_CONSOLE_TOKEN
+      INVENTORY_MATRIX_CONSOLE_TOKEN: inventory-matrix-mgmt
+      MUNARIUM_MATRIX_TOKEN: inventory-matrix-rw
+      MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS: '0'
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: server}
+  matrix-db:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    environment: {POSTGRES_USER: matrix, POSTGRES_PASSWORD: matrix-local-only, POSTGRES_DB: matrix}
+    volumes: [matrix-database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U matrix']
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  inventory-db:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    environment: {POSTGRES_USER: stock_owner, POSTGRES_PASSWORD: stock-owner-local-only, POSTGRES_DB: inventory}
+    volumes: [inventory-database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U stock_owner -d inventory']
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  matrix:
+    image: iokaio/munarium-matrix:1.6.0@sha256:6f059876fd1a4a0a3d37315babd754dc022d693e9a45c1d5fa74275360090907
+    depends_on:
+      tls-distribute: {condition: service_completed_successfully}
+      server-ready: {condition: service_completed_successfully}
+      matrix-db: {condition: service_healthy}
+      inventory-db: {condition: service_healthy}
+    environment:
+      MUNARIUM_MATRIX_TLS_CERT_FILE: /tls/matrix.crt
+      MUNARIUM_MATRIX_TLS_KEY_FILE: /tls/matrix.key
+      MUNARIUM_MATRIX_CA_BUNDLE_FILE: /tls/ca.crt
+      MUNARIUM_MATRIX_ROLE: all
+      MUNARIUM_MATRIX_DATABASE_URL: postgres://matrix:matrix-local-only@matrix-db:5432/matrix
+      MUNARIUM_MATRIX_AUTH_MODE: static
+      MUNARIUM_MATRIX_STATIC_TOKENS: inventory-matrix-rw:inventory:rw,inventory-matrix-mgmt:inventory:mgmt
+      MUNARIUM_MATRIX_SERVER_URL: https://server:8080
+      MUNARIUM_MATRIX_SERVER_TOKEN_REF: env:MATRIX_SEAL_TOKEN
+      MATRIX_SEAL_TOKEN: inventory-rw
+      MUNARIUM_MATRIX_TARGET_SERVER_VERSION: '1.6.0'
+      MUNARIUM_MATRIX_SECRET_INVENTORY_READER: postgres://stock_reader:stock-reader-local-only@inventory-db:5432/inventory
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: matrix}
+  server-ready:
+    <<: *runner
+    depends_on:
+      server: {condition: service_started}
+    entrypoint: [python, -c, 'from inventory_demo.server import ready_server; ready_server()']
+  seed:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    environment: {PGPASSWORD: stock-owner-local-only}
+    volumes: [seed:/seed:ro]
+    entrypoint: [psql, -h, inventory-db, -U, stock_owner, -d, inventory, -v, ON_ERROR_STOP=1, -f, /seed/seed.sql]
+  provider-fixture:
+    <<: *runner
+    environment:
+      SSL_CERT_FILE: /trust/ca.crt
+    volumes:
+      - *trust
+    entrypoint: [python, -m, inventory_demo.provider_fixture]
+  sdk-fixture:
+    <<: *runner
+    environment:
+      SSL_CERT_FILE: /trust/ca.crt
+    volumes:
+      - *trust
+    entrypoint: [python, /opt/munarium/clients/python/conformance/ollama_fixture.py, --bind, 0.0.0.0]
+  semantic-fixture:
+    <<: *runner
+    environment:
+      SSL_CERT_FILE: /trust/ca.crt
+    volumes:
+      - *trust
+    entrypoint: [python, /opt/munarium/server/deploy/publication/semantic_stub.py]
+  faults:
+    <<: *runner
+    environment:
+      SSL_CERT_FILE: /trust/ca.crt
+    volumes:
+      - *trust
+    entrypoint: [python, -m, inventory_demo.faults]
+  unit:
+    <<: *runner
+    environment: {}
+    network_mode: none
+    volumes:
+      - ../../artifacts/inventory-replenishment:/work
+    command: [unit]
+  generator:
+    <<: *runner
+    environment: {DEMO_PROFILE: '${DEMO_PROFILE:-default}'}
+    network_mode: none
+    volumes: [inputs:/inputs, oracle:/oracle, seed:/seed]
+    command: [generate]
+  bootstrap:
+    <<: *runner
+    environment:
+      <<: *runtime
+      MUNARIUM_TOKEN: inventory-rw
+      MUNARIUM_MGMT_TOKEN: inventory-mgmt
+    volumes:
+      - *trust
+      - inputs:/inputs:ro
+      - credentials:/credentials
+      - ../../artifacts/inventory-replenishment:/work
+    command: [bootstrap]
+  app:
+    <<: *runner
+    command: [process]
+  tests:
+    <<: *runner
+    environment:
+      <<: *runtime
+      MUNARIUM_GRPC_URL: https://server:50051
+      MUNARIUM_TOKEN: inventory-rw
+      MUNARIUM_MGMT_TOKEN: inventory-mgmt
+      MUNARIUM_OLLAMA_FIXTURE_URL: https://tls-bridge:21434
+      MUNARIUM_OLLAMA_SERVER_ENDPOINT: https://tls-bridge:21434
+      MUNARIUM_SEMANTIC_ENDPOINT: https://tls-bridge:8787/v1
+    volumes:
+      - *trust
+      - ../../tools/test_server_routing.py:/qualification/test_server_routing.py:ro
+      - inputs:/inputs:ro
+      - oracle:/oracle:ro
+      - credentials:/credentials:ro
+      - ../../artifacts/inventory-replenishment:/work
+    command: [controlled]
+
+volumes:
+  seed:
+  matrix-database:
+  inventory-database:
+  inputs:
+  oracle:
+  credentials:
+  database:
