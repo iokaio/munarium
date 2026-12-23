@@ -92,7 +92,7 @@ GRANT USAGE ON SCHEMA public TO matrix_owner;
 ```
 
 The same role and schema statements open `fixtures/t0/sql/01-roles-and-schema.sql`,
-which the repository's own `docker-compose.yml` mounts.
+which [matrix/docker-compose.yml](../../docker-compose.yml) mounts.
 
 Start it and check it:
 
@@ -156,7 +156,7 @@ only for:
   `mgmt` reads the journal and manages document denials.
 - `MUNARIUM_MATRIX_AUTH_MODE=disabled` makes every caller `rw` and `mgmt` on
   `tenant-default`. Development only.
-- The tokens `mxdev` and `mxmgmt` in the repository's `docker-compose.yml` are
+- The tokens `mxdev` and `mxmgmt` in [matrix/docker-compose.yml](../../docker-compose.yml) are
   development values. Do not reuse them.
 
 Source: `src/munarium-matrix-server/src/config.rs`, [REST reference](../api/rest.md#shape).
@@ -217,7 +217,7 @@ the same tenant Matrix's callers use:
 
 Matrix 1.6.0 targets Server 1.6.0 by default and reports `exact` for a
 Server 1.6.x peer.
-The repository's `docker-compose.yml` shows a complete pairing under its
+[matrix/docker-compose.yml](../../docker-compose.yml) shows a complete pairing under its
 `server` and `server-source` profiles. See [integration](integration.md).
 
 ## Mounting a local folder
@@ -257,5 +257,5 @@ re-run for this page. Every asset field and limit is in
   the `roles` profile in `docker-compose.yml`.
 - **Kubernetes**: the [Helm chart](../../deploy/helm/munarium-matrix/README.md).
   It does not create the database, role or schema.
-- **From source**: `docker compose up -d --build` in a checkout builds the image
+- **From source**: `docker compose up -d --build` in `matrix/` builds the image
   and adds fixture databases ([README.md](../../README.md#quickstart)).

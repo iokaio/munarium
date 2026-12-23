@@ -71,13 +71,13 @@ commit for reproducibility. Server client builds from a checkout need the
 sibling `server/` tree for wire types or protobufs.
 
 The `server-crates-v1.6.0` and `clients-v1.6.0` tags identify Server source
-`958c8df42f5b599f53d9d729ab720c43bbe0c209`. Matrix clients use the
-[Matrix 1.6.0 source](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md)
+`958c8df42f5b599f53d9d729ab720c43bbe0c209`. The [Matrix clients](../matrix/clients/README.md)
+were published from revision `6c1a506859f5e3fb2a67d5980fef319e44c227fd`,
 tagged `matrix-clients-v1.6.0`.
 
-Earlier 1.5.0 packages were published on 2026-12-05 through
-[iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish),
-using its manually dispatched `publish.yml` workflow.
+The original publisher released the 1.5.0 packages on 2026-12-05 through its
+manual `publish.yml` workflow. See [clients/release-tools/](release-tools/README.md)
+for the workflow source and offline planner.
 [`release.json`](release.json) describes the `server-crates` and
 `server-clients` families. Publish the wire crates first, then the clients.
 Each family uses its tag on a verified merged source commit:
@@ -99,10 +99,9 @@ Versions come from the source manifests, checked against `compatibility.json`.
 
 The historical `clientbuild.yml` workflow has been retired; the maintainer must
 remove its registry trusted-publisher registrations. It was not used for 1.4.0
-or 1.5.0. From 1.2.0 the Matrix clients are tagged in
-[iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix), not
-here. Their source is now in [matrix/clients](../matrix/clients/README.md), but
-[their publishing has not moved](../docs/monorepo.md#what-has-not-moved-yet).
+or 1.5.0. Since 1.2.0, Matrix clients have used separate release tags.
+The [Matrix release tags and publishing workflow](../docs/monorepo.md#what-has-not-moved-yet)
+remain in their original repositories.
 
 ## Compatibility
 
@@ -206,7 +205,7 @@ bytes and the citation was real) and `evidence-not-committed` (409).
 The manifest comes back as a raw JSON value in every language
 (`serde_json::Value`, `dict`, `JsonElement`, `JsonNode`) rather than a
 hand-written mirror. It is defined by the cross-tree contract
-([Matrix contract](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/contract/evidence-manifest.schema.json))
+([Matrix contract](../matrix/contract/evidence-manifest.schema.json))
 and returned verbatim; a
 mirror per language would be four more definitions of a schema these clients
 do not own, and the first thing to drift when the contract adds an optional

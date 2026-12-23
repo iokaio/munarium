@@ -106,7 +106,7 @@ how to run its Docker image in another project.
 
 This directory holds Matrix, its contract, and its Python, .NET and Java
 clients ([clients/](clients/README.md)). It is part of
-[iokaio/munarium](https://github.com/iokaio/munarium), beside Munarium Server.
+[iokaio/munarium](../README.md), beside [Munarium Server](../server/README.md).
 Matrix was developed in `iokaio/munarium-matrix` from September to December 2026
 and then imported here; its image releases and client publishing
 [still run from other repositories](../docs/monorepo.md#what-has-not-moved-yet).
@@ -152,8 +152,8 @@ is made.
 ## What is here
 
 ```
-munarium-matrix/
-├── contract/          THE cross-repository boundary: JSON Schemas + examples, vendored by the Server
+matrix/
+├── contract/          Wire contract: JSON Schemas + examples, vendored by the Server
 ├── src/
 │   ├── munarium-matrix-core/            pure kernel — canon@1 identity, refusals, compiler, rendering
 │   ├── munarium-matrix-types/           asset grammar + contract DTOs + validators

@@ -73,7 +73,7 @@ CLI status 0 means a packet is available for review, including an explicit disag
 
 ## Online qualification
 
-Only OpenAI, Anthropic and OpenRouter run real completion. Reuse the ignored root `.env.local`; copy the sample only if that private file does not already exist. Keys are passed only to Server and resolved via provider `credentialRef`. The app sees the selected provider/model name, never its key. The keyless fixture speaks the Ollama wire protocol with canned responses and loads no model. There is no Ollama inference service or GPU requirement.
+Only OpenAI, Anthropic and OpenRouter run real completion. Reuse the ignored `demo/.env.local`; copy the sample only if that private file does not already exist. Keys are passed only to Server and resolved via provider `credentialRef`. The app sees the selected provider/model name, never its key. The keyless fixture speaks the Ollama wire protocol with canned responses and loads no model. There is no Ollama inference service or GPU requirement.
 
 Assignments are OpenAI 001/003/007, Anthropic 002/004/008, OpenRouter 005/006. Each OpenRouter case waits 60 seconds before its independent turn. All eight cloud cases use fresh work and are asserted against the separate oracle; expected incomplete packets count as correct missing-evidence behavior, not as complete investigations. Corrections and additional failure injection are exercised in the controlled profile. The initial completion budget is 3072 tokens; Server can retry truncation once at a larger budget. Returned usage includes those retries. No model query expansion is configured. Provider coverage is not a comparative benchmark.
 

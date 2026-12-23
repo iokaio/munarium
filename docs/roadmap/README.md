@@ -6,6 +6,11 @@ Each page describes what 1.6 does today, the proposed change and the
 decisions still needed. Except where a page records an accepted decision,
 nothing here is decided.
 
+For current code and guides, see [server/](../../server/README.md),
+[matrix/](../../matrix/README.md) and [lens/](../../lens/README.md). The roadmap
+retains links to source revisions reviewed before [consolidation](../monorepo.md).
+In work tables, Server, Matrix and Lens refer to these directories.
+
 The pages are grouped below by the value they are most likely to bring to
 an enterprise customer, highest first. This ordering is a judgment. It
 does not set delivery order: [Code organization](architecture.md) sets the

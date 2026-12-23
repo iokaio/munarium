@@ -39,7 +39,7 @@ and enrolled separately after a probe. The procedure is in the Server guides
 [Semantic search with Munarium Lens](https://github.com/iokaio/munarium/blob/1a367596977d1bc71dabbc4a9f5d716da84479d7/server/docs/guides/lens.md)
 and
 [inference endpoints](https://github.com/iokaio/munarium/blob/1a367596977d1bc71dabbc4a9f5d716da84479d7/server/docs/guides/inference-endpoints.md).
-Take field names from those guides and from the example in the root README,
+Take field names from those guides and from the example in the Lens README,
 not from this page.
 
 ### Version compatibility
@@ -57,7 +57,7 @@ Server 1.6.0 shows the running Lens version in its live inference check when
 Lens 1.6.0 returns it from `/readyz`. For transport settings in a staged
 upgrade, see the [1.6 upgrade guide](../operations/upgrade-1.6.md).
 
-Source: root `README.md`,
+Source: `lens/README.md`,
 [Using Lens with Munarium Server](../../README.md#using-lens-with-munarium-server),
 and [DOCKERHUB.md](../../DOCKERHUB.md), "Server compatibility".
 
@@ -81,7 +81,7 @@ To start both products for a local evaluation, see
 Lens and Matrix do not call each other. Matrix is the structured-evidence
 service: it registers data sources, runs verified query contracts and seals
 typed evidence into Server. Its
-[README](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md)
+[README](https://github.com/iokaio/munarium/blob/main/matrix/README.md)
 states that it never talks to a model provider. Both products integrate with
 Server. The [Matrix 1.6.0 release run](https://github.com/iokaio/munarium-matrix/actions/runs/48246083128)
 published `docker.io/iokaio/munarium-matrix` with tags `1.6.0`, `1.6` and `latest` at

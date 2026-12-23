@@ -66,7 +66,7 @@ login in their connection URLs.
 The Cosmos DB adapter and Azure Blob document connector support managed
 identity and workload identity. Their connector authentication modes
 have no option for a service principal secret or certificate.
-[Cosmos DB identity](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/cosmos.md#identity-and-egress) ·
+[Cosmos DB identity](../../matrix/docs/adapters/cosmos.md#identity-and-egress) ·
 [Azure Blob document sources](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/document-object-stores.md#L73-L86) ·
 [Azure Blob document connector authentication](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-docsource-objstore/src/auth/azure.rs#L13-L62)
 
@@ -95,7 +95,7 @@ identity. The Cloud Storage connector uses the metadata server, GKE
 Workload Identity Federation or a federated principal, and also accepts a
 service account key per source through an `env:` or `file:` reference.
 The database adapters use database logins.
-[Object-store document sources](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/document-object-stores.md)
+[Object-store document sources](../../matrix/docs/adapters/document-object-stores.md)
 
 **Workaround.** Where S3 sources need separate access, run them in
 separate Matrix deployments, each with its own role. For Cloud Storage,

@@ -34,7 +34,7 @@ Three artifacts make up a release:
 2. **The deployment code** — the Helm chart ([`deploy/helm/munarium`](../../deploy/helm/munarium/README.md)), the compose profiles ([`docker-compose.yml`](../../docker-compose.yml)), and an illustrative Terraform module for AKS ([`deploy/terraform/example-aks`](../../deploy/terraform/example-aks/README.md)).
 3. **The runbook system** — declarative, versioned definitions of data shapes and their indexing pipelines ([`runbooks/`](../../runbooks/README.md)), applied to a running server without code changes to the core.
 
-Out of scope for this document: the client libraries (they live in [`clients/`](../../../clients/) and speak to the server only through the Munarium Protocol), [Munarium Matrix](https://github.com/iokaio/munarium-matrix) (the structured-evidence plane, with its own image and repository; the two never share a crate), and a Kubernetes operator (nothing here needs CRD-driven provisioning).
+Out of scope for this document: the client libraries (they live in [`clients/`](../../../clients/) and speak to the server only through the Munarium Protocol), [Munarium Matrix](https://github.com/iokaio/munarium/blob/main/matrix/README.md) (the structured-evidence plane, with its own image and Cargo workspace), and a Kubernetes operator (nothing here needs CRD-driven provisioning).
 
 ---
 

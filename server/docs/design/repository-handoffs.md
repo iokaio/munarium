@@ -6,7 +6,7 @@ This document owns the Matrix transfer, Lens completion and workspace qualificat
 
 ## Matrix ownership and the v1.4 boundary
 
-Matrix shipped its runtime, adapters, clients and `mxctl` from its own repository starting with 1.2.0. That tree also owns the structured-evidence wire schemas and golden examples. Main still compiles their version into the kernel, calls the peer from Server, exposes reports to clients and ships Matrix operator commands in `mmctl`. Deleting paths containing the word “matrix” would break the build and miss the provider in a mixed-purpose source file. [Matrix project](https://github.com/iokaio/munarium-matrix) · [Wire contract](../../contract/README.md) · [Server evidence provider](../../src/munarium-server/src/evidence_providers.rs)
+Matrix shipped its runtime, adapters, clients and `mxctl` from its own repository starting with 1.2.0. That tree also owns the structured-evidence wire schemas and golden examples. Main still compiles their version into the kernel, calls the peer from Server, exposes reports to clients and ships Matrix operator commands in `mmctl`. Deleting paths containing the word “matrix” would break the build and miss the provider in a mixed-purpose source file. [Current Matrix source](https://github.com/iokaio/munarium/tree/main/matrix) · [Wire contract](../../contract/README.md) · [Server evidence provider](../../src/munarium-server/src/evidence_providers.rs)
 
 ### M1
 

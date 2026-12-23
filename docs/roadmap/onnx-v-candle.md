@@ -369,9 +369,10 @@ The evaluation plan is future work, not authorization for paid runs:
 
 S is a bounded investigation, M a feature spanning modules, and L a
 cross-product qualification or migration. Sizes exclude acquiring hardware.
-Lens means `iokaio/munarium-lens`; Server means `iokaio/munarium`.
+Lens work belongs in [lens/](../../lens/README.md) and Server work in
+[server/](../../server/README.md).
 
-| Unit | What | Repositories | Size | Depends on |
+| Unit | What | Components | Size | Depends on |
 |---|---|---|---|---|
 | OC1 | Freeze reference outputs, workloads, tolerances and target hardware; record current image composition | Lens, Server | M | Existing frozen evaluations; SC12 measurement method |
 | OC2 | Audit pinned Candle ModernBERT, weight mapping, licences and exact CPU/CUDA feature graph | Lens | S | OC1 |

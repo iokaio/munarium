@@ -56,8 +56,8 @@ Related 1.7 items are linked, not repeated: [identity](identity.md),
 | Evidence hierarchy | A research profile layers documents, Matrix data views and ledger facts. A truncated block cannot support a completeness claim, and a refusal is disclosed in the answer context. | [Evidence hierarchy](../../server/docs/guides/evidence-hierarchy.md) |
 | Sealed evidence and packages | Sealed manifests and canonical CSV rows, read with an audited scope. The Python client exports a verifiable evidence package with optional Office renderings. | [REST reference](../../server/docs/api/rest.md), [Python client](../../clients/python/README.md#evidence-packages) |
 | Reports and console | Usage, audit, cost, budget, inference and evidence reports. One operator console covers Server, Matrix and inference, and every console write is reviewed and audited. | [Console guide](../../server/docs/guides/console.md) |
-| Matrix | Read-only source adapters for PostgreSQL, MySQL, SQL Server, Cosmos DB, DynamoDB and landing files. Document sync from object stores, Confluence, Dropbox and folders. Reviewed query contracts whose results are sealed as evidence. Shadow-first reconciliation against the ledger. | [Matrix README](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/README.md), [adapter matrix](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/build-matrix.md), [reconcile guide](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/guides/mode-c-reconcile.md) |
-| Lens | Self-hosted embedding (768 dimensions) and reranking on ONNX Runtime behind an OpenAI-style profile. Server enrolls it per collection. Production qualification is pending. | [Lens README](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/README.md), [Lens guide](../../server/docs/guides/lens.md) |
+| Matrix | Read-only source adapters for PostgreSQL, MySQL, SQL Server, Cosmos DB, DynamoDB and landing files. Document sync from object stores, Confluence, Dropbox and folders. Reviewed query contracts whose results are sealed as evidence. Shadow-first reconciliation against the ledger. | [Matrix README](../../matrix/README.md), [adapter matrix](../../matrix/docs/adapters/build-matrix.md), [reconcile guide](../../matrix/docs/guides/mode-c-reconcile.md) |
+| Lens | Self-hosted embedding (768 dimensions) and reranking on ONNX Runtime behind an OpenAI-style profile. Server enrolls it per collection. Production qualification is pending. | [Lens README](../../lens/README.md), [Lens guide](../../server/docs/guides/lens.md) |
 
 ### Server MCP tools
 
@@ -123,7 +123,7 @@ to what one agent is offered at any time, not to the catalog (see
 ### Matrix MCP tools
 
 Matrix serves `POST /mcp` on its query role
-([Matrix MCP guide](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/api/mcp.md),
+([Matrix MCP guide](../../matrix/docs/api/mcp.md),
 [`mcp.rs`](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/src/munarium-matrix-server/src/mcp.rs)).
 
 - **Tools.** One per applied `QueryContract`, `MetricView` or `DataView`,
@@ -541,7 +541,7 @@ semantic indexes are not served in datastore mode
   It matters most for the support and policy use cases.
 - **Lens long inputs and models.** The default input limit is 512 tokens
   and one model family is built in
-  ([Lens overview](https://github.com/iokaio/munarium-lens/blob/f0046322d45d6754eedec46d6a51ef80425da29e/docs/ai/overview.md)).
+  ([Lens overview](../../lens/docs/ai/overview.md)).
   Qualify a larger limit and add a multilingual pair
   ([content CT1](content.md#work-units)) once the
   [model family is configurable](architecture.md#3-the-model-family-is-wired-in)
@@ -551,7 +551,7 @@ semantic indexes are not served in datastore mode
 
 ## Work units
 
-| Unit | What | Repositories | Size | Depends on |
+| Unit | What | Components | Size | Depends on |
 |---|---|---|---|---|
 | C1 | Tool catalog and configurable sets: set store with versions, routes, set claim, seven-tool checks at save and listing, allowlist test, set name and version in audit rows | Server, clients | M | Shared decision record |
 | C1a | Console Tool sets page: catalog view, set editor, preview per credential, reviewed and audited saves, file-based mode | Server | M | C1 |

@@ -26,12 +26,13 @@ qualification need separate maintainer decisions and approval of paid
 resources. See [Cloud marketplace listings](../marketplaces.md).
 
 **1.6 today.** No listing exists. Install from the Docker Hub images and the
-Server and Matrix Helm charts in their repositories.
+[Server chart](../../server/deploy/helm/munarium/README.md) and
+[Matrix chart](../../matrix/deploy/helm/munarium-matrix/README.md).
 
 ## Lens Helm chart and a suite chart
 
-**1.6 today.** Server and Matrix each have a Helm chart in their
-repositories. The Matrix chart has Deployment and Service templates (one pair
+**1.6 today.** Server and Matrix each have a Helm chart under `deploy/helm/`
+in their component directory. The Matrix chart has Deployment and Service templates (one pair
 per enabled Matrix role). Lens has no chart. Installing the suite means three
 separate installs with values copied between them.
 
@@ -83,7 +84,7 @@ products make no unconfigured outbound calls.
 
 ## OpenShift support
 
-**1.6 today.** Nothing in the three repositories mentions OpenShift.
+**1.6 today.** The three reviewed 1.6 source trees did not mention OpenShift.
 OpenShift's default security policy runs containers under arbitrary user
 IDs, without root and with a read-only root filesystem.
 

@@ -1,7 +1,8 @@
 # Documentation
 
-This index lists every page under `docs/`. Pages are grouped by the job they
-support. The web application's three reference pages sit beside this file;
+This index covers `demo/docs/`. Run commands from [demo/](../README.md) unless
+a guide specifies another directory. See the [Munarium documentation index](../../docs/README.md)
+for the other components. The web application's three reference pages sit beside this file;
 everything else is in a folder named for its purpose.
 
 | Folder | Contents |

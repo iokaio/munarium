@@ -79,7 +79,7 @@ Ask an equipment question as an employee and inspect its USD 750 allowance and m
 
 ## Models and provider coverage
 
-The keyless fixture serves the Ollama protocol with controlled responses derived from the request context. It tests application wiring and access boundaries. The explicit cloud action runs six fresh business cases across the three provider preferences in the shared root [`.env.local.sample`](../../../.env.local.sample):
+The keyless fixture serves the Ollama protocol with controlled responses derived from the request context. It tests application wiring and access boundaries. The explicit cloud action runs six fresh business cases across the three provider preferences in the shared [`demo/.env.local.sample`](../../../.env.local.sample):
 
 | Provider | Preferred model variable and default | Assigned cases |
 |---|---|---|
@@ -87,7 +87,7 @@ The keyless fixture serves the Ollama protocol with controlled responses derived
 | Anthropic | `ANTHROPIC_MODEL=claude-haiku-4-5-20251001` | West regional allowance; regional access denial |
 | OpenRouter | `OPENROUTER_MODEL=qwen/qwen3.8-flash` | HR access denial; permitted HR answer |
 
-Use existing root `.env.local` keys, or copy the sample only when that local file is absent and fill the three empty provider key placeholders. The cloud override passes keys only to Server and model preferences to bootstrap. It never places keys in the desktop, tests, screenshots, logs, or exports. Default controlled tests do not use cloud providers even when keys are present.
+Use existing `demo/.env.local` keys, or copy the sample only when that local file is absent and fill the three empty provider key placeholders. The cloud override passes keys only to Server and model preferences to bootstrap. It never places keys in the desktop, tests, screenshots, logs, or exports. Default controlled tests do not use cloud providers even when keys are present.
 
 ```powershell
 ./src/employee-policy-assistant/local.ps1 -Action cloud

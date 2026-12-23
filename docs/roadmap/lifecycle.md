@@ -10,7 +10,7 @@ notice a change gets.
 open edition includes no support commitment, no supported-version window and
 no long-term support branch, reserving production support for a separate
 Munarium Enterprise subscription. Compatibility between Server, Matrix, Lens
-and the clients is stated in several places in each repository.
+and the clients is stated in several places across the component directories.
 
 **Proposal (S; needs a maintainer and business decision).**
 - Publish a release cadence and a supported-version window, for example

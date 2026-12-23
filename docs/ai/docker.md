@@ -126,7 +126,7 @@ Set `MUNARIUM_INFERENCE=enabled` on the Server, then apply a provider configurat
 at the Lens service and follow the probe, bind, build and enroll steps in
 [integrations.md](integrations.md#lens-an-inference-endpoint-for-embeddings-and-reranking). For
 the Lens container's own settings and authentication, read the
-[Lens README](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md) and the
+[Lens README](../../lens/README.md) and the
 [Lens guide](../../server/docs/guides/lens.md); do not guess its environment variables. A
 working Compose file with Server, Matrix and Lens is in the
 [integration pilot](../lab/integration/README.md).

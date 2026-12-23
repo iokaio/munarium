@@ -50,8 +50,8 @@ Rules that decide whether the pairing works:
   [user guide](../getting-started/user-guide.md#mxctl-and-mmctl-matrix) maps it
   to `mxctl`.
 
-A working pairing, with both sets of variables, is in this repository's
-`docker-compose.yml` (services `munarium-matrix` and `munarium-server`). The
+A working pairing, with both sets of variables, is in
+[matrix/docker-compose.yml](../../docker-compose.yml) (services `munarium-matrix` and `munarium-server`). The
 Helm chart README shows the same for Kubernetes:
 [Composition with the server chart](../../deploy/helm/munarium-matrix/README.md#composition-with-the-server-chart).
 
@@ -68,9 +68,9 @@ retrieval, not the documents or their citations.
 
 Lens is distributed as images at `docker.io/iokaio/munarium-lens`. Its
 production qualification is pending. See
-[Lens `v1.6.0`](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md),
+[Lens `v1.6.0`](../../../lens/README.md),
 the Server's
-[inference guide](https://github.com/iokaio/munarium/blob/1a367596977d1bc71dabbc4a9f5d716da84479d7/server/docs/guides/inference-endpoints.md),
+[inference guide](../../../server/docs/guides/inference-endpoints.md),
 and [Lens with Matrix documents](../guides/maximizing-munarium.md#lens-better-retrieval-over-matrix-documents).
 
 ## Matrix in the Munarium Governance Platform

@@ -39,9 +39,8 @@ can use `munarium_matrix_client::folder`; its [compiled example test](../src/mun
 checks the asset against Matrix's grammar. All clients apply a new asset version
 to update a source and use a Server-configured class for governance.
 
-Official packages are published from
-[iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish),
-which publishes every Munarium client family and holds the registry
+The [client publishing tools](../../clients/release-tools/README.md) live in this checkout.
+`iokaio/munarium-clients-publish` still runs the workflow and holds the registry
 credentials. That workflow still takes these clients from the original
 `iokaio/munarium-matrix` repository, where the release tags are created
 ([status](../../docs/monorepo.md#what-has-not-moved-yet)). [`release.json`](release.json) tells

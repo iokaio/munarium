@@ -596,8 +596,8 @@ Docker with Compose. Detail lives in the linked guides.
 ### 1. Install and run Matrix
 
 Create a local Compose override that mounts the fictional `public-v1` export
-read-only and sets the root inside the Matrix container. From the repository
-root, in PowerShell:
+read-only and sets the root inside the Matrix container. Run this in PowerShell
+from `matrix/`.
 
 ```powershell
 @'
@@ -767,7 +767,7 @@ itself needs no change: Lens works on the documents Server already indexes.
 
 ## Lens: better retrieval over Matrix documents
 
-[Munarium Lens](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md)
+[Munarium Lens](../../../lens/README.md)
 serves embeddings and reranking over a loopback or private network endpoint.
 Lens is distributed only as images on Docker Hub, `docker.io/iokaio/munarium-lens`,
 in a CPU and a CUDA (`-cuda`) variant, with no GitHub releases, archives or GHCR
@@ -788,8 +788,8 @@ rerank-only configuration is allowed on 1.5.1. Matrix 1.6.0 targets Server
 
 Steps (Server side, detail in the Server guide):
 
-1. Run Lens ([serving guide](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/docs/operations/serving.md),
-   [endpoint profile](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/docs/reference/endpoint-profile.md)).
+1. Run Lens ([serving guide](../../../lens/docs/operations/serving.md),
+   [endpoint profile](../../../lens/docs/reference/endpoint-profile.md)).
    It listens on loopback by default.
 2. On Server set `MUNARIUM_INFERENCE=enabled`, with the PostgreSQL store and a
    builder process (`MUNARIUM_DATASTORE_BUILDER=enabled`).

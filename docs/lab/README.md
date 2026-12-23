@@ -88,4 +88,4 @@ side, and the worked example grades both.
 This guide covers Munarium Server. The [integration pilot](integration/README.md)
 adds Matrix materialization and Lens retrieval. A lab that also measures structured evidence
 from Munarium Matrix uses the same loop with `mmctl matrix verify` for the contract side; start from the
-[Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/67074b7692ed0e80553aba2c735a378932966a95/docs/README.md) for that half.
+[Matrix documentation](../../matrix/docs/README.md) for that half.

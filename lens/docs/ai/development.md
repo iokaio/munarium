@@ -24,8 +24,9 @@ cargo clippy --locked --all-targets --features cuda -- -D warnings
 cargo test --locked --features cuda
 ```
 
-Repository checks, as defined in `.github/workflows/repo-hygiene.yml`. The workflows in
-`lens/.github/` run only in the original `iokaio/munarium-lens` repository, so run these locally:
+The [Lens CI workflow](https://github.com/iokaio/munarium/blob/main/.github/workflows/lens-ci.yml) runs from the
+repository root with `lens/` as its working directory. The workflows under
+`lens/.github/` are inactive here. Run these checks from `lens/`.
 
 ```sh
 python scripts/check_repository.py

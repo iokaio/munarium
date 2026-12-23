@@ -5,7 +5,7 @@
 
 SAP OData (Open Data Protocol) is the only SAP connector planned for Matrix in 1.7.
 SAP HANA and legacy SAP ECC are follow-on options.
-[Matrix SAP connector design](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/design/sap-connectors.md)
+[Matrix SAP connector design](../../matrix/docs/design/sap-connectors.md)
 
 | Connector | Stage | Scope |
 |---|---|---|
@@ -15,8 +15,8 @@ SAP HANA and legacy SAP ECC are follow-on options.
 
 **1.6 today.** Matrix has no SAP connector at `iokaio/munarium-matrix`
 revision `6c8468c`. The `msgraph` connector uses OData for Microsoft Graph.
-[Matrix adapter coverage](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/build-matrix.md) ·
-[Microsoft Graph connector](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/msgraph.md)
+[Matrix adapter coverage](../../matrix/docs/adapters/build-matrix.md) ·
+[Microsoft Graph connector](../../matrix/docs/adapters/msgraph.md)
 
 **Workaround.** Where an existing adapter applies, use the landing
 adapter for extracts or a supported database adapter to read from a replica.
@@ -48,14 +48,14 @@ on-premises, Dynamics NAV, Dynamics AX, Dynamics GP and Dynamics SL.
 
 **1.6 today.** Matrix has no Dynamics 365 connector at
 `iokaio/munarium-matrix` revision `6c8468c`.
-[Matrix adapter coverage](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/build-matrix.md)
+[Matrix adapter coverage](../../matrix/docs/adapters/build-matrix.md)
 
 **Workaround.** Copy the tables you need into a database Matrix already
 reads, such as Azure SQL Database, and read it with the SQL Server
 adapter. Or export them as CSV or JSONL snapshots with a landing manifest
 to a file share or Azure Blob container, and read them with the landing
 adapter.
-[Landing adapter](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/build-matrix.md#landing)
+[Landing adapter](../../matrix/docs/adapters/build-matrix.md#landing)
 
 ## Ship the Microsoft Graph, Google Drive and Box connectors
 
@@ -85,13 +85,13 @@ the source system, and no more.
   The Confluence connector reads space permissions and page restrictions,
   and maps Atlassian users and groups to Server access classes through
   `spec.aclMapping`. Unmapped principals can be skipped.
-  [Confluence ACL coverage](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/confluence.md#acl-coverage-and-lag)
+  [Confluence ACL coverage](../../matrix/docs/adapters/confluence.md#acl-coverage-and-lag)
 - **Lag and gaps.** Withdrawn permissions can take up to a full
   reconciliation cycle to reach Server. Role-derived permissions, public
   links and organization-wide sharing links are outside coverage.
 - **Whole-source classes.** Object store and folder sources give every
   document one class, set by `spec.sourceClass`.
-  [Object-store sources](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/document-object-stores.md)
+  [Object-store sources](../../matrix/docs/adapters/document-object-stores.md)
 
 **Proposal (M to L).**
 - **Every connector.** Each connector that can read permissions maps them,
