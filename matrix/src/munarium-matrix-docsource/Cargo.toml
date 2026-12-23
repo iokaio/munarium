@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "munarium-matrix-docsource"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The read-only Matrix document connector interface and shared transport"
+
+[features]
+testkit = ["dep:axum"]
+
+[dependencies]
+munarium-matrix-core = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true, optional = true }
+chrono = { workspace = true }
+hex = { workspace = true }
+httpdate = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+tokio-stream = { workspace = true }

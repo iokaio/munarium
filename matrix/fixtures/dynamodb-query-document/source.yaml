@@ -1,0 +1,30 @@
+apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata: { name: inventory, version: 1 }
+spec:
+  adapter: dynamodb
+  connection:
+    region: us-east-1
+    emulatorEndpoint: http://127.0.0.1:18085/
+    consistentRead: true
+    attributes:
+      - kind: S
+        column: { id: id, name: id, type: string, nullable: false }
+      - kind: 'N'
+        column: { id: version, name: version, type: int64, nullable: false }
+      - kind: 'N'
+        column: { id: amount, name: amount, type: int64, nullable: false }
+      - kind: S
+        column: { id: effective_at, name: effective_at, type: string, nullable: false }
+  authorization:
+    strategy: source_native
+    classes:
+      - { name: fixture, accessLevel: 0, compartments: [] }
+  egress: { allowHosts: [127.0.0.1], allowPrivateRanges: true }
+  role:
+    mustBe: { readOnly: false, notOwner: false, subjectToRowSecurity: false }
+  sync:
+    mode: snapshot
+    deletes: { kind: unsupported }
+    entity: { table: Inventory, key: [id, version] }
+    projection: [id, version, amount, effective_at]

@@ -1,0 +1,4653 @@
+{
+  "components": {
+    "parameters": {
+      "DecisionId": {
+        "description": "Operator decision ID stored on the journal row separately from X-Munarium-Request-Id. A decision_id in the request body takes precedence.",
+        "in": "header",
+        "name": "X-Munarium-Decision-Id",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "DecisionReason": {
+        "description": "Reason recorded on the asset apply journal row.",
+        "in": "header",
+        "name": "X-Munarium-Decision-Reason",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ExpectedAssetVersion": {
+        "description": "Latest reviewed version of the kind and name being applied. Send absent for a new asset. Zero is also accepted for absence.",
+        "in": "header",
+        "name": "X-Munarium-Expected-Asset-Version",
+        "required": false,
+        "schema": {
+          "oneOf": [
+            {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "enum": [
+                "absent"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "ExpectedTenant": {
+        "description": "Requires authenticated credentials. Returns 403 tenant_mismatch for a different tenant or duplicate header, or tenant_unverified when authentication is disabled.",
+        "in": "header",
+        "name": "X-Munarium-Expected-Tenant",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "schemas": {
+      "AcknowledgeResponse": {
+        "properties": {
+          "acknowledged": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/WhoAmIResponse"
+          }
+        },
+        "required": [
+          "acknowledged",
+          "id"
+        ],
+        "type": "object"
+      },
+      "ActivityReport": {
+        "description": "`GET /v1/reports/activity`: journal rows per kind in the window.",
+        "properties": {
+          "hours": {
+            "description": "The window used, in hours: the `hours` parameter, or 24.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hours",
+          "kinds"
+        ],
+        "type": "object"
+      },
+      "ActivityRow": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "refused": {
+            "description": "Rows that carry a refusal code.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "total",
+          "refused"
+        ],
+        "type": "object"
+      },
+      "AmbientCredential": {
+        "properties": {
+          "present": {
+            "type": "boolean"
+          },
+          "provider": {
+            "description": "`aws` or `azure`.",
+            "type": "string"
+          },
+          "used_by": {
+            "description": "The adapters and connectors that may read it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "variable": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "variable",
+          "present",
+          "used_by"
+        ],
+        "type": "object"
+      },
+      "ApplyResponse": {
+        "properties": {
+          "asset_ref": {
+            "description": "`name@version`",
+            "type": "string"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/WhoAmIResponse"
+          },
+          "unchanged": {
+            "description": "True when this apply changed nothing (byte-identical re-apply).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "asset_ref",
+          "kind",
+          "unchanged",
+          "findings"
+        ],
+        "type": "object"
+      },
+      "AssetListResponse": {
+        "properties": {
+          "assets": {
+            "items": {
+              "$ref": "#/components/schemas/AssetSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "assets"
+        ],
+        "type": "object"
+      },
+      "AssetSummary": {
+        "properties": {
+          "asset_ref": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "asset_ref",
+          "name",
+          "version",
+          "kind",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "BudgetLedgerRow": {
+        "properties": {
+          "held": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "released": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "settled": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "held",
+          "settled",
+          "released"
+        ],
+        "type": "object"
+      },
+      "BudgetReport": {
+        "description": "`GET /v1/reports/budgets`: the budget ledger for the current hour window,\nthe window the ceiling is enforced over.",
+        "properties": {
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetLedgerRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "type": "object"
+      },
+      "CheckpointRow": {
+        "properties": {
+          "entity": {
+            "type": "string"
+          },
+          "event_position": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schema_fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "watermark": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "entity",
+          "version",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "CheckpointsReport": {
+        "description": "`GET /v1/reports/checkpoints`: the stored sync checkpoints.",
+        "properties": {
+          "checkpoints": {
+            "items": {
+              "$ref": "#/components/schemas/CheckpointRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checkpoints"
+        ],
+        "type": "object"
+      },
+      "ColumnInfo": {
+        "properties": {
+          "logical_type": {
+            "description": "The canon@1 type it maps to, or `None` when it maps to nothing (which\nis why the column cannot be used).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "nullable": {
+            "type": "boolean"
+          },
+          "source_type": {
+            "description": "The source's own type name, verbatim — before any mapping.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "source_type",
+          "nullable"
+        ],
+        "type": "object"
+      },
+      "DecisionRequest": {
+        "description": "`POST /v1/mappings/{name}/demote` and `.../rollback`.",
+        "properties": {
+          "decision_id": {
+            "type": "string"
+          },
+          "expected_promotion": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExpectedPromotion"
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "decision_id"
+        ],
+        "type": "object"
+      },
+      "DocumentPassStatus": {
+        "properties": {
+          "assetRef": {
+            "type": "string"
+          },
+          "enumerationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "assetRef",
+          "enumerationId"
+        ],
+        "type": "object"
+      },
+      "DocumentSkipPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentSkipStatus"
+            },
+            "type": "array"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "DocumentSkipStatus": {
+        "description": "A currently skipped item observed during document-source enumeration.",
+        "properties": {
+          "itemId": {
+            "type": "string"
+          },
+          "observedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemId",
+          "reason",
+          "observedAt"
+        ],
+        "type": "object"
+      },
+      "DocumentSourceItemStatus": {
+        "description": "Matrix's last committed publication of a document-source item.",
+        "properties": {
+          "assetRef": {
+            "type": "string"
+          },
+          "itemId": {
+            "type": "string"
+          },
+          "provenance": {},
+          "serverPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "assetRef",
+          "itemId",
+          "serverPath"
+        ],
+        "type": "object"
+      },
+      "DriftReport": {
+        "description": "`GET /v1/reports/drift`: assets whose latest successful apply came from an\noperator console and that have not been applied again since.",
+        "properties": {
+          "assets": {
+            "items": {
+              "$ref": "#/components/schemas/DriftedAssetRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "assets"
+        ],
+        "type": "object"
+      },
+      "DriftedAssetRow": {
+        "properties": {
+          "applied_at": {
+            "type": "string"
+          },
+          "asset_ref": {
+            "type": "string"
+          },
+          "decision_id": {
+            "description": "Operator decision ID recorded separately from the caller correlation ID.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "Registry kind, or null for a legacy apply with no recorded kind.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request_id": {
+            "description": "Caller correlation ID of the in-place apply.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asset_ref",
+          "applied_at"
+        ],
+        "type": "object"
+      },
+      "EffectiveConfigResponse": {
+        "description": "`GET /v1/config/effective`: what this process runs with.\n\nSecret settings show `present` or `absent`. File settings show their path\nand whether the file was readable at startup. Secret references show their\nform and whether they resolve now.",
+        "properties": {
+          "ambient_credentials": {
+            "description": "Ambient cloud credentials, by variable name, present or absent.",
+            "items": {
+              "$ref": "#/components/schemas/AmbientCredential"
+            },
+            "type": "array"
+          },
+          "secret_references": {
+            "description": "Secret references named by this tenant's applied assets.",
+            "items": {
+              "$ref": "#/components/schemas/SecretReferenceStatus"
+            },
+            "type": "array"
+          },
+          "secret_references_unavailable": {
+            "description": "Set when the asset references could not be read; the settings above\nare still complete.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/EffectiveSetting"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "description": "Test hooks and other settings that should not be set in production.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "settings",
+          "secret_references",
+          "ambient_credentials",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "EffectiveSetting": {
+        "properties": {
+          "class": {
+            "description": "`deploy` (read at startup), `secret` or `file`.",
+            "type": "string"
+          },
+          "default": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "The variable name without the `MUNARIUM_MATRIX_` prefix.",
+            "type": "string"
+          },
+          "source": {
+            "description": "`environment` when the variable is set, otherwise `default`.",
+            "type": "string"
+          },
+          "value": {
+            "description": "The effective value. For a secret, `present` or `absent`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "source",
+          "class"
+        ],
+        "type": "object"
+      },
+      "ExpectedPromotion": {
+        "description": "Identity of the reviewed active row, scoped to the tenant and mapping.",
+        "properties": {
+          "mapping_version": {
+            "description": "The promotion status response's promoted_version.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "promoted_at": {
+            "description": "The promotion status response's promoted_at, copied verbatim.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mapping_version",
+          "promoted_at"
+        ],
+        "type": "object"
+      },
+      "ExpectedPromotionRun": {
+        "description": "Review the latest mapping version and completed run before promotion.",
+        "properties": {
+          "mapping_version": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mapping_version",
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "Finding": {
+        "description": "A validation finding. `code` is the stable identity; the message is for a\nhuman and may be reworded without breaking a test.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "line": {
+            "description": "One-based YAML line, when the API can locate the finding in the input.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "path",
+          "message"
+        ],
+        "type": "object"
+      },
+      "GateHistory": {
+        "description": "`GET /v1/mappings/{name}/gate-history` — the promotion gates over time.\n\nExists because the owner confirmed the 0.95 identity-precision threshold\n**with monitoring**: a number nobody can watch is a number nobody can\nrevise on evidence.",
+        "properties": {
+          "mapping": {
+            "type": "string"
+          },
+          "min_identity_precision": {
+            "format": "double",
+            "type": "number"
+          },
+          "min_value_conformance": {
+            "format": "double",
+            "type": "number"
+          },
+          "passing": {
+            "description": "How many of `runs` would pass the current thresholds. A ratio far from\n0 or 1 is the signal that a threshold is doing real work; 1.0 over a\nlong series means it is not binding, and 0.0 means it is a wall.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "runs": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/GateHistoryEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "mapping",
+          "min_identity_precision",
+          "min_value_conformance",
+          "runs",
+          "passing"
+        ],
+        "type": "object"
+      },
+      "GateHistoryEntry": {
+        "description": "One completed run's gate values, with the verdict the CURRENT thresholds\nwould give it.\n\n`would_pass` is computed against the thresholds in force right now, not the\nones in force when the run happened — which is the point. Lowering\n`MUNARIUM_MATRIX_PROMOTION_MIN_IDENTITY_PRECISION` and re-reading this\nseries shows exactly which past runs the change would have admitted, before\nanything is promoted under the new number.",
+        "properties": {
+          "ambiguous": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "identity_margin": {
+            "description": "Signed distance from the threshold. NEGATIVE means the run failed the\ngate; a small positive number is a near-miss worth knowing about, and is\ninvisible in a pass/fail column.",
+            "format": "double",
+            "type": "number"
+          },
+          "identity_precision": {
+            "format": "double",
+            "type": "number"
+          },
+          "nonconforming": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "observations": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "value_conformance": {
+            "format": "double",
+            "type": "number"
+          },
+          "value_margin": {
+            "format": "double",
+            "type": "number"
+          },
+          "would_pass": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id",
+          "state",
+          "observations",
+          "ambiguous",
+          "nonconforming",
+          "identity_precision",
+          "value_conformance",
+          "identity_margin",
+          "value_margin",
+          "would_pass"
+        ],
+        "type": "object"
+      },
+      "HealthDataResponse": {
+        "properties": {
+          "healthy": {
+            "type": "boolean"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ProbeResponse"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "healthy"
+        ],
+        "type": "object"
+      },
+      "IntrospectResponse": {
+        "description": "What `introspect` proved about the role, plus what it found in the schema.",
+        "properties": {
+          "draft_contract_yaml": {
+            "description": "A skeleton the operator edits, never applied automatically.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "posture": {
+            "$ref": "#/components/schemas/RolePostureReport"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/WhoAmIResponse",
+            "description": "Who Matrix authenticated for this operation."
+          },
+          "schema_fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/TableInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "posture"
+        ],
+        "type": "object"
+      },
+      "JobAccepted": {
+        "description": "A queued job. Returned by the enqueue routes so a caller has something to\nwatch — a 202 with no id would leave an operator guessing.",
+        "properties": {
+          "accepted": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "jobs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/WhoAmIResponse",
+            "description": "Who Matrix authenticated for this operation."
+          }
+        },
+        "required": [
+          "accepted",
+          "jobs",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "JobListResponse": {
+        "description": "`GET /v1/jobs`: one page of jobs from the sync and reconcile queues.",
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/JobRow"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Pass as `cursor` for the next page. Absent on the last page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "jobs"
+        ],
+        "type": "object"
+      },
+      "JobRow": {
+        "description": "One sync, document, query-document or mapping job.",
+        "properties": {
+          "age_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "attempts": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "claimed_by": {
+            "description": "The worker instance holding or last holding the lease.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "entity": {
+            "description": "The sync entity, the query document's slice, or the mapping's\nauthorization class; empty when there is none.",
+            "type": "string"
+          },
+          "error_code": {
+            "description": "The refusal code a finished job recorded, where its table holds one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "`sync`, `document`, `query-document` or `mapping`.",
+            "type": "string"
+          },
+          "queue": {
+            "description": "`sync` or `reconcile`, the names `/v1/reports/queues` uses.",
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scheduled_at": {
+            "type": "string"
+          },
+          "state": {
+            "description": "`queued`, `running`, `done`, `failed` or `refused`.",
+            "type": "string"
+          },
+          "target": {
+            "description": "The source, document source or query document (`name@version` for\nthe last two), or the mapping.",
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "queue",
+          "kind",
+          "target",
+          "entity",
+          "state",
+          "attempts",
+          "created_at",
+          "updated_at",
+          "scheduled_at",
+          "age_seconds"
+        ],
+        "type": "object"
+      },
+      "JournalEntry": {
+        "description": "One journal row. Parameters and results are **redacted by default**; an\nexplicit reveal is itself journaled.",
+        "properties": {
+          "actor": {
+            "description": "Who caused the row. A verified operator is `<issuer>#<subject>`; a\nshared-credential console call is `shared:<tenant>:<roles>`; a static\ntoken is `<tenant>:<roles>` (1.6.0).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor_display": {
+            "description": "The operator's display name, beside the verified `actor` (1.6.0).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "asset_kind": {
+            "description": "Registry kind when known, such as `DataSource`. Older rows may omit it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "asset_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "decision_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "evidence_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "redacted": {
+            "description": "True when parameters/results exist but are withheld.",
+            "type": "boolean"
+          },
+          "refusal_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "seal_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_ms": {
+            "description": "For an `execute` row: the source's\nown statement window and the canonicalize+seal call. `duration_ms`\nminus both is Matrix's own share — bind, compile, budget, transport.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "via": {
+            "description": "`api`, `admin-ui` (1.5 console), `server-console` (an operator token),\n`server-console-shared` (Server's console under token sign-in), or a\nworker plane.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "tenant",
+          "outcome",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "JournalListResponse": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/JournalEntry"
+            },
+            "type": "array"
+          },
+          "next_before": {
+            "description": "Opaque cursor for the next page. Omitted when no further rows match.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "type": "object"
+      },
+      "MappingRun": {
+        "description": "One reconcile pass as the store recorded it.",
+        "properties": {
+          "ambiguous": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "discrepancies": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ended_at": {
+            "type": "string"
+          },
+          "findings_filed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "observations": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "proposals": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "state": {
+            "description": "`running` | `ok` | `refused`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "state",
+          "observations",
+          "discrepancies",
+          "ambiguous",
+          "findings_filed",
+          "proposals"
+        ],
+        "type": "object"
+      },
+      "MappingRunResponse": {
+        "properties": {
+          "ambiguous": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "batch_evidence_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "discrepancies": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "findings_filed": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mapping": {
+            "type": "string"
+          },
+          "observations": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "mapping",
+          "state"
+        ],
+        "type": "object"
+      },
+      "PendingDocumentDenial": {
+        "properties": {
+          "assetRef": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "itemId": {
+            "type": "string"
+          },
+          "mappedClass": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "serverPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "assetRef",
+          "itemId",
+          "reason",
+          "observedAt"
+        ],
+        "type": "object"
+      },
+      "PendingDocumentDenials": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/PendingDocumentDenial"
+            },
+            "type": "array"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "type": "object"
+      },
+      "PlannerAskRequest": {
+        "description": "`POST /v1/datasources/{name}/planner/ask`.",
+        "properties": {
+          "mode": {
+            "description": "`assist` (default) or `evaluation`. Spelled rather than a boolean: the\ntwo modes differ in what they REFUSE, and a flag would leave a reader\nguessing which way it points.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "question": {
+            "description": "The question, in words.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "type": "object"
+      },
+      "PlannerAskResponse": {
+        "description": "The answer. Deliberately NOT an `EvidenceBlock`: nothing here is sealed,\nbecause nothing here was executed. An admitted proposal is run through a\ncontract, and it is that execution that produces citable evidence.",
+        "properties": {
+          "admitted_sql": {
+            "description": "Present only when the allowlist admitted the proposal. Run it through a\ncontract; this route never executes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "pin": {
+            "description": "The pin: space, conversation, message, attachment, statement, query\nhash — and `pinned`, which is false everywhere today."
+          },
+          "plan_pinned": {
+            "description": "Whether the PLAN is reproducible. It is not; the field exists so a\nreader is told rather than left to assume.",
+            "type": "boolean"
+          },
+          "proposed_sql": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prose": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refusal": {},
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "mode",
+          "pin",
+          "plan_pinned",
+          "note"
+        ],
+        "type": "object"
+      },
+      "PostureCheck": {
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "observed": {
+            "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "required": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "required",
+          "observed",
+          "ok"
+        ],
+        "type": "object"
+      },
+      "ProbeResponse": {
+        "properties": {
+          "breaker": {
+            "description": "Circuit-breaker state at probe time: closed | open | half_open.",
+            "type": "string"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latency_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "principal": {
+            "$ref": "#/components/schemas/WhoAmIResponse",
+            "description": "Who Matrix authenticated for this operation."
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "reachable",
+          "breaker"
+        ],
+        "type": "object"
+      },
+      "Problem": {
+        "description": "RFC 9457 problem+json, with the `matrix:` slug registry. Mirrors the\nserver's error shape so an operator reads one format across both services.",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refusal": {
+            "description": "The typed refusal, when the problem came from one. Clients key on\n`refusal.class` and never on the English title."
+          },
+          "status": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "description": "`https://munarium.ioka.io/problems/matrix/<slug>`",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "PromoteRequest": {
+        "description": "`POST /v1/mappings/{name}/promote`. The decision id is the\noperator's record — a ticket, a change number — and it is required, because\na promotion nobody can trace to a decision is a promotion nobody made.",
+        "properties": {
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decision_id": {
+            "type": "string"
+          },
+          "expected_run": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExpectedPromotionRun"
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "decision_id"
+        ],
+        "type": "object"
+      },
+      "PromotionGates": {
+        "properties": {
+          "identity_precision": {
+            "format": "double",
+            "type": "number"
+          },
+          "min_identity_precision": {
+            "format": "double",
+            "type": "number"
+          },
+          "min_value_conformance": {
+            "format": "double",
+            "type": "number"
+          },
+          "observations": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value_conformance": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "identity_precision",
+          "value_conformance",
+          "min_identity_precision",
+          "min_value_conformance",
+          "observations",
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "PromotionStatus": {
+        "properties": {
+          "authority_scopes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "decision_id": {
+            "type": "string"
+          },
+          "gates": {
+            "$ref": "#/components/schemas/PromotionGates"
+          },
+          "latest_run": {
+            "$ref": "#/components/schemas/MappingRun",
+            "description": "The most recent reconcile pass, whatever its state — so an operator who\njust queued a pass can see whether it refused without reading the\njournal separately."
+          },
+          "mapping": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/WhoAmIResponse"
+          },
+          "promoted": {
+            "type": "boolean"
+          },
+          "promoted_at": {
+            "type": "string"
+          },
+          "promoted_version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mapping",
+          "mode",
+          "promoted",
+          "authority_scopes"
+        ],
+        "type": "object"
+      },
+      "QueryDocumentSliceStatus": {
+        "properties": {
+          "job_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "published": {
+            "type": "boolean"
+          },
+          "refusal": {
+            "properties": {
+              "class": {
+                "enum": [
+                  "not_covered",
+                  "unavailable",
+                  "denied",
+                  "incomplete",
+                  "invalid",
+                  "exhausted"
+                ],
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              },
+              "detail": {},
+              "message": {
+                "type": "string"
+              },
+              "retry_after_seconds": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "class",
+              "code",
+              "message"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "slice": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slice",
+          "job_id",
+          "state",
+          "refusal",
+          "path",
+          "published"
+        ],
+        "type": "object"
+      },
+      "QueryDocumentSlices": {
+        "properties": {
+          "slices": {
+            "items": {
+              "$ref": "#/components/schemas/QueryDocumentSliceStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "slices"
+        ],
+        "type": "object"
+      },
+      "QueueDepthRow": {
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "oldest_age_seconds": {
+            "description": "Age of the oldest job in this state, in seconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "queue": {
+            "description": "`sync` or `reconcile`.",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "queue",
+          "state",
+          "count"
+        ],
+        "type": "object"
+      },
+      "QueueReport": {
+        "description": "`GET /v1/reports/queues`: job counts by queue and state.",
+        "properties": {
+          "queues": {
+            "items": {
+              "$ref": "#/components/schemas/QueueDepthRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "queues"
+        ],
+        "type": "object"
+      },
+      "ReadyResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "RefusalCountRow": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "The journal kind the refusals were recorded under.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "kind",
+          "count"
+        ],
+        "type": "object"
+      },
+      "RefusalReport": {
+        "description": "`GET /v1/reports/refusals`: refusals by code in the window, most frequent\nfirst, at most 25.",
+        "properties": {
+          "hours": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "refusals": {
+            "items": {
+              "$ref": "#/components/schemas/RefusalCountRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hours",
+          "refusals"
+        ],
+        "type": "object"
+      },
+      "ResetPassResponse": {
+        "properties": {
+          "assetRef": {
+            "type": "string"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/WhoAmIResponse"
+          },
+          "reset": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "assetRef",
+          "reset"
+        ],
+        "type": "object"
+      },
+      "RolePostureReport": {
+        "description": "Each check is reported individually. A single boolean would hide *which*\nrequirement failed, and \"your role is wrong\" is not an actionable message.",
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/PostureCheck"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "principal": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "principal"
+        ],
+        "type": "object"
+      },
+      "RollbackResponse": {
+        "properties": {
+          "already_rolled_back": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "decision_id": {
+            "type": "string"
+          },
+          "disputed": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mapping": {
+            "type": "string"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/WhoAmIResponse"
+          },
+          "skipped_no_prior": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "superseded": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mapping",
+          "decision_id",
+          "superseded",
+          "skipped_no_prior",
+          "already_rolled_back",
+          "disputed"
+        ],
+        "type": "object"
+      },
+      "SecretReferenceStatus": {
+        "properties": {
+          "assets": {
+            "description": "The assets (`kind/name@version`) that name it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reference": {
+            "description": "The reference as written in the asset, for example `env:CRM_RO`.",
+            "type": "string"
+          },
+          "resolves": {
+            "description": "Whether it resolves in this process now. The value is never read\ninto the response.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reference",
+          "assets",
+          "resolves"
+        ],
+        "type": "object"
+      },
+      "SyncRunResponse": {
+        "properties": {
+          "count_evidence_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documents_skipped": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "documents_uploaded": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "entity": {
+            "type": "string"
+          },
+          "records_excluded": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "records_read": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "records_rendered": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "refusal": {},
+          "run_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "watermark": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "run_id",
+          "source",
+          "entity",
+          "state",
+          "started_at"
+        ],
+        "type": "object"
+      },
+      "SyncRunRow": {
+        "properties": {
+          "documents_skipped": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "documents_uploaded": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "entity": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "records_excluded": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "records_read": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "records_rendered": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "refusal": {
+            "description": "The refusal's message when the run stopped on one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "watermark": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "entity",
+          "state",
+          "mode",
+          "records_read",
+          "records_rendered",
+          "records_excluded",
+          "documents_uploaded",
+          "documents_skipped",
+          "started_at"
+        ],
+        "type": "object"
+      },
+      "SyncRunsReport": {
+        "description": "`GET /v1/reports/sync-runs`: recent sync runs, newest first.",
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/SyncRunRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "type": "object"
+      },
+      "TableInfo": {
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnInfo"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "row_security_enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ValidateResponse": {
+        "properties": {
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "findings"
+        ],
+        "type": "object"
+      },
+      "VerificationRow": {
+        "properties": {
+          "failed": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "`QueryContract`, `MetricView` or `DataView`.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "passed": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "verified_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "fingerprint",
+          "passed",
+          "failed",
+          "verified_at"
+        ],
+        "type": "object"
+      },
+      "VerificationsReport": {
+        "description": "`GET /v1/reports/verifications`: the latest verification on record per\nquery contract, metric view and data view.",
+        "properties": {
+          "verifications": {
+            "items": {
+              "$ref": "#/components/schemas/VerificationRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "verifications"
+        ],
+        "type": "object"
+      },
+      "VerifiedQuestionResult": {
+        "properties": {
+          "failures": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "logical_result_hash": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "question": {
+            "type": "string"
+          },
+          "rows": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "question",
+          "ok",
+          "failures"
+        ],
+        "type": "object"
+      },
+      "VerifyResponse": {
+        "properties": {
+          "contract": {
+            "type": "string"
+          },
+          "failed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fingerprint": {
+            "description": "Metric views only: the fingerprint of the definition the questions\nran under. Recorded by the server; what a later execute is held to.",
+            "type": "string"
+          },
+          "passed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "principal": {
+            "$ref": "#/components/schemas/WhoAmIResponse",
+            "description": "Who Matrix authenticated for this operation."
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/VerifiedQuestionResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "contract",
+          "passed",
+          "failed",
+          "questions"
+        ],
+        "type": "object"
+      },
+      "VersionResponse": {
+        "properties": {
+          "capabilities": {
+            "description": "The management features this process serves (1.6.0), for example\n`reports`, `jobs` and `config-effective`. A Matrix that predates the\nfield omits it; a client reads its absence as \"1.5.x, none\".",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "contract_version": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "server_compatibility": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server_configured": {
+            "description": "Whether `MUNARIUM_MATRIX_SERVER_URL` is set (1.6.0). With `false`,\n`server_compatibility: unknown` means \"no Server configured\" rather\nthan \"Server did not answer\".",
+            "type": "boolean"
+          },
+          "server_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_server_version": {
+            "description": "The server version this build is pinned against, and whether the live\nserver matches it.",
+            "type": "string"
+          },
+          "uptime_seconds": {
+            "description": "Seconds since this process started. The first thing worth knowing when\na deployment behaves as though it restarted.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "contract_version",
+          "role",
+          "target_server_version"
+        ],
+        "type": "object"
+      },
+      "WhoAmIResponse": {
+        "description": "`GET /v1/whoami` (1.6.0): what Matrix resolved for this caller.\n\nServer's console reads it to decide which actions to offer and to show the\noperator what Matrix thinks of them. It is a description, never an\nauthorization: every route still checks the caller itself.",
+        "properties": {
+          "actor": {
+            "description": "The journal `actor` Matrix records for this caller.",
+            "type": "string"
+          },
+          "auth_disabled": {
+            "description": "True when `MUNARIUM_MATRIX_AUTH_MODE=disabled`. An expected-tenant\nassertion requires authentication.",
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator": {
+            "description": "True when the identity came from a verified operator token.",
+            "type": "boolean"
+          },
+          "roles": {
+            "description": "Each of `rw`, `ro`, `mgmt`, sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "via": {
+            "description": "The journal `via` Matrix records for a write by this caller over\n`/v1`: `api`, `server-console` or `server-console-shared`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant",
+          "roles",
+          "operator",
+          "actor",
+          "via"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "The structured-evidence plane. Registers formal data sources, materializes governed record collections, executes verified query contracts, and seals typed evidence into munarium-server. The cross-tree contract with the server is contract/ in iokaio/munarium-matrix.",
+    "title": "munarium-matrix",
+    "version": "1.6.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/docs": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "html"
+          }
+        },
+        "security": [],
+        "summary": "Human landing page"
+      }
+    },
+    "/healthdata": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthDataResponse"
+                }
+              }
+            },
+            "description": "sources"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Per-source health (control role)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/healthz": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "alive"
+          }
+        },
+        "security": [],
+        "summary": "Liveness"
+      }
+    },
+    "/mcp": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "a JSON-RPC response; a refusal rides it as a tool error"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "MCP (JSON-RPC 2.0): initialize, ping, tools/list, tools/call — pre-declared tools only, no free SQL"
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "spec"
+          }
+        },
+        "security": [],
+        "summary": "This document"
+      }
+    },
+    "/readyz": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyResponse"
+                }
+              }
+            },
+            "description": "ready"
+          },
+          "503": {
+            "description": "not ready or draining"
+          }
+        },
+        "security": [],
+        "summary": "Readiness (store probe; 503 while draining)"
+      }
+    },
+    "/v1/assets": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ExpectedAssetVersion"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionReason"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyResponse"
+                }
+              }
+            },
+            "description": "applied"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "409": {
+            "description": "immutable version conflict or stale_review"
+          },
+          "422": {
+            "description": "validation findings"
+          }
+        },
+        "summary": "Apply any asset kind (YAML; kind sniffed by parsing)"
+      }
+    },
+    "/v1/assets/validate": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidateResponse"
+                }
+              }
+            },
+            "description": "findings"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Validate without applying — the same validators mxctl uses"
+      }
+    },
+    "/v1/config/effective": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectiveConfigResponse"
+                }
+              }
+            },
+            "description": "the report"
+          },
+          "400": {
+            "description": "management_parameter_invalid"
+          },
+          "401": {
+            "description": "no valid token"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Every setting with its value, default and source; secrets as present or absent only; secret references from this tenant's assets (control role, mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/contracts": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetListResponse"
+                }
+              }
+            },
+            "description": "assets"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "List query contracts"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ExpectedAssetVersion"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionReason"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyResponse"
+                }
+              }
+            },
+            "description": "applied"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "409": {
+            "description": "immutable version conflict or stale_review"
+          }
+        },
+        "summary": "Apply a QueryContract"
+      }
+    },
+    "/v1/contracts/{name}": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "text/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The applied YAML, verbatim"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "The applied YAML, verbatim"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/contracts/{name}/execute": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "evidence block"
+          },
+          "403": {
+            "description": "the session dominates no authorization class, or the permitted classes tie at the highest access level (class_selection_ambiguous); or tenant_mismatch or tenant_unverified"
+          },
+          "422": {
+            "description": "not covered: undeclared parameter, dialect or operation"
+          },
+          "429": {
+            "description": "budget exhausted"
+          },
+          "503": {
+            "description": "source unavailable"
+          }
+        },
+        "summary": "Execute a verified query contract against a QueryIntent (query role). Returns an EvidenceBlock, or a typed Refusal as problem+json."
+      }
+    },
+    "/v1/contracts/{name}/verify": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyResponse"
+                }
+              }
+            },
+            "description": "per-question outcomes; `failed` is non-zero when any moved"
+          },
+          "403": {
+            "description": "the source’s authorization classes tie at the highest access level (class_selection_ambiguous), or no class can be used; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Run the contract’s verified questions — its regression suite (query role)"
+      }
+    },
+    "/v1/datasources": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetListResponse"
+                }
+              }
+            },
+            "description": "assets"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "List data sources"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ExpectedAssetVersion"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionReason"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyResponse"
+                }
+              }
+            },
+            "description": "applied"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "409": {
+            "description": "immutable version conflict or stale_review"
+          }
+        },
+        "summary": "Apply a DataSource"
+      }
+    },
+    "/v1/datasources/{name}": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "text/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The applied YAML, verbatim"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "404": {
+            "description": "unknown"
+          }
+        },
+        "summary": "The applied YAML, verbatim"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/datasources/{name}/introspect": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "description": "Set to contract to include editable QueryContract YAML in draft_contract_yaml.",
+            "in": "query",
+            "name": "draft",
+            "required": false,
+            "schema": {
+              "example": "contract",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntrospectResponse"
+                }
+              }
+            },
+            "description": "posture and schema, with an optional contract draft"
+          },
+          "403": {
+            "description": "the role posture is not permitted; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Prove the role posture and read the schema (rw). Refuses a superuser, owner, or DML-holding role."
+      }
+    },
+    "/v1/datasources/{name}/planner/ask": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the proposal, its pin, and whether the plan is pinned"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "422": {
+            "description": "no planner surface, or nothing to admit"
+          }
+        },
+        "summary": "Ask a conversational planner (Genie) a question; assist returns admitted SQL to run through a contract, evaluation records and admits nothing"
+      }
+    },
+    "/v1/datasources/{name}/probe": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeResponse"
+                }
+              }
+            },
+            "description": "probe result"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "404": {
+            "description": "no such source"
+          }
+        },
+        "summary": "Probe a source's reachability now (rw). A refusal is an ANSWER — reachable:false with a typed reason, not a 5xx."
+      }
+    },
+    "/v1/datasources/{name}/sync": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            },
+            "description": "queued job ids"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "422": {
+            "description": "the source declares no sync block"
+          }
+        },
+        "summary": "Enqueue a sync run, one job per authorization class (control role)"
+      }
+    },
+    "/v1/dataviews": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetListResponse"
+                }
+              }
+            },
+            "description": "assets"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "List native data views"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ExpectedAssetVersion"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionReason"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyResponse"
+                }
+              }
+            },
+            "description": "applied"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "409": {
+            "description": "immutable version conflict or stale_review"
+          }
+        },
+        "summary": "Apply a DataView"
+      }
+    },
+    "/v1/dataviews/{name}": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "text/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The applied YAML, verbatim"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "The applied YAML, verbatim"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/dataviews/{name}/execute": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "evidence block"
+          },
+          "403": {
+            "description": "the session dominates no authorization class, or the permitted classes tie at the highest access level (class_selection_ambiguous); or tenant_mismatch or tenant_unverified"
+          },
+          "422": {
+            "description": "metric_not_covered, or metric_view_changed / no passing verification on record"
+          },
+          "429": {
+            "description": "budget exhausted"
+          },
+          "503": {
+            "description": "source unavailable"
+          }
+        },
+        "summary": "Execute a `kind: semantic` QueryIntent against a native data view (query role): the declared aggregates over one fact table, gated on the table definition’s verified fingerprint."
+      }
+    },
+    "/v1/dataviews/{name}/verify": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyResponse"
+                }
+              }
+            },
+            "description": "per-question outcomes plus `fingerprint`"
+          },
+          "403": {
+            "description": "the source’s authorization classes tie at the highest access level (class_selection_ambiguous), or no class can be used; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Run the data view’s verified questions and record the table definition’s fingerprint (rw)"
+      }
+    },
+    "/v1/document-denials": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingDocumentDenials"
+                }
+              }
+            },
+            "description": "pending denials"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "List pending document denials (mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/document-denials/{id}/acknowledge": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcknowledgeResponse"
+                }
+              }
+            },
+            "description": "acknowledged"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "404": {
+            "description": "not found"
+          }
+        },
+        "summary": "Acknowledge a document denial applied by the operator (mgmt)"
+      }
+    },
+    "/v1/document-sources": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetListResponse"
+                }
+              }
+            },
+            "description": "assets"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "List document sources (control role)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ExpectedAssetVersion"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionReason"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyResponse"
+                }
+              }
+            },
+            "description": "applied"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "409": {
+            "description": "immutable version conflict or stale_review"
+          },
+          "422": {
+            "description": "validation findings"
+          }
+        },
+        "summary": "Apply a document source (rw)"
+      }
+    },
+    "/v1/document-sources/{name}": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "text/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The applied YAML, verbatim"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "404": {
+            "description": "not found"
+          }
+        },
+        "summary": "Read an applied document source (control role)"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/document-sources/{name}/pass": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentPassStatus"
+                }
+              }
+            },
+            "description": "active pass"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Read the active enumeration identity for a document source (mgmt)"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/document-sources/{name}/reset-pass": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "expectedAssetRef",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expectedEnumerationId",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetPassResponse"
+                }
+              }
+            },
+            "description": "asset reference and whether an active pass was reset"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          },
+          "404": {
+            "description": "document source not found"
+          },
+          "409": {
+            "description": "stale_review"
+          }
+        },
+        "summary": "Reset an active document enumeration pass (mgmt)"
+      }
+    },
+    "/v1/document-sources/{name}/skips": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentSkipPage"
+                }
+              }
+            },
+            "description": "a page of skipped source items"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "List current document-source skips (mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/document-sources/{name}/status": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "itemId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentSourceItemStatus"
+                }
+              }
+            },
+            "description": "document upload status"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          },
+          "404": {
+            "description": "document upload not found"
+          }
+        },
+        "summary": "Read a committed document upload and its Matrix provenance (mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/document-sources/{name}/sync": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            },
+            "description": "queued job id"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "422": {
+            "description": "connector unavailable in this build"
+          }
+        },
+        "summary": "Enqueue document sync (rw)"
+      }
+    },
+    "/v1/jobs": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "queue",
+            "required": false,
+            "schema": {
+              "enum": [
+                "sync",
+                "reconcile"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "enum": [
+                "sync",
+                "document",
+                "query-document",
+                "mapping"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "enum": [
+                "queued",
+                "running",
+                "done",
+                "failed",
+                "refused"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Source, document source, query document or mapping name, with or without @version",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "next_cursor from the previous page",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobListResponse"
+                }
+              }
+            },
+            "description": "the report"
+          },
+          "400": {
+            "description": "management_parameter_invalid"
+          },
+          "401": {
+            "description": "no valid token"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Sync, document, query-document and mapping jobs, newest first, one keyset page (control role, mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/jobs/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRow"
+                }
+              }
+            },
+            "description": "the job"
+          },
+          "401": {
+            "description": "no valid token"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          },
+          "404": {
+            "description": "not found"
+          }
+        },
+        "summary": "One job (control role, mgmt). Another tenant's job is the same 404 as a missing one."
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/journal": {
+      "get": {
+        "parameters": [
+          {
+            "description": "Exact journal kind.",
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact source name or document source reference.",
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return only rows with a refusal code when true.",
+            "in": "query",
+            "name": "refusals",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Page size. Values outside 1 to 500 are rejected.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Inclusive lower time bound at microsecond precision.",
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive upper time bound at microsecond precision.",
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact recorded asset_ref, such as crm@1.",
+            "in": "query",
+            "name": "asset",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact request_id recorded from X-Munarium-Request-Id.",
+            "in": "query",
+            "name": "request_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque next_before returned by the preceding page with the same filters.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JournalListResponse"
+                }
+              }
+            },
+            "description": "Journal entries, newest first, with next_before when more entries match."
+          },
+          "400": {
+            "description": "Invalid filter or cursor (management_parameter_invalid)."
+          },
+          "401": {
+            "description": "Missing or invalid credentials."
+          },
+          "403": {
+            "description": "The caller lacks the mgmt role.; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "The authenticated tenant's journal (mgmt role on control and all)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/mappings": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetListResponse"
+                }
+              }
+            },
+            "description": "assets"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "List claim mappings"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ExpectedAssetVersion"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionReason"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyResponse"
+                }
+              }
+            },
+            "description": "applied"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "409": {
+            "description": "immutable version conflict or stale_review"
+          }
+        },
+        "summary": "Apply a ClaimMapping"
+      }
+    },
+    "/v1/mappings/{name}": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "text/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The applied YAML, verbatim"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "The applied YAML, verbatim"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/mappings/{name}/demote": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionStatus"
+                }
+              }
+            },
+            "description": "demoted"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "409": {
+            "description": "stale_review"
+          },
+          "422": {
+            "description": "no active promotion"
+          }
+        },
+        "summary": "Stop a mapping writing canon, effective on the next poll (control role, rw)"
+      }
+    },
+    "/v1/mappings/{name}/gate-history": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GateHistory"
+                }
+              }
+            },
+            "description": "gate history"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Gate values per run over time, against the CURRENT thresholds (control role)."
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/mappings/{name}/promote": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionStatus"
+                }
+              }
+            },
+            "description": "promoted"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "409": {
+            "description": "already promoted, or stale_review when expected_run is supplied"
+          },
+          "422": {
+            "description": "a gate did not clear; the refusal names it and the numbers"
+          }
+        },
+        "summary": "Promote a mapping to authoritative under a recorded decision; every gate is checked here (control role, rw)"
+      }
+    },
+    "/v1/mappings/{name}/promotion": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionStatus"
+                }
+              }
+            },
+            "description": "status"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Where a mapping stands against the promotion gates (control role)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/mappings/{name}/rollback": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RollbackResponse"
+                }
+              }
+            },
+            "description": "counts"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "409": {
+            "description": "stale_review"
+          }
+        },
+        "summary": "Supersede every claim the mapping proposed with its prior value, under a decision; append-only (control role, rw)"
+      }
+    },
+    "/v1/mappings/{name}/run": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            },
+            "description": "queued job id"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Enqueue a reconcile pass (control role)"
+      }
+    },
+    "/v1/metricviews": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetListResponse"
+                }
+              }
+            },
+            "description": "assets"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "List metric-view overlays"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ExpectedAssetVersion"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionReason"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyResponse"
+                }
+              }
+            },
+            "description": "applied"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "409": {
+            "description": "immutable version conflict or stale_review"
+          }
+        },
+        "summary": "Apply a MetricView"
+      }
+    },
+    "/v1/metricviews/{name}": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "text/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The applied YAML, verbatim"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "The applied YAML, verbatim"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/metricviews/{name}/execute": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "evidence block"
+          },
+          "403": {
+            "description": "the session dominates no authorization class, or the permitted classes tie at the highest access level (class_selection_ambiguous); or tenant_mismatch or tenant_unverified"
+          },
+          "422": {
+            "description": "metric_not_covered, or metric_view_changed / no passing verification on record"
+          },
+          "429": {
+            "description": "budget exhausted"
+          },
+          "503": {
+            "description": "source unavailable"
+          }
+        },
+        "summary": "Execute a `kind: semantic` QueryIntent against a metric view (query role): MEASURE() SQL compiled from the asset’s closed lists, gated on the fingerprint the last passing verify recorded. Returns an EvidenceBlock, or a typed Refusal as problem+json."
+      }
+    },
+    "/v1/metricviews/{name}/verify": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyResponse"
+                }
+              }
+            },
+            "description": "per-question outcomes plus `fingerprint`; `failed` is non-zero when any moved"
+          },
+          "403": {
+            "description": "the source’s authorization classes tie at the highest access level (class_selection_ambiguous), or no class can be used; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Run the metric view’s verified questions under the definition the source reports now, and record that definition’s fingerprint (rw)"
+      }
+    },
+    "/v1/query-documents": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetListResponse"
+                }
+              }
+            },
+            "description": "assets"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "List query documents"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ExpectedAssetVersion"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionReason"
+          },
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyResponse"
+                }
+              }
+            },
+            "description": "applied"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          },
+          "409": {
+            "description": "immutable version conflict or stale_review"
+          }
+        },
+        "summary": "Apply a QueryDocument"
+      }
+    },
+    "/v1/query-documents/{name}": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "text/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The applied YAML, verbatim"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "The applied query-document YAML"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/query-documents/{name}/runs": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ],
+      "post": {
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DecisionId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "slice": {
+                    "format": "date",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "slice"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            },
+            "description": "queued job id"
+          },
+          "400": {
+            "description": "invalid slice or history declaration"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Enqueue a query-document slice"
+      }
+    },
+    "/v1/query-documents/{name}/slices": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryDocumentSlices"
+                }
+              }
+            },
+            "description": "slice statuses"
+          },
+          "403": {
+            "description": "tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "List declared slice and publication statuses"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/reports/activity": {
+      "get": {
+        "parameters": [
+          {
+            "description": "Window in hours, 1 to 720; default 24",
+            "in": "query",
+            "name": "hours",
+            "required": false,
+            "schema": {
+              "maximum": 720,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityReport"
+                }
+              }
+            },
+            "description": "the report"
+          },
+          "400": {
+            "description": "management_parameter_invalid"
+          },
+          "401": {
+            "description": "no valid token"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Journal rows by kind in a window, total and refused (control role, mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/reports/budgets": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetReport"
+                }
+              }
+            },
+            "description": "the report"
+          },
+          "400": {
+            "description": "management_parameter_invalid"
+          },
+          "401": {
+            "description": "no valid token"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "The budget ledger for the current hour window (control role, mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/reports/checkpoints": {
+      "get": {
+        "parameters": [
+          {
+            "description": "Source name",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointsReport"
+                }
+              }
+            },
+            "description": "the report"
+          },
+          "400": {
+            "description": "management_parameter_invalid"
+          },
+          "401": {
+            "description": "no valid token"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Stored sync checkpoints (control role, mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/reports/drift": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriftReport"
+                }
+              }
+            },
+            "description": "the report"
+          },
+          "400": {
+            "description": "management_parameter_invalid"
+          },
+          "401": {
+            "description": "no valid token"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Assets applied in place from an operator console and not applied again since (control role, mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/reports/queues": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueReport"
+                }
+              }
+            },
+            "description": "the report"
+          },
+          "400": {
+            "description": "management_parameter_invalid"
+          },
+          "401": {
+            "description": "no valid token"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Job counts by queue and state, with the oldest job's age (control role, mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/reports/refusals": {
+      "get": {
+        "parameters": [
+          {
+            "description": "Window in hours, 1 to 720; default 24",
+            "in": "query",
+            "name": "hours",
+            "required": false,
+            "schema": {
+              "maximum": 720,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefusalReport"
+                }
+              }
+            },
+            "description": "the report"
+          },
+          "400": {
+            "description": "management_parameter_invalid"
+          },
+          "401": {
+            "description": "no valid token"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Refusals by code in a window, most frequent first, at most 25 (control role, mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/reports/sync-runs": {
+      "get": {
+        "parameters": [
+          {
+            "description": "Source name",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncRunsReport"
+                }
+              }
+            },
+            "description": "the report"
+          },
+          "400": {
+            "description": "management_parameter_invalid"
+          },
+          "401": {
+            "description": "no valid token"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "Recent sync runs, newest first (control role, mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/reports/verifications": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationsReport"
+                }
+              }
+            },
+            "description": "the report"
+          },
+          "400": {
+            "description": "management_parameter_invalid"
+          },
+          "401": {
+            "description": "no valid token"
+          },
+          "403": {
+            "description": "management role required; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "The latest verification per query contract, metric view and data view (control role, mgmt)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/v1/whoami": {
+      "get": {
+        "parameters": [
+          {
+            "description": "An operator's OIDC ID token, beside the service bearer. Verified only when MUNARIUM_MATRIX_OPERATOR_AUTH=oidc.",
+            "in": "header",
+            "name": "X-Munarium-Operator-Token",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Server's console session id in shared-credential mode. Unverified; recorded as via server-console-shared.",
+            "in": "header",
+            "name": "X-Munarium-Console-Session",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhoAmIResponse"
+                }
+              }
+            },
+            "description": "the resolved caller"
+          },
+          "400": {
+            "description": "operator_auth_not_configured, or console_session_invalid"
+          },
+          "401": {
+            "description": "the service token is missing or invalid, or operator_token_invalid"
+          },
+          "403": {
+            "description": "operator_not_mapped, operator_groups_overage, operator_mapping_ambiguous or operator_tenant_mismatch; or tenant_mismatch or tenant_unverified"
+          }
+        },
+        "summary": "What Matrix resolved for this caller: tenant, roles, and the verified operator when X-Munarium-Operator-Token was sent (any authenticated caller, every role)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExpectedTenant"
+        }
+      ]
+    },
+    "/version": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionResponse"
+                }
+              }
+            },
+            "description": "version"
+          }
+        },
+        "security": [],
+        "summary": "Build, role and contract version; from 1.6.0 the management capabilities this process serves and whether a Server is configured"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "servers": [
+    {
+      "url": "http://localhost:8180"
+    }
+  ]
+}

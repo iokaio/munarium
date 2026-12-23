@@ -1,0 +1,26 @@
+apiVersion: munarium.ioka.io/v1
+kind: QueryContract
+metadata: { name: query-document-events, version: 1 }
+spec:
+  source: query-document-source
+  description: Fictional event amounts without account attributes.
+  history: { preservesHistory: true, effectiveTimeFields: { query_document_events: effective_on } }
+  parameters:
+    account_id: { type: int64, required: true }
+    as_of: { type: date, required: true }
+  statementByDialect:
+    postgres:
+      inline: >-
+        SELECT event_id, amount FROM query_document_events
+        WHERE effective_on <= :as_of AND account_id = :account_id
+        ORDER BY event_id
+  reads:
+    tables: [query_document_events]
+    columns: [event_id, amount, account_id, effective_on]
+  result:
+    columns:
+      event_id: { type: int64, key: true }
+      amount: { type: int64, unit: USD }
+    columnOrder: [event_id, amount]
+    orderBy: [event_id]
+  policy: { deniedColumns: [private_note] }

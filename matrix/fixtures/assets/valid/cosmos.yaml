@@ -1,0 +1,19 @@
+apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata: { name: cosmos-orders, version: 1 }
+spec:
+  adapter: cosmos
+  connection:
+    account: contoso
+    database: commerce
+    columns:
+      - { name: id, type: string }
+      - { name: _ts, type: int64 }
+    partitionKey: [west]
+  egress: { allowHosts: [contoso.documents.azure.com, 169.254.169.254] }
+  sync:
+    mode: watermark
+    entity: { table: orders, key: [id] }
+    projection: [id, _ts]
+    watermark: { column: _ts, tieBreak: id, inclusive: true }
+    deletes: { kind: unsupported }

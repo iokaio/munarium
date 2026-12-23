@@ -1,0 +1,12 @@
+apiVersion: munarium.ioka.io/v1
+kind: QueryDocument
+metadata: { name: pipeline, version: 1 }
+spec:
+  outputPrefix: ../escape
+  authorizationClass: { accessLevel: 2, compartments: [sales] }
+  slices: { dates: ["2026-09-30"] }
+  sections:
+    - name: opportunities
+      contract: open-opportunities@1
+      sourceClass: sales
+      parameters: { as_of: { slice: true } }

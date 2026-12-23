@@ -1,0 +1,14 @@
+apiVersion: munarium.ioka.io/v1
+kind: Runbook
+metadata: { name: dynamodb-query-fixture, version: 1 }
+spec:
+  collections:
+    - name: dynamodb-query-fixture
+      shape: dynamodb-query-fixture@1
+      accessLevel: 0
+      sources: { filenamePrefix: 'reports/dynamodb-balances/' }
+  steps:
+    - resolveSources: {}
+    - buildIndex: {}
+    - verify: {}
+    - cutover: { approval: required }

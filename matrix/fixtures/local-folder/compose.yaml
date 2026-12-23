@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+# Fictional loopback-only evaluation. The credentials are for this stack only.
+services:
+  matrix-db:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    environment:
+      POSTGRES_USER: matrix
+      POSTGRES_PASSWORD: matrix-dev
+      POSTGRES_DB: matrix
+    volumes:
+      - ../t0/sql/01-roles-and-schema.sql:/docker-entrypoint-initdb.d/01-roles-and-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U matrix -d matrix"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  server-db:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    environment:
+      POSTGRES_USER: server
+      POSTGRES_PASSWORD: server-dev
+      POSTGRES_DB: server
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U server -d server"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  server:
+    image: ${SERVER_IMAGE:-docker.io/iokaio/munarium:1.6.0@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36}
+    depends_on:
+      server-db: {condition: service_healthy}
+    environment:
+      MUNARIUM_HTTP_ADDR: 0.0.0.0:8080
+      # Explicit plaintext listener for this loopback-only evaluation.
+      MUNARIUM_TLS: disabled
+      MUNARIUM_GRPC_ADDR: disabled
+      MUNARIUM_STORE: postgres
+      MUNARIUM_SOURCE_STORE: pg
+      MUNARIUM_RETRIEVAL_MODE: postgres
+      MUNARIUM_DATABASE_URL: postgres://server:server-dev@server-db:5432/server
+      MUNARIUM_AUTH_MODE: static
+      MUNARIUM_STATIC_TOKENS: "folder-server:folder-demo:rw,folder-server-mgmt:folder-demo:mgmt"
+      MUNARIUM_TOKEN_SECRET: fictional-folder-demo-secret-not-production
+      MUNARIUM_REQUIRE_UID: "true"
+      MUNARIUMCTL_URL: http://127.0.0.1:8080
+      MUNARIUMCTL_TOKEN: folder-server
+      MUNARIUMCTL_UID: folder-evaluator
+    ports:
+      - "127.0.0.1:18091:8080"
+    healthcheck:
+      test: ["CMD", "/mmctl", "runbook", "list"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+  matrix:
+    image: ${MATRIX_IMAGE:-docker.io/iokaio/munarium-matrix:1.6.0@sha256:6f059876fd1a4a0a3d37315babd754dc022d693e9a45c1d5fa74275360090907}
+    depends_on:
+      matrix-db: {condition: service_healthy}
+      server: {condition: service_healthy}
+    environment:
+      MUNARIUM_MATRIX_ROLE: all
+      MUNARIUM_MATRIX_DATABASE_URL: postgres://matrix_owner:matrix-owner-dev@matrix-db:5432/matrix
+      MUNARIUM_MATRIX_AUTH_MODE: static
+      MUNARIUM_MATRIX_STATIC_TOKENS: "folder-rw:folder-demo:rw,folder-mgmt:folder-demo:mgmt"
+      MUNARIUM_MATRIX_FOLDER_ROOT: /folder-root
+      MUNARIUM_MATRIX_SERVER_URL: http://server:8080
+      MUNARIUM_MATRIX_SERVER_TOKEN_REF: env:FOLDER_SERVER_TOKEN
+      FOLDER_SERVER_TOKEN: folder-server
+      MUNARIUM_MATRIX_GRPC_ADDR: disabled
+      # Plain HTTP between the two containers, by explicit setting: Matrix
+      # serves TLS and requires HTTPS peers by default. See docs/security/transport.md.
+      MUNARIUM_MATRIX_TLS: disabled
+      MUNARIUM_MATRIX_OUTBOUND_TLS: optional
+    volumes:
+      - ./:/folder-root:ro
+    ports:
+      - "127.0.0.1:18190:8180"

@@ -1,0 +1,10 @@
+target/
+.git/
+*.tfstate
+*.tfstate.*
+.terraform/
+# The workspace members are src/* and conformance/. Exclude client libraries
+# and local run residue.
+clients/
+scratch/
+artifacts/

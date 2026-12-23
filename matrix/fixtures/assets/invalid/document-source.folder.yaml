@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# A source cannot traverse above its operator-configured folder root.
+apiVersion: munarium.ioka.io/v1
+kind: DocumentSource
+metadata: {name: folder-invalid, version: 1}
+spec:
+  connector: folder
+  connection: {settings: {path: ../outside}}
+  egress: {allowHosts: []}
+  scope: {id: folder:fixture, mediaTypes: [text/plain]}
+  maxBytes: 1024
+  sourceClass: readers
+  serverTargets:
+    readers: {label: fixture, pathPrefix: uploads/fixture, principal: loader, credentialRef: env:FIXTURE_INGEST}
+  unmapped: skip

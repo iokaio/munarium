@@ -1,0 +1,118 @@
+image:
+  # Published image. Override the repository to use a mirror or local build.
+  repository: "docker.io/iokaio/munarium-matrix"
+  tag: "1.6.0"
+
+# One Deployment per role, or one `all` for a small install. A role that
+# serves no plane answers 404 on it STRUCTURALLY — the routes are not mounted —
+# so splitting is isolation, not configuration. Queues, budgets and breakers
+# are per role in the store, which is what lets a hung sync never touch the
+# query plane's capacity.
+roles:
+  - name: control
+    replicas: 1
+    # Query-document control RPCs live on the control role.
+    grpc: true
+  - name: query
+    replicas: 2
+    # Execute remains on the query role.
+    grpc: true
+  - name: sync
+    replicas: 1
+  - name: reconcile
+    replicas: 1
+
+# The registry, journal, queues and checkpoints live in schema `matrix` of a
+# database the chart does NOT create, under a role (`matrix_owner`) that owns
+# that schema and is denied `public`. Both come from the operator — the same
+# posture the ephemeral estate proves every cycle (fixtures/t0/sql/
+# 01-roles-and-schema.sql is the statement). Point this at an existing Secret
+# holding the URL as `postgres://matrix_owner:...@host:5432/matrix`.
+database:
+  secretName: munarium-matrix-db
+  key: url
+
+# munarium-server: where evidence is sealed and the ledger is read. The
+# lockstep version is checked at boot against the server's /version; a
+# mismatch is a refusal, not a warning.
+server:
+  # https:// by default (1.6.0): an http:// address is a startup error unless
+  # transport.outboundTls is `optional`.
+  url: https://munarium-server:8080
+  lockstepVersion: "1.6.0"
+  # A Secret holding the server token Matrix seals with (rw, Matrix's own tenant).
+  tokenSecretName: munarium-matrix-server-token
+  tokenKey: token
+
+# Static tokens for Matrix's own API: `<token>:<tenant>:<rw|mgmt>` — demo
+# literals; replace them. Production swaps MUNARIUM_MATRIX_AUTH_MODE via
+# extra env.
+staticTokens: "matrix-demo-rw:demo:rw,matrix-demo-mgmt:demo:mgmt"
+
+# Source credentials are resolved by NAME at call time
+# (`credentialRef: matrix-crm` reads MUNARIUM_MATRIX_SECRET_MATRIX_CRM).
+# Each entry mounts one key of one Secret under that variable; nothing here
+# is ever a literal.
+credentials: []
+#  - ref: matrix-crm
+#    secretName: munarium-matrix-sources
+#    key: crm
+
+# Egress is default-deny: a DataSource reaches only the hosts its own
+# `egress.allowHosts` names. Off only for a lab.
+egressDefaultDeny: true
+
+# Azure workload identity for `store: az` landing sources (Blob via managed
+# identity) — the client id of the UAMI the federated credential points at.
+# Empty disables the annotation; the chart installs on any cluster.
+workloadIdentity:
+  clientId: ""
+
+# Transport security (1.6.0). See docs/security/transport.md.
+transport:
+  # REST and gRPC serve TLS from a certificate and key held in an existing
+  # Secret (for example a kubernetes.io/tls Secret from cert-manager, or the
+  # set `munarium-server tls-init` generates). With `tls: enabled` and no
+  # Secret named, `helm install` refuses and says why. `disabled` is the
+  # explicit plaintext opt-out: Matrix logs a warning and the Server console
+  # marks it. The ops port (9190: health, readiness, metrics) is plain HTTP
+  # either way, by design.
+  tls: enabled
+  secretName: ""
+  certKey: tls.crt
+  keyKey: tls.key
+  # `required`: the Server URL and the operator issuer must be https://.
+  # `optional` is the explicit opt-out that accepts http:// addresses.
+  outboundTls: required
+  # Extra trust anchors for those calls (a generated or corporate CA), from
+  # one key of an existing Secret or ConfigMap. Empty: the built-in public
+  # roots only.
+  caBundle:
+    secretName: ""
+    configMapName: ""
+    key: ca.crt
+
+# Operator identity (1.6.0): verify the OIDC ID token Munarium Server's console
+# forwards in X-Munarium-Operator-Token beside a service token, map it to a
+# tenant and Matrix roles, and journal the person. Off by default. The mapping
+# file comes from an existing ConfigMap (the same file Server's console mounts
+# is the documented deployment); the chart mounts it read-only. Matrix must be
+# able to reach the issuer's discovery and key endpoints.
+# See docs/security/operator-identity.md.
+operatorIdentity:
+  enabled: false
+  # The exact `iss`, e.g. https://login.microsoftonline.com/<tenant-id>/v2.0
+  issuer: ""
+  # The exact `aud`: the proxy's OIDC client id.
+  audience: ""
+  # Only for an issuer without OpenID discovery.
+  jwksUrl: ""
+  mapConfigMap: ""
+  mapKey: operators.yaml
+
+metrics:
+  scrapeAnnotations: true
+
+resources:
+  requests: { cpu: 100m, memory: 128Mi }
+  limits: { cpu: "1", memory: 512Mi }

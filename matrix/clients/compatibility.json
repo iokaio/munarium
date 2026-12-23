@@ -1,0 +1,38 @@
+{
+  "$comment": "The compatibility record for the Munarium Matrix client libraries. Maintained by hand at release time and checked against every client manifest by check_compatibility.py. The Server client libraries keep their own record in iokaio/munarium.",
+  "policy": "Each Matrix client minor release supports the Matrix minor it targets and the previous released minor. The 1.6 clients target Matrix 1.6 and support existing REST operations on Matrix 1.5. The service, image, Helm app version and clients share one release number.",
+  "updated": "2026-12-08",
+  "target_matrix": "1.6.0",
+  "clients": {
+    "matrix-python": {
+      "version": "1.6.0",
+      "package": "munarium-matrix",
+      "registry": "PyPI",
+      "speaks_to": "matrix",
+      "supported_matrix": [
+        "1.6",
+        "1.5"
+      ]
+    },
+    "matrix-dotnet": {
+      "version": "1.6.0",
+      "package": "Ioka.Munarium.Matrix.Client",
+      "registry": "NuGet",
+      "speaks_to": "matrix",
+      "supported_matrix": [
+        "1.6",
+        "1.5"
+      ]
+    },
+    "matrix-java": {
+      "version": "1.6.0",
+      "package": "io.ioka.munarium:munarium-matrix-client",
+      "registry": "Maven Central",
+      "speaks_to": "matrix",
+      "supported_matrix": [
+        "1.6",
+        "1.5"
+      ]
+    }
+  }
+}

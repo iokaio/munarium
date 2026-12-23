@@ -1,0 +1,17 @@
+# Ownership of Munarium Matrix. Code-owner rules apply when branch protection requires them.
+# These entries identify the owner of protected files (CONTRIBUTING.md,
+# "Protected files"). Branch rules must require code-owner review to enforce them.
+*   @tylerje
+
+/.github/workflows/ @tylerje
+/.github/CODEOWNERS @tylerje
+/scripts/release* @tylerje
+/scripts/test_release* @tylerje
+/deploy/publication/ @tylerje
+/**/Dockerfile* @tylerje
+/Dockerfile* @tylerje
+/clients/release.json @tylerje
+/README.md @tylerje
+/docs/README.md @tylerje
+/docs/ops/ @tylerje
+/docs/contract-publication.md @tylerje

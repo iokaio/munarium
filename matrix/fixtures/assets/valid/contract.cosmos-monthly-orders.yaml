@@ -1,0 +1,39 @@
+# Grouped query example: the container's full partition key is /tenant.
+# month_start is inclusive and as_of is exclusive. Past slices require a
+# preserved-history declaration and history-bearing source items; date filters
+# alone do not provide time travel.
+apiVersion: munarium.ioka.io/v1
+kind: QueryContract
+metadata:
+  name: cosmos-monthly-orders-by-region
+  version: 1
+spec:
+  source: fictional-cosmos
+  description: Monthly order totals by region for a declared date range.
+  parameters:
+    tenant: { type: string, required: true }
+    month_start: { type: date, required: true }
+    as_of: { type: date, required: true }
+  statementByDialect:
+    cosmos:
+      inline: >-
+        SELECT c.region, SUM(c.amount) AS total_amount
+        FROM orders c
+        WHERE c.tenant = :tenant AND c.ordered_on >= :month_start AND c.ordered_on < :as_of
+        GROUP BY c.region
+  reads:
+    tables: [orders]
+    columns: [tenant, region, amount, ordered_on]
+  result:
+    columns:
+      region: { type: string, key: true }
+      total_amount: { type: decimal, scale: 2, unit: USD, additivity: additive }
+    columnOrder: [region, total_amount]
+  policy:
+    authorization: source_native
+    deniedColumns: [customer_email]
+  limits: { maxRows: 500, maxBytes: 1048576, timeoutMs: 6000 }
+  verifiedQuestions:
+    - question: Orders by region in January
+      parameters: { tenant: example-tenant, month_start: "2026-01-01", as_of: "2026-02-01" }
+      expect: { rows: 1 }

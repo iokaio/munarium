@@ -1,0 +1,27 @@
+apiVersion: munarium.ioka.io/v1
+kind: QueryContract
+metadata:
+  name: evaluation-opportunity-amounts
+  version: 1
+spec:
+  source: crm
+  description: Exact opportunity amounts visible to the reader of the fictional CRM fixture.
+  statementByDialect:
+    postgres:
+      inline: SELECT id, amount FROM opportunities ORDER BY id
+  reads:
+    tables: [opportunities]
+    columns: [id, amount]
+  result:
+    columns:
+      id: { type: int64, key: true }
+      amount: { type: decimal, scale: 2, unit: USD, additivity: additive }
+    columnOrder: [id, amount]
+    orderBy: [id]
+    derivations:
+      total_amount: { op: sum, over: amount }
+  policy:
+    authorization: source_native
+    deniedColumns: [owner_email]
+  limits: { maxRows: 100, maxBytes: 1048576, timeoutMs: 5000 }
+  evidence: { retentionDays: 30, replayLevel: sealed_result }

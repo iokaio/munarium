@@ -1,0 +1,20 @@
+apiVersion: munarium.ioka.io/v1
+kind: QueryContract
+metadata: {name: cosmos-capture, version: 1}
+spec:
+  source: fictional-cosmos
+  parameters:
+    region: {type: string, required: true}
+    as_of: {type: date, required: true}
+  statementByDialect:
+    cosmos: {inline: "SELECT c.id, c.units FROM orders c WHERE c.region = :region AND c.event_date <= :as_of"}
+  reads: {tables: [orders], columns: [id, units, region, event_date]}
+  result:
+    columns:
+      id: {type: string, key: true}
+      units: {type: int64}
+    columnOrder: [id, units]
+  verifiedQuestions:
+    - question: Orders in west
+      parameters: {region: west, as_of: "2100-01-01"}
+      expect: {rows: 2}

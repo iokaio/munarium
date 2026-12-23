@@ -1,0 +1,14 @@
+apiVersion: munarium.ioka.io/v1
+kind: QueryDocument
+metadata: { name: customer-balance-before, version: 1 }
+spec:
+  outputPrefix: reports/dynamodb-balances
+  authorizationClass: { accessLevel: 0, compartments: [] }
+  slices: { dates: ['2000-01-01'] }
+  sections:
+    - name: balance
+      contract: customer-balances@1
+      sourceClass: fixture
+      parameters:
+        customer: { type: string, value: customer-1 }
+        as_of: { slice: true }

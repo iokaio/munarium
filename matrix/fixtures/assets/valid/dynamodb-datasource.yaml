@@ -1,0 +1,20 @@
+apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata: { name: inventory, version: 1 }
+spec:
+  adapter: dynamodb
+  connection:
+    region: us-east-1
+    consistentRead: true
+    attributes:
+      - kind: S
+        column: { id: item, name: item, type: string, nullable: false }
+  egress:
+    allowHosts: [dynamodb.us-east-1.amazonaws.com]
+  role:
+    mustBe: { readOnly: false, notOwner: false }
+  sync:
+    mode: snapshot
+    deletes: { kind: unsupported }
+    entity: { table: Inventory, key: [item] }
+    projection: [item]

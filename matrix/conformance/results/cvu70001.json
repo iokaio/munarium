@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "cycle": "cvu70001",
+  "title": "ClearView landing and evaluation fixtures",
+  "qualification_date": "2026-12-03",
+  "matrix_base": "1cc5abe14deb37f9497f55772b6299c162e5d6a1",
+  "fixture_root": "fixtures/clearview",
+  "runs": [
+    {
+      "tier": "offline",
+      "command": "cargo test --locked -p munarium-matrix-conformance --lib landing::",
+      "peer": "RecordingServer / MockServer",
+      "passed": 11,
+      "failed": 0,
+      "scenarios": {
+        "landing.replay_keeps_documents_and_sealed_count": "Two uploads on the first pass, two skips on replay, and one resolvable count artifact across both passes. Resuming from the returned snapshot checkpoint does no further work.",
+        "landing.partial_upload_retries_without_sealing_early": "One of two documents persisted before partial_result. The failed pass sealed no count, and the retry stored one document, skipped one and returned the checkpoint.",
+        "landing.checkpoint_tracks_the_next_manifest": "The worker advanced from public-v1 to public-v2, uploaded two changed or new documents and skipped one. The previous and revised counts remained resolvable.",
+        "landing.renamed_source_has_a_new_document_namespace": "The new DataSource name appeared in the upload label, document path prefix and checkpoint. The record bodies and key-derived path suffixes matched.",
+        "landing.manifest_hash_drift_refuses_before_upload": "A changed CSV under its original manifest failed with schema_drift before any upload or seal.",
+        "landing.manifest_type_drift_refuses_before_upload": "A changed declared type failed the fingerprint check. With no prior fingerprint, the original decimal text failed int64 decoding before any upload or seal.",
+        "landing.row_limit_is_disclosed_in_sealed_coverage": "The count artifact records one covered row and one excluded row with the row-limit reason.",
+        "landing.declared_projection_bounds_rendered_records": "The rendered Markdown carried the key, title and exact decimal. No producer-only field name or value appeared.",
+        "landing.unavailable_capabilities_refuse": "Watermark, CDF, CDC and direct queries returned not_covered. Source-native policy returned policy_delegation_unavailable.",
+        "landing.separate_exports_bind_separate_class_principals": "The two configured exports used distinct class labels and principal references. The restricted evidence refused level 1 with the reserve compartment and level 2 without it. Level 2 with the compartment could read the evidence. A class with no principal was refused.",
+        "evaluation.mode_c_shadows_then_rolls_back_a_promoted_claim": "Shadow comparison sealed observations and filed two findings. An unpromoted authoritative mapping left canon intact. After promotion, one in-scope claim superseded its prior and one out-of-scope discrepancy stayed a finding. Rollback appended a superseding correction and retained the prior history."
+      }
+    },
+    {
+      "tier": "postgres",
+      "command": "cargo test --locked -p munarium-matrix-conformance --lib mode_b_seals_exact_keyed_rows_and_marks_truncation -- --ignored --nocapture",
+      "source_image": "pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b",
+      "peer": "MockServer",
+      "passed": 1,
+      "failed": 0,
+      "scenarios": {
+        "evaluation.mode_b_seals_exact_keyed_rows_and_marks_truncation": "The RLS-restricted T0 reader returned row IDs 1, 2, 7 and 8 with exact decimals. The capped result retained the first row ID and sealed a distinct hash with truncated coverage."
+      }
+    },
+    {
+      "tier": "live_server",
+      "command": "cargo test --locked -p munarium-matrix-workers --test live_landing -- --ignored --nocapture",
+      "server_image": "iokaio/munarium@sha256:800a7b19cd3e2b82a3fb8f0b33e86e3f21fc3ea71ac12a81d6a9a18a816f556a",
+      "server_version": "1.4.0",
+      "passed": 1,
+      "failed": 0,
+      "scenarios": {
+        "landing_upload_replay_and_count_evidence_survive_a_real_peer": "The live peer accepted two initial uploads. Replay stored none and returned the same evidence ID. The next manifest stored two documents, skipped one, advanced the checkpoint and sealed a distinct count. The earlier manifest remained readable by its tenant and another tenant was refused."
+      }
+    }
+  ],
+  "negative_controls": {
+    "test_threads": 1,
+    "mutations_detected": [
+      "An expanded public projection exposed the producer-only field and failed landing.declared_projection_bounds_rendered_records.",
+      "Reusing the public principal for the restricted export failed landing.separate_exports_bind_separate_class_principals.",
+      "Reporting no upload failures after persisting only one document failed landing.partial_upload_retries_without_sealing_early.",
+      "Resuming with the starting checkpoint after advancing to the next export failed landing.checkpoint_tracks_the_next_manifest."
+    ],
+    "passed_after_restoring_fixtures": 11
+  },
+  "limits": [
+    "Filesystem class separation depends on operator-configured export permissions and class destinations. The worker scenarios cover configured exports and evidence clearance.",
+    "A renamed source gets a new document namespace. The peer's logical count deduplication can reuse a seal across sources or snapshots when the count, tenant, policy and class coincide.",
+    "Watermark reads cannot observe deletes.",
+    "The real peer check covers bulk upload and sealed evidence reads on v1.4.0. Candidate indexed-document retrieval, live cloud coverage and held-out evaluation remain unmeasured."
+  ]
+}
