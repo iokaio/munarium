@@ -9,7 +9,7 @@
 > `docker.io/iokaio/munarium-matrix:1.6.0`.
 
 These pages are written for an AI agent that must use Matrix from another
-project or change this repository. They are short, factual and cite the file
+project or change Matrix. They are short, factual and cite the file
 each claim comes from. Where a page and the code disagree, the code is right;
 report the difference.
 
@@ -65,7 +65,7 @@ Use these when a task needs more detail than the pages above.
 - [Release notes](../../CHANGELOG.md) and [history](../HISTORY.md).
 - [Documentation index](../README.md): every document, for human readers.
 
-## If you are changing this repository
+## If you are changing Matrix
 
 Read [AGENTS.md](../../AGENTS.md) first. It governs work here: the read-only
 rule, the Enterprise boundary, the checks to run and how to commit.

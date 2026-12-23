@@ -31,13 +31,12 @@ You must have the right to submit every file in the pull request.
 ## Process
 
 1. Fork the repository (maintainers: a topic branch) and make the change.
-2. Run the gates below. Every new source file carries `SPDX-License-Identifier: Apache-2.0` on its
+2. Run the gates below from `matrix/`. Every new source file carries `SPDX-License-Identifier: Apache-2.0` on its
    first line — the second, after a shebang or an XML declaration — and `check_license.py` names
    any file that does not.
-3. Open a pull request against `main`. Public CI runs the offline suites with no private
-   credential. Anything needing a deployed environment runs on `main` after merge, never on a pull
-   request from a fork.
-4. A code owner reviews ([.github/CODEOWNERS](.github/CODEOWNERS)); Ioka squash-merges. External
+3. Open a pull request against `main` of `iokaio/munarium`. Alongside
+   [CI](../docs/monorepo.md#build-and-test-ci), state which gates you ran and what they reported.
+4. A code owner reviews ([.github/CODEOWNERS](../.github/CODEOWNERS)); Ioka squash-merges. External
    pull requests never gain deployment or release authority.
 
 ## Gates
@@ -64,7 +63,7 @@ Rules the gates enforce that are easy to trip:
 - **The conformance registry is generated.** `SCENARIOS.md` drifts and a test fails; add a scenario
   by registering it, not by editing the table.
 - **`contract/` is normative and versioned.** A change to it is a version bump and a re-publish that
-  the Server repository then vendors, never a hand edit on either side.
+  the Server then vendors, never a hand edit on either side.
 - **The adapter interface is public API.** `munarium-matrix-adapter` is depended on by Munarium
   Matrix Enterprise and by third-party adapters; a breaking change to it is a major version.
 

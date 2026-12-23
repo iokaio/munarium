@@ -2,7 +2,7 @@
 
 Do not file a vulnerability as an issue or a pull request.
 
-Report a suspected vulnerability in anything in this repository privately, by either route:
+Report a suspected vulnerability in these tools or in the live publishing workflow privately, by either route:
 
 - GitHub's private vulnerability reporting ("Report a vulnerability" under the Security tab), or
 - email to **info@ioka.io** with "security" in the subject.
@@ -14,7 +14,11 @@ release. Credit is given if you ask for it.
 
 ## Supported versions
 
-This repository publishes other repositories' releases and has none of its own. The publishing
+The live workflow runs in
+[iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish), called *the
+publishing repository* below; this directory is an imported copy that cannot publish
+([status](../../docs/monorepo.md#what-has-not-moved-yet)). The publishing repository publishes other
+repositories' releases and has none of its own. The publishing
 workflow is versioned by `main`, and a fix lands there. A vulnerability in a published client
 package is a vulnerability in its source repository ([iokaio/munarium](https://github.com/iokaio/munarium)
 or [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix)); report it there, or here
@@ -22,7 +26,7 @@ through the same private channel and it is routed.
 
 ## What matters most here
 
-This repository exists so that no client package can reach a public registry except from a
+The publishing repository exists so that no client package can reach a public registry except from a
 reviewed, merged, checked commit of an allowlisted source, with source verification separated from
 publishing credentials and the Cargo packaging exception documented below. The findings that will
 be taken most seriously and most quickly:
@@ -31,16 +35,16 @@ be taken most seriously and most quickly:
   source's own gates and builds without any secret; the NuGet, PyPI and Maven publish jobs run
   nothing from the source. `cargo publish` is the one documented exception, and its tests and
   package-file inspection happen before the credential exists. Any job, step, script or action that
-  breaks that separation is the finding this repository exists to prevent.
+  breaks that separation is the finding the publishing repository exists to prevent.
 - **A pull request, a fork, or a non-`main` ref acquiring a publishing credential.** Publish jobs
-  run only from this repository's `main` in the reviewer-gated `release` environment; a rehearsal
+  run only from the publishing repository's `main` in the reviewer-gated `release` environment; a rehearsal
   from another ref must hold nothing.
 - **Preflight accepting what it should refuse**: a source or family not in `sources.json`; a tag
   whose commit is not on the source's `main`, did not arrive through a merged pull request, or has
   a failing or unfinished check; a tag that is not the family's pattern at the version the tree
   declares; a `release.json` whose paths or package identifiers carry path or shell syntax.
 - **A credential that outlives its job**, or a token requested earlier than the step that uploads.
-- **A trusted-publisher identity that does not name this repository, `publish.yml` and the
+- **A trusted-publisher identity that does not name the publishing repository, `publish.yml` and the
   `release` environment exactly**, or one still registered against a repository a client has
   moved out of.
 - **An action pinned by tag rather than by commit**, or a pinned commit that no longer matches the
@@ -54,7 +58,7 @@ be taken most seriously and most quickly:
 - **`cargo publish --no-verify`.** crates.io accepts no prebuilt package, so the crate is packaged
   from source in the publish job. `--no-verify` exists so that source build scripts do not run
   while the credential is in the environment; the verification `cargo` would have done ran in the
-  credential-free steps before. Cargo is invoked from this repository so that source-owned
+  credential-free steps before. Cargo is invoked from the publishing repository so that source-owned
   `.cargo/config` files are not discovered.
 - **Already-published versions are skipped, not failed**, so a registry-side partial failure is
   repaired by dispatching again.

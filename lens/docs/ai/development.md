@@ -1,8 +1,8 @@
 # Development tasks and source map
 
 Read [AGENTS.md](../../AGENTS.md) and [CONTRIBUTING.md](../../CONTRIBUTING.md)
-before changing this repository; they set the rules on sign-off, private
-material and protected files. Commands run from the repository root. The
+before changing Lens; they set the rules on sign-off, private
+material and protected files. Commands run from `lens/`. The
 maintained versions are in the
 [local development guide](../guides/local-development.md) and `CONTRIBUTING.md`.
 
@@ -24,7 +24,8 @@ cargo clippy --locked --all-targets --features cuda -- -D warnings
 cargo test --locked --features cuda
 ```
 
-Repository checks that CI runs (`.github/workflows/repo-hygiene.yml`):
+Repository checks, as defined in `.github/workflows/repo-hygiene.yml`. The workflows in
+`lens/.github/` run only in the original `iokaio/munarium-lens` repository, so run these locally:
 
 ```sh
 python scripts/check_repository.py

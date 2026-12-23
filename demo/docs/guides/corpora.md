@@ -1,6 +1,6 @@
 # Bundled corpora
 
-All six corpus packs are in this repository. [The inventory](../../data/README.md) lists 70,415 documents across 104 collection prefixes, with per-pack and per-document SHA-256 checksums. No downloader or private source checkout is needed to reproduce the selected input bytes.
+All six corpus packs are in `demo/data/`. [The inventory](../../data/README.md) lists 70,415 documents across 104 collection prefixes, with per-pack and per-document SHA-256 checksums. No downloader or private source checkout is needed to reproduce the selected input bytes.
 
 ## Corpus names and browser routes
 

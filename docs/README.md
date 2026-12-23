@@ -2,9 +2,10 @@
 
 This is the index of all documentation in the `iokaio/munarium` repository. It is organized by
 what a reader wants to do, not by where a file sits. Documentation for each component lives
-beside its code under `server/` and `clients/`; this directory holds what spans them. Matrix and
-Lens document themselves in their own repositories; see
-[companion products](#companion-products) below.
+beside its code under `server/`, `clients/`, `matrix/`, `lens/` and `demo/`; this directory holds
+what spans them. Matrix, Lens and the Demo have their own indexes, listed under
+[companion products](#companion-products) below. For where each component came from and what has
+not moved here yet, see [repository layout and migration status](monorepo.md).
 
 Server, Matrix and Lens 1.6.0 were published on 9 December 2026. See the [client registry status](../clients/README.md#installation-and-publication)
 for 1.6.0 packages.
@@ -212,7 +213,7 @@ disagrees with the code or the reference pages, the code is right.
 | [Artifact damage](../server/docs/design/artifact-damage.md) | Verifier identities, damage findings and repair clearance |
 | [PDF isolation measurements](../server/docs/design/pdf-isolation-measurements.md) | Isolated PDF extraction measurements and the frozen defaults |
 | [Repository handoffs](../server/docs/design/repository-handoffs.md) | Matrix reconciliation and Lens delivery |
-| [Matrix switch receipts](../server/docs/design/matrix-switch-receipts.md), [Matrix packaging analysis](../server/docs/design/matrix-packaging-analysis.md) | Records of the move to the separate Matrix repository |
+| [Matrix switch receipts](../server/docs/design/matrix-switch-receipts.md), [Matrix packaging analysis](../server/docs/design/matrix-packaging-analysis.md) | Records of the move to a separate Matrix repository, since [reversed](monorepo.md) |
 | [Competitive alignment](../server/docs/design/competitive-alignment.md), [indexing alignment](../server/docs/design/indexing-alignment.md) | Proposed comparisons and prioritized improvements |
 | [Cluster qualification plan](../server/docs/design/cluster-qualification-plan.md) | The plan for deferred cluster qualification |
 | [v1.4 baseline](../server/docs/design/v14-baseline.md), [compatibility receipts](../server/docs/design/compat-local-receipts.md), [Phase 3 inventory](../server/docs/design/phase3-inventory.md), [workstation handoff](../server/docs/design/handoff-128.md) | Working records of the 1.5 delivery |
@@ -222,16 +223,18 @@ disagrees with the code or the reference pages, the code is right.
 
 ## Companion products
 
-Matrix and Lens are separate repositories with their own images and documentation. The links
-below are pinned to the 1.6.0 sources.
+Matrix and Lens are separate products with their own images and documentation, kept in this
+repository. The links below open the current source. For the exact source of a published image,
+follow the revision in its release record.
 
 | Document | What it is |
 |---|---|
-| [Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/README.md) | The index for Matrix 1.6.0: structured evidence from databases and file exports |
-| [Matrix local folder source](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/adapters/local-folder.md) | New in Matrix 1.5.2: documents from a local or mounted folder |
-| [Matrix query documents](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/guides/query-documents.md) | New in Matrix 1.5.2: dated, point-in-time documents built from reviewed SQL, DynamoDB and Cosmos queries |
-| [Lens README](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md) | Lens 1.6.0: the self-hosted embedding and reranking endpoint, with CPU and `-cuda` image tags |
-| [Lens documentation](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/docs/README.md) | The index for Lens: design, guides and operations |
+| [Matrix documentation](../matrix/docs/README.md) | The index for Matrix: structured evidence from databases and file exports |
+| [Matrix local folder source](../matrix/docs/adapters/local-folder.md) | New in Matrix 1.5.2: documents from a local or mounted folder |
+| [Matrix query documents](../matrix/docs/guides/query-documents.md) | New in Matrix 1.5.2: dated, point-in-time documents built from reviewed SQL, DynamoDB and Cosmos queries |
+| [Lens README](../lens/README.md) | The self-hosted embedding and reranking endpoint, with CPU and `-cuda` image tags |
+| [Lens documentation](../lens/docs/README.md) | The index for Lens: design, guides and operations |
+| [Demo documentation](../demo/docs/README.md) | The index for the example applications and datasets |
 | [Evidence hierarchy](../server/docs/guides/evidence-hierarchy.md), [Lens guide](../server/docs/guides/lens.md) | The Server's side of each integration, in this repository |
 | [Integration pilot](lab/integration/README.md) | All three running together on one machine, in this repository |
 
@@ -240,6 +243,7 @@ below are pinned to the 1.6.0 sources.
 | Document | What it is |
 |---|---|
 | [HISTORY.md](HISTORY.md) | Current state and the history of releases and significant efforts |
+| [monorepo.md](monorepo.md) | Where each component was imported from, and what still runs from its original repository |
 | [Pull-request history](../server/docs/history/README.md) | The merged history through #46 with diagrams, and its [outline](../server/docs/history/outline.md) |
 
 ## For AI agents

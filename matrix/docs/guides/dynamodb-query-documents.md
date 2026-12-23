@@ -22,7 +22,7 @@ run with the integrated query-document feature and a local Server 1.5.2 image.
 ## Reproduce the recorded Server 1.5.2 fixture run
 
 1. Start Docker Desktop in Linux-container mode. Install PowerShell 7, Python,
-   Git and this repository's Rust toolchain. Check that Docker can start Linux
+   Git and Matrix's Rust toolchain. Check that Docker can start Linux
    containers.
 2. Obtain a clean Server 1.5.2 checkout and build its `server/` directory as
    a local image. Follow the pinned
@@ -35,7 +35,7 @@ run with the integrated query-document feature and a local Server 1.5.2 image.
    ```
 
    The image stays local.
-3. From the root of a Matrix checkout containing both features, run the
+3. From `matrix/` in a checkout containing both features, run the
    [fixture script](../../fixtures/dynamodb-query-document/run-example.ps1),
    substituting the Server image tag:
 

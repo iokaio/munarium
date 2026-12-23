@@ -1007,7 +1007,7 @@ external topology and Figure 7 shows the role-independent enforcement path.
 
 ### 14.1 Local development
 
-From the repository root, Docker Compose provides Matrix PostgreSQL, an all-role Matrix
+From `matrix/`, Docker Compose provides Matrix PostgreSQL, an all-role Matrix
 service, and optionally Munarium Server. Profiles add SQL Server, MySQL,
 and other test dependencies. Sealing tests need Server because a Matrix process
 that must seal cannot honestly succeed without its peer.

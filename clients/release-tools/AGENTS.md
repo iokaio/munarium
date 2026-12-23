@@ -1,12 +1,20 @@
-# Agent guidance for munarium-clients-publish
+# Agent guidance for the client publishing tools
 
 ## Scope and sources of truth
 
-This is the open-source Apache-2.0 repository through which Ioka publishes the Munarium client
-packages, published at `github.com/iokaio/munarium-clients-publish`. Everything Git tracks here is
-public. These instructions apply to work throughout this checkout. `AGENTS.md` and `CLAUDE.md` are
-identical, tracked contributor instructions: update both together, include them in public
-contributions when they change, and keep their contents suitable for public distribution.
+This directory holds the source of the workflow through which Ioka publishes the Munarium client
+packages. It was imported into the open-source Apache-2.0 repository `iokaio/munarium` from
+`iokaio/munarium-clients-publish`, called *the publishing repository* below, on 22 December 2026.
+**The publishing repository is still the live publisher.** It runs the workflow and holds the
+`release` environment, the secrets and the trusted-publisher registrations. The `.github/` directory
+here has no effect. The [root planner workflow](../../.github/workflows/client-planner-ci.yml)
+runs offline tests only. See [migration status](../../docs/monorepo.md#what-has-not-moved-yet).
+
+This file governs work under `clients/release-tools/`: commands run from this directory, and paths
+are relative to it. The root [AGENTS.md](../../AGENTS.md) governs branches, commits, PRs, merges and
+protected files, and prevails where the two disagree on those. Everything Git tracks here is public.
+There is no `CLAUDE.md`; Claude Code reads `AGENTS.md` directly. Include it in public contributions
+when it changes, and keep its contents suitable for public distribution.
 
 Read [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before editing. Follow
 [SECURITY.md](SECURITY.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and the current CI workflows.
@@ -15,9 +23,9 @@ does, [sources.json](sources.json) for what may be published from where, and `sc
 how a release is planned. Do not substitute remembered behavior or assumptions about a source
 repository for what these files say.
 
-This repository is release tooling, not a component of the Munarium Governance Platform. The
+This is release tooling, not a component of the Munarium Governance Platform. The
 platform's architecture and roadmap are coordinated from `github.com/iokaio/munarium-platform`;
-the invariant this repository upholds for client packages is that untrusted pull-request code
+the invariant it upholds for client packages is that untrusted pull-request code
 cannot acquire release secrets or replace the controls that approve a release.
 
 ## What is here
@@ -25,13 +33,14 @@ cannot acquire release secrets or replace the controls that approve a release.
 - `.github/workflows/publish.yml`: the manually dispatched publishing workflow. Preflight, the
   source's own gates and the build jobs run without any credential; the NuGet, PyPI and Maven
   publish jobs run nothing from the source; `cargo publish` is the one documented exception.
-- `.github/workflows/ci.yml`: the planner's tests, on every push and pull request.
+- `.github/workflows/ci.yml`: the planner's tests, on every push and pull request to the publishing
+  repository.
 - `sources.json`: the allowlist of source repositories and the package families each may publish.
 - `scripts/plan.py`, `scripts/test_plan.py`: the offline release planner and its tests.
-- Repository-wide gates: `check_license.py`, `scripts/private_material_scan.py`,
+- The directory's own gates: `check_license.py`, `scripts/private_material_scan.py`,
   `scripts/docs_linkcheck.py`, `.gitleaks.toml`, and the DCO and repo-hygiene workflows.
 
-There is no client source here, and no package of this repository's own.
+There is no client source here, and no package of these tools' own.
 
 ## Forbidden effects
 
@@ -43,6 +52,8 @@ target in the conversation:
   linked in the pull request.
 - Running `cargo publish`, `twine upload`, `dotnet nuget push`, a Gradle publish task, or any other
   command that reaches a public registry, from this checkout or any other.
+- Registering a trusted publisher for `iokaio/munarium`, or moving `publish.yml` to the root
+  `.github/workflows/`. Moving the live publisher is a separate maintainer decision.
 - Creating, changing or deleting a trusted-publisher registration, a repository secret or variable,
   the `release` environment, its reviewers or its deployment branches.
 - Editing `sources.json`. It is a release setting; a change to it is reviewed like one.
@@ -100,7 +111,7 @@ a new refusal gets one.
 
 | Scope | Checks |
 |---|---|
-| Every contribution | From root: `py check_license.py`, `py scripts/private_material_scan.py`, `py scripts/docs_linkcheck.py`, `gitleaks dir . --config .gitleaks.toml`, and `git diff --check` |
+| Every contribution | From `clients/release-tools/`: `py check_license.py`, `py scripts/private_material_scan.py`, `py scripts/docs_linkcheck.py`, `gitleaks dir . --config .gitleaks.toml`, and `git diff --check` |
 | Planner | `python3 -m unittest discover -s scripts -p 'test_*.py'`; `python3 scripts/plan.py ... --offline` against a local sibling checkout of a source |
 | `sources.json` | `python3 -c "import json; json.load(open('sources.json', encoding='utf-8'))"` |
 | `publish.yml` | A rehearsal dispatch from the branch, with every registry unticked, linked in the PR; run only when the task authorizes it |
@@ -128,7 +139,7 @@ not run, not implied.
 - Before committing, inspect the staged diff and stage explicit intended paths. Commit, push and
   edit PRs only when requested or clearly within existing task authorization. Never infer
   permission to merge, dispatch or publish from permission to push.
-- Follow [.github/pull_request_template.md](.github/pull_request_template.md). Do not tick checks
+- Follow [.github/pull_request_template.md](../../.github/pull_request_template.md). Do not tick checks
   that did not run, assert legal rights for someone, or mark a maintainer self-review as complete.
 - After an authorized push or PR edit, verify the remote branch or PR head and the published text.
   Distinguish local, committed and published changes precisely.

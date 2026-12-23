@@ -7,7 +7,7 @@ certifies your right to submit the contribution under the repository license.
 
 1. Start from current `main`, then use a topic branch or fork.
 2. Follow the [local walkthrough](docs/guides/local-development.md) and run
-   the checks below. Use synthetic public fixtures. Keep credentials, model
+   the checks below from `lens/`. Use synthetic public fixtures. Keep credentials, model
    assets, local configuration and private corpus evidence outside the tree.
 3. Open a PR to `main` and complete the disclosure fields for third-party
    code, generated code, AI tooling and employer or contractual restrictions.
@@ -29,15 +29,15 @@ gitleaks git . --redact
 git diff --check
 ```
 
-Keep `AGENTS.md` as the only agent instruction file (no `CLAUDE.md`), use the Apache-2.0 SPDX
+Keep `AGENTS.md` as the only agent instruction file in `lens/` (no `CLAUDE.md`), use the Apache-2.0 SPDX
 header on new source files, and index new design or operator pages. The
 repository check covers relative Markdown targets and documentation indexes,
 source headers, notice presence, the absence of `CLAUDE.md` and likely local artifact
 paths. Gitleaks checks for credential patterns. Maintainers review the diff
 for private material beyond those patterns.
 
-CI runs without production credentials, with read-only token permissions and
-pinned actions. License, notices, marks, contributor/security/conduct/support
+Lens CI runs from the root `.github/workflows/lens-ci.yml`. Report local results in
+the PR. License, notices, marks, contributor/security/conduct/support
 policy, `.github/`, and future published contracts and signing/release
 configuration are maintained by Ioka. Propose shared wire changes through
 the hub decision and contract export process in the [design plan](docs/design/design-plan.md).

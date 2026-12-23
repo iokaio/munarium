@@ -171,7 +171,7 @@ crate `src/munarium-matrix-client`.
 The source commands below use the repository’s explicitly plaintext loopback
 Compose stack. Use HTTPS for the default 1.6 deployment.
 
-Run from a checkout of this repository unless noted. `py` may be `python` or
+Run from `matrix/` unless noted. `py` may be `python` or
 `python3` on your system.
 
 | Task | Command |

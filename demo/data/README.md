@@ -28,7 +28,7 @@ are intentional source documents and remain included.
 
 ## Verify and unpack
 
-Use Python 3.11 or newer, from the repository root. These commands need no
+Use Python 3.11 or newer, from `demo/`. These commands need no
 network, API key, Azure account, or sibling checkout.
 
 ```console

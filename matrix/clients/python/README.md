@@ -13,7 +13,7 @@ with Python 3.10+:
 python -m pip install munarium-matrix==1.6.0
 ```
 
-Or install from the repository root:
+Or install from the `matrix/` directory of a checkout:
 
 ```console
 python -m pip install ./clients/python

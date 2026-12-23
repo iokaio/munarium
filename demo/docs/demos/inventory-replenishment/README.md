@@ -18,7 +18,7 @@ The PNG is rendered from the executable's actual Markdown output. It is not an o
 
 Prerequisites are Git and Docker with Compose and local Linux containers. The Python runner pins Python 3.12, locks its dependencies and fetches the complete official checkout at `958c8df42f5b599f53d9d729ab720c43bbe0c209`. The runner installs the Server SDK from that checkout and the Matrix Python SDK from the separate public Matrix release commit `6c1a506859f5e3fb2a67d5980fef319e44c227fd`. Server 1.6.0, Matrix 1.6.0 and PostgreSQL/pgvector are pinned by digest. The wrapper records the pulled Matrix image identity. Matrix must report exact compatibility with the running Server.
 
-| Action | PowerShell from repository root | POSIX from repository root |
+| Action | PowerShell from `demo/` | POSIX from `demo/` |
 |---|---|---|
 | Complete controlled qualification | `./src/inventory-replenishment/local.ps1 -Action test` | `sh src/inventory-replenishment/local.sh test` |
 | Online qualification | `./src/inventory-replenishment/local.ps1 -Action cloud -Project inventory-cloud` | `sh src/inventory-replenishment/local.sh cloud inventory-cloud` |

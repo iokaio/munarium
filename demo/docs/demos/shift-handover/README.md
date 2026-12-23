@@ -18,7 +18,7 @@ The image renders actual captured CLI output with Pillow; it is not an operating
 
 Use a local Docker context with Linux containers and Compose. The build downloads the digest-pinned Rust 1.98 image, Server 1.6.0, pgvector and complete official Munarium source revision `958c8df42f5b599f53d9d729ab720c43bbe0c209`. Cargo dependencies are locked; qualification runs offline after the build. No host Rust toolchain is needed.
 
-| Action | PowerShell from repository root | POSIX from repository root |
+| Action | PowerShell from `demo/` | POSIX from `demo/` |
 |---|---|---|
 | Build and complete keyless suite | `./src/shift-handover/local.ps1 -Action test` | `sh src/shift-handover/local.sh test` |
 | Stop, retaining volumes and reports | `./src/shift-handover/local.ps1 -Action stop` | `sh src/shift-handover/local.sh stop` |

@@ -23,7 +23,7 @@ at `958c8df42f5b599f53d9d729ab720c43bbe0c209` for the Gradle wrapper and the
 separate upstream SDK unit and conformance checks. Server and PostgreSQL/pgvector
 are pinned by digest. Subsequent test runs use Gradle offline mode.
 
-| Action | PowerShell from repository root | POSIX from repository root |
+| Action | PowerShell from `demo/` | POSIX from `demo/` |
 |---|---|---|
 | Keyless build and complete controlled suite | `./src/master-data-reconciliation/local.ps1 -Action test` | `sh src/master-data-reconciliation/local.sh test` |
 | Three-provider real AI qualification | `./src/master-data-reconciliation/local.ps1 -Action cloud -Project reconcile-cloud` | `sh src/master-data-reconciliation/local.sh cloud reconcile-cloud` |

@@ -2,7 +2,7 @@
 
 > Munarium Matrix is a read-only Rust service that gives Munarium Server governed access to structured data. It registers data sources, materializes record collections, runs pre-declared query contracts, and seals the exact typed evidence behind an answer into Munarium Server. It answers anything it cannot do with a typed refusal. From 1.5.2 it also syncs a mounted local folder and publishes dated query documents. Published image: docker.io/iokaio/munarium-matrix:1.5.3.
 
-These links are relative to the repository root. The pages under docs/ai/ are written for AI agents and describe Matrix 1.5.3, published on 2026-12-07. It refuses a class selection that 1.5.2 resolved by declaration order. Matrix 1.5.1 and 1.5.0 are superseded.
+These links are relative to this directory, `matrix/` in https://github.com/iokaio/munarium. The pages under docs/ai/ are written for AI agents and describe Matrix 1.5.3, published on 2026-12-07. It refuses a class selection that 1.5.2 resolved by declaration order. Matrix 1.5.1 and 1.5.0 are superseded.
 
 ## Agent pages
 
@@ -36,4 +36,4 @@ These links are relative to the repository root. The pages under docs/ai/ are wr
 - [Release notes](CHANGELOG.md)
 - [Client libraries](clients/README.md)
 - [Helm chart](deploy/helm/munarium-matrix/README.md)
-- [Agent instructions for changing this repository](AGENTS.md)
+- [Agent instructions for changing Matrix](AGENTS.md)

@@ -1,6 +1,6 @@
 # Local quickstart
 
-Use Docker Engine/Desktop with Compose and Python 3.11+. The Linux Server image supports AMD64 and ARM64; the release's ARM64 certification ran under emulation. Commands run from this repository, with no adjacent checkout or cloud login.
+Use Docker Engine/Desktop with Compose and Python 3.11+. The Linux Server image supports AMD64 and ARM64; the release's ARM64 certification ran under emulation. Commands run from `demo/`, with no adjacent checkout or cloud login.
 
 ```console
 python -m pip install -r tools/requirements.txt

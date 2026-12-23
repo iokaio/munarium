@@ -92,7 +92,7 @@ Server do not qualify live AWS.
 
 To apply this source and contract through a client, keep the emulator running,
 start and configure Matrix with a compatible Server, and use one of these
-examples from the repository root. They apply both YAML files and run the
+examples from `matrix/`. They apply both YAML files and run the
 contract's verified question. An exit value of 3 means verification failed.
 The examples do not publish a query document or search Server.
 
@@ -112,5 +112,5 @@ cargo run -p munarium-matrix-client --example dynamodb_contract
 ```
 
 The .NET and Java examples expose `ApplyAndVerifyAsync` and `applyAndVerify`:
-pass a configured client and the repository root from your application.
+pass a configured client and the `matrix/` directory from your application.
 All four examples are tested against stub Matrix responses in CI.

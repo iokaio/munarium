@@ -42,3 +42,41 @@ scripts/private_material_scan.py:PRIVATE_PLANS:the rule definitions
 scripts/private_material_scan.py:PRIVATE_CORPORA:the rule definitions
 scripts/private_material_scan.py:MEASUREMENTS:the rule definitions
 scripts/private_material_scan.py:LIVE_ENV_VARS:the rule definitions
+
+# The imported scanners also contain the patterns they detect.
+clients/release-tools/scripts/private_material_scan.py:LEGACY_NAMES:the rule definitions
+clients/release-tools/scripts/private_material_scan.py:LAB_VOCAB:the rule definitions
+clients/release-tools/scripts/private_material_scan.py:PRIVATE_PLANS:the rule definitions
+clients/release-tools/scripts/private_material_scan.py:PRIVATE_CORPORA:the rule definitions
+matrix/scripts/private_material_scan.py:LEGACY_NAMES:the rule definitions
+matrix/scripts/private_material_scan.py:LAB_VOCAB:the rule definitions
+matrix/scripts/private_material_scan.py:PRIVATE_PLANS:the rule definitions
+matrix/scripts/private_material_scan.py:PRIVATE_CORPORA:the rule definitions
+
+# Public Demo product material; see docs/monorepo.md.
+demo/data/manifest.json:PRIVATE_CORPORA:identifiers for bundled datasets
+demo/tools/corpora/layouts.py:PRIVATE_CORPORA:dataset identifiers used to locate the demo inputs
+demo/tools/corpora/layouts.py:LAB_VOCAB:explains the origins of the demo layouts
+demo/docs/images/overview.png:IMAGE_SOURCE:published demo overview distributed as a raster
+demo/docs/demos/meeting-commitments/README.md:MEASUREMENTS:published demo verification results
+demo/docs/demos/quality-investigation/README.md:MEASUREMENTS:published demo verification results
+demo/vendor/runbooks/advisory-records.yaml:PRIVATE_CORPORA:demo dataset reference
+demo/vendor/runbooks/archival-documents.yaml:PRIVATE_CORPORA:demo dataset reference
+demo/vendor/runbooks/dataroom-documents.yaml:PRIVATE_CORPORA:demo dataset reference
+demo/vendor/runbooks/due-diligence.yaml:PRIVATE_CORPORA:demo dataset and example names
+demo/vendor/runbooks/due-diligence.yaml:MEASUREMENTS:published evaluation results for this runbook
+demo/vendor/runbooks/financial-advisory.yaml:PRIVATE_CORPORA:demo dataset and example names
+demo/vendor/runbooks/financial-advisory.yaml:MEASUREMENTS:published evaluation results for this runbook
+demo/vendor/runbooks/financial-advisory.yaml:LAB_VOCAB:describes the runbook design
+demo/vendor/runbooks/history-revolution.yaml:PRIVATE_CORPORA:demo dataset reference
+demo/vendor/runbooks/history-revolution.yaml:MEASUREMENTS:published evaluation results for this runbook
+demo/vendor/runbooks/knowledge-sources.yaml:PRIVATE_CORPORA:demo dataset reference
+demo/vendor/runbooks/patent-analysis.yaml:PRIVATE_CORPORA:demo dataset reference
+demo/vendor/runbooks/patent-analysis.yaml:MEASUREMENTS:published evaluation results for this runbook
+demo/vendor/runbooks/patent-documents.yaml:PRIVATE_CORPORA:demo dataset reference
+demo/vendor/runbooks/support-knowledge.yaml:PRIVATE_CORPORA:demo dataset reference
+demo/vendor/runbooks/support-knowledge.yaml:MEASUREMENTS:published evaluation results for this runbook
+demo/vendor/runbooks/support-knowledge.yaml:LAB_VOCAB:describes the runbook design
+demo/vendor/runbooks/threat-intelligence.yaml:PRIVATE_CORPORA:demo dataset and example names
+demo/vendor/runbooks/threat-intelligence.yaml:MEASUREMENTS:published evaluation results for this runbook
+demo/vendor/runbooks/threat-reports.yaml:PRIVATE_CORPORA:demo dataset and example names

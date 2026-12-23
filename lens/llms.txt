@@ -6,7 +6,8 @@
 > downloads when serving. Production qualification is pending.
 
 The pages below are written for AI agents and cite the source files behind each
-statement. Agents changing this repository must read AGENTS.md first.
+statement. Agents changing Lens must read AGENTS.md first. Paths are relative to
+`lens/` in https://github.com/iokaio/munarium.
 
 ## AI-readable docs
 

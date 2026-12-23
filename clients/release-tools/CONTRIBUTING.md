@@ -1,7 +1,12 @@
-# Contributing to munarium-clients-publish
+# Contributing to the client publishing tools
+
+These sources were imported into `iokaio/munarium` from `iokaio/munarium-clients-publish`, called
+*the publishing repository* below, which still runs the workflow and holds the credentials
+([status](../../docs/monorepo.md#what-has-not-moved-yet)). A change made here does not affect
+publishing until a maintainer applies it there.
 
 Contributions are welcome from anyone. What follows is the whole process; there is no contributor
-license agreement to sign. This repository is release tooling, so the bar for a change to the
+license agreement to sign. This is release tooling, so the bar for a change to the
 workflow is a rehearsal that proves it, not a description of it.
 
 ## Rights and license
@@ -33,16 +38,16 @@ submitter who accepts responsibility for it.
 ## Process
 
 1. Fork the repository (maintainers: a topic branch) and make the change.
-2. Run the gates below. Every new source file carries `SPDX-License-Identifier: Apache-2.0` on its
+2. Run the gates below from `clients/release-tools/`. Every new source file carries `SPDX-License-Identifier: Apache-2.0` on its
    first line, the second after a shebang, and `check_license.py` names any file that does not.
-3. Open a pull request against `main`. CI runs the planner's tests and the repository-wide gates
-   with no credential. **Nothing in a pull request can reach a registry**: publish jobs run only
-   from this repository's `main` in the reviewer-gated `release` environment, and a rehearsal
+3. Open a pull request against `main`. The planner tests run on manual dispatch. Report local results.
+   **Nothing in a pull request can reach a registry**: publish jobs run only
+   from the publishing repository's `main` in the reviewer-gated `release` environment, and a rehearsal
    dispatched from a branch holds no secret.
-4. For a change to `publish.yml`, dispatch a rehearsal (every registry unticked) from your branch
-   against a real source tag, and link the run in the pull request. A workflow change without a
+4. For a change to `publish.yml`, dispatch a rehearsal (every registry unticked) from a branch of
+   the publishing repository against a real source tag, and link the run in the pull request. A workflow change without a
    rehearsal is a description, not evidence.
-5. A code owner reviews ([.github/CODEOWNERS](.github/CODEOWNERS)); Ioka squash-merges. External
+5. A code owner reviews ([.github/CODEOWNERS](../../.github/CODEOWNERS)); Ioka squash-merges. External
    pull requests never gain publishing authority.
 
 ## Gates
@@ -58,8 +63,8 @@ submitter who accepts responsibility for it.
 | Secret scan | `gitleaks dir . --config .gitleaks.toml` |
 | Whitespace | `git diff --check` |
 
-Use `python` or `python3` where `py` is unavailable. The CI workflows under `.github/workflows/`
-are the source of truth for what runs.
+Use `python` or `python3` where `py` is unavailable. The workflows under `.github/workflows/`
+here are the source of truth for what runs in the publishing repository.
 
 Rules the gates and reviewers enforce that are easy to trip:
 
@@ -86,7 +91,7 @@ Discussions, defects to Issues, and suspected vulnerabilities to the private cha
 ## Protected files
 
 Only Ioka changes `LICENSE`, `NOTICE`, `TRADEMARK.md`, this file, `CODE_OF_CONDUCT.md`,
-`SECURITY.md`, `SUPPORT.md`, `AGENTS.md` and `CLAUDE.md`, anything under `.github/`,
+`SECURITY.md`, `SUPPORT.md` and `AGENTS.md`, anything under `.github/`,
 `sources.json`, the `release` environment and its secrets and variables, and the trusted-publisher
 registrations on the registries. A pull request that touches them is declined unless a maintainer
 opened it.

@@ -1,0 +1,399 @@
+# SPDX-License-Identifier: Apache-2.0
+# Offline and compose tiers only; no live cloud sources.
+name: matrix-ci
+
+# Each job grants its own token permissions; new jobs inherit none.
+permissions: {}
+
+defaults:
+  run:
+    working-directory: matrix
+
+on:
+  workflow_dispatch: {}
+  workflow_call: {}
+
+concurrency:
+  group: matrix-ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    permissions:
+      contents: read
+    name: fmt · clippy · deny · boundaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: matrix
+
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+
+      - name: local receipt adapter controls
+        run: |
+          command -v pwsh
+          python3 -m unittest discover -s tools -p test_validation.py
+
+      - name: DynamoDB Local fixture safety
+        run: python3 -B -m unittest discover -s fixtures/dynamodb-query-document -p test_seed.py
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # The build that used to be invisible. `--all-features` ran ZERO times in
+      # this file, so 17 unresolved-import errors in runtime.rs and 5 more in
+      # conformance/src/scenarios.rs sat green behind a feature nothing built.
+      # It is a no-op today by construction -- the workspace declares no
+      # features at all -- and holding that is exactly why it is here.
+      # scripts/boundaries.py fails if a feature reappears unlisted.
+      - name: cargo clippy (all features, all targets)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      # Ground rules 1 and 3 and the additive-migration rule, in ONE
+      # implementation the laptop calls too (test.ps1). Three copies
+      # of these four rules used to live here and in test.ps1, over two
+      # different targets, and the difference is what made this job red for
+      # three pushes while every laptop stayed green: `openssl-probe` is
+      # cfg(unix), and a prefix match cannot tell it from openssl.
+      - name: ground rules (boundaries, rustls-only, additive migrations)
+        run: python3 scripts/boundaries.py
+
+      - name: migration version guard tests
+        run: python3 -m unittest discover -s scripts -p test_boundaries.py
+
+      - name: cargo-deny
+        run: |
+          cargo install cargo-deny --locked --quiet
+          cargo deny check
+
+      # Measurement discipline: every cycle a document names has a results
+      # file, or a recorded reason. The other half of that rule — a number
+      # quoted beside its fingerprint — is a reader's job.
+      - name: doclint (measurement discipline)
+        run: python3 scripts/doclint.py
+
+      # The licence gate: the workspace and every
+      # crate declare Apache-2.0, the license texts exist, and every
+      # source file that can carry an SPDX line does (check_license.py's docstring is
+      # the rule list; --stamp adds a missing header). Section 6.5: the notices file
+      # is generated from the musl-resolved runtime graph and reviewed; a dependency
+      # change that is not regenerated fails here. Both mirrored in test.ps1.
+      - name: license gate (manifests, SPDX headers, license texts)
+        run: python3 check_license.py
+      - name: third-party notices are current for the shipping crate graph
+        run: python3 scripts/third_party_notices.py --check --cargo-target x86_64-unknown-linux-musl
+
+  contract:
+    permissions:
+      contents: read
+    name: contract schemas and examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet jsonschema
+      - name: validate examples against schemas
+        run: python contract/validate_examples.py
+
+      - name: the contract cuts reproducibly
+        run: python contract/publish.py --self-test
+
+      # The Server vendors a cut of contract/ with a contract.lock, in
+      # iokaio/munarium's server/contract/matrix, and verifies that copy against
+      # the lock in its own test. A contract change here is a VERSION bump, and
+      # the Server re-vendors from the published cut afterwards -- so while the
+      # two VERSIONs agree the copy must equal a fresh cut (a change without a
+      # bump fails here), and while they differ the re-vendor is pending and is
+      # reported, not failed.
+      - name: the Server's vendored copy matches this contract version
+        run: |
+          here="$(tr -d '[:space:]' < contract/VERSION)"
+          there="$(tr -d '[:space:]' < ../server/contract/matrix/VERSION)"
+          if [ "$here" = "$there" ]; then
+            python contract/publish.py --check ../server/contract/matrix
+          else
+            echo "::notice::contract $here here, $there vendored in iokaio/munarium: the Server re-vendor is pending"
+          fi
+
+  test:
+    permissions:
+      contents: read
+    name: unit · store · conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: matrix
+
+      # NOT a `services:` block, and the reason is `wal_level`. A service
+      # container's command cannot be overridden, so its Postgres starts at
+      # `wal_level=replica` — and the seven `cdc.*` scenarios (the
+      # logical-replication path) need `logical`. They were first written
+      # against a compose Postgres that sets it, and CI failed with "wal_level is insufficient to publish logical
+      # changes": a tier that could not pass on the substrate CI gave it.
+      # Run the container by hand, with compose's own flags, and the two
+      # tiers stand on the same ground.
+      - name: postgres (wal_level=logical, as compose runs it)
+        run: |
+          docker run -d --name matrix-ci-postgres             -e POSTGRES_USER=matrix -e POSTGRES_PASSWORD=matrix-dev -e POSTGRES_DB=matrix             -p 5434:5432 pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b             postgres -c wal_level=logical -c max_replication_slots=8 -c max_wal_senders=8
+          for i in $(seq 1 40); do
+            if docker exec matrix-ci-postgres pg_isready -U matrix >/dev/null 2>&1; then
+              echo "postgres ready after ${i} attempt(s)"; exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::postgres never became ready"; docker logs matrix-ci-postgres; exit 1
+
+      # The container starts from an empty database, so the fixture roles and
+      # the `crm` traps are applied here rather than by compose.
+      - name: seed the fixture database
+        env:
+          PGPASSWORD: matrix-dev
+        run: |
+          for f in fixtures/t0/sql/*.sql; do
+            echo "-- $f"
+            psql -h 127.0.0.1 -p 5434 -U matrix -d matrix -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+      - name: unit tests
+        run: cargo test --workspace --all-features
+
+      - name: Rust query-document client example
+        run: cargo test -p munarium-matrix-client --example query_document
+
+      - name: DynamoDB Local PartiQL and verified evidence
+        run: cargo test -p munarium-matrix-adapter-dynamodb --lib dynamodb_local_executes_paginated_partiql_with_typed_results -- --ignored --nocapture
+
+      - name: Rust DynamoDB contract example
+        run: cargo test -p munarium-matrix-client --example dynamodb_contract
+
+      - name: conformance (offline + postgres tiers)
+        env:
+          MUNARIUM_MATRIX_TEST_DATABASE_URL: postgres://matrix_owner:matrix-owner-dev@127.0.0.1:5434/matrix
+        run: cargo test -p munarium-matrix-conformance -- --include-ignored
+
+      - name: document-source sync (postgres)
+        env:
+          MUNARIUM_MATRIX_DOCSOURCE_TEST_DATABASE_URL: postgres://matrix_owner:matrix-owner-dev@127.0.0.1:5434/matrix
+        run: cargo test -p munarium-matrix-workers --test document_sync -- --ignored
+
+      - name: query-document publication (postgres)
+        env:
+          MUNARIUM_MATRIX_TEST_DATABASE_URL: postgres://matrix_owner:matrix-owner-dev@127.0.0.1:5434/matrix
+        run: cargo test -p munarium-matrix-server --lib query_document -- --ignored
+
+      - name: report queries (postgres)
+        env:
+          MUNARIUM_MATRIX_TEST_DATABASE_URL: postgres://matrix_owner:matrix-owner-dev@127.0.0.1:5434/matrix
+        run: 'cargo test -p munarium-matrix-store --lib reports:: -- --ignored'
+
+      - name: operator journal (postgres)
+        env:
+          MUNARIUM_MATRIX_TEST_DATABASE_URL: postgres://matrix_owner:matrix-owner-dev@127.0.0.1:5434/matrix
+        run: 'cargo test -p munarium-matrix-server --lib operator_writes_are_journaled_as_the_operator -- --ignored'
+
+      - name: refusal journal (postgres)
+        env:
+          MUNARIUM_MATRIX_TEST_DATABASE_URL: postgres://matrix_owner:matrix-owner-dev@127.0.0.1:5434/matrix
+        run: 'cargo test -p munarium-matrix-server --lib refusal_journal -- --ignored'
+
+      - name: Confluence OAuth store (postgres)
+        env:
+          MUNARIUM_MATRIX_DOCSOURCE_TEST_DATABASE_URL: postgres://matrix_owner:matrix-owner-dev@127.0.0.1:5434/matrix
+        run: 'cargo test -p munarium-matrix-server --lib document_sources::confluence_oauth:: -- --ignored --test-threads=1'
+
+      - name: query-contract fingerprint re-verification (postgres)
+        env:
+          MUNARIUM_MATRIX_TEST_DATABASE_URL: postgres://matrix_owner:matrix-owner-dev@127.0.0.1:5434/matrix
+        run: 'cargo test -p munarium-matrix-server --lib changed_fingerprint_reverifies_and_failed_result_blocks_execution -- --ignored'
+
+      - name: openapi generates and parses
+        run: |
+          cargo run -q -p munarium-matrix-server --bin munarium-matrix -- openapi > /tmp/openapi.json
+          python -c "import json;json.load(open('/tmp/openapi.json'));print('openapi ok')"
+          # docs/api/openapi.json is committed for customers to read; the
+          # binary compares its own document against it and exits 1 on drift.
+          cargo run -q -p munarium-matrix-server --bin munarium-matrix -- openapi --check docs/api/openapi.json
+
+  image:
+    permissions:
+      contents: read
+    name: image builds distroless
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: matrix
+          load: true
+          tags: munarium-matrix:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: it runs and answers for its version
+        run: docker run --rm munarium-matrix:ci openapi | head -c 200
+
+  # The three Matrix clients, offline AND against a Matrix built from this
+  # branch. Each client's live tier is gated on
+  # MUNARIUM_MATRIX_TEST_URL and SKIPS OUT LOUD without it; here the variable
+  # is set, so a skip line is a failure.
+  clients:
+    permissions:
+      contents: read
+    name: python · dotnet · java clients — offline, then live against this branch's Matrix
+    runs-on: ubuntu-latest
+    needs: [gates]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: matrix
+          POSTGRES_PASSWORD: matrix-dev
+          POSTGRES_DB: matrix
+        ports: ['5434:5432']
+        options: >-
+          --health-cmd "pg_isready -U matrix"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: matrix
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+
+      # --- offline: the response SHAPES each client claims to read ----------
+      - name: client manifests, compatibility record and licences
+        run: |
+          python3 clients/check_compatibility.py
+          python3 clients/check_license.py
+      - name: python (offline)
+        working-directory: matrix/clients/python
+        run: |
+          pip install -e ".[dev]"
+          python -m pytest tests -q
+      - name: dotnet (offline)
+        working-directory: matrix/clients/dotnet
+        run: |
+          dotnet build
+          dotnet test tests/Ioka.Munarium.Matrix.Client.Tests --no-build -v q
+      - name: java (offline)
+        working-directory: matrix/clients/java
+        run: ./gradlew test --no-daemon -q
+      - name: Rehearse SDK packaging without a registry
+        run: |
+          python -m pip install build
+          python -m build clients/python --sdist --wheel --outdir "$RUNNER_TEMP/pydist"
+          python clients/check_license.py --artifact "$RUNNER_TEMP"/pydist/*
+          dotnet pack clients/dotnet/src/Ioka.Munarium.Matrix.Client -p:PackageOutputPath="$RUNNER_TEMP/nupkg/"
+          python clients/check_license.py --artifact "$RUNNER_TEMP"/nupkg/*.nupkg
+          (cd clients/java && ./gradlew build publishToMavenLocal --no-daemon)
+          python clients/check_license.py --artifact clients/java/build/libs/*.jar
+
+      # --- live: a Matrix built from THIS branch, on the service Postgres ----
+      - name: seed the fixture database
+        env:
+          PGPASSWORD: matrix-dev
+        run: |
+          for f in fixtures/t0/sql/*.sql; do
+            psql -h 127.0.0.1 -p 5434 -U matrix -d matrix -v ON_ERROR_STOP=1 -f "$f"
+          done
+      - name: start the branch's Matrix with a generated TLS certificate
+        env:
+          MUNARIUM_MATRIX_ROLE: all
+          MUNARIUM_MATRIX_DATABASE_URL: postgres://matrix_owner:matrix-owner-dev@127.0.0.1:5434/matrix
+          MUNARIUM_MATRIX_AUTH_MODE: static
+          MUNARIUM_MATRIX_STATIC_TOKENS: "mxdev:tenant-default:rw,mxmgmt:tenant-default:mgmt"
+          MUNARIUM_MATRIX_HTTP_ADDR: 127.0.0.1:8180
+          MUNARIUM_MATRIX_OPS_ADDR: 127.0.0.1:9190
+          MUNARIUM_MATRIX_GRPC_ADDR: disabled
+          MUNARIUM_MATRIX_LOG: warn
+        run: |
+          cargo build --locked -q -p munarium-matrix-server --bin munarium-matrix
+          tls_dir=$(mktemp -d "$RUNNER_TEMP/matrix-tls.XXXXXXXX")
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Matrix CI CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' \
+            -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -keyout "$tls_dir/ca.key" -out "$tls_dir/ca.pem"
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' \
+            -keyout "$tls_dir/matrix.key" -out "$tls_dir/matrix.csr"
+          printf '%s\n' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' > "$tls_dir/matrix.ext"
+          openssl x509 -req -in "$tls_dir/matrix.csr" -CA "$tls_dir/ca.pem" -CAkey "$tls_dir/ca.key" \
+            -CAcreateserial -days 1 -extfile "$tls_dir/matrix.ext" -out "$tls_dir/matrix.pem"
+          export MUNARIUM_MATRIX_TLS_CERT_FILE="$tls_dir/matrix.pem"
+          export MUNARIUM_MATRIX_TLS_KEY_FILE="$tls_dir/matrix.key"
+          url=https://localhost:8180
+          nohup ./target/debug/munarium-matrix > matrix.log 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/matrix-clients.pid"
+          for i in $(seq 1 60); do
+            curl -sf --cacert "$tls_dir/ca.pem" "$url/healthz" >/dev/null && break
+            sleep 1
+          done
+          curl -fsS --cacert "$tls_dir/ca.pem" "$url/version"
+          {
+            echo "MUNARIUM_MATRIX_TEST_URL=$url"
+            echo 'MUNARIUM_MATRIX_TEST_TOKEN=mxdev'
+            echo "MUNARIUM_MATRIX_CA_BUNDLE_FILE=$tls_dir/ca.pem"
+          } >> "$GITHUB_ENV"
+      - name: Rust and mxctl (live)
+        run: cargo test --locked -p munarium-matrix-cli --test tls -- private_ca_against_matrix --ignored
+      - name: python (live)
+        working-directory: matrix/clients/python
+        run: |
+          set -o pipefail
+          python -m pytest tests -q -rs | tee live.txt
+          if grep -qi "skipped" live.txt; then echo "::error::a live client test skipped while a Matrix was running"; exit 1; fi
+      - name: dotnet (live)
+        working-directory: matrix/clients/dotnet
+        run: |
+          set -o pipefail
+          dotnet test tests/Ioka.Munarium.Matrix.Client.Tests --no-build -v n | tee live.txt
+          ! grep -qi "skipped" live.txt
+      - name: java (live)
+        working-directory: matrix/clients/java
+        run: ./gradlew test --no-daemon --rerun-tasks -q
+      - name: matrix log on failure
+        if: failure()
+        run: tail -100 matrix.log || true
+      - name: stop the clients job's Matrix
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/matrix-clients.pid"; then
+            kill "$(cat "$RUNNER_TEMP/matrix-clients.pid")" || true
+          fi

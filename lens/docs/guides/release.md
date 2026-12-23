@@ -3,6 +3,8 @@
 
 Lens releases are Docker Hub images for Linux amd64 and arm64 (CPU), and Linux amd64 (`-cuda`). The CPU image includes verified INT8 models; the CUDA image includes INT8 and FP16. Lens makes no serving-time downloads. Production qualification remains a separate maintainer decision. The crate is not published.
 
+The release workflow runs from the original `iokaio/munarium-lens` repository. The copy under `lens/.github/` does not run, and releases have [not moved to `iokaio/munarium`](https://github.com/iokaio/munarium/blob/main/docs/monorepo.md#what-has-not-moved-yet).
+
 Version 1.6.0 is the current release. The [v1.6.0 tag](https://github.com/iokaio/munarium-lens/tree/v1.6.0)
 points to `1f9e7fc2ba6c85313fc9d8b5930f02717770b468`. The [release run](https://github.com/iokaio/munarium-lens/actions/runs/48241278838/attempts/4)
 published these Docker Hub images on 9 December 2026 UTC.

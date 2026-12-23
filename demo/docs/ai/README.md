@@ -1,14 +1,14 @@
 # Documentation for coding agents
 
-These pages give a coding agent enough context to work in this repository or
+These pages give a coding agent enough context to work on the Demo or
 to build a new application on the Munarium service images. They condense the
 human documentation and link back to it. Where a page here disagrees with the
 code, a Compose file or a lockfile, the code is correct.
 
-## What this repository is
+## What the Demo is
 
-Munarium Demo is a public repository of example applications for the Munarium
-services. It is not the implementation of those services.
+Munarium Demo is a set of public example applications for the Munarium services,
+kept in `demo/` in `iokaio/munarium`. It is not the implementation of those services.
 
 | Service | Role in the demos | Image |
 |---|---|---|
@@ -16,7 +16,7 @@ services. It is not the implementation of those services.
 | Matrix | Reads governed external sources (PostgreSQL, DynamoDB, a folder) and publishes sealed, citable results to Server | `iokaio/munarium-matrix` |
 | Lens | Runs local embedding and reranking models that Server calls for semantic search | `iokaio/munarium-lens` |
 
-The repository exists so that an evaluator can run working examples, read
+The Demo exists so that an evaluator can run working examples, read
 their code, and copy the patterns into their own application.
 
 ## Pages

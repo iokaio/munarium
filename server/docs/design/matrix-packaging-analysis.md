@@ -1,5 +1,7 @@
 # Matrix packaging: merge, bundle or keep separate
 
+**Superseded in part, 22 December 2026.** The Matrix source was imported into `matrix/`, so the recommendation to keep separate repositories no longer describes this repository. The Cargo workspaces were not unified. The analysis of images, processes and the wire contract still applies, and the risks listed under [Option C](#option-c-merge-the-repositories) remain open work. See [repository layout and migration status](../../../docs/monorepo.md). The text below is unchanged.
+
 **Status: proposed analysis, 4 December 2026.** This page answers a maintainer question: should Munarium Matrix be merged into Munarium, or kept separate and deployed separately? It lists the advantages, disadvantages, effort and tasks for shipping both as one platform container image, and covers deployment options for each path. It records no decision.
 
 **Publication update, 4 December 2026.** Matrix 1.5.0 is the first published Matrix image, signed and available as `docker.io/iokaio/munarium-matrix:1.5.0` and `:latest` for AMD64 and ARM64. Its index digest is `sha256:e779be9f447b1b0bb4e4947e045a03651df89ca3151b7a5d9339100c80607fc7`. The publisher revision is [67074b7](https://github.com/iokaio/munarium-matrix/commit/67074b7692ed0e80553aba2c735a378932966a95); the Server consumer and CI pin match it, while the audited extraction remains at `2203173`. Earlier publication and submodule statements below describe the inspected snapshot.

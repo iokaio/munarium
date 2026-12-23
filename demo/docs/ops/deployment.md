@@ -15,6 +15,6 @@ before replacing the bundled demonstration data with confidential records.
 
 Use one web replica. Mount the visitor store and keep PostgreSQL and source storage durable. Use `/livez` for liveness and `/readyz` for readiness; a sleeping/unreachable backend must not cause the web app to restart continuously. Restrict management access and keep the optional operator-console proxy disabled unless you intend to use it.
 
-Build the web image from this repository with `docker build -t munarium-demo-web:local .`. The image excludes corpus packs, credentials, visitor stores, and private configuration. Load corpora from a trusted operator machine using the bundled loader; do not bake write credentials into an image.
+Build the web image from `demo/` with `docker build -t munarium-demo-web:local .`. The image excludes corpus packs, credentials, visitor stores, and private configuration. Load corpora from a trusted operator machine using the bundled loader; do not bake write credentials into an image.
 
 After deployment, verify the gate from a fresh browser, issue and reuse a visitor code, check admin authentication, load every page, and test search/chat/citations and restricted personas. Rehearse [backup/restore](backup-restore.md) and [upgrade/rollback](upgrade-rollback.md) before a public demonstration.

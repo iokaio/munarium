@@ -18,7 +18,7 @@ This C#/.NET 10 desktop application uses the official Munarium client and Server
 
 Install Git and Docker Desktop with Linux containers on Windows or macOS, or Docker Engine with Compose on Linux. The runner downloads the complete Munarium checkout pinned at `958c8df42f5b599f53d9d729ab720c43bbe0c209`; no second checkout or host .NET runtime is required for automated tests. Initial image and package provisioning needs Internet access. The controlled suite and generator then use local containers only.
 
-From the repository root:
+From `demo/`:
 
 ```powershell
 ./src/employee-policy-assistant/local.ps1 -Action test
@@ -60,7 +60,7 @@ Choose `osx-arm64` for Apple Silicon, `osx-x64` for Intel Macs, or `linux-arm64`
 
 The local issuer deliberately provisions four fictional identities for the tutorial's identity selector. Possession of an HR grant permits HR access; choosing a label is not authentication. In an enterprise deployment, replace the local grant files with the organization's authenticated token broker and provision only identities the signed-in user may assume. Grants expire after one hour, remain under ignored artifacts when exported for native use, and must not be shipped inside the executable. Close the old session when switching identities, clear its answer and source viewer, and begin a new session with the new uid and clearance.
 
-The default desktop bootstrap uses controlled responses. For real desktop answers, run `local.ps1 -Action desktop -Provider openai` or `sh src/employee-policy-assistant/local.sh desktop openai` from the repository root; the full PowerShell path is `./src/employee-policy-assistant/local.ps1`. Substitute anthropic or openrouter to select another backend. The cloud desktop setup uses the same three-key environment profile as cloud tests and each provider's preferred model. Restart the desktop after changing its provider/configuration; the model selector shows the selection allowed by that issued grant. Asking real cloud questions consumes provider tokens.
+The default desktop bootstrap uses controlled responses. For real desktop answers, run `local.ps1 -Action desktop -Provider openai` or `sh src/employee-policy-assistant/local.sh desktop openai` from `demo/`; the full PowerShell path is `./src/employee-policy-assistant/local.ps1`. Substitute anthropic or openrouter to select another backend. The cloud desktop setup uses the same three-key environment profile as cloud tests and each provider's preferred model. Restart the desktop after changing its provider/configuration; the model selector shows the selection allowed by that issued grant. Asking real cloud questions consumes provider tokens.
 
 ## What to inspect
 

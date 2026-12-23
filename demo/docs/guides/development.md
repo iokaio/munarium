@@ -19,8 +19,8 @@ node tools/test-public-config.cjs
 
 The tests launch uniquely scoped local web processes and controlled backends. Browser tests use the pinned Playwright Chromium. Linux CI installs its system dependencies with `npx playwright install --with-deps chromium`.
 
-For documentation and bundled-asset changes, run the corresponding repository
-checks from the root:
+For documentation and bundled-asset changes, run the corresponding
+checks from `demo/`:
 
 ```console
 python tools/check_docs.py

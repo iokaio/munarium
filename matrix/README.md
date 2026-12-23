@@ -104,19 +104,17 @@ how to run its Docker image in another project.
 
 ## About this repository
 
-This repository holds Matrix, its contract, and its Python, .NET and Java
-clients ([clients/](clients/README.md)). They moved from
-[iokaio/munarium](https://github.com/iokaio/munarium) beside Munarium Server,
-which stays there. The service, container image, Helm app version and clients
-share one version. This checkout builds 1.6.0.
+This directory holds Matrix, its contract, and its Python, .NET and Java
+clients ([clients/](clients/README.md)). It is part of
+[iokaio/munarium](https://github.com/iokaio/munarium), beside Munarium Server.
+Matrix was developed in `iokaio/munarium-matrix` from September to December 2026
+and then imported here; its image releases and client publishing
+[still run from other repositories](../docs/monorepo.md#what-has-not-moved-yet).
+The service, container image, Helm app version and clients share one version.
+This checkout builds 1.6.0.
 
-`iokaio/munarium` includes this repository as a Git submodule at `matrix/`, so
-Server and Matrix can be read side by side from one checkout
-(`git clone --recurse-submodules https://github.com/iokaio/munarium.git`). The
-submodule is a pointer to a revision of this repository, not a copy: Matrix is
-still developed, reviewed, versioned and released here, under this repository's
-contribution rules and CI. Matrix and Server still share no crate or path
-dependency; they meet only at the versioned wire contract in [contract/](contract/).
+Matrix and Server share no crate or path dependency. They meet only at the
+versioned wire contract in [contract/](contract/).
 
 Matrix 1.6.0 targets Server 1.6.0 by default and reports `exact` for
 Server 1.6.x. For transport and upgrade sequencing, see the
@@ -180,7 +178,7 @@ munarium-matrix/
 
 ## Quickstart
 
-From the repository root. The test scripts require PowerShell 7 and the Rust
+Run from this directory (`matrix/`). The test scripts require PowerShell 7 and the Rust
 toolchain selected by [rust-toolchain.toml](rust-toolchain.toml). Docker with
 Compose is needed for the database and service checks.
 
@@ -214,7 +212,7 @@ Contracts and mappings must be applied before verification or reconciliation.
 See [the user guide](docs/getting-started/user-guide.md) for the full asset workflow.
 
 To exercise evidence sealing, configure Matrix's peer with the published
-Munarium Server 1.6.0 image. Run from the repository root.
+Munarium Server 1.6.0 image. Run from `matrix/`.
 
 ```powershell
 $env:MUNARIUM_SERVER_IMAGE = 'docker.io/iokaio/munarium:1.6.0@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36'
@@ -224,9 +222,9 @@ docker compose --profile server up -d --build
 
 The base stack alone can manage assets; operations that need the Server to seal
 evidence fail without that peer. The optional Server publishes port 18080. To build that Server from source
-instead, clone [iokaio/munarium](https://github.com/iokaio/munarium) beside this
-repository and use the `server-source` profile (`MUNARIUM_SERVER_SOURCE` names
-another `server/` directory).
+instead, set `MUNARIUM_SERVER_SOURCE` to `../server` and use the `server-source`
+profile. Without that variable the profile looks for a separate `munarium`
+checkout beside this directory.
 Matrix 1.6.0 reports `exact` for a Server 1.6.x peer.
 
 ## The five ideas worth knowing
@@ -264,10 +262,11 @@ tested in both directions.
 
 Matrix never depends on a Munarium Server crate and the Server never depends on
 a Matrix crate. The only shared thing is `contract/`, cut by
-`contract/publish.py` and vendored into `server/contract/matrix/` in
-[iokaio/munarium](https://github.com/iokaio/munarium), where a test verifies
+`contract/publish.py` and vendored into
+[`server/contract/matrix/`](../server/contract/README.md), where a test verifies
 every vendored file against its lock. `test.ps1` also compares a fresh cut with
-that copy when a Server checkout sits beside this one.
+that copy when `MUNARIUM_SERVER_CONTRACT_DIR` holds the absolute path of
+`server/contract/matrix`.
 
 The [publication guide](docs/contract-publication.md) describes the separately
 versioned ClearView consumer profile and the checks for the Server handoff.
@@ -288,7 +287,7 @@ coverage was unavailable or the source changed. `-ReceiptPath` selects the outpu
 otherwise it is under `scratch/validation/<run-id>/receipt.json`.
 Ignored and early-return scenarios never establish stateful coverage. The shared
 [receipt contract](https://github.com/iokaio/munarium/blob/1a367596977d1bc71dabbc4a9f5d716da84479d7/server/docs/guides/validation.md#outcomes-and-receipts)
-applies to Matrix too; `tools/validation.ps1` is this repository's copy of that
+applies to Matrix too; `tools/validation.ps1` is Matrix's copy of that
 runner.
 
 | Tier | Where | Cost | When |
@@ -317,7 +316,7 @@ to that database when preparing the fixture.
 To test a TLS Matrix, set the REST and gRPC URLs to `https://` and set
 `MUNARIUM_MATRIX_CA_BUNDLE_FILE` if the listener uses a private CA. Missing
 configuration yields an incomplete receipt. A configured broken service fails. This replaces automatic mutation of fixed-name Compose resources.
-Existing CI provisions its own stack and retains its automatic test gates.
+The manually dispatched CI provisions its own stack.
 
 `-MySql` explicitly selects the MySQL tier and requires
 `MUNARIUM_MATRIX_TEST_MYSQL`; an open local port no longer silently selects it.

@@ -18,7 +18,7 @@ The image is a Pillow rendering of actual captured console output, not an operat
 
 Prerequisites are Git and local Docker with Compose and Linux containers. The Dockerfile fetches the complete official client checkout at `958c8df42f5b599f53d9d729ab720c43bbe0c209`. Server 1.6.0, PostgreSQL/pgvector and .NET 10 images are pinned by digest; application and xUnit dependencies use committed lockfiles.
 
-| Action | PowerShell from repository root | POSIX from repository root |
+| Action | PowerShell from `demo/` | POSIX from `demo/` |
 |---|---|---|
 | Complete keyless qualification | `./src/meeting-commitments/local.ps1 -Action test` | `sh src/meeting-commitments/local.sh test` |
 | Online qualification | `./src/meeting-commitments/local.ps1 -Action cloud -Project meetings-cloud` | `sh src/meeting-commitments/local.sh cloud meetings-cloud` |

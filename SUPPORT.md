@@ -6,7 +6,7 @@ no support from Ioka LLC**, and nothing in this repository is a support commitme
 ## What is available to everyone
 
 - **Questions** — GitHub Discussions on this repository.
-- **Defects** — GitHub Issues. Say which component (server, matrix, or a client), its version, and
+- **Defects** — GitHub Issues. Say which component (server, matrix, lens, demo, or a client), its version, and
   the smallest reproduction you can manage. The conformance suites are the fastest way to show a
   behavior that differs from the documented one, and Matrix's refusal registry says what each
   refusal code means.
@@ -38,8 +38,9 @@ The open edition can be run from the public Server image or built from source.
 Its source-document backends include PostgreSQL, Azure Blob, S3, GCS and local
 files; these are part of the open-source implementation.
 
-Release publishing is operated outside this repository. A local source build
-does not reproduce Ioka's signing identity. Published images can be checked
+Server images are released by this repository's workflow. Matrix and Lens images and all client
+packages are still released from the [repositories they came from](docs/monorepo.md). A local source
+build does not reproduce Ioka's signing identity. Published images can be checked
 against the digest and signing instructions for that specific release where
 those instructions are available. See the [publication record](server/CONTAINER.md#versions-and-verification)
 for current artifacts and gaps, and each component's release notes for limitations.

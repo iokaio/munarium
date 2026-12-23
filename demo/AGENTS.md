@@ -3,22 +3,27 @@
 ## AI documentation
 
 [docs/ai/README.md](docs/ai/README.md) is the entry point to short pages that give
-an agent enough context to work in this repository or to build a new application on
+an agent enough context to work on the Demo or to build a new application on
 the Munarium service images. Read the page for your task before changing code. Where
 a page and this file disagree, this file governs; where a page and the code, a
 Compose file or a lockfile disagree, the code is right.
 
-- [docs/ai/README.md](docs/ai/README.md): what this repository is, the rules for every task and where the authoritative detail is.
+- [docs/ai/README.md](docs/ai/README.md): what the Demo is, the rules for every task and where the authoritative detail is.
 - [docs/ai/web-app.md](docs/ai/web-app.md): the web application's request path, scoped capabilities, gates and deliberate omissions.
 - [docs/ai/demos.md](docs/ai/demos.md): what each additional demo teaches, its language and where its code and walkthrough are.
 - [docs/ai/service-images.md](docs/ai/service-images.md): Compose patterns, pins, credentials and clients for the Server, Matrix and Lens images.
 
 ## Scope and sources of truth
 
-This is the public Munarium Demo application repository. It demonstrates the
-Munarium services; it is not the Server or Matrix implementation repository.
-`AGENTS.md` is the single tracked contributor instruction file; there is no
-`CLAUDE.md`, and Claude Code reads this file directly. Publish changes to it with
+This directory is the public Munarium Demo, part of `iokaio/munarium`. It demonstrates
+the Munarium services; it does not implement them. It was imported from
+`iokaio/munarium-demo` on 22 December 2026; [docs/monorepo.md](../docs/monorepo.md)
+says what has not moved. This file governs work under `demo/`: commands run from this
+directory, and paths are relative to it. The root [AGENTS.md](../AGENTS.md) governs
+branches, commits, PRs, merges and protected files, and prevails where the two disagree
+on those. Edit [Demo CI](../.github/workflows/demo-ci.yml) at the repository root.
+Run the checks locally and record the results.
+There is no `CLAUDE.md`; Claude Code reads `AGENTS.md` directly. Publish changes to it with
 the contribution and keep its contents suitable for public distribution.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the affected
@@ -49,7 +54,8 @@ Repository map:
 The web app uses its own HTTP client in `src/Demo.Web/Services/MunariumClient.cs`.
 The additional applications use official clients from pinned public source. Do not
 apply a web-client change to all SDKs by assumption or replace a pinned checkout
-with an adjacent local repository to make a build pass.
+with an adjacent local repository, or with the Server, client or Matrix source elsewhere
+in this repository, to make a build pass.
 
 ## Local tests before pull requests
 
@@ -60,8 +66,7 @@ build caches and batch related fixes before pushing.
 
 Use the validation commands below to choose useful checks. Record what ran, the
 results, and any unavailable checks in the PR. Do not claim skipped tests passed.
-Automatic CI retains its configured build and test suites; local checks supplement
-that coverage. Recreating every hosted integration environment or manually
+Demo CI runs on manual dispatch. Recreating every hosted integration environment or manually
 dispatching routine CI is not required.
 
 ## Establish scope and preserve work
@@ -200,7 +205,7 @@ access, changes to policy, broader tool permissions, or external communications.
 ## Validation and public contribution checks
 
 Use [development](docs/guides/development.md), current CI, and the affected demo's
-README for exact requirements. The following commands run from the repository root;
+README for exact requirements. The following commands run from `demo/`;
 use `py` or `python3` where appropriate for the installed interpreter.
 
 | Change | Relevant validation |
@@ -276,7 +281,7 @@ and sampled peaks are observations, not minimum hardware or capacity guarantees.
   stage exact intended paths; never force-add ignored artifacts. Permission to push
   does not imply permission to merge or release.
 - Do not rewrite existing attribution or history unless asked. For an authorized PR,
-  follow [.github/pull_request_template.md](.github/pull_request_template.md): describe
+  follow [.github/pull_request_template.md](../.github/pull_request_template.md): describe
   the concrete problem, resulting behavior, validation, and limitations. Verify remote
   head and published text after any authorized push or PR edit.
 
@@ -314,7 +319,7 @@ and sampled peaks are observations, not minimum hardware or capacity guarantees.
 ## Handoff
 
 Inspect the final diff and Git status, confirm that only intended files changed, and
-account for temporary resources. Keep the tracked guidance copies byte-for-byte
-identical and suitable for public distribution. Report what changed, relevant checks and their limitations,
+account for temporary resources. Keep the tracked guidance suitable
+for public distribution. Report what changed, relevant checks and their limitations,
 and what remains for human review. Distinguish local, committed, and published work.
 Do not add an agent signature to the handoff.

@@ -13,7 +13,8 @@
 
 <!-- Name commands, results, source identity, and unavailable coverage. Explain
      what each checker proves and cannot prove; transport success alone does not
-     establish semantic success. Keep automatic CI enabled. A waiver must link a
+     establish semantic success. Keep automatic DCO and hygiene checks enabled.
+     Distinguish manual build results from unrun jobs. A waiver must link a
      numbered known gap with the original outcome, owner, reason and revisit
      condition; it does not turn failure or missing evidence into a passed check. -->
 
@@ -22,7 +23,8 @@
 - [ ] Every commit is signed off (`git commit -s`; the DCO, see CONTRIBUTING.md).
 - [ ] The gates for the components this change touches pass locally: `server/gates.ps1`,
       the client gates for the language(s) touched, and `clients/check_compatibility.py`
-      if a version moved.
+      if a version moved. For `matrix/`, `lens/`, `demo/` and `clients/release-tools/`, the
+      gates in that directory's CONTRIBUTING.md.
 - [ ] New source files carry `SPDX-License-Identifier: Apache-2.0` on the first line; `check_license.py` is green.
 - [ ] Documentation that states the changed behavior is updated in this pull request.
 

@@ -5,10 +5,10 @@
 > image with verified models inside and makes no downloads when serving.
 
 These pages are written for AI agents that call Lens from other code, deploy
-its image, or change this repository. They describe Lens `v1.6.0` (`1f9e7fc2ba6c85313fc9d8b5930f02717770b468`) and
+its image, or change its source. They describe Lens `v1.6.0` (`1f9e7fc2ba6c85313fc9d8b5930f02717770b468`) and
 its published Docker Hub images, as of 9 December 2026 UTC. Each page names the source files
 its statements come from; when a page and a source disagree, the source wins.
-Before editing this repository, read [AGENTS.md](../../AGENTS.md).
+Before editing Lens, read [AGENTS.md](../../AGENTS.md).
 
 ## Pages
 

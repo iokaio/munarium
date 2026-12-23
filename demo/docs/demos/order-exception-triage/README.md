@@ -25,7 +25,7 @@ at `958c8df42f5b599f53d9d729ab720c43bbe0c209` for the Gradle wrapper and the
 separate upstream SDK unit and conformance checks. Server and PostgreSQL/pgvector
 are pinned by digest. Subsequent test runs use Gradle offline mode.
 
-From the repository root:
+From `demo/`:
 
 | Action | PowerShell | POSIX shell |
 |---|---|---|

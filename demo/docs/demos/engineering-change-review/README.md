@@ -18,7 +18,7 @@ The image is a Pillow rendering of actual CLI output, not an operating-system sc
 
 Prerequisites are Git and local Docker with Compose and Linux containers. The runner pins Rust 1.98 and fetches the complete official client checkout at `958c8df42f5b599f53d9d729ab720c43bbe0c209`. The application uses the official Rust client by path dependency and commits its Cargo lockfile. Server 1.6.0 and PostgreSQL/pgvector are pinned by image digest.
 
-| Action | PowerShell from repository root | POSIX from repository root |
+| Action | PowerShell from `demo/` | POSIX from `demo/` |
 |---|---|---|
 | Complete keyless qualification | `./src/engineering-change-review/local.ps1 -Action test` | `sh src/engineering-change-review/local.sh test` |
 | Online qualification | `./src/engineering-change-review/local.ps1 -Action cloud -Project engineering-cloud` | `sh src/engineering-change-review/local.sh cloud engineering-cloud` |

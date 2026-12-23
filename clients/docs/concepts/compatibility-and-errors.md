@@ -11,7 +11,7 @@ The current Server target is **1.5.0**, with declared minor versions
 published 1.4.0 keeps its 1.4/1.3 range. See the
 [1.5 release guide](../../../server/docs/guides/server-1.5.md) for the published release.
 All four Server client packages are published at **1.5.0**. Matrix client
-compatibility is maintained in its separate repository. See [installation and publication](../../README.md#installation-and-publication)
+compatibility is recorded [with those clients](../../../matrix/clients/README.md#compatibility). See [installation and publication](../../README.md#installation-and-publication)
 for available registry versions and package links. The complete `ServerApiClient`
 includes operations introduced in Server 1.2 and collection-query and
 publication-governance operations introduced in 1.2.1; see the

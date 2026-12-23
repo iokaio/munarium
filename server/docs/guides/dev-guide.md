@@ -6089,8 +6089,8 @@ that comment today; read a few and you will see the pattern.
 ### The workflow at a glance
 
 `server-ci.yml` is the server's gate. It is path-scoped to `server/**`; the
-lint job also checks out an audited, commit-pinned revision of the standalone
-`iokaio/munarium-matrix` repository so `server/contract/matrix/` can be compared
+lint job also checks out an audited, commit-pinned revision of the original
+`iokaio/munarium-matrix` repository, not the imported `matrix/` directory, so `server/contract/matrix/` can be compared
 with its source. Three jobs:
 
 - **`lint-test`** is the gate list. It runs on every push/PR.
@@ -6221,9 +6221,9 @@ never be drift-checked against the tree.
 generated `docs/api/grpc-reference.md`.
 
 **13. The Matrix contract drift check.** `server/contract/matrix/` is cut
-from `iokaio/munarium-matrix`'s `contract/` by that repository's publisher,
-lock included. CI checks out Matrix and the local runner finds a sibling checkout
-or `MUNARIUM_MATRIX_ROOT`; both self-test the publisher and compare the vendored
+from the Matrix `contract/` directory by its publisher, lock included. CI checks
+out a pinned `iokaio/munarium-matrix`. The local runner uses `MUNARIUM_MATRIX_ROOT`
+or a `munarium-matrix` checkout, and does not look in `matrix/` by itself; both self-test the publisher and compare the vendored
 copy with a fresh cut. Independently, `munarium-api-types`' `matrix_contract`
 test verifies every vendored file against the lock. A copy plus checks, no crate
 edge (§4's ground rule).

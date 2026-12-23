@@ -20,7 +20,7 @@ Source and isolated harness: [src/maintenance-terminal](../../../src/maintenance
 
 Use Git and Docker Desktop with Linux containers on Windows/macOS, or Docker Engine with Compose on Linux. No host Rust installation is required. The runner uses Rust 1.98 and a complete official client checkout at `958c8df42f5b599f53d9d729ab720c43bbe0c209`. Server 1.6.0, PostgreSQL/pgvector and the Rust image are pinned by digest. [Cargo.lock](../../../src/maintenance-terminal/Cargo.lock) locks the app dependencies; the SDK uses its own upstream lockfile. Cargo runs offline after image provisioning.
 
-From the repository root:
+From `demo/`:
 
 | Action | PowerShell | POSIX shell |
 |---|---|---|

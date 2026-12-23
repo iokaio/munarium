@@ -2,9 +2,9 @@
 
 Six working retrieval applications built with [Munarium](https://github.com/iokaio/munarium): an American Revolution archive, support knowledge base, acquisition data room, financial advisory workspace, patent collection, and threat intelligence library. Search sources, ask grounded questions, inspect citations, and compare the access granted to different personas.
 
-The application is an ASP.NET Core 10 Razor Pages backend for the browser. It keeps Server credentials on the server and issues scoped capabilities for each corpus. The repository includes all six datasets, runbooks, shapes, provider definitions, and loading tools.
+The application is an ASP.NET Core 10 Razor Pages backend for the browser. It keeps Server credentials on the server and issues scoped capabilities for each corpus. It includes all six datasets, runbooks, shapes, provider definitions, and loading tools.
 
-The repository also includes [15 additional demo applications](#additional-demo-applications) built with the official Python, C#, Java and Rust clients, covering desktop tools, batch jobs, workers, terminal applications and CI workflows.
+The Demo also includes [15 additional demo applications](#additional-demo-applications) built with the official Python, C#, Java and Rust clients, covering desktop tools, batch jobs, workers, terminal applications and CI workflows.
 
 Use it to evaluate source retrieval, answer citations, model selection and
 collection access before building your own application. The data-room personas
@@ -13,8 +13,8 @@ organization's identity system. Local model results should be evaluated against
 your own questions and acceptance criteria.
 
 The default web deployment uses **Munarium Server 1.6.0**, PostgreSQL 16, **.NET 10**
-and optional **Ollama 0.11.10**. The web app is built from this checkout; this
-repository has no published GitHub release as of **2026-12-07**. See
+and optional **Ollama 0.11.10**. The web app is built from this checkout; the
+Demo has no published GitHub release as of **2026-12-07**. See
 [release compatibility](docs/releases/README.md) for the pinned Server digest
 and recorded validation.
 
@@ -32,7 +32,7 @@ and the historical [1.3.0 upgrade and database restoration guide](docs/releases/
 
 ## Run locally
 
-Install Docker with Compose and Python 3.11 or newer. On Windows, `py` can replace `python`. Run from the repository root:
+Install Docker with Compose and Python 3.11 or newer. On Windows, `py` can replace `python`. Run from this directory (`demo/`):
 
 ```console
 python -m pip install -r tools/requirements.txt
@@ -86,7 +86,7 @@ These additional demos use OpenAI, Anthropic and OpenRouter for real AI tests, w
 Join the [Ioka Discord server](https://discord.gg/YdDsb8Eeb) to ask questions,
 share your experiences with the demos, and connect with the community.
 
-- [Documentation index](docs/README.md) for full navigation of every page, including the [repository history](docs/HISTORY.md)
+- [Documentation index](docs/README.md) for full navigation of every page, including the [Demo history](docs/HISTORY.md)
 - [Quickstart](docs/guides/quickstart.md) and [configuration](docs/configuration.md)
 - [Documentation for coding agents](docs/ai/README.md) and [llms.txt](llms.txt): how the web app and demos work, and how to use the Server, Matrix and Lens images in new code
 - [Data and provenance](data/README.md), [data rights](data/RIGHTS.md), and [runbooks](docs/guides/runbooks.md)

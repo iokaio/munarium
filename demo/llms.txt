@@ -1,12 +1,12 @@
 # Munarium Demo
 
-> Example applications for the Munarium services: one ASP.NET Core web application over six bundled datasets, and 15 additional applications in Python, C#, Java and Rust that use Munarium Server, Matrix and Lens. This repository demonstrates the services. It does not implement them.
+> Example applications for the Munarium services: one ASP.NET Core web application over six bundled datasets, and 15 additional applications in Python, C#, Java and Rust that use Munarium Server, Matrix and Lens. The Demo demonstrates the services. It does not implement them.
 
-Paths are relative to the repository root. The code, Compose files and lockfiles are authoritative where a page disagrees with them. The web stack pins Server 1.5.3. Additional demos use Server, Matrix and Lens 1.5.3.
+Paths are relative to `demo/` in https://github.com/iokaio/munarium. The code, Compose files and lockfiles are authoritative where a page disagrees with them. The web stack pins Server 1.5.3. Additional demos use Server, Matrix and Lens 1.5.3.
 
 ## Start here
 
-- [Agent documentation index](docs/ai/README.md): what the repository is, the three services, and the rules for every task
+- [Agent documentation index](docs/ai/README.md): what the Demo is, the three services, and the rules for every task
 - [AGENTS.md](AGENTS.md): authoritative contributor instructions for agents
 - [Documentation index](docs/README.md): every documentation page, grouped by purpose
 

@@ -14,7 +14,7 @@ starts PostgreSQL, Server and CPU Lens on a private Compose network. The models
 ship in the Lens image. The stack publishes no host ports and needs no provider
 account or API key.
 
-From the repository root, use either wrapper with a dedicated project name.
+From `demo/`, use either wrapper with a dedicated project name.
 
 ```powershell
 ./src/lens-semantic-search/local.ps1 -Action test -Project demo-b-lens

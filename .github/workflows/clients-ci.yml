@@ -1,6 +1,5 @@
-# CI for the client libraries under clients/**. Also triggered by contract
-# changes (protos, openapi.json, api-types, conformance scenarios) — a contract
-# change must re-prove every client. Contract drift guards (openapi,
+# Manual CI for the client libraries and Server contracts.
+# Contract drift guards (openapi,
 # grpc-reference) live in server-ci.yml; this workflow owns the Python
 # generated-proto drift check.
 name: clients-ci
@@ -9,27 +8,13 @@ name: clients-ci
 permissions: {}
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "clients/**"
-      # The clients read the server tree directly: Rust path-depends on its
-      # wire crates, and Python,.NET and Java compile its protos. A server-side
-      # wire change therefore reaches them immediately, so this filter watches
-      # the whole tree. The conformance job builds the server from source on
-      # every run.
-      - "server/**"
-      - ".github/workflows/clients-ci.yml"
-  pull_request:
-    paths:
-      - "clients/**"
-      # The clients read the server tree directly: Rust path-depends on its
-      # wire crates, and Python,.NET and Java compile its protos. A server-side
-      # wire change therefore reaches them immediately, so this filter watches
-      # the whole tree. The conformance job builds the server from source on
-      # every run.
-      - "server/**"
-      - ".github/workflows/clients-ci.yml"
+  workflow_dispatch: {}
+  workflow_call:
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
 
 jobs:
   compatibility:
@@ -92,6 +77,15 @@ jobs:
         run: |
           cargo package -p munarium-client --list > /tmp/crate-files.txt
           python3 ../check_license.py --rust-list /tmp/crate-files.txt
+      - name: Rehearse packaging both Server wire crates
+        working-directory: server
+        run: |
+          cp -r proto src/munarium-proto/proto
+          for crate in munarium-proto munarium-api-types; do
+            cargo package -p "$crate" --allow-dirty --list > "$RUNNER_TEMP/$crate.files"
+            python3 ../clients/check_license.py --rust-list "$RUNNER_TEMP/$crate.files"
+          done
+          grep -q '^proto/.*\.proto$' "$RUNNER_TEMP/munarium-proto.files"
 
   python:
     permissions:
@@ -188,7 +182,7 @@ jobs:
       # — after the rust/python/dotnet jobs and a full server build. Compiling
       # is cheap; discovering it an hour later is not.
       - name: build + unit tests
-        run: ./gradlew build compileConformanceTestJava
+        run: ./gradlew build compileConformanceTestJava publishToMavenLocal
       - name: jar carries the license files and nothing of the server
         # The jar a Maven Central release would ship:
         # Bundle-License: Apache-2.0 in the manifest, META-INF/LICENSE +

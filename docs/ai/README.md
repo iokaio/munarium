@@ -18,7 +18,10 @@ for 1.6.0 packages. When a page and the code disagree, the code
 and the references linked from each page are right.
 
 **If you will change this repository,** read [AGENTS.md](../../AGENTS.md) first. It holds the
-rules for commits, checks and protected files, and it takes precedence over these pages.
+rules for commits, checks and protected files, and it takes precedence over these pages. For work
+in `matrix/`, `lens/` or `demo/`, also read that directory's `AGENTS.md` and its own agent pages:
+[Matrix](../../matrix/docs/ai/README.md), [Lens](../../lens/docs/ai/README.md) and
+[Demo](../../demo/docs/ai/README.md).
 
 ## Pages
 

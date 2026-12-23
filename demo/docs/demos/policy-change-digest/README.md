@@ -18,7 +18,7 @@ The PNG is a Pillow rendering of actual captured Markdown output. Source, native
 
 Use local Docker with Linux containers and Compose. The build uses a digest-pinned Python 3.12 image, locked pip dependencies, the complete official Munarium checkout at `958c8df42f5b599f53d9d729ab720c43bbe0c209`, Server 1.6.0 and pgvector. No host Python environment is required. The image includes a separate system Python/Pillow installation solely to render the output artifact.
 
-| Action | PowerShell from repository root | POSIX from repository root |
+| Action | PowerShell from `demo/` | POSIX from `demo/` |
 |---|---|---|
 | Build and full keyless qualification | `./src/policy-change-digest/local.ps1 -Action test` | `sh src/policy-change-digest/local.sh test` |
 | Three-provider online qualification | `./src/policy-change-digest/local.ps1 -Action cloud -Project digest-cloud` | `sh src/policy-change-digest/local.sh cloud digest-cloud` |

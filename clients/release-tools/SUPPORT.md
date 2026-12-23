@@ -3,9 +3,9 @@
 This repository is open source under the Apache License 2.0 ([LICENSE](LICENSE)). **The license
 includes no support from Ioka LLC**, and nothing in this repository is a support commitment.
 
-## What this repository is
+## What these tools are
 
-Release tooling: the workflow, allowlist and planner through which Ioka publishes the Munarium
+Release tooling, imported from `iokaio/munarium-clients-publish`, which still runs it: the workflow, allowlist and planner through which Ioka publishes the Munarium
 client packages. It is not a component of the platform and it publishes nothing of its own. The
 packages it publishes are supported, or not, by their source repositories:
 [iokaio/munarium](https://github.com/iokaio/munarium) for the Server client libraries and
@@ -13,7 +13,7 @@ packages it publishes are supported, or not, by their source repositories:
 
 ## What is available to everyone
 
-- **Questions** about the publishing workflow go to GitHub Discussions on this repository.
+- **Questions** about the publishing workflow go to GitHub Discussions on `iokaio/munarium`.
 - **Defects** in the workflow or the planner go to GitHub Issues, with the source, family and tag
   you dispatched, a link to the run, and what preflight or the failing job said. A defect in a
   published package goes to its source repository.

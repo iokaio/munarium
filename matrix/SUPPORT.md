@@ -11,8 +11,8 @@ includes no support from Ioka LLC**, and nothing in this repository is a support
   conformance scenarios are the fastest way to show a behavior that differs from the documented
   one, and the refusal registry says what each code means.
 - **Vulnerabilities** — the private channel in [SECURITY.md](SECURITY.md), never an issue.
-- **Compatibility** — this repository declares the range of Munarium Server versions it supports,
-  and Munarium Matrix Enterprise declares the range of this repository it builds on.
+- **Compatibility** — Matrix declares the range of Munarium Server versions it supports,
+  and Munarium Matrix Enterprise declares the range of Matrix versions it builds on.
 
 Issues are read and triaged by a small team. There is no response-time commitment on this
 repository, and a defect may be closed as "recorded, not scheduled" — which is a truthful answer

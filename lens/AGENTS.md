@@ -1,16 +1,22 @@
 # Agent guidance for Munarium Lens
 
-This public Apache-2.0 repository owns the optional Lens inference endpoint.
+This directory holds the optional Lens inference endpoint, part of the public
+Apache-2.0 repository `iokaio/munarium`. It was imported from
+`iokaio/munarium-lens` on 22 December 2026; [docs/monorepo.md](https://github.com/iokaio/munarium/blob/main/docs/monorepo.md)
+says what has not moved. Commands and paths are relative to `lens/`. The root
+[AGENTS.md](https://github.com/iokaio/munarium/blob/main/AGENTS.md) governs branches, commits, PRs, merges and protected
+files, and prevails where the two disagree on those. Edit Lens CI in the root
+`.github/workflows/`. Run the checks locally and record the results.
+
 Read [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and the
-[design plan](docs/design/design-plan.md) before editing. This file is the
-only agent instruction file; there is no `CLAUDE.md`, and Claude Code reads this
-file directly.
+[design plan](docs/design/design-plan.md) before editing. There is no
+`CLAUDE.md`; Claude Code reads `AGENTS.md` directly.
 
 ## AI documentation
 
 [docs/ai/README.md](docs/ai/README.md) is the entry point to short, source-checked
 pages that explain Lens to an agent calling it, deploying its image or changing
-this repository. Read the page for your task before changing code. Where a page and
+it here. Read the page for your task before changing code. Where a page and
 this file disagree, this file governs; where a page and a source disagree, the
 source is right.
 

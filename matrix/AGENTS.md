@@ -4,7 +4,7 @@
 
 [docs/ai/README.md](docs/ai/README.md) is the entry point to short, source-checked
 pages that explain Matrix to an agent using it from another project or changing
-this repository. Read the page for your task before changing code. Where a page and
+it here. Read the page for your task before changing code. Where a page and
 this file disagree, this file governs; where a page and the code disagree, the code
 is right.
 
@@ -16,13 +16,20 @@ is right.
 
 ## Scope and sources of truth
 
-This is the open-source Apache-2.0 Munarium Matrix repository, published at
-`github.com/iokaio/munarium-matrix`. Everything Git tracks here is public. This
-local checkout also holds files that `.gitignore` deliberately keeps out of the
-public repository; the section "Ignored local files" below lists them and the
-rules that apply. These instructions apply to work throughout this checkout.
-`AGENTS.md` is the single tracked contributor instruction file; there is no
-`CLAUDE.md`, and Claude Code reads this file directly. Include it in public
+This directory is Munarium Matrix, part of the open-source Apache-2.0 repository
+`github.com/iokaio/munarium`. It was imported from `iokaio/munarium-matrix` on
+22 December 2026; [docs/monorepo.md](../docs/monorepo.md) says what has not moved.
+Everything Git tracks here is public. A local checkout also holds files that
+`.gitignore` deliberately keeps out of the public repository; the section
+"Ignored local files" below lists them and the rules that apply.
+
+This file governs work under `matrix/`. Commands run from this directory, and
+paths are relative to it unless they say otherwise. The root
+[AGENTS.md](../AGENTS.md) governs branches, commits, PRs, merges and protected
+files for the whole repository, and prevails where the two disagree on those.
+Edit Matrix CI and the live Server contract workflow in the root `.github/workflows/`.
+Run the checks below and record the results.
+There is no `CLAUDE.md`; Claude Code reads `AGENTS.md` directly. Include it in public
 contributions when it changes and keep its contents suitable for public distribution.
 
 Read [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), the affected
@@ -57,29 +64,21 @@ Reuse local build caches and batch related fixes before pushing.
 
 Use the validation commands below to choose useful checks. Record what ran, the
 results and any unavailable checks in the PR. Do not claim skipped tests passed.
-Automatic CI retains its configured build and test suites; local checks
-supplement that coverage.
+Matrix CI runs on manual dispatch. Report its results separately from local checks.
 
 ## Establish the task and protect existing work
 
 1. Confirm the working directory, Git remote, branch and working-tree status.
-   Similar names do not make sibling repositories interchangeable: Matrix lived
-   in `iokaio/munarium` before moving here; the Server stays there. This
-   repository may be checked out on its own or as the `matrix/` submodule of
-   `iokaio/munarium`; either way this file governs work in it, and its Git
-   remote, branch and status are this repository's, not the parent's. Commit and
-   push here first; the parent repository then moves its submodule pointer. For
-   PR work, verify the actual base and head before reviewing, editing or pushing.
-   When work spans this repository and Munarium, name every file so it resolves
-   to the right repository. A relative path resolves against the reader's current
-   checkout or page, so a Server path written from here opens the wrong file or
-   none. In reports, handoffs, terminal output and agent briefs, give another
-   repository's files as absolute local paths or as `iokaio/munarium` paths with
-   the revision. In PR descriptions, issues and comments, link files with full
+   Matrix is ordinary files in `iokaio/munarium`, not a submodule: it shares the
+   repository's remote, branch and status. Do not make a parallel change in the
+   original `iokaio/munarium-matrix` repository. For PR work, verify the actual
+   base and head before reviewing, editing or pushing.
+   Name files so they resolve from the repository root: write
+   `matrix/docs/errors.md` in reports, handoffs and PR text. In PR descriptions,
+   issues and comments, link files with full
    `https://github.com/<owner>/<repo>/blob/<ref>/<path>` URLs, because relative
    links there do not resolve to repository files. In committed Markdown, use
-   relative links only within the same repository and pinned full URLs for the
-   other one.
+   relative links within this repository and pinned full URLs for others.
 2. Read the relevant implementation, tests, documentation and diff. Identify the
    expected behavior and the smallest coherent change that satisfies the request.
 3. Preserve unrelated edits, untracked files and work owned by another person or
@@ -154,8 +153,8 @@ Rules for these files:
   checksummed; never edit an applied migration or use a schema reset as a
   substitute for a compatible migration.
 - **`contract/` is normative and versioned.** A change to it is a version bump
-  and a re-publish through `contract/publish.py` that the Server repository then
-  vendors, never a hand edit on either side.
+  and a re-publish through `contract/publish.py` that the Server then vendors,
+  never a hand edit on either side.
 - **The adapter interface is public API.** `munarium-matrix-adapter` is depended
   on by Munarium Matrix Enterprise and by third-party adapters; a breaking change
   to it is a major version.
@@ -220,11 +219,12 @@ what it accepts, it may not redefine what a platform contract means.
 - Do not run global Docker pruning, broad Git cleaning, destructive resets, forced
   pushes, history rewrites, production migrations, deployments, releases,
   image pushes or package publishing without specific authorization covering
-  that action and target. Matrix images self-publish through
-  [matrix-release.yml](.github/workflows/matrix-release.yml) after the
+  that action and target. Matrix images are published from the original
+  `iokaio/munarium-matrix` repository by its
+  [matrix-release.yml](.github/workflows/matrix-release.yml), after the
   protections and evidence review in [the release guide](docs/ops/image-release.md).
   Matrix 1.5.0 used the `iokaio/munarium-int` matrix-release workflow signing
-  identity; later self-published images use this repository's matrix-release
+  identity; later images use the `iokaio/munarium-matrix` matrix-release
   workflow identity, both specified in the release guide. Client packages publish
   through `iokaio/munarium-clients-publish`, never from here.
 - Protected policy and legal files, `.github/`, `contract/`, signing and release
@@ -252,7 +252,7 @@ checks are:
 
 | Scope | Checks |
 |---|---|
-| All contributions | From root: `py check_license.py`, `py scripts/private_material_scan.py`, `py scripts/doclint.py`, `py scripts/boundaries.py`, `gitleaks dir . --config .gitleaks.toml`, and `git diff --check` |
+| All contributions | From `matrix/`: `py check_license.py`, `py scripts/private_material_scan.py`, `py scripts/doclint.py`, `py scripts/boundaries.py`, `gitleaks dir . --config .gitleaks.toml`, and `git diff --check` |
 | The service | `./test.ps1` (offline: unit tests, boundaries, contract checks, doclint); `-Gates` for fmt and clippy; `-Postgres`, `-BlackBox`, `-MySql`, `-All` for the tiers that need Docker |
 | Formatter, lints, tests | `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `cargo deny check` |
 | The contract | `python3 contract/publish.py --check <dir>` against the existing vendored contract directory |
@@ -304,7 +304,7 @@ split the work or explain in the PR template why one review is coherent.
   `.gitignore` excludes. Commit, push and edit PRs only when requested or clearly
   within existing task authorization. Never infer permission to merge or release
   from permission to push.
-- Follow [.github/pull_request_template.md](.github/pull_request_template.md).
+- Follow [.github/pull_request_template.md](../.github/pull_request_template.md).
   Lead with the concrete problem and resulting behavior, then relevant validation
   and limitations. Preserve the disclosure fields. Do not tick checks that did
   not run, assert legal rights for someone, or mark a maintainer self-review as
@@ -327,10 +327,8 @@ split the work or explain in the PR template why one review is coherent.
   resolved conversations and a conflict-free merge. Pending or unknown status is
   not success. After a code change, validate the new head; older green checks do
   not cover it.
-- Before the first self-published release, the maintainer must protect `main`
-  with a pull request, linear history, resolved conversations and the required
-  checks, including `signed-off` and `private material, licences and notices`,
-  with no administrator bypass. Follow CONTRIBUTING.md's
+- `main` requires linear history and the `signed-off` and `private material,
+  licences and notices` checks. Follow the root CONTRIBUTING.md's
   squash-merge default with `gh pr merge --squash --match-head-commit <reviewed-sha>`.
   Never bypass checks or change repository protections to force a merge.
 - Preserve contributor attribution and valid DCO sign-offs through the merge:

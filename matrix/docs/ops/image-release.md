@@ -1,8 +1,11 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Matrix image release
 
-The Matrix image is released from this repository by the manual
-[`matrix-release` workflow](../../.github/workflows/matrix-release.yml). Matrix
+The Matrix image is released from the original `iokaio/munarium-matrix` repository by the manual
+[`matrix-release` workflow](../../.github/workflows/matrix-release.yml). The copy of
+that workflow in this directory does not run, and the workflow has
+[not moved to `iokaio/munarium`](../../../docs/monorepo.md#what-has-not-moved-yet).
+The settings below belong to the original repository. Matrix
 client packages continue to publish through `iokaio/munarium-clients-publish`.
 The maintainer chooses the next version; this workflow does not change versions,
 create tags, or write release notes.

@@ -4,11 +4,11 @@ Part of the [agent documentation](README.md). Describes the Matrix 1.6.0 checkou
 
 ## The three Munarium products
 
-| Product | Repository | Image | What it is |
+| Product | Directory of `iokaio/munarium` | Image | What it is |
 |---|---|---|---|
-| Munarium Server | [iokaio/munarium](https://github.com/iokaio/munarium) | `iokaio/munarium` | The governance authority: documents, sessions, the ledger and sealed evidence. |
-| Munarium Matrix | this repository | `iokaio/munarium-matrix` | Governed, read-only access to structured sources. |
-| Munarium Lens | [iokaio/munarium-lens](https://github.com/iokaio/munarium-lens) | `iokaio/munarium-lens` | An optional self-hosted embedding and reranking endpoint for the Server. |
+| Munarium Server | [server/](../../../server/README.md) | `iokaio/munarium` | The governance authority: documents, sessions, the ledger and sealed evidence. |
+| Munarium Matrix | [matrix/](../../README.md) | `iokaio/munarium-matrix` | Governed, read-only access to structured sources. |
+| Munarium Lens | [lens/](../../../lens/README.md) | `iokaio/munarium-lens` | An optional self-hosted embedding and reranking endpoint for the Server. |
 
 ## Matrix and Munarium Server
 

@@ -42,7 +42,9 @@ to update a source and use a Server-configured class for governance.
 Official packages are published from
 [iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish),
 which publishes every Munarium client family and holds the registry
-credentials; this repository holds none. [`release.json`](release.json) tells
+credentials. That workflow still takes these clients from the original
+`iokaio/munarium-matrix` repository, where the release tags are created
+([status](../../docs/monorepo.md#what-has-not-moved-yet)). [`release.json`](release.json) tells
 it how these clients are gated, built and tagged. A release is cut by bumping
 the manifests and [`compatibility.json`](compatibility.json) (which
 `check_compatibility.py` keeps in step), merging, tagging the merged commit
@@ -80,8 +82,8 @@ Matrix 1.5 adds the following to the 1.0.0 wire surface.
 
 ## Development
 
-Two stdlib checks run first in CI and take a second locally, from the
-repository root:
+Two stdlib checks run first and take a second locally, from
+`matrix/`:
 
 ```console
 python clients/check_compatibility.py   # compatibility.json matches every manifest

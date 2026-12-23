@@ -18,7 +18,7 @@ The image is rendered from actual captured worker status using Pillow and contai
 
 Prerequisites are Git and local Docker with Compose and Linux containers. The runner contains .NET 10 and the complete official client checkout pinned at `958c8df42f5b599f53d9d729ab720c43bbe0c209`. Server 1.6.0, PostgreSQL/pgvector and the SDK base image are pinned by digest. Application and test NuGet graphs use committed lockfiles. Tests execute without package restoration after provisioning.
 
-| Action | PowerShell from repository root | POSIX from repository root |
+| Action | PowerShell from `demo/` | POSIX from `demo/` |
 |---|---|---|
 | Complete keyless qualification | `./src/records-intake/local.ps1 -Action test` | `sh src/records-intake/local.sh test` |
 | Stop, retaining volumes and reports | `./src/records-intake/local.ps1 -Action stop` | `sh src/records-intake/local.sh stop` |

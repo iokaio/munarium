@@ -11,7 +11,7 @@ The PostgreSQL integration test runs these source and SQL files with unique
 fixture IDs and dates relative to the test's UTC run date. It seals evidence
 and uploads both dated documents to a Server **test double**. A separate local
 run against Server 1.5.2 built and activated an index and retrieved both paths;
-the end-to-end script below repeats that check. From the repository root, run
+the end-to-end script below repeats that check. From `matrix/`, run
 the complete T0 PostgreSQL tier with Docker Desktop running:
 
 ```powershell
@@ -33,7 +33,7 @@ docker build -t munarium-server:query-documents (Join-Path $serverCheckout 'serv
 pwsh -NoProfile -File fixtures/query-documents/run-example.ps1 -ServerImage munarium-server:query-documents
 ```
 
-Run the second command from the Matrix repository root. The script builds Matrix,
+Run the second command from `matrix/`. The script builds Matrix,
 starts disposable PostgreSQL and Server containers on an isolated network,
 starts a hidden Matrix worker process, applies the declarations, captures the
 two slices with a source change between them, builds and approves the fixture
@@ -124,7 +124,7 @@ snapshots and capture times are supplied by each run and are not fixed fixture
 values. The [shape](shape.yaml) and [runbook](runbook.yaml) bind a level-zero Server
 collection to this fixture's exclusive prefix. With both documents uploaded,
 set `$serverUrl` to the test Server URL and `$serverToken` to its fixture `rw`
-token. In PowerShell, from the repository root:
+token. In PowerShell, from `matrix/`:
 
 ```powershell
 $headers = @{ Authorization = "Bearer $serverToken"; 'X-Munarium-Uid' = 'fixture-operator' }

@@ -2,7 +2,7 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-Refuse any GitHub workflow in this repository that could deploy the demo.
+Refuse Demo workflows that could deploy the demo.
 
 .DESCRIPTION
 Rolling the demo image onto Ioka's estate is a local PowerShell act, an
@@ -15,8 +15,8 @@ workflow that logs in to Azure, requests an OIDC token, reads a secret, calls
 the Azure CLI, pushes an image or names the registry, or invokes deploy.ps1
 fails demo-ci, and cannot merge without editing this file in the same change.
 
-Scope is .github/workflows and .github/actions, the complete enumeration of
-what GitHub executes. Comments are stripped and shell continuations joined
+Scope is the active monorepo Demo workflow and the component's imported
+workflows and actions. Comments are stripped and shell continuations joined
 before matching, so a workflow may explain the rule in prose without tripping
 it, and a directive hidden behind a '#' could not execute anyway.
 
@@ -129,6 +129,7 @@ $scanDirs = @('.github/workflows', '.github/actions') |
     ForEach-Object { Join-Path $root $_ } |
     Where-Object { Test-Path -LiteralPath $_ }
 $files = @(Get-ChildItem -Path $scanDirs -Recurse -File -Include *.yml, *.yaml)
+$files += Get-Item -LiteralPath (Join-Path $root '../.github/workflows/demo-ci.yml')
 $findings = @(foreach ($file in $files) {
     $relative = [System.IO.Path]::GetRelativePath($root, $file.FullName) -replace '\\', '/'
     foreach ($finding in Get-Finding -Text (Get-Content -Raw -LiteralPath $file.FullName)) {

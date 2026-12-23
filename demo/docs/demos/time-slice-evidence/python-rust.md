@@ -14,7 +14,7 @@ Python 3.12 or later. The wrappers run the repository capacity preflight,
 build the application image, run the language gates, and start a fresh stack
 for each walkthrough with the default fictional fixture profile.
 
-| Walkthrough | PowerShell from the repository root | POSIX from the repository root |
+| Walkthrough | PowerShell from `demo/` | POSIX from `demo/` |
 | --- | --- | --- |
 | Python | `./src/time-slice-evidence/python/local.ps1 -Action test -Project demo-d-python -Port 18400` | `sh src/time-slice-evidence/python/local.sh test demo-d-python 18400` |
 | Rust | `./src/time-slice-evidence/rust/local.ps1 -Action test -Project demo-d-rust -Port 18405` | `sh src/time-slice-evidence/rust/local.sh test demo-d-rust 18405` |

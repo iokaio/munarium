@@ -24,7 +24,7 @@ move the image tag.
 
 Upgrade Server first. Server 1.5 cannot trust a private CA, so while it calls
 Matrix, Matrix either sets `MUNARIUM_MATRIX_TLS=disabled` or serves a
-certificate from a public authority. The Server repository's 1.6.0 upgrade
+certificate from a public authority. The Server's 1.6.0 upgrade
 guide gives the order for all three products.
 
 ## Settings

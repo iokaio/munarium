@@ -161,7 +161,7 @@ compatible Server reachable by the worker. Configure the fixture source and
 its read-only credential, apply the source, both contracts and the document, and ensure
 the document class is appropriate for the destination collection. Use a fresh
 fixture tenant and an exclusive output prefix. With `MUNARIUM_MATRIX_URL` and
-`MUNARIUM_MATRIX_TOKEN` set, from the repository root:
+`MUNARIUM_MATRIX_TOKEN` set, from `matrix/`:
 
 ```sh
 mxctl apply -f fixtures/query-documents/source.yaml

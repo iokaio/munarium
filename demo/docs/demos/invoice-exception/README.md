@@ -12,7 +12,7 @@ Current runtime: Server **1.6.0**, official Server client source packages **1.6.
 
 Rendered terminal and review-packet preview using the demo's generated fictional inputs; this is a CLI output illustration.
 
-To regenerate the PNG, first run this demo's controlled tests to produce a review packet, then build the shared headless renderer with `docker build -t munarium-policy-runner:local src/employee-policy-assistant`. From the repository root, the following command works in PowerShell and POSIX shells; it selects the first sorted controlled `case-001.md`, and `INVOICE_PACKET_PATH` can select another file inside the `/invoice` mount. Review the resulting `artifacts/employee-policy-assistant/previews/invoice-application.png` and copy it to `docs/demos/invoice-exception/application.png`. This renderer is documentation tooling; invoice runtime and tests remain independent of the desktop demo.
+To regenerate the PNG, first run this demo's controlled tests to produce a review packet, then build the shared headless renderer with `docker build -t munarium-policy-runner:local src/employee-policy-assistant`. From `demo/`, the following command works in PowerShell and POSIX shells; it selects the first sorted controlled `case-001.md`, and `INVOICE_PACKET_PATH` can select another file inside the `/invoice` mount. Review the resulting `artifacts/employee-policy-assistant/previews/invoice-application.png` and copy it to `docs/demos/invoice-exception/application.png`. This renderer is documentation tooling; invoice runtime and tests remain independent of the desktop demo.
 
 ```sh
 docker run --rm --network none --mount "type=bind,source=$PWD/artifacts/invoice-exception,target=/invoice,readonly" --mount "type=bind,source=$PWD/artifacts/employee-policy-assistant,target=/work" -e POLICY_REPORT_DIR=/work/previews --entrypoint sh munarium-policy-runner:local /app/coordinator.sh preview
@@ -24,7 +24,7 @@ This Python batch application compares fictional invoices with purchase orders a
 
 Install Git and Docker Desktop with Linux containers on Windows or macOS, or Docker Engine with Compose on Linux. No host Python installation, second repository checkout, browser application, or paid provider is required for controlled tests. Docker builds the runner from `src/invoice-exception/` and fetches the complete public Munarium checkout at `958c8df42f5b599f53d9d729ab720c43bbe0c209`. Server, PostgreSQL, the Python base image, and Python dependencies are pinned in the Docker and Compose files. Initial image/dependency downloads need Internet access; generated fixtures and controlled tests use only local containers afterward.
 
-From the repository root, run either command:
+From `demo/`, run either command:
 
 ```powershell
 ./src/invoice-exception/local.ps1 -Action test
@@ -132,7 +132,7 @@ Shared [capacity checks, workload measurement, image download sizes and native-h
 
 The committed [profile specification](../../../src/invoice-exception/fixture-profiles.json) declares a tuning/default seed 111 with 20 invoices, a held-out regression seed 8111 with 20 invoices, and a stress seed 9111 with 182 invoices. Price values and independent expected arithmetic derive from the selected seed. Stress generates 30 groups of the six main business scenarios plus two duplicate submissions, rather than replaying the same completed packets. Manifests now include profile, template revision and per-record-type counts. Native tests regenerate every profile in a second Python process and compare manifests and private oracle bytes.
 
-Run the complete selected workload from the repository root:
+Run the complete selected workload from `demo/`:
 
 ```powershell
 ./tools/measure_demo.ps1 -Demo invoice-exception -Project invoice-regression -Profile heldout

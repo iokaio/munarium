@@ -18,7 +18,7 @@ The figure plots actual recorded measurements, not an operating-system screensho
 
 Use local Docker with Linux containers and Compose. The image contains Python 3.12, locked pip dependencies and the complete official Munarium client checkout at `958c8df42f5b599f53d9d729ab720c43bbe0c209`. Server 1.6.0, pgvector and the Python image are digest-pinned. A separate system Python installation runs Matplotlib and Pillow for artifact rendering. No host Python environment or notebook is required.
 
-| Action | PowerShell from repository root | POSIX from repository root |
+| Action | PowerShell from `demo/` | POSIX from `demo/` |
 |---|---|---|
 | Build and complete controlled suite | `./src/retrieval-evaluation/local.ps1 -Action test` | `sh src/retrieval-evaluation/local.sh test` |
 | Repeated online qualification | `./src/retrieval-evaluation/local.ps1 -Action cloud -Project bench-cloud` | `sh src/retrieval-evaluation/local.sh cloud bench-cloud` |

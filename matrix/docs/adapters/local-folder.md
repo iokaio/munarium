@@ -14,7 +14,7 @@ repository and use a checkout containing the fixture. The complete
 [fictional example](../../fixtures/local-folder/README.md) contains its source,
 Server shape, runbook, Compose file and executable REST walkthrough.
 
-From the repository root, use a fresh project name and loopback ports 18091
+From `matrix/`, use a fresh project name and loopback ports 18091
 and 18190:
 
 ```powershell

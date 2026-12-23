@@ -1,10 +1,18 @@
-# munarium-clients-publish
+# Client package publishing tools
 
-The one place Munarium client packages are built for release and published
-from. The clients, their tests and their CI live with the service they speak
-to; this repository holds only the publishing workflow and the credentials, so
-moving a client between repositories never moves a trusted publisher or a
-secret.
+**This is a copy of the source, not the live publisher.** It was imported from
+[iokaio/munarium-clients-publish](https://github.com/iokaio/munarium-clients-publish)
+on 22 December 2026. That repository, called *the publishing repository* below,
+still runs the workflow and holds the `release` environment, the secrets and the
+trusted-publisher registrations. The workflow file under this directory does not
+run, and nothing can be published from here. See
+[migration status](../../docs/monorepo.md#what-has-not-moved-yet).
+
+The publishing repository is the one place Munarium client packages are built for
+release and published from. The clients, their tests and their CI live with the
+service they speak to; the publishing repository holds only the publishing workflow
+and the credentials, so moving a client between repositories never moves a trusted
+publisher or a secret.
 
 | Source | Family | Packages | Tag |
 |---|---|---|---|
@@ -23,7 +31,7 @@ files say today.
    request, and let its CI finish green.
 2. Tag the merged commit in the source repository with the family's tag, for
    example `git tag matrix-clients-v1.2.0 <commit> && git push origin matrix-clients-v1.2.0`.
-3. Dispatch [publish.yml](.github/workflows/publish.yml) from `main` here,
+3. Dispatch [publish.yml](.github/workflows/publish.yml) from `main` of the publishing repository,
    naming the source, family and tag. Leave every registry unticked first: that
    is a rehearsal that builds, tests and scans everything and reports what the
    registries already hold.
@@ -62,7 +70,7 @@ the one publish step that packages from source, because crates.io accepts no
 prebuilt package. Its tests and package-file inspection run before the
 credential exists; the upload uses `cargo publish --no-verify` so source build
 scripts do not run with that credential in the environment, and invokes Cargo
-from this repository so source-owned `.cargo/config` files are not discovered.
+from the publishing repository so source-owned `.cargo/config` files are not discovered.
 
 ## `clients/release.json`
 
@@ -106,12 +114,12 @@ from this repository so source-owned `.cargo/config` files are not discovered.
 
 ## Setup
 
-These live here and nowhere else; the source repositories hold no publishing
-credential.
+These live in the publishing repository and nowhere else; the source repositories hold
+no package publishing credential.
 
 | What | Where | Value |
 |---|---|---|
-| `release` environment | this repository | deployment branches: `main` only; required reviewer |
+| `release` environment | the publishing repository | deployment branches: `main` only; required reviewer |
 | `NUGET_USER` | repository variable | the NuGet.org profile that owns the trusted-publishing policy |
 | NuGet trusted-publishing policy | nuget.org | owner `iokaio`, repository `munarium-clients-publish`, workflow `publish.yml`, environment `release` |
 | PyPI trusted publisher | pypi.org and test.pypi.org, each project | same repository, workflow and environment |
@@ -120,43 +128,43 @@ credential.
 | `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE` | `release` environment secrets | the release signing key, ASCII-armored |
 
 Package metadata still names each source repository; trusted-publishing
-provenance and PyPI attestations name this one.
+provenance and PyPI attestations name the publishing repository.
 
 ## Development
 
-`python3 -m unittest discover -s scripts -p 'test_*.py'` runs the planner's
-tests; the repository-wide gates (licence, private material, documentation
+From this directory, `python3 -m unittest discover -s scripts -p 'test_*.py'` runs
+the planner's tests; the other gates (licence, private material, documentation
 links, secrets) are in [CONTRIBUTING.md](CONTRIBUTING.md).
 `scripts/plan.py --offline` plans a release against a local checkout
 without asking the registries:
 
 ```console
 python3 scripts/plan.py --source iokaio/munarium-matrix --family matrix-clients \
-  --tag matrix-clients-v1.2.0 --src ../munarium-matrix --offline
+  --tag matrix-clients-v1.2.0 --src <munarium-matrix checkout> --offline
 ```
 
-## Where this repository sits
+## Where these tools sit
 
 Munarium is growing from a governed-memory foundation into the Munarium Governance Platform: nine
 open-source components (Registry, Harness, Warden, Gate, Gateway, Council, Sentinel, Assure and
 Console) around Munarium Server and Munarium Matrix, coordinated from the public hub
-[iokaio/munarium-platform](https://github.com/iokaio/munarium-platform). This repository is not one
-of the nine. It is release tooling for the foundation's client libraries, and it holds one
+[iokaio/munarium-platform](https://github.com/iokaio/munarium-platform). These tools are not one
+of the nine. They are release tooling for the foundation's client libraries, and they hold one
 platform invariant for them: **untrusted pull-request code cannot acquire release secrets or
 replace the controls that approve a release.** Preflight and build jobs hold no publishing
 credential; the NuGet, PyPI and Maven publish jobs run nothing from the source. `cargo publish`
 is the documented exception: packaging uses the verified source, with build-script verification
 completed before the credential is present. Publishing credentials live in a reviewer-gated
-environment that accepts this repository's `main` and nothing else.
+environment that accepts the publishing repository's `main` and nothing else.
 
 The platform plan expects Munarium Harness to publish client bindings that identify the contract
-digest they were generated from. Whether those packages publish through this repository is decided
+digest they were generated from. Whether those packages publish through the publishing repository is decided
 when they exist, as a change to `sources.json` reviewed like any other release setting.
 
 | Repository | Plane | Role |
 |---|---|---|
 | [iokaio/munarium-platform](https://github.com/iokaio/munarium-platform) | hub | Architecture, normative contracts, decision records, roadmap and composition evidence for the whole platform |
-| [iokaio/munarium](https://github.com/iokaio/munarium) | foundation (mediation) | Munarium Server: governed memory, the append-only ledger, and the Server client libraries |
+| [iokaio/munarium](https://github.com/iokaio/munarium) | foundation (mediation) | Munarium Server: governed memory, the append-only ledger, and the Server client libraries. Since 22 December 2026 it also holds the imported Matrix, Lens, Demo and publishing-tool sources |
 | [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix) | foundation (mediation) | Munarium Matrix: governed, read-only structured evidence from enterprise data sources |
 | [iokaio/munarium-registry](https://github.com/iokaio/munarium-registry) | authority | Inventory of agents, tools, manifests, and policy bundles |
 | [iokaio/munarium-harness](https://github.com/iokaio/munarium-harness) | agent | SDKs that make the governed path easy for honest agents |
@@ -180,7 +188,7 @@ nothing from them is copied into a public repository without that review.
 Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). The names are not part of that grant:
 [TRADEMARK.md](TRADEMARK.md) says what you may do without asking, which is most things. A fork can
 publish its own packages under its own names; it cannot publish under Ioka's, which are
-trusted-publisher registrations tied to this repository.
+trusted-publisher registrations tied to the publishing repository.
 
 ## Contributing, support, security
 

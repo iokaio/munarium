@@ -1,8 +1,8 @@
 # munarium client libraries
 
 Official clients for [Munarium Server](../server/) in Rust, Python, .NET and
-Java, with REST and gRPC transports. Matrix clients are maintained in the
-[standalone Matrix repository](https://github.com/iokaio/munarium-matrix).
+Java, with REST and gRPC transports. Matrix clients are in
+[matrix/clients](../matrix/clients/README.md).
 Transport gaps are listed below; conformance tests exercise the supported
 operations against the Server.
 
@@ -99,9 +99,10 @@ Versions come from the source manifests, checked against `compatibility.json`.
 
 The historical `clientbuild.yml` workflow has been retired; the maintainer must
 remove its registry trusted-publisher registrations. It was not used for 1.4.0
-or 1.5.0. From 1.2.0 the Matrix clients are released
-from [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix), not
-from here.
+or 1.5.0. From 1.2.0 the Matrix clients are tagged in
+[iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix), not
+here. Their source is now in [matrix/clients](../matrix/clients/README.md), but
+[their publishing has not moved](../docs/monorepo.md#what-has-not-moved-yet).
 
 ## Compatibility
 
@@ -122,8 +123,8 @@ including vocabulary, answers, source references and streaming turns. Read the
 [Server 1.2 guide](docs/guides/server-1.2.md) for language examples. Existing typed
 `MunariumClient` planes retain their Server 1.1 baseline and historical transport
 limitations; the complete API client closes those gaps on Server 1.2. Matrix
-client compatibility is recorded in its
-[standalone repository](https://github.com/iokaio/munarium-matrix).
+client compatibility is recorded in
+[matrix/clients](../matrix/clients/README.md#compatibility).
 
 For Server's [platform authority profile](../server/docs/reference/platform-stage1.md), the
 complete API clients accept application-configured mTLS transports. Use Python's

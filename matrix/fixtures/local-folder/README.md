@@ -8,7 +8,7 @@ a collection. The script builds and approves an index and checks that a
 retrieval returns the report. It makes no model calls.
 
 You need Docker Desktop running Linux containers, Python 3 and a checkout of
-this repository. Run these commands from the repository root. The defaults
+this repository. Run these commands from `matrix/`. The defaults
 pull the published Matrix and Server 1.6.0 images by digest. To test other builds, set
 `MATRIX_IMAGE` and `SERVER_IMAGE` to locally available images.
 Use a fresh project name and unused loopback ports 18091 and 18190.
