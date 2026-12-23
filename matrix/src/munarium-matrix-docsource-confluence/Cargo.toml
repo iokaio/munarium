@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "munarium-matrix-docsource-confluence"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Read-only Confluence Cloud document connector for Munarium Matrix"
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+hex = { workspace = true }
+munarium-matrix-docsource = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+munarium-matrix-docsource = { workspace = true, features = ["testkit"] }

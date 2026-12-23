@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+*
+!Dockerfile
+!LensDemo.csproj
+!dependencies.lock
+!Program.cs
+!Scoring.cs
+!tests/
+tests/*
+!tests/LensDemo.Tests.csproj
+!tests/dependencies.lock
+!tests/ScoringTests.cs

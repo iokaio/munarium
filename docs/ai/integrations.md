@@ -50,21 +50,21 @@ Per-language READMEs: [Rust](../../clients/rust/README.md),
 
 ## Matrix: structured evidence
 
-Matrix is a separate service in
-[iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md). It reads PostgreSQL, MySQL,
+Matrix is a separate service, in
+[matrix/](../../matrix/README.md). It reads PostgreSQL, MySQL,
 SQL Server or immutable file exports and returns governed result tables. It is published as
 `docker.io/iokaio/munarium-matrix`. Matrix 1.6.0 was published on 9 December 2026 with index
 digest `sha256:6f059876fd1a4a0a3d37315babd754dc022d693e9a45c1d5fa74275360090907`. For setup and configuration, read the
-[Matrix documentation](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/README.md), not this repository.
+[Matrix documentation](../../matrix/docs/README.md).
 
 In interactive Mode B, Matrix 1.6.0 returns `class_selection_ambiguous` when
 permitted classes tie at the highest access level.
 
 Matrix 1.5.2 introduced these source options:
 
-- a [local folder source](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/adapters/local-folder.md), which syncs documents from a local
+- a [local folder source](../../matrix/docs/adapters/local-folder.md), which syncs documents from a local
   or mounted folder;
-- [query documents](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/docs/guides/query-documents.md): dated, point-in-time documents built
+- [query documents](../../matrix/docs/guides/query-documents.md): dated, point-in-time documents built
   from reviewed SQL, DynamoDB and Cosmos queries.
 
 Neither changed the Server's wire contract, and the pin below did not move.
@@ -94,7 +94,7 @@ worked example: [the evidence hierarchy guide](../../server/docs/guides/evidence
 
 By default the Server builds indexes with its own local embedder and calls nothing external.
 Since 1.5.0 an operator can opt a collection into semantic embeddings and reranking served by a
-self-hosted endpoint. [Lens 1.6.0](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md) is the recommended endpoint and the only one
+self-hosted endpoint. [Lens 1.6.0](../../lens/README.md) is the recommended endpoint and the only one
 tested for this integration. It is published on Docker Hub as
 `docker.io/iokaio/munarium-lens:1.6.0` (CPU, INT8 models) and `1.6.0-cuda` (Linux amd64, GPU).
 Server works without it, and Lens production qualification is pending. Any server that

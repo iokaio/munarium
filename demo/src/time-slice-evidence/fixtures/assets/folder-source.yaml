@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: DocumentSource
+metadata: {name: workshop-policies, version: 1}
+spec:
+  connector: folder
+  connection: {settings: {path: policies}}
+  egress: {allowHosts: []}
+  scope:
+    id: folder:001342a7c3fce54d68137d3381eb6c3e4df85c013e055c3bbd42fbcaccf643bf
+    include: ['**/*.md']
+    exclude: []
+    mediaTypes: [text/markdown]
+  maxBytes: 65536
+  sourceClass: readers
+  serverTargets:
+    readers:
+      label: workshop-policies
+      pathPrefix: workshop/policies
+      principal: slice-demo
+      credentialRef: env:DEMO_SERVER_RW
+  unmapped: skip

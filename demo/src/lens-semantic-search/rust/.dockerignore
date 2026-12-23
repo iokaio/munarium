@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+*
+!Dockerfile
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/*.rs

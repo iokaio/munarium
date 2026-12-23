@@ -9,11 +9,20 @@ the LICENSE file beside this notice.
 use them beyond what is needed to describe the origin of these files. What is
 and is not permitted is in TRADEMARK.md.
 
-This repository holds two components, both under the License above:
+This repository holds these components, all under the License above:
 
   server/    Munarium Server — the governed-memory service and the Munarium
              Memory Protocol (MMP) it speaks over REST and gRPC.
-  clients/   Munarium Server client libraries in Rust, Python, .NET and Java.
+  clients/   Munarium Server client libraries in Rust, Python, .NET and Java,
+             and the client publishing tools in clients/release-tools/.
+  matrix/    Munarium Matrix: read-only structured evidence, its wire contract
+             and its client libraries.
+  lens/      Munarium Lens: the optional embedding and reranking endpoint.
+  demo/      Munarium Demo: example applications and datasets. The historical
+             and patent source records in it keep their original rights;
+             demo/data/RIGHTS.md records the terms of each dataset.
+
+matrix/, lens/, demo/ and clients/release-tools/ carry their own NOTICE files.
 
 Munarium Enterprise is a separate, proprietary distribution built from this
 software: certified builds, supported deployment architectures, a support term,
@@ -38,6 +47,6 @@ Third-party software
 
 Each component lists its own third-party components, versions and licenses in
 its THIRD_PARTY_NOTICES.md, generated from that component's shipping dependency
-graph and reviewed at each release. They are kept separate because the three
+graph and reviewed at each release. They are kept separate because the
 graphs are different. Each component is governed by its own license, which takes
 precedence for that component.

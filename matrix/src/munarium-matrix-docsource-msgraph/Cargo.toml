@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "munarium-matrix-docsource-msgraph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Read-only SharePoint Online and OneDrive document sources"
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+hex = { workspace = true }
+httpdate = { workspace = true }
+munarium-matrix-docsource = { workspace = true }
+percent-encoding = "=2.3.2"
+reqwest = { workspace = true }
+ring = "0.17"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+munarium-matrix-docsource = { workspace = true, features = ["testkit"] }
+rsa = "=0.9.10"
+tokio-stream = { workspace = true }

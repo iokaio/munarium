@@ -1,0 +1,28 @@
+{
+  "format": "munarium-lens-manifest/0",
+  "stage": "reranking",
+  "backend": "gte",
+  "served_model": "gte-reranker-modernbert-base-f16",
+  "precision": "f16",
+  "upstream": {
+    "repository": "Alibaba-NLP/gte-reranker-modernbert-base",
+    "revision": "f7481e6055501a30fb19d090657df9ec1f79ab2c"
+  },
+  "files": [
+    {
+      "path": "config.json",
+      "size": 1333,
+      "sha256": "c9316ff715158502dad782f35454eee18de984160618dc30afe7508feb46b7ce"
+    },
+    {
+      "path": "tokenizer.json",
+      "size": 3583499,
+      "sha256": "2aea6ff4701d063e7e029b6be695a1659f2caaa2ae4fb0e8b18285818271becd"
+    },
+    {
+      "path": "onnx/model_fp16.onnx",
+      "size": 299592530,
+      "sha256": "18acede2913b05211687cfd627d8b3d85bbb91ad36b44252263322760eb68d7b"
+    }
+  ]
+}

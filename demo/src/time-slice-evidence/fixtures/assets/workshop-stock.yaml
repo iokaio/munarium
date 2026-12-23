@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: QueryContract
+metadata: {name: workshop-stock, version: 1}
+spec:
+  source: workshop-dynamo
+  description: Fictional ceramic stock arrivals through the selected date.
+  history:
+    preservesHistory: true
+    effectiveTimeFields: {WorkshopStock: recorded_on}
+  parameters:
+    stock: {type: string, required: true}
+    as_of: {type: date, required: true}
+  statementByDialect:
+    dynamodb-partiql:
+      inline: >-
+        SELECT id, revision, units FROM WorkshopStock
+        WHERE id = :stock AND recorded_on <= :as_of
+  reads:
+    tables: [WorkshopStock]
+    columns: [id, revision, units, recorded_on]
+  result:
+    columns:
+      id: {type: string, key: true}
+      revision: {type: int64, key: true}
+      units: {type: int64}
+    columnOrder: [id, revision, units]
+    orderBy: [revision]
+  policy: {deniedColumns: []}

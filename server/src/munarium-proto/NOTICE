@@ -9,10 +9,10 @@ the LICENSE file beside this notice.
 use them beyond what is needed to describe the origin of these files. What is
 and is not permitted is in TRADEMARK.md.
 
-The products are named Munarium Server (this repository: the munarium-server
+The products are named Munarium Server (the munarium-server
 binary and image, the munarium-* crates, and the mmctl operator CLI), Munarium
-Matrix (a separate repository, the structured-evidence plane, which requires the
-Server) and the Munarium client libraries (a separate repository, which speak to
+Matrix (a separate product, the structured-evidence plane, which requires the
+Server) and the Munarium client libraries (separate packages, which speak to
 this server). MMP names the Munarium Memory Protocol, the wire contract between
 them.
 

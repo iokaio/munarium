@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Offline answer key: case, expected source, required excerpt.
+01	offline-scans.txt	Use Sync Now to transmit the backlog.
+02	shared-device.txt	close the active route and use Switch Operator.
+03	access-recovery.txt	ask the workspace administrator to issue a fresh activation invitation.
+04	damaged-parcel.txt	Photograph the torn packaging and record the shipment reference
+05	label-reprint.txt	choose Reissue Label on the existing dispatch record.
+06	export-window.txt	the end day is included through its final second.
+07	duplicate-charge.txt	open a billing dispute with both transaction references.
+08	maintenance-mode.txt	The Dock Console displays CF-217 while maintenance mode is enabled.
+09	printer-calibration.txt	Run Calibrate Media from the control panel
+10	delivery-correction.txt	choose Add Evidence Correction.
+11	cold-chain.txt	isolate the container and open a Temperature Excursion ticket.
+12	signature-policy.txt	require the recipient to acknowledge handover in person.

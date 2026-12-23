@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata: {name: workshop-dynamo, version: 1}
+spec:
+  adapter: dynamodb
+  connection:
+    region: us-east-1
+    emulatorEndpoint: http://127.0.0.1:8000/
+    consistentRead: true
+    attributes:
+      - kind: S
+        column: {id: id, name: id, type: string, nullable: false}
+      - kind: 'N'
+        column: {id: revision, name: revision, type: int64, nullable: false}
+      - kind: 'N'
+        column: {id: units, name: units, type: int64, nullable: false}
+      - kind: S
+        column: {id: recorded_on, name: recorded_on, type: string, nullable: false}
+  authorization:
+    strategy: source_native
+    classes:
+      - {name: readers, accessLevel: 0, compartments: []}
+  egress: {allowHosts: [127.0.0.1], allowPrivateRanges: true}
+  role:
+    mustBe: {readOnly: false, notOwner: false, subjectToRowSecurity: false}
+  sync:
+    mode: snapshot
+    deletes: {kind: unsupported}
+    entity: {table: WorkshopStock, key: [id, revision]}
+    projection: [id, revision, units, recorded_on]

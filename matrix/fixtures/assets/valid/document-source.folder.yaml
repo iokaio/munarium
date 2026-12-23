@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# The directory is relative to the operator-configured folder root.
+apiVersion: munarium.ioka.io/v1
+kind: DocumentSource
+metadata: {name: docs, version: 1}
+spec:
+  connector: folder
+  connection: {settings: {path: files}}
+  egress: {allowHosts: []}
+  scope:
+    id: "folder:5a2ec5ed1bffc0b3297c0966c7583a85c403ea14472797273f176e044014ded5"
+    mediaTypes: [text/plain]
+  maxBytes: 1024
+  sourceClass: readers
+  serverTargets:
+    readers: {label: fixture, pathPrefix: uploads/fixture, principal: loader, credentialRef: env:FIXTURE_INGEST}
+  unmapped: skip

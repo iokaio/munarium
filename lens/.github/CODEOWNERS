@@ -1,0 +1,9 @@
+# Route all Lens changes to the repository maintainer.
+* @tylerje
+/.github/workflows/** @tylerje
+/.github/CODEOWNERS @tylerje
+/scripts/** @tylerje
+/tests/** @tylerje
+/Dockerfile @tylerje
+/**/Dockerfile @tylerje
+/docs/guides/release.md @tylerje

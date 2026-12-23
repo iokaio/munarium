@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "munarium-matrix-docsource-objstore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Read-only document sources over Azure Blob Storage, Amazon S3 and Google Cloud Storage"
+
+[dependencies]
+munarium-matrix-docsource = { workspace = true }
+munarium-matrix-types = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util"] }
+futures-util = "=0.3.34"
+http = "=1.5.0"
+http-body-util = "=0.1.5"
+httpdate = { workspace = true }
+mime = "=0.3.17"
+object_store = { version = "=0.14.1", default-features = false, features = ["azure-base", "aws-base", "gcp-base", "reqwest", "ring"] }
+percent-encoding = "=2.3.2"
+quick-xml = { version = "=0.41.0", features = ["serialize"] }
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider", "http2"] }
+ring = "=0.17.14"
+rustls = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+munarium-matrix-docsource = { workspace = true, features = ["testkit"] }
+rsa = { version = "=0.9.10", default-features = false, features = ["std", "getrandom"] }
+munarium-matrix-server-client = { workspace = true }
+munarium-matrix-store = { workspace = true }
+munarium-matrix-workers = { workspace = true }

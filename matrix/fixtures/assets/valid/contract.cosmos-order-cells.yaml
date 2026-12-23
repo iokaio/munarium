@@ -1,0 +1,32 @@
+# The derivation totals sealed cells; it does not provide a historical snapshot.
+apiVersion: munarium.ioka.io/v1
+kind: QueryContract
+metadata:
+  name: cosmos-order-cells
+  version: 1
+spec:
+  source: fictional-cosmos
+  description: Order amounts across tenants for a declared date range.
+  parameters:
+    month_start: { type: date, required: true }
+    as_of: { type: date, required: true }
+  statementByDialect:
+    cosmos:
+      inline: >-
+        SELECT c.tenant, c.id, c.amount FROM orders c
+        WHERE c.ordered_on >= :month_start AND c.ordered_on < :as_of
+  reads:
+    tables: [orders]
+    columns: [tenant, id, amount, ordered_on]
+  result:
+    columns:
+      tenant: { type: string, key: true }
+      id: { type: string, key: true }
+      amount: { type: decimal, scale: 2, unit: USD, additivity: additive }
+    columnOrder: [tenant, id, amount]
+    derivations:
+      total_amount: { op: sum, over: amount }
+  policy:
+    authorization: source_native
+    deniedColumns: [customer_email]
+  limits: { maxRows: 500, maxBytes: 1048576, timeoutMs: 6000 }

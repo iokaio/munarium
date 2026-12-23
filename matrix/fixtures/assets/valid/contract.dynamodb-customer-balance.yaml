@@ -1,0 +1,34 @@
+apiVersion: munarium.ioka.io/v1
+kind: QueryContract
+metadata: { name: customer-balances, version: 1 }
+spec:
+  source: inventory
+  description: Recorded balance entries for one customer through the selected date.
+  parameters:
+    customer: { type: string, required: true }
+    as_of: { type: date, required: true }
+  statementByDialect:
+    dynamodb-partiql:
+      inline: >-
+        SELECT id, version, amount FROM Inventory
+        WHERE id = :customer AND effective_at <= :as_of
+  reads:
+    tables: [Inventory]
+    columns: [id, version, amount, effective_at]
+  result:
+    columns:
+      id: { type: string, key: true }
+      version: { type: int64, key: true }
+      amount: { type: int64 }
+    columnOrder: [id, version, amount]
+    derivations:
+      total_balance: { op: sum, over: amount }
+  policy:
+    deniedColumns: [private_note]
+  verifiedQuestions:
+    - question: What balance entries were recorded for customer-1 through January 2026?
+      parameters: { customer: customer-1, as_of: '2026-01-31' }
+      expect:
+        rows: 2
+        invariants:
+          - { op: sum, over: amount, equals: '300' }

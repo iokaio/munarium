@@ -4,23 +4,28 @@
 claims with their history, controls access to source material, and returns evidence
 that applications can show alongside an answer.
 
-Two components live in this repository, both under the Apache License 2.0. Munarium
-Matrix is developed and released independently from its
-[standalone repository](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md).
+Munarium's components live in this repository, all under the Apache License 2.0.
+Matrix, Lens, the Demo and the client publishing tools were imported from their own
+repositories. Build and test CI runs here; release automation remains separate. See
+[repository layout and migration status](docs/monorepo.md).
 
 | | What it is | Start here |
 |---|---|---|
 | **[server/](server/)** | The governed-memory service: an append-only fact ledger with governance in the write path, hybrid retrieval carrying a provenance envelope on every answer, declarative runbooks, and bring-your-own-key model providers. REST and gRPC, both speaking the Munarium Memory Protocol. | [server/README.md](server/README.md) |
 | **[clients/](clients/)** | The official Server client libraries — Rust, Python, .NET and Java — proven against the Server by the same conformance scenarios. | [clients/README.md](clients/README.md) |
+| **[matrix/](matrix/)** | Munarium Matrix: optional, read-only structured evidence from databases and file exports, with its own service, wire contract and clients. | [matrix/README.md](matrix/README.md) |
+| **[lens/](lens/)** | Munarium Lens: an optional self-hosted embedding and reranking endpoint for the Server. | [lens/README.md](lens/README.md) |
+| **[demo/](demo/)** | Example applications and bundled datasets for evaluation. | [demo/README.md](demo/README.md) |
+| **[clients/release-tools/](clients/release-tools/)** | The client package publishing workflow and planner. | [clients/release-tools/README.md](clients/release-tools/README.md) |
 
 The Server depends on Matrix only through the versioned wire contract and its consumer
-pin, never through a crate or path dependency, and builds and tests from a clean clone
-of this repository alone. Changes to Matrix are made, reviewed and released in its own
-repository; this repository then moves its contract pin.
+pin, never through a crate or path dependency, and its build and tests do not read
+`matrix/`. A change to the Matrix contract reaches the Server only when the Server's
+vendored copy and pin are updated.
 
 Use **Server** for document search, grounded chat and a governed fact ledger. Add
 **Matrix** when answers also need records from PostgreSQL, MySQL, SQL Server or
-immutable file exports. The separate [Munarium Demo](https://github.com/iokaio/munarium-demo)
+immutable file exports. The [Munarium Demo](demo/README.md)
 provides six working applications and bundled datasets for evaluation.
 
 Server **1.6.0** is published on Docker Hub. See the
@@ -119,7 +124,7 @@ The public [iokaio/munarium image on Docker Hub](https://hub.docker.com/r/iokaio
 contains **Munarium Server and the `/mmctl` client**. It supports `linux/amd64` and
 `linux/arm64`; Docker selects the platform automatically. On Windows, use Docker Desktop
 in Linux container mode. Matrix is deployed separately; see the
-[Matrix quickstart](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md#quickstart).
+[Matrix quickstart](matrix/README.md#quickstart).
 
 ```console
 docker pull iokaio/munarium:1.6.0
@@ -324,15 +329,17 @@ and operational history preceding that release is excluded.
 
 **The 1.x compatibility policy** covers additive-only migrations, a stable wire contract under the N/N−1
 policy, and a stable `MUNARIUM_*` configuration contract. Matrix maintains its adapter compatibility
-policy in its [standalone repository](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md). Commercial support is separate; the open-source license
+policy in its [README](matrix/README.md). Commercial support is separate; the open-source license
 does not provide a support service. Current limitations and release changes are in
 [server/CHANGELOG.md](server/CHANGELOG.md), [clients/CHANGELOG.md](clients/CHANGELOG.md), and the
-[Matrix changelog](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/CHANGELOG.md).
+[Matrix](matrix/CHANGELOG.md) and [Lens](lens/CHANGELOG.md) changelogs.
 
 ## Licensing
 
 Apache-2.0 throughout ([LICENSE](LICENSE), [NOTICE](NOTICE)). The names are not part of that grant:
 [TRADEMARK.md](TRADEMARK.md) says what you may do without asking, which is most things.
+The historical and patent records bundled with the Demo keep their original rights:
+[demo/data/RIGHTS.md](demo/data/RIGHTS.md) records the terms of each dataset.
 
 **Munarium Enterprise** is a separate, proprietary distribution built from this software —
 certified builds, supported deployment architectures, upgrade tooling, long-term support, and the

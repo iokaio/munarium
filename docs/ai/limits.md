@@ -9,7 +9,8 @@ its source. The running record of limitations is the
 
 - Server 1.6.0 was published on 9 December 2026. See the
   [client registry status](../../clients/README.md#installation-and-publication) for 1.6.0 packages.
-- Matrix 1.6.0 and Lens 1.6.0 are published from their own repositories. Lens production
+- Matrix 1.6.0 and Lens 1.6.0 were published from their original repositories, and their release
+  workflows [have not moved here](../monorepo.md#what-has-not-moved-yet). Lens production
   qualification is pending.
 - Behavior that is new in 1.5.2 (semantic dimensions other than 1,024) is refused by Server
   1.5.1 and 1.5.0. Check `GET /version` before relying on it.

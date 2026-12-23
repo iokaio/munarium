@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+*
+!Dockerfile
+!requirements.lock
+!pyproject.toml
+!time_slice_demo/
+!time_slice_demo/*.py
+!tests/
+!tests/*.py
+**/__pycache__/

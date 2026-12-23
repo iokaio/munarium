@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: Apache-2.0
+services:
+  server:
+    environment:
+      MUNARIUM_CONSOLE_SESSIONS: enabled
+      MUNARIUM_CONSOLE_AUTH: ${DEMO_PROXY_CONSOLE_AUTH:-proxy}
+      MUNARIUM_INSTANCE_ID: demo-proxy-server
+      MUNARIUM_REPLICA_COUNT: "1"
+      MUNARIUM_CONSOLE_OIDC_ISSUER: https://issuer.localhost:${DEMO_ISSUER_PORT:-19443}
+      MUNARIUM_CONSOLE_OIDC_JWKS_URL: https://issuer:${DEMO_ISSUER_PORT:-19443}/jwks
+      MUNARIUM_CONSOLE_OIDC_AUDIENCE: demo-console
+      MUNARIUM_CONSOLE_IDENTITY_MAP_FILE: /fixtures/identity.yaml
+    volumes:
+      - ./tools/demo-tls/identity.yaml:/fixtures/identity.yaml:ro
+  issuer:
+    image: node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+    profiles: [proxy-sign-on]
+    user: "65532:65532"
+    depends_on:
+      tls-distribute: {condition: service_completed_successfully}
+    command: [node, /fixtures/issuer.mjs]
+    environment:
+      Q01_ISSUER: https://issuer.localhost:${DEMO_ISSUER_PORT:-19443}
+      Q01_CLIENT_ID: demo-console
+      Q01_CALLBACK: https://localhost:${DEMO_PROXY_PORT:-4180}/oauth2/callback
+      SMOKE_OIDC_SECRET: ${DEMO_PROXY_CLIENT_SECRET:?Set a local issuer client secret}
+    ports: ["127.0.0.1:${DEMO_ISSUER_PORT:-19443}:${DEMO_ISSUER_PORT:-19443}"]
+    networks:
+      default:
+        aliases: [issuer.localhost]
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: issuer}
+      - ./tools/demo-tls/issuer.mjs:/fixtures/issuer.mjs:ro
+  console-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.12.0@sha256:786bed0f000c0f8a7b31619244ebab02406a8856a4faf3f5fb1df61fbd6c30ed
+    profiles: [proxy-sign-on]
+    user: "65532:65532"
+    depends_on:
+      tls-distribute: {condition: service_completed_successfully}
+      issuer: {condition: service_started}
+      server: {condition: service_started}
+    restart: on-failure
+    command: [--alpha-config=/etc/oauth2-proxy/proxy.yaml]
+    environment:
+      SSL_CERT_FILE: /tls/ca.crt
+      DEMO_ISSUER_URL: https://issuer.localhost:${DEMO_ISSUER_PORT:-19443}
+      DEMO_PROXY_CLIENT_SECRET: ${DEMO_PROXY_CLIENT_SECRET:?Set a local issuer client secret}
+      OAUTH2_PROXY_COOKIE_SECRET: ${DEMO_PROXY_COOKIE_SECRET:?Set a local proxy cookie secret}
+      OAUTH2_PROXY_REDIRECT_URL: https://localhost:${DEMO_PROXY_PORT:-4180}/oauth2/callback
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      OAUTH2_PROXY_REQUEST_LOGGING: "false"
+      OAUTH2_PROXY_AUTH_LOGGING: "false"
+      OAUTH2_PROXY_SKIP_AUTH_ROUTES: GET=^/$
+    ports: ["127.0.0.1:${DEMO_PROXY_PORT:-4180}:4180"]
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: proxy}
+      - ./tools/demo-tls/proxy.yaml:/etc/oauth2-proxy/proxy.yaml:ro

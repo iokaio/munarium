@@ -1,0 +1,557 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Lens release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Checked-in version (without v)
+        required: true
+        type: string
+      publish:
+        description: Publish the certified release
+        required: true
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: lens-release-${{ github.repository }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ steps.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require dispatch from main
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo 'Release dispatch must use main.' >&2
+            exit 1
+          fi
+      - id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_plan.py
+      - name: Check Docker Hub tag availability
+        env:
+          VERSION: ${{ inputs.version }}
+          REVISION: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from scripts.release_dockerhub import Hub
+          hub = Hub()
+          tags = hub.tags()
+          for suffix in ('', '-cuda'):
+              for tag in (os.environ['VERSION'] + suffix, 'sha-' + os.environ['REVISION'] + suffix):
+                  if tag in tags:
+                      print(f'{tag}: {hub.digest(tag)} (must match the certified digest)')
+          PY
+
+  build:
+    needs: [plan, prepare-models]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: baked-models
+          path: ${{ runner.temp }}/lens-models
+      - name: Build native image and extract its binary
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          case "$ARCH" in amd64) ort_platform=linux-x64 ;; arm64) ort_platform=linux-arm64 ;; *) exit 1 ;; esac
+          python3 scripts/onnxruntime_package.py --kind cpu --platform "$ort_platform" --output "$RUNNER_TEMP/ort-cpu" --verify-signature --save-package ort-package.nupkg
+          python3 scripts/verify_baked_models.py --root "$RUNNER_TEMP/lens-models"
+          docker build --build-context lens-models="$RUNNER_TEMP/lens-models" --build-arg "SOURCE_REVISION=$REVISION" -t lens:build .
+          skopeo copy --format oci docker-daemon:lens:build "oci:oci-$ARCH:release"
+          tar -cf "oci-$ARCH.tar" "oci-$ARCH"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: platform-${{ matrix.arch }}
+          path: |
+            oci-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  build-cuda:
+    needs: [plan, prepare-models]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: baked-models
+          path: ${{ runner.temp }}/lens-models
+      - name: Build CUDA image without a GPU
+        env:
+          REVISION: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          python3 scripts/onnxruntime_package.py --kind cuda --platform linux-x64 --output "$RUNNER_TEMP/ort-cuda" --verify-signature --save-package ort-package.nupkg
+          python3 scripts/verify_baked_models.py --root "$RUNNER_TEMP/lens-models"
+          docker build -f Dockerfile.cuda --build-context lens-models="$RUNNER_TEMP/lens-models" --build-arg "SOURCE_REVISION=$REVISION" -t lens:cuda-build .
+          skopeo copy --format oci docker-daemon:lens:cuda-build oci-archive:oci-cuda.tar:release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: platform-cuda-amd64
+          path: oci-cuda.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  prepare-models:
+    needs: plan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/lens-model-cache
+          key: lens-models-${{ hashFiles('docs/design/gte-manifests/*.json') }}
+      - name: Prepare verified model files
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare_models.py --output "$RUNNER_TEMP/lens-models" --cache "$RUNNER_TEMP/lens-model-cache"
+          python3 scripts/verify_baked_models.py --root "$RUNNER_TEMP/lens-models"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: baked-models
+          path: ${{ runner.temp }}/lens-models/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    needs: [plan, build, build-cuda]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.assemble.outputs.digest }}
+      cuda_digest: ${{ steps.assemble.outputs.cuda_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: platform-*
+          merge-multiple: true
+          path: platform
+      - id: assemble
+        run: |
+          set -euo pipefail
+          tar -xf platform/oci-amd64.tar
+          rm platform/oci-amd64.tar
+          tar -xf platform/oci-arm64.tar
+          rm platform/oci-arm64.tar
+          mkdir oci-cuda
+          tar -xf platform/oci-cuda.tar -C oci-cuda
+          rm platform/oci-cuda.tar
+          python3 scripts/release_oci.py assemble oci-amd64 oci-arm64 image
+          python3 scripts/release_oci.py verify-cuda oci-cuda
+          mkdir dist
+          tar -cf dist/image.tar image
+          rm -rf image oci-amd64 oci-arm64
+          tar -cf dist/cuda-image.tar oci-cuda
+          rm -rf oci-cuda
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-candidate
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  check-tags:
+    needs: [plan, assemble]
+    if: needs.plan.outputs.version != '0.0.0'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Refuse immutable tags with different digests
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.sha }}
+          DIGEST: ${{ needs.assemble.outputs.digest }}
+          CUDA_DIGEST: ${{ needs.assemble.outputs.cuda_digest }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from scripts.release_dockerhub import Hub, check
+          registry = Hub()
+          for variant, digest in (('cpu', os.environ['DIGEST']), ('cuda', os.environ['CUDA_DIGEST'])):
+              check(registry, os.environ['VERSION'], os.environ['REVISION'], digest, variant)
+          PY
+
+  certify:
+    needs: [plan, assemble]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            trivy_arch: 64bit
+            trivy_sha: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            trivy_arch: ARM64
+            trivy_sha: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-candidate
+          path: dist
+      - name: Run the lens-cpu checks
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo fmt --all --check
+          cargo clippy --locked --offline --all-targets -- -D warnings
+          cargo test --locked --offline
+          cargo build --locked --offline
+      - name: Verify and test the assembled platform
+        env:
+          DIGEST: ${{ needs.assemble.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+          TRIVY_ARCH: ${{ matrix.trivy_arch }}
+          TRIVY_SHA: ${{ matrix.trivy_sha }}
+        run: |
+          set -euo pipefail
+          tar -xf dist/image.tar
+          python3 scripts/release_oci.py verify image "$DIGEST"
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          skopeo --override-arch "$ARCH" copy oci:image:release docker-daemon:lens:certify
+          cid=$(docker create lens:certify)
+          docker cp "$cid:/models" image-models
+          docker rm "$cid"
+          python3 scripts/verify_baked_models.py --root image-models --precision int8
+          # Lens serves TLS by default: smoke it over HTTPS with a throwaway set.
+          tls="$RUNNER_TEMP/lens-smoke-tls"
+          python3 scripts/generate_tls.py --out "$tls" --days 1
+          # The image runs as 65532:65532; only that user may read the key.
+          sudo chown 65532:65532 "$tls/lens.key"
+          docker run -d --name lens-smoke --network host -v "$tls:/run/lens-tls:ro" -e LENS_HOST=0.0.0.0 -e LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=1 -e LENS_TLS_CERT_FILE=/run/lens-tls/lens.crt -e LENS_TLS_KEY_FILE=/run/lens-tls/lens.key lens:certify
+          trap 'docker rm -f lens-smoke >/dev/null 2>&1 || true; sudo rm -rf "$tls"' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --cacert "$tls/ca.crt" https://localhost:8787/healthz >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --cacert "$tls/ca.crt" https://localhost:8787/healthz >/dev/null
+          if curl --silent --max-time 5 http://127.0.0.1:8787/healthz >/dev/null; then
+            echo 'Lens answered plain HTTP on its TLS port' >&2
+            exit 1
+          fi
+          python3 scripts/release_model_smoke.py --url https://localhost:8787 --ca-file "$tls/ca.crt"
+          archive="$RUNNER_TEMP/trivy.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-${TRIVY_ARCH}.tar.gz"
+          echo "$TRIVY_SHA  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-report.json" lens:certify
+          python3 scripts/check_trivy_report.py "$RUNNER_TEMP/trivy-report.json" debian
+          printf 'architecture=%s\nimage=%s\nsource=%s\nchecks=lens-cpu,smoke,trivy\n' "$ARCH" "$DIGEST" "$GITHUB_SHA" > "evidence-$ARCH.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: evidence-${{ matrix.arch }}
+          path: evidence-${{ matrix.arch }}.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  certify-cuda:
+    needs: [plan, assemble]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-candidate
+          path: dist
+      - name: Verify and smoke test the CUDA image without a GPU
+        env:
+          CUDA_DIGEST: ${{ needs.assemble.outputs.cuda_digest }}
+        run: |
+          set -euo pipefail
+          rm -f dist/image.tar
+          tar -xf dist/cuda-image.tar
+          rm dist/cuda-image.tar
+          python3 scripts/release_oci.py verify-cuda oci-cuda "$CUDA_DIGEST"
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          skopeo copy oci:oci-cuda:release docker-daemon:lens:cuda-certify
+          rm -rf oci-cuda
+          cid=$(docker create lens:cuda-certify)
+          docker cp "$cid:/models" image-models
+          docker rm "$cid"
+          python3 scripts/verify_baked_models.py --root image-models
+          # Lens serves TLS by default: smoke it over HTTPS with a throwaway set.
+          tls="$RUNNER_TEMP/lens-cuda-smoke-tls"
+          python3 scripts/generate_tls.py --out "$tls" --days 1
+          # The image runs as 65532:65532; only that user may read the key.
+          sudo chown 65532:65532 "$tls/lens.key"
+          docker run -d --name lens-cuda-smoke --network host -v "$tls:/run/lens-tls:ro" -e LENS_HOST=0.0.0.0 -e LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=1 -e LENS_TLS_CERT_FILE=/run/lens-tls/lens.crt -e LENS_TLS_KEY_FILE=/run/lens-tls/lens.key lens:cuda-certify
+          trap 'docker rm -f lens-cuda-smoke >/dev/null 2>&1 || true; sudo rm -rf "$tls"' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --cacert "$tls/ca.crt" https://localhost:8787/healthz >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --cacert "$tls/ca.crt" https://localhost:8787/healthz >/dev/null
+          if curl --silent --max-time 5 http://127.0.0.1:8787/healthz >/dev/null; then
+            echo 'Lens answered plain HTTP on its TLS port' >&2
+            exit 1
+          fi
+          python3 scripts/release_model_smoke.py --url https://localhost:8787 --ca-file "$tls/ca.crt"
+          archive="$RUNNER_TEMP/trivy-cuda.tar.gz"
+          curl -fsSL -o "$archive" 'https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz'
+          echo 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  '"$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-report.json" lens:cuda-certify
+          python3 scripts/check_trivy_report.py "$RUNNER_TEMP/trivy-report.json" ubuntu
+          printf 'architecture=amd64\nimage=%s\nsource=%s\nchecks=cuda-build,smoke-no-gpu,trivy\n' "$CUDA_DIGEST" "$GITHUB_SHA" > evidence-cuda.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: evidence-cuda
+          path: evidence-cuda.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  evidence:
+    needs: [plan, assemble, certify, certify-cuda]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.evidence.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: evidence-*
+          merge-multiple: true
+          path: evidence
+      - id: evidence
+        env:
+          DIGEST: ${{ needs.assemble.outputs.digest }}
+          CUDA_DIGEST: ${{ needs.assemble.outputs.cuda_digest }}
+          REVISION: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            grep -Fx "architecture=$arch" "evidence/evidence-$arch.txt"
+            grep -Fx "image=$DIGEST" "evidence/evidence-$arch.txt"
+            grep -Fx "source=$REVISION" "evidence/evidence-$arch.txt"
+            grep -Fx 'checks=lens-cpu,smoke,trivy' "evidence/evidence-$arch.txt"
+          done
+          grep -Fx "image=$CUDA_DIGEST" evidence/evidence-cuda.txt
+          grep -Fx "source=$REVISION" evidence/evidence-cuda.txt
+          grep -Fx 'checks=cuda-build,smoke-no-gpu,trivy' evidence/evidence-cuda.txt
+          cat evidence/evidence-amd64.txt evidence/evidence-arm64.txt evidence/evidence-cuda.txt > release-evidence.txt
+          python3 scripts/model_inventory.py
+          python3 -c 'import json,pathlib; p=pathlib.Path("release-evidence.txt"); pathlib.Path("release-evidence.json").write_text(json.dumps({"evidence": p.read_text()}) + "\n")'
+          echo "digest=$(sha256sum release-evidence.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          cat release-evidence.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-evidence
+          path: |
+            release-evidence.txt
+            release-evidence.json
+            sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: inputs.publish
+    needs: [plan, assemble, check-tags, certify, certify-cuda, evidence]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      digest: ${{ needs.assemble.outputs.digest }}
+      cuda_digest: ${{ needs.assemble.outputs.cuda_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-candidate
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-evidence
+          path: dist
+      - name: Recheck the certified bytes
+        env:
+          DIGEST: ${{ needs.assemble.outputs.digest }}
+          CUDA_DIGEST: ${{ needs.assemble.outputs.cuda_digest }}
+          EVIDENCE_DIGEST: ${{ needs.evidence.outputs.digest }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$VERSION" != 0.0.0
+          remote_tag=$(git ls-remote origin "refs/tags/v$VERSION^{}")
+          test "$remote_tag" = "$(printf '%s\trefs/tags/v%s^{}' "$REVISION" "$VERSION")"
+          echo "$EVIDENCE_DIGEST  dist/release-evidence.txt" | sha256sum -c -
+          python3 -c 'import json,pathlib; assert json.loads(pathlib.Path("dist/release-evidence.json").read_text()) == {"evidence": pathlib.Path("dist/release-evidence.txt").read_text()}'
+          test "$(sed -n 's/^sbom-sha256=//p' dist/release-evidence.txt)" = "$(sha256sum dist/sbom.cdx.json | cut -d' ' -f1)"
+          tar -xf dist/image.tar
+          tar -xf dist/cuda-image.tar
+          python3 scripts/release_oci.py verify image "$DIGEST"
+          python3 scripts/release_oci.py verify-cuda oci-cuda "$CUDA_DIGEST"
+      - uses: sigstore/cosign-installer@d7543c93d881b35a8faa02e8e3605f69b7a1ce62 # v3.10.0
+        with:
+          cosign-release: v2.6.6
+      - name: Stage, sign, attest and promote certified images
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.sha }}
+          DIGEST: ${{ needs.assemble.outputs.digest }}
+          CUDA_DIGEST: ${{ needs.assemble.outputs.cuda_digest }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io -u "$DOCKERHUB_USERNAME" --password-stdin
+          bash scripts/install_release_crane.sh
+          export PATH="$RUNNER_TEMP:$PATH"
+          python3 scripts/release_dockerhub.py stage --version "$VERSION" --revision "$REVISION" --digest "$DIGEST" --layout image
+          python3 scripts/release_dockerhub.py stage --version "$VERSION" --revision "$REVISION" --digest "$CUDA_DIGEST" --layout oci-cuda --variant cuda
+          python3 scripts/release_dockerhub.py promote --version "$VERSION" --revision "$REVISION" --digest "$DIGEST"
+          python3 scripts/release_dockerhub.py promote --version "$VERSION" --revision "$REVISION" --digest "$CUDA_DIGEST" --variant cuda
+
+  verify-pulled:
+    if: inputs.publish
+    needs: [publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            variant: cpu
+            trivy_arch: 64bit
+            trivy_sha: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+          - runner: ubuntu-24.04-arm
+            variant: cpu
+            trivy_arch: ARM64
+            trivy_sha: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+          - runner: ubuntu-24.04
+            variant: cuda
+            trivy_arch: 64bit
+            trivy_sha: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@d7543c93d881b35a8faa02e8e3605f69b7a1ce62 # v3.10.0
+        with:
+          cosign-release: v2.6.6
+      - name: Verify and smoke test the pulled image
+        env:
+          CPU_DIGEST: ${{ needs.publish.outputs.digest }}
+          CUDA_DIGEST: ${{ needs.publish.outputs.cuda_digest }}
+          VARIANT: ${{ matrix.variant }}
+          TRIVY_ARCH: ${{ matrix.trivy_arch }}
+          TRIVY_SHA: ${{ matrix.trivy_sha }}
+        run: |
+          set -euo pipefail
+          digest="$CPU_DIGEST"
+          if [ "$VARIANT" = cuda ]; then digest="$CUDA_DIGEST"; fi
+          image="docker.io/iokaio/munarium-lens@$digest"
+          identity='https://github.com/iokaio/munarium-lens/.github/workflows/release.yml@refs/heads/main'
+          issuer='https://token.actions.githubusercontent.com'
+          cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image"
+          for predicate in cyclonedx https://ioka.io/munarium-lens/release-evidence/v1; do
+            cosign verify-attestation --check-claims=true --type "$predicate" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image"
+          done
+          docker pull "$image"
+          # Lens serves TLS by default: smoke it over HTTPS with a throwaway set.
+          tls="$RUNNER_TEMP/lens-pulled-tls"
+          python3 scripts/generate_tls.py --out "$tls" --days 1
+          # The image runs as 65532:65532; only that user may read the key.
+          sudo chown 65532:65532 "$tls/lens.key"
+          docker run -d --name lens-pulled --network host -v "$tls:/run/lens-tls:ro" -e LENS_HOST=0.0.0.0 -e LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=1 -e LENS_TLS_CERT_FILE=/run/lens-tls/lens.crt -e LENS_TLS_KEY_FILE=/run/lens-tls/lens.key "$image"
+          trap 'docker rm -f lens-pulled >/dev/null 2>&1 || true; sudo rm -rf "$tls"' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --cacert "$tls/ca.crt" https://localhost:8787/healthz >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --cacert "$tls/ca.crt" https://localhost:8787/healthz >/dev/null
+          if curl --silent --max-time 5 http://127.0.0.1:8787/healthz >/dev/null; then
+            echo 'Lens answered plain HTTP on its TLS port' >&2
+            exit 1
+          fi
+          python3 scripts/release_model_smoke.py --url https://localhost:8787 --ca-file "$tls/ca.crt"
+          archive="$RUNNER_TEMP/trivy-pulled.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-${TRIVY_ARCH}.tar.gz"
+          echo "$TRIVY_SHA  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-report.json" "$image"
+          distro=debian
+          if [ "$VARIANT" = cuda ]; then distro=ubuntu; fi
+          python3 scripts/check_trivy_report.py "$RUNNER_TEMP/trivy-report.json" "$distro"

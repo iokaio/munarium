@@ -135,3 +135,6 @@ docs/lab/integration/.env
 docs/lab/integration/results*.json
 docs/lab/integration/ledger-results.json
 docs/lab/integration/exports/
+
+# Local operator shortcuts for manual GitHub Actions runs.
+/ciscripts/

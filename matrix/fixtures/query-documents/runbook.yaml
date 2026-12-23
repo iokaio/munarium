@@ -1,0 +1,14 @@
+apiVersion: munarium.ioka.io/v1
+kind: Runbook
+metadata: { name: query-document-fixture, version: 1 }
+spec:
+  collections:
+    - name: query-document-fixture
+      shape: query-document-fixture@1
+      accessLevel: 0
+      sources: { filenamePrefix: "reports/fictional-pipeline/" }
+  steps:
+    - resolveSources: {}
+    - buildIndex: {}
+    - verify: {}
+    - cutover: { approval: required }

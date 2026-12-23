@@ -30,6 +30,34 @@ jobs:
 
 
 class ReleaseWorkflowTest(unittest.TestCase):
+    def test_rehearsal_only_calls_manual_read_only_ci(self):
+        root = Path(__file__).resolve().parents[1]
+        workflows = root / '.github/workflows'
+        rehearsal = workflows / 'ci-rehearsal.yml'
+        doc = yaml.load(rehearsal.read_text(encoding='utf-8'), Loader=Loader)
+        self.assertEqual(set(doc['on']), {'workflow_dispatch'})
+        self.assertEqual(set(doc['on']['workflow_dispatch']['inputs']), {'stage'})
+        calls = {job['uses'] for job in doc['jobs'].values() if 'uses' in job}
+        self.assertEqual(calls, {f'./.github/workflows/{name}.yml' for name in (
+            'server-ci', 'clients-ci', 'matrix-ci', 'matrix-server-contract',
+            'lens-ci', 'demo-ci', 'client-planner-ci',
+        )})
+        for path in [rehearsal, *(root / call for call in calls)]:
+            with self.subTest(workflow=path.name):
+                workflow = yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)
+                if path != rehearsal:
+                    self.assertEqual(set(workflow['on']), {'workflow_dispatch', 'workflow_call'})
+                for job in workflow['jobs'].values():
+                    self.assertEqual(job['permissions'], {'contents': 'read'})
+                    self.assertNotIn('environment', job)
+                    self.assertNotEqual(job.get('secrets'), 'inherit')
+                    if path != rehearsal:
+                        self.assertNotIn('uses', job)
+                    for step in job.get('steps', []):
+                        if 'docker/build-push-action@' in step.get('uses', ''):
+                            self.assertFalse(step['with'].get('push', False))
+                        self.assertNotRegex(step.get('run', ''), r'\b(docker push|cargo publish|twine upload|nuget push|gh release create)\b')
+
     def test_upgrade_inventory_requires_each_semantic_migration_and_tls_check(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'evidence.py'

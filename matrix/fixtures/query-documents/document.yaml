@@ -1,0 +1,20 @@
+apiVersion: munarium.ioka.io/v1
+kind: QueryDocument
+metadata: { name: fictional-pipeline, version: 1 }
+spec:
+  outputPrefix: reports/fictional-pipeline
+  authorizationClass: { accessLevel: 0, compartments: [] }
+  slices: { dates: ["2026-09-30", "2026-10-31"] }
+  sections:
+    - name: joined
+      contract: query-document-joined@1
+      sourceClass: readers
+      parameters:
+        account_id: { type: int64, value: "1" }
+        as_of: { slice: true }
+    - name: events
+      contract: query-document-events@1
+      sourceClass: readers
+      parameters:
+        account_id: { type: int64, value: "1" }
+        as_of: { slice: true }

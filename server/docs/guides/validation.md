@@ -63,7 +63,13 @@ of the workflow, preserving triggers, paths, permissions, runner assignments,
 services, independent jobs and their commands. New runner/checker self-tests are
 explicit additions. It also requires byte-identical root agent guidance.
 
-The Stage 1 baseline update includes the separate `platform-authority` job and
+The monorepo baseline replaces push and pull-request path filters (including the
+Python platform paths) with manual dispatch and a call from the
+[full rehearsal](../../../docs/monorepo.md#build-and-test-ci). The caller can
+forward the two existing optional Docker Hub pull credentials. All five jobs,
+their permissions, services, prerequisites, commands and catalog entries are unchanged.
+
+The Stage 1 baseline update included the separate `platform-authority` job and
 the Python live-test/dependency path triggers. The job provisions an isolated
 PostgreSQL service, runs memory and PostgreSQL authority tests (explicitly selecting
 the ignored database tests), exercises Server authority handlers, and runs real

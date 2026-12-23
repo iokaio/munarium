@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "munarium-matrix-adapter-cosmos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Read-only Azure Cosmos DB for NoSQL adapter for Munarium Matrix"
+
+[dependencies]
+munarium-matrix-adapter.workspace = true
+munarium-matrix-core.workspace = true
+munarium-matrix-types.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+ring = "0.17"
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+tokio = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+axum.workspace = true
+munarium-matrix-server-client.workspace = true
+munarium-matrix-workers.workspace = true

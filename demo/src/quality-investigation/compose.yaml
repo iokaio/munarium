@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: Apache-2.0
+x-trust: &trust
+  type: volume
+  source: demo-tls
+  target: /trust
+  read_only: true
+  volume: {subpath: trust}
+
+x-runner: &runner
+  image: ${COMPOSE_PROJECT_NAME}-quality-runner
+  build: .
+  environment: &runtime
+    MUNARIUM_REST_URL: https://server:8080
+    MUNARIUM_CA_BUNDLE_FILE: /trust/ca.crt
+    SSL_CERT_FILE: /trust/ca.crt
+    MUNARIUM_TEST_CA_BUNDLE_FILE: /trust/ca.crt
+    JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/trust/cacerts
+  volumes:
+    - *trust
+    - inputs:/inputs:ro
+    - credentials:/credentials:ro
+    - ../../artifacts/quality-investigation:/work
+include:
+  - ../../tools/demo-tls/compose.yaml
+
+services:
+  tls-java:
+    image: eclipse-temurin:21-jdk@sha256:1f79c73404fb0cccf9a3459eda22892f368d994b1028d6fb1ae871c1f49749a6
+    depends_on:
+      tls-distribute: {condition: service_completed_successfully}
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        cp "$${JAVA_HOME}/lib/security/cacerts" /trust/cacerts.new
+        keytool -importcert -noprompt -alias munarium-demo -file /trust/ca.crt -keystore /trust/cacerts.new -storepass changeit
+        mv /trust/cacerts.new /trust/cacerts
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /trust
+        volume: {subpath: trust}
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    environment: {POSTGRES_USER: quality, POSTGRES_PASSWORD: quality-local-only, POSTGRES_DB: quality}
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U quality -d quality']
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  server:
+    image: iokaio/munarium:1.6.0@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36
+    depends_on:
+      tls-bridge: {condition: service_started}
+      tls-java: {condition: service_completed_successfully}
+      tls-distribute: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+    environment:
+      MUNARIUM_TLS_CERT_FILE: /tls/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/server.key
+      MUNARIUM_CA_BUNDLE_FILE: /tls/ca.crt
+      MUNARIUM_STORE: postgres
+      MUNARIUM_SOURCE_STORE: pg
+      MUNARIUM_RETRIEVAL_MODE: postgres
+      MUNARIUM_DATABASE_URL: postgres://quality:quality-local-only@postgres:5432/quality
+      MUNARIUM_AUTH_MODE: static
+      MUNARIUM_STATIC_TOKENS: quality-rw:quality:rw,quality-ro:quality:ro,quality-mgmt:quality:mgmt
+      MUNARIUM_TOKEN_SECRET: quality-local-only-signing-secret-at-least-32-bytes
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: server}
+  provider-fixture:
+    <<: *runner
+    environment:
+      SSL_CERT_FILE: /trust/ca.crt
+      JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/trust/cacerts
+    volumes:
+      - *trust
+    command: [provider]
+  faults:
+    <<: *runner
+    environment:
+      SSL_CERT_FILE: /trust/ca.crt
+      JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/trust/cacerts
+    volumes:
+      - *trust
+    command: [faults]
+  generator:
+    <<: *runner
+    environment: {DEMO_PROFILE: '${DEMO_PROFILE:-default}'}
+    network_mode: none
+    volumes: [inputs:/inputs, oracle:/oracle]
+    command: [generate]
+  bootstrap:
+    <<: *runner
+    environment:
+      <<: *runtime
+      MUNARIUM_TOKEN: quality-rw
+      MUNARIUM_MGMT_TOKEN: quality-mgmt
+    volumes:
+      - *trust
+      - inputs:/inputs:ro
+      - credentials:/credentials
+      - ../../artifacts/quality-investigation:/work
+    command: [bootstrap, fixture, --approve]
+  app:
+    <<: *runner
+    command: [packet, /work/manual/case-001, case-001, baseline]
+  writer:
+    <<: *runner
+    environment: {<<: *runtime, MUNARIUM_TOKEN: quality-rw}
+    volumes:
+      - inputs:/inputs:ro
+      - credentials:/credentials
+      - '../../artifacts/quality-investigation:/work'
+      - *trust
+    command: [correct, case-001, "2", reviewer, Reviewed]
+  unit:
+    <<: *runner
+    environment: {}
+    network_mode: none
+    volumes:
+      - '../../artifacts/quality-investigation:/work'
+    entrypoint: [sh, /app/coordinator.sh]
+    command: [unit]
+  tests:
+    <<: *runner
+    environment:
+      <<: *runtime
+      MUNARIUM_GRPC_URL: https://server:50051
+      MUNARIUM_TOKEN: quality-rw
+      MUNARIUM_MGMT_TOKEN: quality-mgmt
+    volumes:
+      - *trust
+      - inputs:/inputs:ro
+      - oracle:/oracle:ro
+      - credentials:/credentials
+      - ../../artifacts/quality-investigation:/work
+    entrypoint: [sh, /app/coordinator.sh]
+    command: [controlled]
+volumes:
+  inputs:
+  oracle:
+  credentials:
+  database:

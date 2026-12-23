@@ -1,0 +1,13 @@
+{
+  "snapshotId": "public-v1",
+  "format": "csv",
+  "keys": ["id"],
+  "schema": [
+    { "name": "id", "type": "int64" },
+    { "name": "title", "type": "string" },
+    { "name": "amount", "type": "decimal", "scale": 2 },
+    { "name": "internal_note", "type": "string" },
+    { "name": "effective_on", "type": "date" }
+  ],
+  "files": [{ "path": "rows.csv", "sha256": "f120c82e7a4b165411491e07a6b1a1be2d7047fba7db977a1ba508ee7312a694", "rows": 2 }]
+}

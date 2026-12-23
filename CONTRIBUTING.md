@@ -34,7 +34,8 @@ You must have the right to submit every file in the pull request.
 2. Run the gates for the component you touched, below. Every new source file carries
    `SPDX-License-Identifier: Apache-2.0` on its first line — the second, after a shebang or an XML
    declaration — and `check_license.py` at the repository root names any file that does not.
-3. Open a pull request against `main`. CI runs the offline suites with no private credential, and
+3. Open a pull request against `main`. DCO and repository hygiene run automatically. Builds and
+   tests run on manual dispatch. CI runs the offline suites with no private credential, and
    builds a server from your branch for the live tiers. Disposable test services may use
    synthetic identities and test-only keys with no production trust. Pull requests receive
    no production credentials, deployed-environment access or release authority.
@@ -49,7 +50,14 @@ You must have the right to submit every file in the pull request.
 | `clients/python` | `ruff check`, `ruff format --check`, `mypy`, `pytest` |
 | `clients/dotnet` | `dotnet build` (warnings are errors), `dotnet test` |
 | `clients/java` | `./gradlew build` |
+| `clients/release-tools` | From that directory: the gates in [its contributing guide](clients/release-tools/CONTRIBUTING.md#gates) |
+| `matrix/` | From that directory: `.\test.ps1` (offline) and `-Gates`, then the rest of [its gates](matrix/CONTRIBUTING.md#gates) |
+| `lens/` | From that directory: the commands in [its contributing guide](lens/CONTRIBUTING.md) |
+| `demo/` | From that directory: the commands in [its contributing guide](demo/CONTRIBUTING.md) |
 | Everything | `py check_license.py` and `py clients/check_compatibility.py` from the repository root |
+
+Report local results in the pull request. See [build and test CI](docs/monorepo.md#build-and-test-ci)
+for the automated checks on imported components.
 
 Rules the gates enforce that are easy to trip:
 
@@ -63,10 +71,10 @@ Rules the gates enforce that are easy to trip:
   an edit stops the server booting against any existing database.
 - **The kernel stays pure.** CI rejects any change that lets `munarium-core` depend on the web,
   database or HTTP-client layers.
-- **Server and Matrix stay independent.** Matrix has its own
-  [repository](https://github.com/iokaio/munarium-matrix); the two talk over a wire contract, not a
-  crate edge. Server builds and tests from a clone without Matrix. Make Matrix changes in its
-  repository under its own contribution rules; the Server consumes them by moving its contract pin.
+- **Server and Matrix stay independent.** They share a repository but talk over a wire contract, not
+  a crate edge, and the Server builds and tests without reading `matrix/`. Make Matrix changes in
+  `matrix/`. A contract change reaches the Server only when its vendored copy and
+  [contract pin](server/contract/README.md) are updated.
 - **The contract directories are not hand-edited.** `server/contract/matrix/` is a locked vendored
   copy; a change arrives as a re-cut, not an edit.
 

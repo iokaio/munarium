@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Full CI rehearsal (no publishing)
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Run through this stage, including prerequisites
+        type: choice
+        required: true
+        default: all
+        options: [all, packages, images, native, assemble, certify, lens-images]
+
+permissions: {}
+
+jobs:
+  server:
+    if: inputs.stage != 'lens-images' && inputs.stage != 'packages'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/server-ci.yml
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+  clients:
+    if: inputs.stage != 'lens-images'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/clients-ci.yml
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+  planner:
+    if: inputs.stage == 'all' || inputs.stage == 'packages'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/client-planner-ci.yml
+  matrix-ci:
+    if: inputs.stage != 'lens-images'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/matrix-ci.yml
+  contract:
+    if: inputs.stage != 'lens-images' && inputs.stage != 'packages'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/matrix-server-contract.yml
+  lens:
+    if: inputs.stage == 'all' || inputs.stage == 'images' || inputs.stage == 'lens-images'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lens-ci.yml
+  demo:
+    if: inputs.stage == 'all' || inputs.stage == 'images'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/demo-ci.yml
+
+  native:
+    if: inputs.stage != 'packages' && inputs.stage != 'lens-images'
+    needs: [server, clients, matrix-ci, contract]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [server, matrix]
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Build the native OCI archive with SBOM and provenance
+        working-directory: ${{ matrix.component }}
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          docker buildx build --platform "linux/$ARCH" \
+            --build-arg "SOURCE_REVISION=$GITHUB_SHA" --build-arg "BUILD_VERSION=$version" \
+            --sbom=SELECT_CATALOGERS=+rust-cargo-lock-cataloger --provenance=mode=max \
+            --output "type=oci,dest=$RUNNER_TEMP/$ARCH.tar" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.component }}-native-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  assemble:
+    if: inputs.stage != 'native'
+    needs: native
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [server, matrix]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ${{ matrix.component }}-native-*
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Assemble and audit the multi-platform index
+        working-directory: ${{ matrix.component }}
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "$COMPONENT" = server ]; then
+            python3 deploy/publication/assemble.py --amd64 "$RUNNER_TEMP/amd64.tar" --arm64 "$RUNNER_TEMP/arm64.tar" \
+              --output candidate.tar --version "$version" --revision "$GITHUB_SHA"
+          else
+            python3 scripts/release/oci.py assemble candidate.tar "$RUNNER_TEMP/amd64.tar" "$RUNNER_TEMP/arm64.tar"
+            python3 scripts/release/oci.py audit candidate.tar audit --revision "$GITHUB_SHA" --version "$version"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.component }}-candidate
+          path: ${{ matrix.component }}/candidate.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  certify:
+    if: inputs.stage != 'assemble' && inputs.stage != 'native'
+    needs: assemble
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [server, matrix]
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.component }}-candidate
+          path: ${{ matrix.component }}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Exercise the candidate on its native architecture
+        working-directory: ${{ matrix.component }}
+        env:
+          COMPONENT: ${{ matrix.component }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          mkdir receipts
+          if [ "$COMPONENT" = server ]; then
+            sudo apt-get update
+            sudo apt-get install -y skopeo
+            python3 -m pip install -e ../clients/python
+            python3 deploy/publication/certify.py --archive candidate.tar --arch "$ARCH" --version "$version" \
+              --revision "$GITHUB_SHA" --source-root "$GITHUB_WORKSPACE" --output "receipts/$ARCH.json"
+            if [ "$ARCH" = amd64 ]; then
+              python3 deploy/publication/upgrade.py --archive candidate.tar --version "$version" \
+                --revision "$GITHUB_SHA" --output receipts/upgrade.json
+            fi
+          else
+            python3 scripts/release/oci.py audit candidate.tar audit --revision "$GITHUB_SHA" --version "$version"
+            python3 scripts/release/certify.py "$ARCH" audit "receipts/container-$ARCH.json"
+            python3 scripts/release/scan.py "$ARCH" audit "receipts/scan-$ARCH.json"
+            python3 contract/publish.py --out contract-bundle
+            python3 contract/publish.py --verify contract-bundle
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.component }}-checks-${{ matrix.arch }}
+          path: ${{ matrix.component }}/receipts/
+          if-no-files-found: error
+
+  lens-images:
+    needs: lens
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {kind: cpu, platform: linux-x64, runner: ubuntu-24.04, file: Dockerfile}
+          - {kind: cpu, platform: linux-arm64, runner: ubuntu-24.04-arm, file: Dockerfile}
+          - {kind: cuda, platform: linux-x64, runner: ubuntu-24.04, file: Dockerfile.cuda}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: lens
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build with verified model bundles and signed runtime
+        env:
+          KIND: ${{ matrix.kind }}
+          PLATFORM: ${{ matrix.platform }}
+          FILE: ${{ matrix.file }}
+        run: |
+          python3 scripts/prepare_models.py --output "$RUNNER_TEMP/lens-models" --cache "$RUNNER_TEMP/lens-model-cache"
+          python3 scripts/verify_baked_models.py --root "$RUNNER_TEMP/lens-models"
+          python3 scripts/onnxruntime_package.py --kind "$KIND" --platform "$PLATFORM" \
+            --output "$RUNNER_TEMP/ort" --verify-signature --save-package ort-package.nupkg
+          docker build -f "$FILE" --build-context lens-models="$RUNNER_TEMP/lens-models" \
+            --build-arg "SOURCE_REVISION=$GITHUB_SHA" -t lens:rehearsal .
+      - name: Exercise the packaged models over TLS without a GPU
+        run: |
+          tls="$RUNNER_TEMP/lens-tls"
+          python3 scripts/generate_tls.py --out "$tls" --days 1
+          sudo chown 65532:65532 "$tls/lens.key"
+          docker run -d --name lens-smoke -p 127.0.0.1:8787:8787 -v "$tls:/run/lens-tls:ro" \
+            -e LENS_HOST=0.0.0.0 -e LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=1 \
+            -e LENS_TLS_CERT_FILE=/run/lens-tls/lens.crt -e LENS_TLS_KEY_FILE=/run/lens-tls/lens.key lens:rehearsal
+          trap 'docker rm -f lens-smoke' EXIT
+          curl --retry 30 --retry-connrefused --retry-delay 1 -fsS --cacert "$tls/ca.crt" https://localhost:8787/healthz
+          python3 scripts/release_model_smoke.py --url https://localhost:8787 --ca-file "$tls/ca.crt"

@@ -1,11 +1,7 @@
 # Repository-wide gates.
 #
-# Every other workflow in this directory is `paths:`-filtered to one component,
-# which is right for a build and wrong for a rule about the whole tree. The
-# consequence was that the root `check_license.py` -- the one gate that walks
-# every file -- was never run by CI at all. This workflow has no paths filter
-# for exactly that reason: a rule about what the repository may contain has to
-# run whatever changed.
+# Unlike manual component builds, these required checks run automatically
+# regardless of which paths changed.
 name: repo hygiene
 
 on:

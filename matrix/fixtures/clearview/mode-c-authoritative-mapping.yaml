@@ -1,0 +1,25 @@
+apiVersion: munarium.ioka.io/v1
+kind: ClaimMapping
+metadata:
+  name: evaluation-allotment-amount
+  version: 2
+spec:
+  source: allotments-public
+  mode: authoritative
+  entity:
+    table: allotments
+    key: [id]
+    subjectTemplate: "allotment.{id}"
+  properties:
+    amount: { column: amount, type: decimal, scale: 2 }
+  temporal:
+    validTime: { column: effective_on }
+    transactionTime: { fromSource: true }
+  changes:
+    amount: { onUpdate: update, onBackdated: requires_review }
+  authority:
+    - property: amount
+      validFrom: "2026-02-01"
+      validTo: "2026-03-01"
+      precedence: source_over_document
+      conflict: preserve_and_disclose

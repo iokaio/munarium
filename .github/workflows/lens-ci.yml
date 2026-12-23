@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: Apache-2.0
+name: lens CI
+
+on:
+  workflow_dispatch: {}
+  workflow_call: {}
+
+permissions: {}
+
+defaults:
+  run:
+    working-directory: lens
+
+jobs:
+  lens-cpu:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - run: python3 scripts/check_repository.py
+      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --offline --all-targets -- -D warnings
+      - run: cargo test --locked --offline
+      - run: cargo build --locked --offline
+
+  lens-cuda-compile:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["cuda"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fetch --locked
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --offline --all-targets --features "${{ matrix.features }}" -- -D warnings
+      - run: cargo test --locked --offline --features "${{ matrix.features }}"
+      - run: cargo build --locked --offline --features "${{ matrix.features }}"

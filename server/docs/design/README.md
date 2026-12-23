@@ -184,7 +184,7 @@ Earlier planning notes used `L1/L2` for `LENS-D1/LENS-D2`, `S1` for `REL1`, `UI1
 | [LOGIN1 · Console cutover](airk-analysis.md#login1) | Keep v1.4 login until all serving replicas support revocable sessions and an operator switches. | Component plan |
 | [ART1 · Artifact verification](airk-analysis.md#art1) | Isolate a bad copy locally. Two independent authoritative mismatches on the same pin block fleet serving. | Hub ADR 0028 accepted; export pending |
 | [ART2 · Repair](airk-analysis.md#art2) | A preauthorized workflow clears the current block after two fresh independent digest matches and records the clearance. | Hub ADR 0028 accepted; export pending |
-| [Matrix source review · Server and Matrix](competitive-alignment.md#matrix-submodule-decision) | Consult the separate Matrix checkout or public repository. The submodule was removed. | Superseding decision, 4 December 2026 |
+| [Matrix source review · Server and Matrix](competitive-alignment.md#matrix-submodule-decision) | Consult the separate Matrix checkout or public repository. The submodule was removed. Superseded by the [import into `matrix/`](../../../docs/monorepo.md). | Superseding decision, 4 December 2026; superseded 22 December 2026 |
 
 ## Semantic dimensions decision (6 December 2026)
 

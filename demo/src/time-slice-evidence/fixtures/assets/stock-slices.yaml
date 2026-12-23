@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: QueryDocument
+metadata: {name: stock-slices, version: 1}
+spec:
+  outputPrefix: workshop/slices
+  authorizationClass: {accessLevel: 0, compartments: []}
+  slices: {dates: ['2026-09-30', '2026-10-31']}
+  sections:
+    - name: stock
+      contract: workshop-stock@1
+      sourceClass: readers
+      parameters:
+        stock: {type: string, value: ceramic}
+        as_of: {slice: true}

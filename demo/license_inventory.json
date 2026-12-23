@@ -1,0 +1,411 @@
+{
+  "default_license": "Apache-2.0",
+  "noncommentable_assets": [
+    {
+      "path": "src/time-slice-evidence/dotnet/packages.lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/time-slice-evidence/dotnet/tests/packages.lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/inventory-replenishment/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/retrieval-evaluation/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/engineering-change-review/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/quality-investigation/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/meeting-commitments/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/policy-change-digest/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/shift-handover/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/master-data-reconciliation/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/records-intake/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/maintenance-terminal/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/order-exception-triage/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/employee-policy-assistant/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/invoice-exception/fixture-profiles.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/engineering-change-review/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/quality-investigation/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/retrieval-evaluation/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/policy-change-digest/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/shift-handover/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/master-data-reconciliation/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/records-intake/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/records-intake/Records/packages.lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/records-intake/tests/packages.lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/maintenance-terminal/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "data/manifest.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "data/packs/dd.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/fin.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-adams-trial.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-amnotes-part01.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-amnotes-part02.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-amnotes-part03.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-amnotes-part04.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-battlemaps.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-capbay.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-contcong.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-ephemera.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-franklin.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-gw.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-hamilton.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-jefferson.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-lawmaking.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-madison.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-newspapers-part01.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-newspapers-part02.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-newspapers-part03.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-newspapers-part04.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-newspapers-part05.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-newspapers-part06.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-newspapers-part07.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-rarebook.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-revmaps.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/history-rochambeau.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/intel.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/patents.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "data/packs/support.zip",
+      "license": "SEE data/RIGHTS.md",
+      "notice": "data/RIGHTS.md"
+    },
+    {
+      "path": "package-lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "package.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/Demo.Web/Properties/launchSettings.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/Demo.Web/appsettings.Development.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/Demo.Web/appsettings.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/Demo.Web/packages.lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/Demo.Web/wwwroot/fonts/materialdesignicons-webfont.eot",
+      "license": "Apache-2.0",
+      "notice": "licenses/material-design-icons.txt"
+    },
+    {
+      "path": "src/Demo.Web/wwwroot/fonts/materialdesignicons-webfont.ttf",
+      "license": "Apache-2.0",
+      "notice": "licenses/material-design-icons.txt"
+    },
+    {
+      "path": "src/Demo.Web/wwwroot/fonts/materialdesignicons-webfont.woff",
+      "license": "Apache-2.0",
+      "notice": "licenses/material-design-icons.txt"
+    },
+    {
+      "path": "src/Demo.Web/wwwroot/fonts/materialdesignicons-webfont.woff2",
+      "license": "Apache-2.0",
+      "notice": "licenses/material-design-icons.txt"
+    },
+    {
+      "path": "src/Demo.Web/wwwroot/images/demo-mark.svg",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "tools/corpora/IMPORTS.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "vendor/assets.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/images/overview.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/invoice-exception/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/order-exception-triage/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/employee-policy-assistant/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/employee-policy-assistant/Policy.Core/packages.lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/employee-policy-assistant/Policy.Desktop/packages.lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/employee-policy-assistant/Policy.Harness/packages.lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/employee-policy-assistant/tests/packages.lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/meeting-commitments/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/meeting-commitments/Meetings/packages.lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "src/meeting-commitments/tests/packages.lock.json",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    },
+    {
+      "path": "docs/demos/inventory-replenishment/application.png",
+      "license": "Apache-2.0",
+      "notice": "NOTICE"
+    }
+  ],
+  "third_party_notices": "THIRD_PARTY_NOTICES.md"
+}

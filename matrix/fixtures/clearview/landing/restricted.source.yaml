@@ -1,0 +1,17 @@
+apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata:
+  name: allotments-restricted
+  version: 1
+spec:
+  adapter: landing
+  connection: { store: file }
+  egress: { allowHosts: [localhost] }
+  authorization:
+    strategy: per_class_principals
+    classes:
+      - { name: reserve, accessLevel: 2, compartments: [reserve], credentialRef: fixture-reserve-reader }
+  sync:
+    mode: manifest
+    entity: { table: allotments, key: [id] }
+    projection: [id, title, amount]

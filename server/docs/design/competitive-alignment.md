@@ -133,6 +133,8 @@ summary that is not archived here.
 
 ## Matrix submodule decision
 
+**Superseded again, 22 December 2026.** The Matrix source was imported into `matrix/` as ordinary files, not a submodule. Consult it there. See [repository layout and migration status](../../../docs/monorepo.md). The consumer pin described below is unchanged.
+
 **Catalog update, 4 December 2026.** The implemented MCP catalog has six tools; earlier eleven-tool descriptions are superseded by the [operator guide](../ops/mcp.md#tools).
 
 **Superseded, 4 December 2026.** Before this branch merged, the maintainer removed

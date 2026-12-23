@@ -1,0 +1,12 @@
+apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata: { name: query-document-source, version: 1 }
+spec:
+  adapter: postgres
+  connection: { host: 127.0.0.1, schema: crm }
+  credentialRef: env:MATRIX_QUERY_DOCUMENT_TEST_READER
+  egress: { allowHosts: [127.0.0.1] }
+  authorization:
+    strategy: source_native
+    classes:
+      - { name: readers, accessLevel: 0, compartments: [] }

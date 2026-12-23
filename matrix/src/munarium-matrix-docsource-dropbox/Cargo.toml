@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "munarium-matrix-docsource-dropbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Read-only Dropbox document source for Munarium Matrix"
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+munarium-matrix-docsource = { workspace = true }
+munarium-matrix-types = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+httpdate = { workspace = true }
+tokio = { workspace = true, features = ["fs"] }
+uuid = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+munarium-matrix-docsource = { workspace = true, features = ["testkit"] }
+tokio-stream = "0.1"

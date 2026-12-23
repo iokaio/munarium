@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+default:
+  documents: 14
+  questions: 12
+  top_k: 5
+  sha256:
+    corpus.tsv: 188b7f7c39700335e7a457417ac823d9df1a4599f68b647b0248b11ce3fb3bc4
+    questions.tsv: e5cc1c30f4df3b59595e54bb4f7dde5c4f6e0b0fb336ea108a60fc4023dbc3b1
+    answers.tsv: cca6fbc49beaa333184f9a095178a89d3bee7da1f67e8cd5ba41ceb3882f8929
+    shape.yaml: c4fb3c7fa86bd62cfbbd539c251e04c7625227d5fc8d3018ef30e495ad366c7e
+    provider.yaml: df9337828eab83e8739fd82362b17c4a1b6c6a86d82b940e020dcabb3e83409a

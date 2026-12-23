@@ -33,6 +33,8 @@ Paths below are relative to the root of https://github.com/iokaio/munarium.
 - [Semantic search with Lens](server/docs/guides/lens.md)
 - [Matrix, Server and Lens integration pilot](docs/lab/integration/README.md): a runnable Compose example
 - [Client libraries](clients/README.md)
+- [Matrix](matrix/llms.txt), [Lens](lens/llms.txt) and [Demo](demo/llms.txt): the agent index of each component
+- [Repository layout and migration status](docs/monorepo.md)
 
 ## Optional
 

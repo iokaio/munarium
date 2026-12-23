@@ -12,6 +12,11 @@ in more detail in [server/docs/history](../server/docs/history/README.md).
 
 ## Current state
 
+This section describes 7 December 2026. On 22 December Matrix, Lens, the Demo and the client
+publishing tools were imported into this repository; see the
+[last chronology entry](#december-2026-components-imported) and
+[repository layout and migration status](monorepo.md).
+
 ### Components
 
 | Component | Location | What it is |
@@ -315,6 +320,15 @@ and [client publish run](https://github.com/iokaio/munarium-clients-publish/acti
 synchronizes the version and corrects a doc comment. Its
 [release run](https://github.com/iokaio/munarium-lens/actions/runs/47766586450)
 published CPU and CUDA images.
+
+### December 2026: components imported
+
+**Matrix, Lens, the Demo and the client publishing tools, 22 December.** Their sources were
+imported unchanged into `matrix/`, `lens/`, `demo/` and `clients/release-tools/`. This reverses
+the September extraction of Matrix in [#74](https://github.com/iokaio/munarium/pull/74). Their CI,
+image releases and package publishing did not move with the sources.
+[Repository layout and migration status](monorepo.md) lists the imported revisions and what
+remains in the original repositories.
 
 ## Uncertain or unrecorded
 

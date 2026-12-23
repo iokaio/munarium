@@ -9,7 +9,7 @@ load-bearing in the same way.
 
 | Directory | Direction | Source of truth | Owner |
 |---|---|---|---|
-| [`matrix/`](matrix/) | inbound | [`iokaio/munarium-matrix/contract`](https://github.com/iokaio/munarium-matrix/tree/main/contract), pinned by the vendored `contract.lock` | Munarium Matrix |
+| [`matrix/`](matrix/) | inbound | [`matrix/contract/`](../../matrix/contract/README.md), pinned by the vendored `contract.lock` | Munarium Matrix |
 | [`matrix-consumer/`](matrix-consumer/) | inbound, generated | the Matrix publisher's `--consumer-out` export at a pinned publisher revision, recorded with the generated `munarium-core/src/matrix_pin.rs` | Munarium Matrix (export); Munarium Server (pin) |
 | [`mmp/`](mmp/) | outbound | this tree (`proto/`, `docs/api/`, two crates, `conformance/SCENARIOS.md`) | Munarium Server |
 | [`datastore/`](datastore/) | internal | this directory: the `artifact@1` schemas, the Python reference implementation and the identity vectors | Munarium Server (`munarium-datastore`) |
@@ -44,20 +44,19 @@ still matches what this tree cuts with `--check <dir>`.
 
 ## The rule
 
-`server/contract/matrix/` is a **cut** of the standalone Matrix repository's
-`contract/`, made by its `contract/publish.py`: every contract file verbatim (UTF-8, LF, no
+`server/contract/matrix/` is a **cut** of [`matrix/contract/`](../../matrix/contract/README.md),
+made by its `publish.py`: every contract file verbatim (UTF-8, LF, no
 BOM, whatever the checkout's line endings), plus a `contract.lock` naming the contract
 version, the source commit, a sha256 per file and a digest over the sorted list. Not a
-subset, not a reformat, not a hand edit. A recursive diff requires both repositories
-in one workspace. Two
-proofs are used instead:
+subset, not a reformat, not a hand edit. Two proofs hold it:
 
-- **where the standalone Matrix checkout exists** — this repository's CI checks out
-  an audited, pinned `iokaio/munarium-matrix` revision, while local gates find it beside
-  this repository or through `MUNARIUM_MATRIX_ROOT`; the copy must equal a fresh cut,
-  source commit ignored;
+- **against the publisher** — `tools/check_matrix_contract.py` requires the copy to equal
+  a fresh cut, source commit ignored. CI runs it on an audited, pinned
+  `iokaio/munarium-matrix` checkout. Locally it uses `MUNARIUM_MATRIX_ROOT`, then a
+  `munarium-matrix` checkout inside or beside this repository. It does not look in
+  `matrix/`, so set `MUNARIUM_MATRIX_ROOT` to that directory to check the source here;
 - **everywhere** — `munarium-api-types`' `matrix_contract` test verifies every vendored
-  file against `contract.lock` and refuses anything unlisted, with no sibling at all.
+  file against `contract.lock` and refuses anything unlisted, without reading `matrix/`.
 
 Both are byte comparisons, deliberately: a console redirect on Windows adds a UTF-8 BOM
 and produces drift that is invisible when you read two files side by side. The
@@ -88,36 +87,36 @@ there, so `check_matrix_contract.py` keeps the audited checkout. A set
 Locally, `gates.ps1` needs a Matrix checkout at the pinned revision for this gate.
 
 `--check` requires the Matrix checkout to be the pinned publisher revision with a clean
-`contract/` tree. It runs the publisher's self-test, cuts and verifies the wire bundle,
+`contract/` tree. The imported `matrix/` directory cannot satisfy that, because its `HEAD`
+is this repository's commit: use a separate `iokaio/munarium-matrix` checkout. It runs the publisher's self-test, cuts and verifies the wire bundle,
 checks the vendored `matrix/` copy against that cut file by file, exports and checks the
 consumer profile, recomputes its `profile_digest` and compares both generated files
 with the tracked ones. Without a Matrix checkout, `munarium-core`'s `matrix_pin` test
 verifies the constants against the tracked export, and `munarium-api-types`'
 `matrix_contract` test checks that the export names the vendored bundle's digest.
 
-The current pin is Matrix `main` at `67074b7`, the merged Matrix 1.5.0 release commit
-(iokaio/munarium-matrix#9). Its contract and consumer export are byte-identical to the
-previous pin `0cc2812` (the ClearView isolation work, iokaio/munarium-matrix#4) and to
-the earlier `feat/clearview` candidate `79aa8c5`. The vendored `matrix/` copy and `tools/check_matrix_contract.py`
+The current pin and its review status are the constants in
+[`matrix_pin.rs`](../src/munarium-core/src/matrix_pin.rs). The vendored `matrix/` copy and `tools/check_matrix_contract.py`
 stay until the replacement gate validates the standalone inputs (M1 step 4). The plan
 and the remaining receipts are in
 [the Matrix switch receipts](../docs/design/matrix-switch-receipts.md).
 
 ## Changing the contract
 
-Edit `contract/` in `iokaio/munarium-matrix` and move `VERSION` according to the
-compatibility rule in the
-[Matrix contract documentation](https://github.com/iokaio/munarium-matrix/blob/main/contract/README.md)
+Edit `matrix/contract/` and move `VERSION` according to the compatibility rule in the
+[Matrix contract documentation](../../matrix/contract/README.md)
 (major = wire break, minor = additive, patch = examples and prose). Then re-cut this
-copy in a coordinated Server pull request. The standalone repository owns the source;
-the pinned Matrix revision in `server-ci.yml` advances with that re-vendoring change.
-
-To re-cut the copy:
+copy in the same pull request:
 
 ```bash
-rm -rf server/contract/matrix && py ../munarium-matrix/contract/publish.py --out server/contract/matrix
-py ../munarium-matrix/contract/publish.py --check server/contract/matrix
+# from the repository root
+rm -rf server/contract/matrix && py matrix/contract/publish.py --out server/contract/matrix
+py matrix/contract/publish.py --check server/contract/matrix
 ```
+
+The consumer pin and the Matrix revisions in `server-ci.yml` still name commits of
+`iokaio/munarium-matrix`. Until they are redesigned for one repository, a contract change
+made only here cannot pass that gate; agree the approach with the maintainer first.
 
 ## Why a copy and not a shared crate
 

@@ -1,0 +1,39 @@
+# Munarium Matrix
+
+> Munarium Matrix is a read-only Rust service that gives Munarium Server governed access to structured data. It registers data sources, materializes record collections, runs pre-declared query contracts, and seals the exact typed evidence behind an answer into Munarium Server. It answers anything it cannot do with a typed refusal. From 1.5.2 it also syncs a mounted local folder and publishes dated query documents. Published image: docker.io/iokaio/munarium-matrix:1.5.3.
+
+These links are relative to this directory, `matrix/` in https://github.com/iokaio/munarium. The pages under docs/ai/ are written for AI agents and describe Matrix 1.5.3, published on 2026-12-07. It refuses a class selection that 1.5.2 resolved by declaration order. Matrix 1.5.1 and 1.5.0 are superseded.
+
+## Agent pages
+
+- [Agent index](docs/ai/README.md): start here
+- [Overview](docs/ai/overview.md): what Matrix is, why it exists, architecture, data flow, invariants, source-of-truth file paths
+- [Run the Docker image](docs/ai/run-with-docker.md): image names and tags, a tested minimal Compose file, ports, volumes, health checks, authentication, environment variables and defaults
+- [APIs, clients and common tasks](docs/ai/apis-and-clients.md): REST, gRPC, MCP, the mxctl CLI, the Python, .NET and Java clients, exact commands
+- [Integration, limits and known gaps](docs/ai/integration.md): Munarium Server, Munarium Lens, what Matrix does not do
+
+## Authoritative references
+
+- [Architecture](docs/concepts/architecture.md): modes, guarantees, roles, ground rules
+- [User guide](docs/getting-started/user-guide.md): authoring and applying assets
+- [REST reference](docs/api/rest.md): routes by role
+- [OpenAPI document](docs/api/openapi.json): generated from the code
+- [gRPC reference](docs/api/grpc.md): the Execute stream and query-document control
+- [MCP reference](docs/api/mcp.md): tools generated from assets
+- [Refusal registry](docs/errors.md): every refusal class and code
+- [Query documents](docs/guides/query-documents.md): dated, multi-section documents and the rules for past slices
+- [Local folder source](docs/adapters/local-folder.md): syncing a read-only mounted folder
+- [Docker Hub README](CONTAINER.md): the published image, its digest and signature check
+- [Adapter support matrix](docs/adapters/build-matrix.md): what each adapter can and cannot do
+- [Wire contract](contract/README.md): JSON Schemas shared with the Server
+- [Conformance scenarios](conformance/SCENARIOS.md): tested behaviour
+
+## Optional
+
+- [Documentation index](docs/README.md): every document, for human readers
+- [History](docs/HISTORY.md): current state, releases and significant efforts
+- [Use cases](docs/guides/maximizing-munarium.md): what to materialize and why, with limits
+- [Release notes](CHANGELOG.md)
+- [Client libraries](clients/README.md)
+- [Helm chart](deploy/helm/munarium-matrix/README.md)
+- [Agent instructions for changing Matrix](AGENTS.md)

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: Runbook
+metadata: {name: folder-demo, version: 1}
+spec:
+  sources: {prefix: "uploads/folder-demo/"}
+  collections:
+    - name: folder-documents
+      shape: folder-documents@1
+      accessLevel: 0
+      sources: {filenamePrefix: "uploads/folder-demo/", mediaTypes: [text/markdown]}
+  retrieval: {topK: 4, rrfK: 60, candidateN: 50}
+  completion:
+    contextCharBudget: 4000
+    maxTokens: 2048
+    promptTemplate: |
+      Answer only from the supplied evidence and cite the source you use.
+      Context: {context}
+      Question: {query}
+  steps:
+    - resolveSources: {}
+    - buildIndex: {}
+    - verify: {}
+    - cutover: {approval: required}
+    - retireOld: {keep_versions: 2}

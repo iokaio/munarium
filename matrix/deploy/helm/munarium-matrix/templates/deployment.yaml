@@ -1,0 +1,165 @@
+{{- /*
+One Deployment per role. The env list is rendered ONCE (`matrixEnv`) and
+reused by every role, because an env list copied per Deployment is the kind
+of thing that drifts by one variable — the same reason the terraform module
+lifts it into a single local.
+*/ -}}
+{{- define "munarium-matrix.env" -}}
+- name: MUNARIUM_MATRIX_DATABASE_URL
+  valueFrom:
+    secretKeyRef: { name: {{ .Values.database.secretName | quote }}, key: {{ .Values.database.key | quote }} }
+- { name: MUNARIUM_MATRIX_AUTH_MODE, value: static }
+- { name: MUNARIUM_MATRIX_STATIC_TOKENS, value: {{ .Values.staticTokens | quote }} }
+- { name: MUNARIUM_MATRIX_SERVER_URL, value: {{ .Values.server.url | quote }} }
+- { name: MUNARIUM_MATRIX_SERVER_TOKEN_REF, value: "env:MUNARIUM_MATRIX_SERVER_TOKEN" }
+- name: MUNARIUM_MATRIX_SERVER_TOKEN
+  valueFrom:
+    secretKeyRef: { name: {{ .Values.server.tokenSecretName | quote }}, key: {{ .Values.server.tokenKey | quote }} }
+- { name: MUNARIUM_MATRIX_TARGET_SERVER_VERSION, value: {{ .Values.server.lockstepVersion | quote }} }
+- { name: MUNARIUM_MATRIX_EGRESS_DEFAULT_DENY, value: {{ .Values.egressDefaultDeny | quote }} }
+- { name: MUNARIUM_MATRIX_LOG, value: info }
+{{- if eq .Values.transport.tls "enabled" }}
+- { name: MUNARIUM_MATRIX_TLS_CERT_FILE, value: {{ printf "/etc/munarium-matrix/tls/%s" .Values.transport.certKey | quote }} }
+- { name: MUNARIUM_MATRIX_TLS_KEY_FILE, value: {{ printf "/etc/munarium-matrix/tls/%s" .Values.transport.keyKey | quote }} }
+{{- else if eq .Values.transport.tls "disabled" }}
+- { name: MUNARIUM_MATRIX_TLS, value: disabled }
+{{- else }}
+{{- fail "transport.tls must be enabled or disabled" }}
+{{- end }}
+- { name: MUNARIUM_MATRIX_OUTBOUND_TLS, value: {{ .Values.transport.outboundTls | quote }} }
+{{- if or .Values.transport.caBundle.secretName .Values.transport.caBundle.configMapName }}
+- { name: MUNARIUM_MATRIX_CA_BUNDLE_FILE, value: {{ printf "/etc/munarium-matrix/ca/%s" .Values.transport.caBundle.key | quote }} }
+{{- end }}
+{{- if .Values.operatorIdentity.enabled }}
+- { name: MUNARIUM_MATRIX_OPERATOR_AUTH, value: oidc }
+- { name: MUNARIUM_MATRIX_OPERATOR_ISSUER, value: {{ required "operatorIdentity.issuer is required when operatorIdentity.enabled" .Values.operatorIdentity.issuer | quote }} }
+- { name: MUNARIUM_MATRIX_OPERATOR_AUDIENCE, value: {{ required "operatorIdentity.audience is required when operatorIdentity.enabled" .Values.operatorIdentity.audience | quote }} }
+- { name: MUNARIUM_MATRIX_OPERATOR_MAP_FILE, value: {{ printf "/etc/munarium-matrix/operators/%s" .Values.operatorIdentity.mapKey | quote }} }
+{{- if .Values.operatorIdentity.jwksUrl }}
+- { name: MUNARIUM_MATRIX_OPERATOR_JWKS_URL, value: {{ .Values.operatorIdentity.jwksUrl | quote }} }
+{{- end }}
+{{- end }}
+{{- if .Values.workloadIdentity.clientId }}
+- { name: AZURE_CLIENT_ID, value: {{ .Values.workloadIdentity.clientId | quote }} }
+{{- end }}
+{{- range .Values.credentials }}
+- name: MUNARIUM_MATRIX_SECRET_{{ .ref | upper | replace "-" "_" }}
+  valueFrom:
+    secretKeyRef: { name: {{ .secretName | quote }}, key: {{ .key | quote }} }
+{{- end }}
+{{- end -}}
+{{- range .Values.roles }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: munarium-matrix-{{ .name }}
+  labels: { app: munarium-matrix, role: {{ .name | quote }} }
+spec:
+  replicas: {{ .replicas | default 1 }}
+  selector:
+    matchLabels: { app: munarium-matrix, role: {{ .name | quote }} }
+  template:
+    metadata:
+      {{- if $.Values.metrics.scrapeAnnotations }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9190"
+        prometheus.io/path: "/metrics"
+      {{- end }}
+      labels:
+        app: munarium-matrix
+        role: {{ .name | quote }}
+        {{- if $.Values.workloadIdentity.clientId }}
+        azure.workload.identity/use: "true"
+        {{- end }}
+    spec:
+      {{- if $.Values.workloadIdentity.clientId }}
+      serviceAccountName: munarium-matrix
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        # Distroless's USER is the NAME "nonroot"; kubelet cannot verify a
+        # non-numeric user against runAsNonRoot (the server chart's first
+        # install found this). 65532 is the distroless nonroot uid/gid.
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: munarium-matrix
+          image: "{{ required "image.repository is required: set it to a registry you can pull munarium-matrix from" $.Values.image.repository }}:{{ $.Values.image.tag }}"
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+          ports:
+            - { name: rest, containerPort: 8180 }
+            - { name: ops, containerPort: 9190 }
+            {{- if .grpc }}
+            - { name: grpc, containerPort: 50151 }
+            {{- end }}
+          env:
+            - { name: MUNARIUM_MATRIX_ROLE, value: {{ .name | quote }} }
+            {{- if not .grpc }}
+            # The gRPC listener is bound only by a role that serves the query
+            # plane; every other role turns it off rather than answering
+            # UNIMPLEMENTED on a port nothing routes to.
+            - { name: MUNARIUM_MATRIX_GRPC_ADDR, value: disabled }
+            {{- end }}
+            {{- include "munarium-matrix.env" $ | nindent 12 }}
+          resources: {{- toYaml $.Values.resources | nindent 12 }}
+          {{- $tls := eq $.Values.transport.tls "enabled" }}
+          {{- $ca := or $.Values.transport.caBundle.secretName $.Values.transport.caBundle.configMapName }}
+          # The probes use the REST port, so they follow its scheme. A probe
+          # does not verify the certificate; kubelet only needs the answer.
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8180, scheme: {{ ternary "HTTPS" "HTTP" $tls }} }
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8180, scheme: {{ ternary "HTTPS" "HTTP" $tls }} }
+          {{- if or $.Values.operatorIdentity.enabled $tls $ca }}
+          volumeMounts:
+            {{- if $.Values.operatorIdentity.enabled }}
+            - { name: operator-map, mountPath: /etc/munarium-matrix/operators, readOnly: true }
+            {{- end }}
+            {{- if $tls }}
+            - { name: tls, mountPath: /etc/munarium-matrix/tls, readOnly: true }
+            {{- end }}
+            {{- if $ca }}
+            - { name: ca-bundle, mountPath: /etc/munarium-matrix/ca, readOnly: true }
+            {{- end }}
+          {{- end }}
+      {{- if or $.Values.operatorIdentity.enabled $tls $ca }}
+      volumes:
+        {{- if $.Values.operatorIdentity.enabled }}
+        - name: operator-map
+          configMap:
+            name: {{ required "operatorIdentity.mapConfigMap is required when operatorIdentity.enabled" $.Values.operatorIdentity.mapConfigMap | quote }}
+        {{- end }}
+        {{- if $tls }}
+        - name: tls
+          secret:
+            secretName: {{ required "transport.secretName is required while transport.tls is enabled: name a Secret holding the certificate and key, or set transport.tls=disabled to serve plain HTTP explicitly" $.Values.transport.secretName | quote }}
+            # Readable by the container's user only.
+            defaultMode: 0400
+        {{- end }}
+        {{- if $.Values.transport.caBundle.secretName }}
+        - name: ca-bundle
+          secret:
+            secretName: {{ $.Values.transport.caBundle.secretName | quote }}
+        {{- else if $.Values.transport.caBundle.configMapName }}
+        - name: ca-bundle
+          configMap:
+            name: {{ $.Values.transport.caBundle.configMapName | quote }}
+        {{- end }}
+      {{- end }}
+{{- end }}
+{{- if .Values.workloadIdentity.clientId }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: munarium-matrix
+  annotations:
+    azure.workload.identity/client-id: {{ .Values.workloadIdentity.clientId | quote }}
+  labels:
+    azure.workload.identity/use: "true"
+{{- end }}

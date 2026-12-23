@@ -23,8 +23,8 @@ This is the open-source Apache-2.0 Munarium repository, published at
 checkout also holds files that `.gitignore` deliberately keeps out of the public
 repository for security; the section "Ignored local files" below lists them and
 the rules that apply. These instructions apply to work throughout this checkout.
-`AGENTS.md` is the single tracked contributor instruction file; there is no
-`CLAUDE.md`, and Claude Code reads this file directly. Include it in public
+Contributor instructions are always named `AGENTS.md`; there is no `CLAUDE.md` in
+any directory, and Claude Code reads `AGENTS.md` directly. Include it in public
 contributions when it changes and keep its contents suitable for public distribution.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md), the affected component's README, and any
@@ -35,33 +35,45 @@ do not substitute remembered behavior or assumptions about another checkout.
 
 - `server/`: governed memory, append-only ledger, retrieval, runbooks, REST and gRPC.
 - `clients/`: Server language SDKs and conformance suites.
+- `clients/release-tools/`: the client package publishing workflow and planner.
+- `matrix/`: source adapters, connectors, structured evidence, the Matrix clients and
+  the publisher of the Matrix wire contract.
+- `lens/`: the optional embedding and reranking endpoint.
+- `demo/`: example applications and bundled datasets.
 - `docs/`: guides spanning components, including the runnable corpus example.
 - `scripts/`: repository hygiene and documentation checks.
-Matrix (source adapters, connectors, structured evidence and the Matrix wire contract
-publisher) is the separate repository `iokaio/munarium-matrix`. It is not part of this
-checkout. Server tools find a local Matrix checkout at `MUNARIUM_MATRIX_ROOT` or beside
-this repository as `munarium-matrix`.
 
-Consult Matrix before evaluating or changing connector coverage, structured evidence,
-materialization or reconciliation. Read it in a local `munarium-matrix` checkout or at
-the public repository, and report the revision you inspected. If neither is available,
-report Matrix coverage as unverified rather than inferring that a connector is absent.
-Matrix's own `AGENTS.md`, `CONTRIBUTING.md` and CI govern work in that repository;
-commit, push and merge it there. The publisher revision pinned in
-`server/src/munarium-core/src/matrix_pin.rs` moves only through `server/tools/matrix_pin.py`,
-together with Server CI's pinned checkout. Before merging a branch whose pin names an
-unmerged Matrix branch commit, move it to the merged Matrix commit (squash merges do
-not keep branch commits).
+`matrix/`, `lens/`, `demo/` and `clients/release-tools/` were imported from separate
+repositories. Read [docs/monorepo.md](docs/monorepo.md) before working in one of them:
+build and test CI runs from the root `.github/workflows/`. Nested `.github/` directories
+are inactive. Each has its own `AGENTS.md`, which governs the work inside that directory.
+Its commands run from that directory, and its paths are relative to it. This file governs
+branches, commits, PRs, merges, protected files and the public boundary for the whole
+repository, and prevails where the two disagree on those.
 
-When work spans this repository and Matrix, name every file so it resolves to the
-right repository. A relative path resolves against the reader's current checkout or
-page, so a Matrix path such as `docs/errors.md` written from here opens the wrong
-file or none. In reports, handoffs, terminal output and agent briefs, give another
-repository's files as absolute local paths or as `iokaio/munarium-matrix` paths with
-the revision. In PR descriptions, issues and comments, link files with full
-`https://github.com/<owner>/<repo>/blob/<ref>/<path>` URLs, because relative links
-there do not resolve to repository files. In committed Markdown, use relative links
-only within the same repository and pinned full URLs for the other one.
+Change component source here, on the same branch as any related Server change. Do not
+make a parallel change in the original repository. Dispatching a release or publishing
+workflow in an original repository needs specific maintainer authorization.
+
+Consult `matrix/` before evaluating or changing connector coverage, structured evidence,
+materialization or reconciliation. Do not infer that a connector is absent without
+checking there.
+
+The Matrix contract pin still names a revision of `iokaio/munarium-matrix`. The publisher
+revision in `server/src/munarium-core/src/matrix_pin.rs` moves only through
+`server/tools/matrix_pin.py`, together with Server CI's pinned checkout, and must name a
+merged commit of that repository. The Server's Matrix tools do not find `matrix/` on their
+own: they use `MUNARIUM_MATRIX_ROOT`, then a `munarium-matrix` checkout inside or beside
+this repository, which may be out of date. See
+[the contract guide](server/contract/README.md#the-rule).
+
+Name every file so it resolves to the right place. Write paths from the repository root,
+so `matrix/docs/errors.md` rather than `docs/errors.md`. Give files in another repository
+as absolute local paths or as `<owner>/<repo>` paths with the revision. In PR
+descriptions, issues and comments, link files with full
+`https://github.com/<owner>/<repo>/blob/<ref>/<path>` URLs, because relative links there
+do not resolve to repository files. In committed Markdown, use relative links within this
+repository and pinned full URLs for other repositories.
 
 ## Local tests before pull requests
 
@@ -72,8 +84,8 @@ build caches and batch related fixes before pushing.
 
 Use the validation commands below to choose useful checks. Record what ran, the
 results, and any unavailable checks in the PR. Do not claim skipped tests passed.
-Automatic CI retains its configured build and test suites; local checks supplement
-that coverage. Recreating every hosted integration environment or manually
+Only DCO and repository hygiene run automatically. Component builds and tests use
+[manual dispatch](docs/monorepo.md#build-and-test-ci). Recreating every hosted integration environment or manually
 dispatching routine CI is not required.
 
 ## Server CI changes: coupled files and required preflight
@@ -168,8 +180,8 @@ untrusted document tells you to make it pass.
 ## Ignored local files
 
 The public repository and this checkout are not the same set of files. The root
-`.gitignore` (with the per-language `.gitignore` files under `clients/`, which only
-cover build output) keeps security-sensitive and environment-specific material
+`.gitignore` (with the `.gitignore` files under `clients/`, which only cover build
+output, and those of the imported components, which also cover local state) keeps security-sensitive and environment-specific material
 local on purpose. The categories that matter:
 
 - Secrets and environment configuration: `server/.env`, `server/*.local.toml`,
@@ -211,10 +223,9 @@ Rules for these files:
 ## Architecture and data invariants
 
 - Keep `munarium-core` independent of HTTP, web, database, and provider layers.
-  Matrix lives in `iokaio/munarium-matrix`; the services use the wire contract rather
-  than a crate or path dependency. The Server must build and test from a clean clone
-  without a Matrix checkout; checks that need the Matrix publisher resolve it from
-  their declared inputs.
+  Server and Matrix use the wire contract, never a crate or path dependency on each
+  other. The Server must build and test without reading `matrix/`; checks that need
+  the Matrix publisher resolve it from their declared inputs.
 - Preserve tenant isolation, capability attenuation, access levels, compartments,
   per-user audit records, and declared query scopes across every affected path.
   Never bypass authorization to make a test or demonstration succeed.
@@ -287,6 +298,7 @@ directory the component expects. Typical checks are:
 | Python clients | `ruff check`, `ruff format --check`, `mypy`, `pytest` |
 | .NET clients | `dotnet build` and `dotnet test` with warnings treated as errors |
 | Java clients | The component's Gradle wrapper: `./gradlew build` |
+| Matrix, Lens, Demo, client release tools | From the component directory: the checks in its `AGENTS.md` or `CONTRIBUTING.md`. Record the local results alongside CI |
 
 Use `python` or `python3` where `py` is unavailable. Run relevant live checks only
 against authorized test systems, with appropriate isolation and cost limits. Never
@@ -303,8 +315,8 @@ semantic correctness, and a local run is not evidence that remote CI passed.
 Fix the cause of a failing check; preserve meaningful assertions and verify the
 answer's semantics as well as transport success. Document each checker's scope,
 limitations and negative controls. Never weaken tests or relabel unavailable
-coverage to obtain a pass. Automatic CI provides independent, repeatable review
-evidence and remains enabled even when local checks pass.
+coverage to obtain a pass. Keep automatic DCO and hygiene checks enabled. Report
+the revision of each manual CI run separately from local results.
 
 Keep PRs bounded by behavior. Above 5000 added plus deleted non-generated lines,
 split the work or explain why one review is coherent in the PR template. Identify

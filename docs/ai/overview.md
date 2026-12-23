@@ -26,15 +26,18 @@ Munarium puts those guarantees below the application, in the service's write and
 that application code cannot skip them. Source: [README.md](../../README.md),
 [server/README.md](../../server/README.md).
 
-## Components and repositories
+## Components
 
-| Component | Repository and path | Role |
+All of these are directories of `iokaio/munarium`. Matrix, Lens and Demo were imported from
+separate repositories on 22 December 2026; [monorepo.md](../monorepo.md) says what still runs there.
+
+| Component | Path | Role |
 |---|---|---|
-| Server | `iokaio/munarium`, `server/` | The service. Rust. Published as `docker.io/iokaio/munarium` |
-| Clients | `iokaio/munarium`, `clients/` | SDKs for Rust, Python, .NET and Java over REST and gRPC |
-| Matrix | [iokaio/munarium-matrix](https://github.com/iokaio/munarium-matrix/blob/6c1a506859f5e3fb2a67d5980fef319e44c227fd/README.md) | Optional. Structured evidence from databases and file exports, and since Matrix 1.5.2 a local folder source and dated query documents. Published separately as `docker.io/iokaio/munarium-matrix` |
-| Lens | [iokaio/munarium-lens](https://github.com/iokaio/munarium-lens/blob/1f9e7fc2ba6c85313fc9d8b5930f02717770b468/README.md) | Optional. A self-hosted embedding and reranking endpoint, published as `docker.io/iokaio/munarium-lens`. The recommended companion for semantic search |
-| Demo | [iokaio/munarium-demo](https://github.com/iokaio/munarium-demo) | Example applications and datasets |
+| Server | `server/` | The service. Rust. Published as `docker.io/iokaio/munarium` |
+| Clients | `clients/` | SDKs for Rust, Python, .NET and Java over REST and gRPC |
+| Matrix | [matrix/](../../matrix/README.md) | Optional. Structured evidence from databases and file exports, and since Matrix 1.5.2 a local folder source and dated query documents. Published separately as `docker.io/iokaio/munarium-matrix` |
+| Lens | [lens/](../../lens/README.md) | Optional. A self-hosted embedding and reranking endpoint, published as `docker.io/iokaio/munarium-lens`. The recommended companion for semantic search |
+| Demo | [demo/](../../demo/README.md) | Example applications and datasets |
 
 Use Server alone for document search, grounded chat and the fact ledger. Add Matrix when answers
 also need rows from a database. Add Lens when questions use different words from the source

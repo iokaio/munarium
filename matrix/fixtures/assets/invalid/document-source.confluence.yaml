@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: munarium.ioka.io/v1
+kind: DocumentSource
+metadata: {name: manuals, version: 2}
+spec:
+  connector: confluence
+  connection:
+    settings: {authMode: OAuth, cloudId: 590f8f82-c617-4644-a186-b23546194053, clientId: sample-app, spaceKey: DOCS, identity: docs-reader}
+    credentialRefs: {clientSecret: CONF_CLIENT, initialRefreshToken: CONF_INITIAL, encryptionKey: CONF_KEY}
+  egress: {allowHosts: [api.atlassian.com, auth.atlassian.com]}
+  scope: {id: confluence:docs:42, mediaTypes: [text/markdown]}
+  maxBytes: 10000
+  serverTargets:
+    readers: {label: manuals, pathPrefix: ingest/readers, principal: docs-loader, credentialRef: DOCSRC_INGEST}
+  aclMapping: {"group:example-readers": readers}
+  unmapped: skip

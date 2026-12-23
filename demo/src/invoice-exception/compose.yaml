@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: Apache-2.0
+x-trust: &trust
+  type: volume
+  source: demo-tls
+  target: /trust
+  read_only: true
+  volume: {subpath: trust}
+
+x-runner: &runner
+  image: ${COMPOSE_PROJECT_NAME}-invoice-runner
+  build: .
+  environment: &runtime
+    MUNARIUM_REST_URL: https://server:8080
+    MUNARIUM_CA_BUNDLE_FILE: /trust/ca.crt
+    SSL_CERT_FILE: /trust/ca.crt
+    MUNARIUM_TEST_CA_BUNDLE_FILE: /trust/ca.crt
+    GRPC_DEFAULT_SSL_ROOTS_FILE_PATH: /trust/ca.crt
+  volumes:
+    - *trust
+    - inputs:/inputs:ro
+    - credentials:/credentials:ro
+    - ../../artifacts/invoice-exception:/work
+
+include:
+  - ../../tools/demo-tls/compose.yaml
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    environment:
+      POSTGRES_USER: invoice
+      POSTGRES_PASSWORD: invoice-local-only
+      POSTGRES_DB: invoice
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U invoice -d invoice"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  server:
+    image: iokaio/munarium:1.6.0@sha256:bf502a33eef289dc4bb8e53ceee0d748f25891d13c868a3afd60ad87f1565e36
+    depends_on:
+      tls-bridge: {condition: service_started}
+      tls-distribute: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+    environment:
+      MUNARIUM_TLS_CERT_FILE: /tls/server.crt
+      MUNARIUM_TLS_KEY_FILE: /tls/server.key
+      MUNARIUM_CA_BUNDLE_FILE: /tls/ca.crt
+      MUNARIUM_STORE: postgres
+      MUNARIUM_INFERENCE: enabled
+      MUNARIUM_SOURCE_STORE: pg
+      MUNARIUM_RETRIEVAL_MODE: postgres
+      MUNARIUM_DATABASE_URL: postgres://invoice:invoice-local-only@postgres:5432/invoice
+      MUNARIUM_AUTH_MODE: static
+      MUNARIUM_STATIC_TOKENS: invoice-rw:invoice:rw,invoice-mgmt:invoice:mgmt
+      MUNARIUM_TOKEN_SECRET: invoice-local-only-signing-secret-at-least-32-bytes
+    volumes:
+      - type: volume
+        source: demo-tls
+        target: /tls
+        read_only: true
+        volume: {subpath: server}
+  provider-fixture:
+    <<: *runner
+    environment:
+      SSL_CERT_FILE: /trust/ca.crt
+    volumes:
+      - *trust
+    entrypoint: [python, -m, invoice_demo.provider_fixture]
+  sdk-fixture:
+    <<: *runner
+    environment:
+      SSL_CERT_FILE: /trust/ca.crt
+    volumes:
+      - *trust
+    entrypoint: [python, /opt/munarium/clients/python/conformance/ollama_fixture.py, --bind, 0.0.0.0]
+  semantic-fixture:
+    <<: *runner
+    environment:
+      SSL_CERT_FILE: /trust/ca.crt
+    volumes:
+      - *trust
+    entrypoint: [python, /opt/munarium/server/deploy/publication/semantic_stub.py]
+  generator:
+    <<: *runner
+    environment: {DEMO_PROFILE: '${DEMO_PROFILE:-default}'}
+    network_mode: none
+    volumes: [inputs:/inputs, oracle:/oracle]
+    command: [generate]
+  bootstrap:
+    <<: *runner
+    environment:
+      <<: *runtime
+      MUNARIUM_TOKEN: invoice-rw
+      MUNARIUM_MGMT_TOKEN: invoice-mgmt
+    volumes:
+      - *trust
+      - inputs:/inputs:ro
+      - credentials:/credentials
+      - ../../artifacts/invoice-exception:/work
+    command: [bootstrap, --approve]
+  app:
+    <<: *runner
+    command: [process]
+  tests:
+    <<: *runner
+    environment:
+      <<: *runtime
+      MUNARIUM_GRPC_URL: https://server:50051
+      MUNARIUM_TOKEN: invoice-rw
+      MUNARIUM_MGMT_TOKEN: invoice-mgmt
+      MUNARIUM_OLLAMA_FIXTURE_URL: https://tls-bridge:21434
+      MUNARIUM_OLLAMA_SERVER_ENDPOINT: https://tls-bridge:21434
+      MUNARIUM_SEMANTIC_ENDPOINT: https://tls-bridge:8787/v1
+    volumes:
+      - *trust
+      - ../../tools/test_server_routing.py:/qualification/test_server_routing.py:ro
+      - inputs:/inputs:ro
+      - oracle:/oracle:ro
+      - credentials:/credentials:ro
+      - ../../artifacts/invoice-exception:/work
+    command: [test]
+
+volumes:
+  inputs:
+  oracle:
+  credentials:
+  database:

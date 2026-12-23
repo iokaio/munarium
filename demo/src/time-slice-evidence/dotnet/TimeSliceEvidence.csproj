@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="tests/**/*.cs" />
+    <InternalsVisibleTo Include="TimeSliceEvidence.Tests" />
+    <PackageReference Include="Ioka.Munarium.Client" Version="[1.6.0]" />
+    <PackageReference Include="Ioka.Munarium.Matrix.Client" Version="[1.6.0]" />
+    <PackageReference Include="Npgsql" Version="[10.0.4]" />
+    <PackageReference Include="AWSSDK.DynamoDBv2" Version="[4.1.0.4]" />
+  </ItemGroup>
+</Project>

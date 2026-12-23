@@ -17,7 +17,7 @@ Static checks (every finding printed; exit 1 if there is any):
   2. Texts. clients/LICENSE is the canonical Apache License 2.0 (sha256 pinned to
      https://www.apache.org/licenses/LICENSE-2.0.txt, compared LF-normalized so a
      Windows checkout passes), every other LICENSE under clients/ is the same text,
-     and every NOTICE is byte-identical to clients/NOTICE. Copies exist where a
+     and every SDK NOTICE is byte-identical to clients/NOTICE. Copies exist where a
      packaging tool cannot reach outside its project root (python/ and
      rust/munarium-client/); they may never drift.
   3. Headers. Every Ioka-authored source file carries `SPDX-License-Identifier:
@@ -209,7 +209,8 @@ def check_forbidden(bad: list[str], files: list[str]) -> None:
 
 
 def static() -> int:
-    files = tracked_files()
+    # The publishing planner has its own NOTICE and licence gate, run by the root gate.
+    files = [rel for rel in tracked_files() if not rel.startswith("release-tools/")]
     bad: list[str] = []
     check_manifests(bad)
     check_texts(bad, files)

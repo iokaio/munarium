@@ -1,0 +1,7 @@
+apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata: { name: cosmos-orders, version: 1 }
+spec:
+  adapter: cosmos
+  connection: { account: contoso }
+  egress: { allowHosts: [contoso.documents.azure.com, 169.254.169.254] }
