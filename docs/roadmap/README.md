@@ -109,3 +109,10 @@ terms customers plan around.
 
 The [cloud marketplace analysis](../marketplaces.md) is the detailed
 proposal behind the marketplace listings item.
+
+## Additional Server proposals
+
+[AI assurance and governance](ai-assurance-and-governance.md) proposes
+citation checks, answer regression tests, permission rehearsals, evidence
+exports and decision capture. These five proposals have their own suggested
+order and are outside the current 1.7 build sequence.
