@@ -66,8 +66,7 @@ from an empty deployment to a working collection.
 2. **Choose who can see it.** Map source groups to access classes, or
    accept "only administrators" while testing.
 3. **Pick a template.** Choose a shape and runbook template from the
-   [template library](#o4-template-library), such as "policy handbook",
-   "product support" or "contract register".
+   [template library](#o4-template-library) for the selected content type.
 4. **Build.** Start ingestion and the index build, and show progress.
 5. **Ask.** Approve the index and ask a first question, with citations.
 
@@ -108,9 +107,8 @@ makes this easier, but does not block it.
 
 ### O4 Template library
 
-**What.** Ready-made shape and runbook templates for common use cases and
-industries, which administrators preview, customize and save as their own
-versioned definitions.
+**What.** Generic shape and runbook templates that operators can preview,
+customize and save as versioned definitions.
 
 **Design.**
 - **Contents.** Templates ship with Server as data files, versioned with
@@ -120,21 +118,13 @@ versioned definitions.
   - a runbook with retrieval settings;
   - example questions;
   - an evaluation set.
-- **Coverage.** Use cases such as policy handbooks, product support,
-  contract registers, IT runbooks, clinical procedures, research
-  libraries and regulatory change. They connect to the
-  [industry solution packs](solutions.md).
+- **Coverage.** Start with common input structures such as short text,
+  paginated documents and structured tables. Validate each example on
+  a fictional corpus.
 - **Using a template.** Saving a customized template creates an ordinary
   versioned definition. It still goes through validation and approval.
 
 **Size.** M.
-
-### O5 Hosted sandbox
-
-**What.** A hosted sandbox where an evaluator can try the suite with sample
-data, without installing anything. See [hosted trial](lifecycle.md#hosted-trial-and-sandbox).
-
-**Size.** Business decision.
 
 ## Work units
 
@@ -154,6 +144,5 @@ data, without installing anything. See [hosted trial](lifecycle.md#hosted-trial-
 2. **Trial certificates.** **Recommendation:** a trial-only certificate
    authority generated at first start, never reused, and refused outside
    loopback without an explicit flag.
-3. **Template ownership.** **Recommendation:** generic templates are part
-   of the open suite. Industry packs with deeper content can be offered
-   separately; see the [edition boundary](lifecycle.md#edition-and-licensing-boundary).
+3. **Template coverage.** Select ten examples covering distinct input
+   structures and retrieval settings. Record the expected citations.

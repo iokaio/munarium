@@ -1,20 +1,12 @@
-# Munarium: proposed roadmap features
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Assurance and governance services
 
-Five small features for enterprise teams running applied AI on governed records. They are listed in suggested build order.
-
-These are proposals based on Ioka's public pages, read on 25 December 2026. Sizes are relative estimates, not schedules. Items marked **Confirm** depend on something the public pages did not settle.
-
-| Order | Feature | Component | Size | Main buyer |
-|---|---|---|---|---|
-| 1 | Citation Gate | Server | Small | AI application owners |
-| 2 | Answer Regression Gate | Server | Medium | AI platform teams |
-| 3 | Permission Rehearsal | Server | Small | Security and identity teams |
-| 4 | Evidence Pack | Server | Small | Audit, legal and compliance |
-| 5 | Decision Capture | Server | Small to medium | Architecture and governance groups |
-
-Features 1 to 3 could ship together as an "AI release assurance" set: check each answer, check each release, check each role.
-
----
+These four Server proposals are outside the current 1.7 build sequence.
+They supply checks, records and portable evidence for any authorized client.
+Review existing capabilities before adding endpoints. The [ledger and review
+queue](core.md#review-queue-for-disputes-findings-and-proposals) propose
+support for general claim proposals, named decisions, disputes and supersession.
+Applications choose how to identify candidates in documents.
 
 ## 1. Citation Gate
 
@@ -49,10 +41,6 @@ It returns pass, warn or block, with a machine-readable reason for each citation
 
 **Confirm.** Server 1.4 added repaired-answer checks. Establish what those already cover, then extend them rather than duplicate them.
 
-**Later.** A standalone version for retrieval apps that do not use Munarium. It would need its own record of what was served.
-
----
-
 ## 2. Answer Regression Gate
 
 **Problem.** Changing a model, runbook or index can quietly change answers. Teams often find out from users.
@@ -68,7 +56,7 @@ It returns pass, warn or block, with a machine-readable reason for each citation
 
 - A question-pack file with expected sources and expected refusals
 - A command that compares two versions and returns a pass or fail code for CI
-- A readable report for the person approving the release
+- A machine-readable comparison linked to the approval record
 
 **Leave out for now.** Scoring writing quality, and automatic promotion. A person still approves the release.
 
@@ -84,10 +72,6 @@ It returns pass, warn or block, with a machine-readable reason for each citation
 
 **Confirm.** Matrix already turns verified questions into regression tests. Reuse that format if it suits document questions.
 
-**Why now.** Ioka's Server page lists the lack of an automatic release-comparison engine as a current limitation.
-
----
-
 ## 3. Permission Rehearsal
 
 **Problem.** Access rules can look right in configuration and still leak in practice. A leak can stop an enterprise AI rollout.
@@ -98,7 +82,7 @@ It returns pass, warn or block, with a machine-readable reason for each citation
 
 - Test identities for reader, operator, outsider and AI agent
 - An expected-access table for each collection
-- A side-by-side report by role
+- Per-role expected and observed results
 - A command that runs before launch and after each upgrade
 
 **Leave out for now.** Impersonating real employees. Use dedicated test identities only.
@@ -112,10 +96,6 @@ It returns pass, warn or block, with a machine-readable reason for each citation
 - Refusal messages do not reveal that a restricted document exists
 
 **Risk.** Passing shows only that the tested cases behaved. The report should state its coverage.
-
-**Why now.** Ioka's multi-agent paper reports that authorization defects shipped in 1.5.2 and were fixed in 1.5.3. It also says live Entra ID runs exposed problems a mock had missed, so this should run against a real identity provider.
-
----
 
 ## 4. Evidence Pack
 
@@ -135,7 +115,7 @@ A small offline checker confirms the file has not been altered.
 
 - Export from the operator console and the API
 - One documented, signed file format
-- An offline checker and a printable summary
+- An offline checker and a manifest of included and missing records
 
 **Leave out for now.** Bulk export and direct connections to e-discovery systems.
 
@@ -145,7 +125,7 @@ A small offline checker confirms the file has not been altered.
 
 - Changing one character in the file makes the check fail
 - The checker works with no network connection
-- Someone outside the project can follow the printed summary
+- The manifest identifies missing records without access to a live service
 
 **Risk.** The file can carry sensitive text out of the system. Exports need their own permission, a log entry and an option to include hashes without passages.
 
@@ -153,55 +133,9 @@ A small offline checker confirms the file has not been altered.
 
 **Confirm.** Check the repository for an existing export feature.
 
----
-
-## 5. Decision Capture
-
-**Problem.** Decisions sit in design documents and meeting notes. When people leave, the reasons go too, and AI tools treat old and current decisions alike.
-
-**What it does.** Finds likely decisions in documents already in a governed collection and proposes each one as a ledger claim. A reviewer accepts, edits or rejects it. A conflict with an accepted decision becomes a recorded dispute.
-
-**First release**
-
-- Markdown and Word documents that follow a recognizable decision format
-- A review queue showing the original passage beside the proposed claim
-- Fields for owner, date, status and what it replaces
-
-**Leave out for now.** Chat messages and meeting transcripts, where decisions are ambiguous and privacy concerns are higher.
-
-**Builds on.** The append-only fact ledger, deterministic write gates and recorded disputes.
-
-**Done when**
-
-- Nothing enters the ledger without a named reviewer
-- Every claim links to its source passage
-- A replaced decision stays visible as history
-
-**Risk.** Too many weak proposals will exhaust reviewers. Start with strict matching and track the acceptance rate.
-
-**AIRK link (optional).** AIRK already extracts decisions from local documents. It could export candidates for this queue, but Munarium should own review and acceptance.
-
----
-
 ## Shared groundwork
 
 - **Question packs:** one format for features 2 and 3
 - **Retrieval ID:** a stable reference to what was served, used by features 1, 2 and 4
-- **Report style:** one layout for pass, warn and fail, so approvers learn it once
-
-## Open questions
-
-1. Which features belong in the Apache-2.0 Server, and which in Munarium Enterprise?
-2. Does the planned Governance Platform already include any of these?
-3. Which feature would current evaluation customers use first?
-
-The Munarium GitHub README and the Lens page could not be read for this work. Check both for overlap before committing.
-
-## Sources
-
-- [Munarium Server](https://ioka.io/server)
-- [Munarium Matrix](https://ioka.io/matrix)
-- [Munarium suite](https://ioka.io/suite)
-- [Whitepaper list](https://ioka.io/whitepapers), including *The Citation Never Read* and *Prove What Your AI Knew*
-- [Multi-Provider AI Agents in Practice](https://ioka.io/whitepapers/multi-provider-ai-agents-in-practice)
-- [Governance Platform business guide](https://ioka.io/whitepapers/munarium-governance-platform-business-guide)
+- **Result format:** return machine-readable outcomes, coverage and
+  reasons for each check. Preserve the evidence needed to reproduce it.

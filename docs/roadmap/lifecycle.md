@@ -31,12 +31,11 @@ registry intended for adapters outside its repository, but in-tree adapters
 bypass it (see [Matrix item
 3](architecture.md#3-adapter-kinds-are-a-closed-list-hard-coded-in-the-server)).
 
-**Proposal (S; business decision).** A decision record that states:
-- what stays in the Apache-2.0 open edition;
-- what, if anything, would be offered separately, and under which
-  license;
-- how separately offered connectors or features plug in without forking
-  the open code.
+**Boundary.** The services, operator tools, contracts and SDKs in this
+repository remain available under Apache-2.0. Applications consume
+published interfaces. Keep service authorization, audit and evidence
+checks independent of any application license. Document how separately
+distributed adapters use the public SPI without a service fork.
 
 ## Console accessibility and translation
 
@@ -97,32 +96,3 @@ time (see [Lens item
   - certificate expiry;
   - storage full;
   - a failed index build.
-
-## Hosted trial and sandbox
-
-Many evaluators decide whether to go further before they install anything.
-A hosted sandbox lets them ask questions of sample data and see cited
-answers, verified numbers and the console in a few minutes.
-
-**1.6 today.** There is no hosted trial. Evaluators install the suite
-themselves, following the [getting-started guide](../../server/docs/guides/getting-started.md)
-or the [governance lab](../lab/README.md).
-
-**Proposal (M; business decision).**
-- **What it is.** A shared, hosted deployment of Server, Matrix and Lens
-  built from the same published images and the [trial
-  bundle](onboarding.md#o1-trial-bundle), with a fictional sample corpus
-  and a small sample database.
-- **What it is not.** It never accepts customer data. Uploads and new
-  Matrix connections are turned off. Each evaluator gets a short-lived,
-  isolated tenant that is deleted on expiry.
-- **Limits.** Per-tenant quotas from [rate limits and
-  quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application)
-  and a fixed model budget. Answers use a small hosted model, and the page
-  says so.
-- **Moving on.** Each sandbox page links to the trial bundle and the
-  [customer evaluation kit](quality.md#q2-customer-evaluation-kit), so
-  the next step is the evaluator's own documents in their own environment.
-- **Decisions needed.** Whether to run a hosted service at all, who
-  operates and pays for it, and its terms of use. These are business
-  decisions, separate from the open-source code.

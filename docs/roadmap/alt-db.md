@@ -172,7 +172,7 @@ cost more and lose its guarantees.
   planned in [reporting R7](reporting.md#r7-bi-semantic-layers-as-matrix-sources).
 - **Destinations** for the governed BI data service and Parquet snapshots
   ([reporting R5](reporting.md#r5-governed-bi-data-service)) and for usage
-  data ([usage U10](usage.md#u10-usage-data-in-bi-tools)).
+  data ([usage U10](usage.md#u10-usage-datasets)).
 
 Most "use our data platform" requests are met this way, without moving
 Munarium's own store.

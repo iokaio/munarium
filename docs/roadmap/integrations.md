@@ -5,7 +5,7 @@ Munarium is most valuable as the governed memory and evidence layer under
 the AI tools an organization already uses. This page proposes
 integrations with:
 - agent frameworks;
-- Microsoft's AI and productivity platforms;
+- Microsoft Foundry Agent Service;
 - agent-to-agent protocols;
 - the data governance catalogs that already define who may see what.
 
@@ -20,7 +20,7 @@ covered separately in [Model access](models.md).
 - **SDKs.** Rust, Python, .NET and Java SDKs cover the REST and gRPC API
   ([clients](../../clients/README.md)).
 - **No framework or platform packages.** There are no packages for agent
-  frameworks, no Microsoft 365 or Copilot integration, no agent-to-agent
+  frameworks, no Foundry registration, no agent-to-agent
   protocol support, and no import of sensitivity labels from a data
   catalog.
 
@@ -52,30 +52,15 @@ Every package keeps Munarium's rules:
 **Depends on.** The core `memory` set for memory stores. Retrievers work
 with 1.6 APIs.
 
-## I2 Microsoft 365 Copilot, Copilot Studio and Foundry Agent Service
+## I2 Foundry Agent Service
 
-**What.** Make governed Munarium answers available inside Microsoft's AI
-assistants.
+Register Munarium's MCP tool sets for use by Foundry agents. Keep each
+endpoint to seven tools or fewer. Use Entra sign-in and the
+[OAuth gateway](core.md#decisions) to obtain a capability token scoped to
+the caller. Verify that revocation and tool-set restrictions survive the
+integration. Query live under that authority.
 
-**Design.**
-- **Copilot Studio and Microsoft 365 Copilot.** A connector or plugin that
-  calls Munarium's ask and search operations, signing in with Microsoft
-  Entra ID, so answers carry Munarium citations and the user's own
-  permissions. Copilot Studio agents can use it as a knowledge source or
-  an action.
-- **Foundry Agent Service.** Register Munarium's MCP tool sets as tools for
-  agents built in Microsoft Foundry, with one set of at most seven tools per
-  endpoint.
-- **Microsoft Graph connectors.** Not proposed. Pushing Munarium content
-  into Microsoft's index would copy it outside Munarium's governance.
-  Munarium is queried live instead.
-
-Each integration depends on sign-in through Entra, which needs the
-[direct sign-in and application credential](identity.md#direct-sign-in-for-the-console)
-work, and on a gateway that turns OAuth tokens into Munarium capability
-tokens ([core decision 6](core.md#decisions)).
-
-**Size.** M each.
+**Size.** S for registration, after the gateway and core tool sets.
 
 ## I3 Agent-to-agent protocol
 
@@ -130,7 +115,6 @@ work for documents, and the Matrix identity crate.
 | IN1 | LangChain, LangGraph and LlamaIndex packages (I1) | New `munarium-integrations` repository | M | None for retrieval; core C3 (`memory` set) for memory |
 | IN2 | Semantic Kernel, Microsoft Agent Framework, OpenAI Agents SDK and Claude Agent SDK packages (I1) | `munarium-integrations` | M | As IN1 |
 | IN3 | OAuth gateway and broker example | `munarium-integrations` | S | Core decision 6 |
-| IN4 | Copilot Studio and Microsoft 365 Copilot connector (I2) | `munarium-integrations` | M | IN3, identity work |
 | IN5 | Foundry Agent Service tool registration (I2) | `munarium-integrations` | S | IN3, core C1 (tool sets) |
 | IN6 | A2A inbound and outbound (I3) | Server | M | Agents AG-01 to AG-05 |
 | IN7 | Purview sensitivity labels to access classes (I4) | Matrix, Server | M | Source permissions |
