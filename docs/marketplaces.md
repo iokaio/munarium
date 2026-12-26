@@ -145,41 +145,6 @@ edition as such an edition. Whether the clause applies to a fully Apache-2.0
 product is **UNVERIFIED**; confirm it with AWS Marketplace Seller Operations
 before committing to the AWS listing.
 
-### Paid options and their metering APIs
-
-| Marketplace | Paid models for the recommended type | What the product must do | Fee on public offers |
-|---|---|---|---|
-| AWS | Hourly per pod or task, monthly, custom metering, contracts, contracts with consumption | Hourly and monthly: call AWS Marketplace Metering Service `RegisterUsage` once at container start, signed through IAM roles for service accounts (IRSA) on EKS, and stop the container on any error other than throttling. Custom metering: `MeterUsage` at most once an hour. Contracts: AWS License Manager `CheckoutLicense`, recommended every 15 minutes. Paid Helm options need a service account override set to `${AWSMP_SERVICE_ACCOUNT}` | 20% for server products, including containers; 3% for SaaS. Private offers 1.5 to 3% |
-| Azure | Per core, per every core in cluster, per node, per every node in cluster, per pod, per cluster, all billed hourly; custom meters | Predefined models need only a billing pod label (`azure-extensions-usage-release-identifier`) and, per core, CPU requests. Custom meters need the marketplace metering service and values for the identity client ID, plan ID and extension resource ID. Microsoft's transaction page lists Azure Container offers as having no metered billing, which contradicts the Kubernetes page; **UNVERIFIED** which is current | 3% standard store service fee |
-| Google | Usage-based (metric, single-rate or tiered); free trials only with usage pricing | Report usage to Service Control through the usage-based billing agent (UBB agent) sidecar or SDK, using the reporting Secret Marketplace creates; the app must accept that Secret's name as a parameter. The Terraform type also needs a `marketplace` section in `values.yaml` and a product metadata annotation | 3% on standard offers; 1.5 to 3% on private offers |
-
-### What metering would require in the products
-
-Paid open-edition listings are not recommended for 1.7, but this is the
-work they would need:
-
-- **AWS.** A metering client in Server, behind a build feature, that calls
-  `RegisterUsage` at start and refuses to run on failure; an IRSA service
-  account in the chart; and tests that a metering outage stops the pod as
-  AWS requires. This conflicts with Munarium's air-gapped and on-premises use,
-  so it belongs in a marketplace-only build or image.
-- **Azure.** Predefined per-core or per-pod billing needs only chart labels
-  and CPU requests, so it is the cheapest paid option of the three. Custom
-  meters need a managed identity and calls to the metering service.
-- **Google.** A UBB agent sidecar in the chart, the reporting Secret
-  parameter, and a usage metric definition.
-- **All.** A decision on what is billed (Server pods, cores or a flat
-  cluster fee) and a test environment per cloud that can exercise billing,
-  which means paid runs.
-
-Paid listings fit Munarium Enterprise better than the open edition. AWS
-requires a paid repackaged open-source product to add tangible intellectual
-property and to begin its short description with "This is a repackaged open
-source software product wherein additional charges apply for…". Microsoft
-certification policy 100.1.1 requires repackaged open source to demonstrate
-added value. Private offers on all three marketplaces could carry Enterprise
-contracts without metering in the product.
-
 ### Trademarks and the Apache-2.0 licence
 
 The Apache-2.0 licence lets anyone list Munarium software on a marketplace.
@@ -188,8 +153,7 @@ Section 6 of the licence grants no trademark rights, and
 releases: another seller may redistribute unmodified software with its notices,
 but may not name its product "Munarium" or imply endorsement. Lens carries the
 same policy ([Lens TRADEMARK.md](https://github.com/iokaio/munarium-lens/blob/5f6bca8d4dda0e29eac05e18777171854ea5aa07/TRADEMARK.md)).
-An official listing is therefore the one place customers can buy the named
-product, and the listing should say how to verify the signed images.
+The listing should explain how to verify the signed images.
 
 Each listing must also carry legal terms:
 
@@ -350,10 +314,8 @@ must say what happens to its volumes.
 All three marketplaces require a support contact and process, and Google
 expects enterprise readiness. The open edition offers GitHub Issues and
 Discussions with no response-time commitment ([SUPPORT.md](../SUPPORT.md)).
-The listing should say exactly that and name Munarium Enterprise for support
-contracts. Whether a no-SLA statement satisfies Google's "customer support"
-expectation is **UNVERIFIED**. AWS paid products also need a refund policy;
-free products do not charge.
+State those terms in the listing. Whether a no-SLA statement satisfies
+Google's support expectations is **UNVERIFIED**.
 
 ## Identity integration
 
@@ -455,10 +417,6 @@ then M5, then M7a, M7b and M7c in the recommended cloud order, then M9 and M10.
 Engineering effort is about 15 engineer-weeks, plus M11 and the qualification
 runs.
 
-A paid listing would add a metering unit per cloud (see
-[What metering would require](#what-metering-would-require-in-the-products))
-and billing qualification for each.
-
 ## Risks, costs and open questions
 
 **Risks**
@@ -482,9 +440,7 @@ and billing qualification for each.
 
 **Costs**
 
-- **Store fees** on paid public offers: AWS 20% for containers, Azure 3%,
-  Google 3%. Free listings charge nothing (for AWS this is inferred from fees
-  being calculated on contract value).
+- **Free listings** still require seller onboarding and maintenance.
 - **Qualification runs** need clusters, managed PostgreSQL and, for Lens on
   GPUs, GPU nodes on each cloud. All require separate maintainer approval.
 - **Ongoing work per release:** copying and signing images, re-packaging,
@@ -493,8 +449,7 @@ and billing qualification for each.
 
 **Open questions for the maintainer**
 
-1. Should the 1.7 listings be free open edition only, or should Munarium
-   Enterprise be listed, possibly through private offers?
+1. Which free listing should be qualified first?
 2. Should AWS be asked about the 90-day clause before any AWS work starts?
 3. Which offer terms should apply: each marketplace's standard contract, or
    custom terms built on Apache-2.0?
@@ -522,11 +477,6 @@ All pages were checked on 8 December 2026.
 - [Containers Anywhere with License Manager](https://docs.aws.amazon.com/marketplace/latest/userguide/container-anywhere-license-manager-integration.html)
 - [SaaS pricing models](https://docs.aws.amazon.com/marketplace/latest/userguide/saas-pricing-models.html)
 - [Container product pricing](https://docs.aws.amazon.com/marketplace/latest/userguide/pricing-container-products.html)
-- [Container billing integration](https://docs.aws.amazon.com/marketplace/latest/userguide/container-products-billing-integration.html)
-- [Hourly metering with RegisterUsage](https://docs.aws.amazon.com/marketplace/latest/userguide/container-metering-registerusage.html)
-- [Custom metering with MeterUsage](https://docs.aws.amazon.com/marketplace/latest/userguide/container-metering-meterusage.html)
-- [Contract pricing with License Manager](https://docs.aws.amazon.com/marketplace/latest/userguide/container-license-manager-integration.html)
-- [SaaS metering](https://docs.aws.amazon.com/marketplace/latest/userguide/metering-for-usage.html)
 - [Getting started with container products](https://docs.aws.amazon.com/marketplace/latest/userguide/container-product-getting-started.html)
 - [Listing fees](https://docs.aws.amazon.com/marketplace/latest/userguide/listing-fees.html)
 - [Seller registration](https://docs.aws.amazon.com/marketplace/latest/userguide/registration-process.html)
@@ -552,7 +502,6 @@ All pages were checked on 8 December 2026.
 - [Plan an Azure Application offer](https://learn.microsoft.com/en-us/partner-center/marketplace-offers/plan-azure-application-offer)
 - [Referencing Kubernetes apps from an Azure Application](https://learn.microsoft.com/en-us/partner-center/marketplace-offers/referencing-kubernetes-apps-azure-app)
 - [Transaction capabilities](https://learn.microsoft.com/en-us/partner-center/marketplace-offers/marketplace-commercial-transaction-capabilities-and-considerations)
-- [Metering service APIs](https://learn.microsoft.com/en-us/partner-center/marketplace-offers/marketplace-metering-service-apis)
 - [Create a Partner Center account](https://learn.microsoft.com/en-us/partner-center/account-settings/create-account)
 - [Supported publisher countries](https://learn.microsoft.com/en-us/partner-center/marketplace-offers/supported-countries-regions)
 - [Tax details](https://learn.microsoft.com/en-us/partner-center/marketplace-offers/tax-details-marketplace)
@@ -583,7 +532,6 @@ All pages were checked on 8 December 2026.
 - [VM products](https://docs.cloud.google.com/marketplace/docs/partners/vm), [their deployment package](https://docs.cloud.google.com/marketplace/docs/partners/vm/create-deployment-package) and [pricing](https://docs.cloud.google.com/marketplace/docs/partners/vm/select-pricing)
 - [Deployment Manager deprecation](https://docs.cloud.google.com/deployment-manager/docs/deprecations)
 - [SaaS technical integration](https://docs.cloud.google.com/marketplace/docs/partners/integrated-saas/technical-integration-setup) and [pricing](https://docs.cloud.google.com/marketplace/docs/partners/integrated-saas/select-pricing)
-- [Private offers](https://docs.cloud.google.com/marketplace/docs/partners/offers)
 - [Revenue share schedule](https://cloud.google.com/terms/marketplace-revenue-share-schedule) and [variable revenue share](https://docs.cloud.google.com/marketplace/docs/partners/migrations/variable-revenue-share)
 - [Get started as a partner](https://docs.cloud.google.com/marketplace/docs/partners/get-started)
 - [Receive payments](https://docs.cloud.google.com/marketplace/docs/partners/receive-payments)
@@ -604,8 +552,7 @@ All pages were checked on 8 December 2026.
 - Whether AWS ordinary container products accept multi-architecture indexes.
 - Whether any marketplace accepts the Apache-2.0 licence alone as the offer
   terms.
-- Azure: whether Kubernetes apps support custom meters (Microsoft's pages
-  disagree), the exact `global.azure.images` field layout, Helm hook and CRD
+- Azure: the exact `global.azure.images` field layout, Helm hook and CRD
   rules, and any enrollment fee.
 - Google: whether the Terraform type is preferred to the deployer type,
   whether arm64 images are accepted, the "Partner Advantage" name and tiers,

@@ -53,7 +53,7 @@ the loop that connects them.
 - flagged answers;
 - resolved disputes;
 - unanswered topics from [usage U5](usage.md#u5-answer-usefulness-and-content-gaps);
-- questions from the [customer evaluation kit](quality.md#q2-customer-evaluation-kit).
+- questions from the [evaluation runner](quality.md#q2-frozen-evaluation-runner).
 
 A knowledge owner reviews each case, writes or confirms the expected
 answer, and adds it to a new version of the frozen set. Cases can be
@@ -98,12 +98,12 @@ the core [`curation` set](core.md#curation-new).
 
 ## L4 Content gap loop
 
-**What.** Unanswered topics become curation tasks.
+**What.** Expose poorly supported topics for review.
 
-**Design.** Unanswered and poorly supported topics from usage U5 create
-curation tasks for the knowledge owner. Once agents exist, the
-[knowledge curation template](agentic.md#6-agent-templates) can draft the
-missing content for review.
+**Design.** Link a topic from usage U5 to a versioned review proposal
+with its collection, owner and outcome. Retain access checks on every
+example. A proposal can only change active content through the ordinary
+approval and evaluation path.
 
 **Size.** S.
 

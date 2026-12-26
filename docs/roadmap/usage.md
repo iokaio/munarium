@@ -1,15 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # 1.7 roadmap: Usage reporting and analytics
 
-This page proposes how business owners and administrators would see,
-across the whole suite:
-- how well the system is running;
-- how it is used;
-- how useful it is;
-- what to change or scale to improve response times and value.
-
-It is about Munarium's own usage. Business reporting on customer data is
-covered in [Reporting and business intelligence](reporting.md).
+This page proposes usage measurements, operator diagnostics and governed
+datasets across Server, Matrix and Lens. Consumers can build their own
+analysis using the [reporting interfaces](reporting.md).
 
 Nothing on this page is decided. Each proposal (`U1` to `U11`) states the
 design, its size and its dependencies, so a plan can take all of them or a
@@ -20,7 +14,6 @@ selection. The "1.6 today" statements were checked at Server `467e087` and Matri
 
 | Reader | Questions |
 |---|---|
-| Business owner | Who uses it, and is use growing? Which teams and applications get value? What does it cost per team and per answer? Are people getting good answers? |
 | Administrator | Is it healthy? Where is time spent in a slow answer? What is about to run out: capacity, budget, queue? Which sources or collections need attention? |
 | Knowledge owner | Which documents are cited, and which never are? What do people ask that the content cannot answer? Which sources are stale? |
 | Capacity planner | How close is each component to its limits? When will we need more replicas, Lens capacity or budget? |
@@ -84,11 +77,11 @@ metrics ([telemetry](telemetry.md#16-today)).
 |---|---|
 | No suite-wide view | Server, Matrix and Lens are reported separately, and replica diagnostics are per pod |
 | Short windows, no rollups | The longest window is 30 days, computed from raw rows. No trends over quarters, and raw rows hold request bodies that should not be kept that long |
-| No business dimensions | Use is grouped by uid, collection or runbook, not by team, application, cost center or use case |
+| No shared dimensions | Operators cannot group usage by consistent labels across services |
 | No usefulness measures | Nothing records whether answers were supported, followed up, rated or left unanswered |
 | No time breakdown | p95 latency is known per plane, not where the time went: waiting, retrieval, reranking, Matrix, model generation |
 | No capacity view | Limits are visible one at a time. Nothing forecasts when they will be reached or recommends what to scale |
-| Cost without value | Token cost is known. Cost per answer, per team or per outcome is not |
+| Partial costs | Token costs exist, but usage rollups cannot attribute them to requests over longer periods |
 | No export | Usage data is JSON in the console. BI tools cannot read it |
 
 ## Principles
@@ -96,7 +89,7 @@ metrics ([telemetry](telemetry.md#16-today)).
 1. **Aggregates by default.** Usage reports show counts, rates and
    percentiles for groups. Per-user detail is a separate, management-only
    view, used for a stated purpose and recorded in the audit.
-2. **Small groups are hidden.** Business reports suppress any group with
+2. **Small groups are hidden.** Usage reports suppress any group with
    fewer than five distinct users, so a report cannot single out a person.
    The threshold is configurable per tenant.
 3. **No question text in usage data.** The usage store holds no question
@@ -131,7 +124,7 @@ Server, Matrix and Lens.
 - **Facts.** It writes fact rows with these dimensions:
   - tenant;
   - application (credential);
-  - business labels ([U2](#u2-business-labels));
+  - usage labels ([U2](#u2-usage-labels));
   - collection and runbook;
   - plane and route template;
   - tool set and tool;
@@ -157,19 +150,14 @@ Server, Matrix and Lens.
 
 **Depends on.** Nothing new. Lens figures need [telemetry T2](telemetry.md#work-units).
 
-### U2 Business labels
+### U2 Usage labels
 
-**What.** Usage grouped the way the business thinks about it.
+**What.** Allow scoped grouping and filtering of usage aggregates.
 
-**Design.**
-- **Labels.** Administrators attach labels to applications (credentials),
-  collections, runbooks and agents: business unit, cost center, use case,
-  environment (production or test). Labels come from a short list each
-  tenant defines.
-- **Grouping.** Reports group and filter by any label.
-- **Unlabeled use.** Shown as "unlabeled", never hidden.
-- **Where they are set.** In the console, or through
-  [configuration as code](administration.md#configuration-as-code).
+**Design.** Accept tenant-defined labels on applications, collections,
+runbooks and agents through [configuration as code](administration.md#configuration-as-code).
+Report unlabeled use explicitly. Apply group suppression even when labels
+are combined.
 
 **Size.** S.
 
@@ -238,7 +226,7 @@ what to fix or scale.
 content cannot answer.
 
 **Design.**
-- **Measures per collection, runbook, tool set and business label:**
+- **Measures per collection, runbook, tool set and usage label:**
 
   | Measure | Meaning |
   |---|---|
@@ -256,9 +244,7 @@ content cannot answer.
   - Example questions in a topic are visible only to management users
     and knowledge owners, under the same access rules as the source
     sessions, and the access is audited.
-- **Action.** A knowledge owner can turn a gap topic into a curation task.
-  Once agents exist, the [knowledge curation
-  template](agentic.md#6-agent-templates) can pick it up.
+- **Review.** Expose a scoped topic reference for the [content gap loop](learning.md#l4-content-gap-loop).
 
 **Size.** M.
 
@@ -330,81 +316,36 @@ them, and what to change.
 
 **Depends on.** U1, U4. Lens figures need telemetry T2.
 
-### U8 Cost and value
+### U8 Measured cost
 
-**What.** What the suite costs, who uses that spend, and what it delivers.
-
-**Design.**
-- **Model cost.** Priced model cost from the existing money accounting,
-  with unpriced use shown separately, never as zero.
-- **Infrastructure cost.** Administrators enter unit costs, such as cost
-  per Server replica-hour, Lens GPU-hour or GB of storage. The suite
-  combines them with measured use. Entered costs are labeled as
-  estimates.
-- **Cost views:**
-  - cost per answer, per collection, per runbook, per agent and per
-    business label;
-  - budget burn forecasts.
-- **Value.** Shown as the measured outcomes, never as an invented
-  return-on-investment figure:
-  - answers given;
-  - supported answers;
-  - agent proposals accepted;
-  - questions resolved without escalation.
-
-  The business may add its own value assumptions, such as minutes saved
-  per supported answer. Each is recorded with its owner and shown as an
-  assumption.
+Aggregate priced model use by request and label. Include measured usage
+counts for sizing comparisons across answers, indexed documents and syncs. Report unpriced use
+separately and preserve the price basis and time window. Apply the same
+privacy rules as other usage reports. Do not infer savings from volume.
 
 **Size.** M.
 
 **Depends on.** U1, U2.
 
-### U9 Usage pages in the console
+### U9 Operator diagnostics
 
-**What.** A Usage section in the console, for both audiences.
-
-**Design.**
-- **Executive overview:**
-  - active applications and users, with small groups hidden;
-  - questions and answers;
-  - supported-answer rate;
-  - health scorecard;
-  - cost;
-  - top business labels;
-  - trend over 12 months.
-- **Administrator pages:**
-  - health (U3);
-  - time breakdown (U4);
-  - usefulness and gaps (U5);
-  - content and source health (U6);
-  - capacity (U7);
-  - cost (U8).
-- **Drill-down.** Every chart links to the filtered list behind it.
-- **Monthly report.** A scheduled usage report built as a governed report
-  ([reporting R1 and R4](reporting.md#r1-governed-report-definitions)) and
-  published to a fixed audience as PDF or Excel.
+Show service health, stage times, usefulness, content health, capacity and
+measured costs in the operator console. Authorize drill-downs independently
+and preserve suppression thresholds and retention limits.
 
 **Size.** M.
 
-**Depends on.** U1 to U8 for each page. Pages can ship as their data
-becomes available.
+**Depends on.** U1 to U8 as available.
 
-### U10 Usage data in BI tools
+### U10 Usage datasets
 
-**What.** Usage data in the organization's own BI tools.
+Expose authorized aggregates through the [governed data service](reporting.md#r5-governed-bi-data-service).
+Apply the same access, audit, suppression and export rules as the underlying
+reports. Live operational dashboards remain part of [telemetry](telemetry.md).
 
-**Design.**
-- **Datasets.** The usage store's aggregates published as datasets through
-  the [governed BI data service](reporting.md#r5-governed-bi-data-service),
-  with the same suppression and access rules.
-- **Templates.** Power BI, Tableau and Superset templates from the
-  [suite analytics pack](reporting.md#r8-suite-analytics-pack).
-- **Grafana.** Live operational dashboards, from the telemetry work.
+**Size.** S.
 
-**Size.** S once reporting R5 exists.
-
-**Depends on.** U1, reporting R5 and R8.
+**Depends on.** U1, reporting RP6 and RP7.
 
 ### U11 Privacy controls for usage data
 
@@ -433,15 +374,15 @@ privacy rules.
 | UR1 | Usage store, rollup job, retention (U1) | Server | M | None |
 | UR2 | Matrix report intake into rollups (U1) | Server, Matrix | S | UR1 |
 | UR3 | Lens usage figures (U1) | Lens, Server | S | Telemetry T2 |
-| UR4 | Business labels (U2) | Server, clients | S | UR1 |
+| UR4 | Usage label metadata and grouping (U2) | Server, clients | S | UR1 |
 | UR5 | Stage timings on turns and MCP calls (U4) | Server | M | UR1 |
 | UR6 | Health scorecard and objectives (U3) | Server | M | UR1 |
 | UR7 | Usefulness measures and gap topics (U5) | Server | M | UR1, core C5, C11 |
 | UR8 | Content and source health (U6) | Server | S | UR1, UR2 |
 | UR9 | Capacity advisor (U7) | Server | M | UR1, UR5 |
-| UR10 | Cost and value (U8) | Server | M | UR1, UR4 |
-| UR11 | Console Usage section and monthly report (U9) | Server | M | UR1 to UR10 as available; reporting RP1, RP4 |
-| UR12 | Usage datasets and templates (U10) | Server, `munarium-bi` | S | UR1, reporting RP6, RP12 |
+| UR10 | Measured cost rollups (U8) | Server | M | UR1, UR4 |
+| UR11 | Operator diagnostics (U9) | Server | M | UR1 to UR10 as available |
+| UR12 | Governed usage datasets (U10) | Server | S | UR1, UR13, reporting RP6, RP7 |
 | UR13 | Privacy controls (U11) | Server | S | UR1 |
 
 ## Choosing a scope
@@ -449,7 +390,7 @@ privacy rules.
 | Scope | Units | What it delivers |
 |---|---|---|
 | **Running well** | UR1, UR2, UR5, UR6, UR13 | Health scorecard and time breakdown across Server and Matrix, with long-term trends |
-| **How it is used** | Running well plus UR4, UR10, UR11 (overview pages) | Adoption, business labels, cost per team and an executive overview |
+| **How it is used** | Running well plus UR4, UR10, UR11 | Scoped usage and measured costs by label |
 | **How useful it is** | UR7, UR8 on top of UR1 | Supported-answer rates, content gaps and content health |
 | **Scale and improve** | UR3, UR9 on top of Running well | Capacity forecasts and scaling recommendations, including Lens |
 | **Full** | All | Everything on this page, with BI export |
@@ -470,9 +411,6 @@ privacy rules.
    **Recommendation:** yes, under the same access rules as the sessions
    they came from, with each view audited and examples kept for at most
    the raw interaction retention.
-5. **Value assumptions.** Should the suite show estimated value, such as
-   time saved? **Recommendation:** only figures the business enters, shown
-   as assumptions with an owner, never computed by the suite.
-6. **Scaling actions.** Should the advisor be able to apply changes?
+5. **Scaling actions.** Should the advisor be able to apply changes?
    **Recommendation:** no in 1.7. It recommends; people act through the
    console or deployment tooling.

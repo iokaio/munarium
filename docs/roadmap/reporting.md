@@ -5,11 +5,10 @@ This page proposes how the Munarium suite takes part in reporting and
 business intelligence (BI). It covers two routes:
 - **Directly.** Server produces governed, AI-written reports whose numbers
   come from sealed evidence and whose statements carry citations.
-- **Through BI tools.** A select set of popular BI stacks reads governed
-  datasets from the suite, and asks Munarium to explain the numbers they
-  show.
+- **Through public interfaces.** Authorized clients read governed
+  datasets and request explanations for individual numbers.
 
-Nothing on this page is decided. Each proposal (`R1` to `R8`) states what
+Nothing on this page is decided. Each proposal (`R1` to `R7`) states what
 1.6 does today, the design, its size and its dependencies, so an
 implementation plan can take all of them or a selection.
 [Choosing a scope](#choosing-a-scope) gives example selections.
@@ -27,15 +26,10 @@ The "1.6 today" statements were checked at Server `467e087` and Matrix
   A BI tool shows the number. Munarium can show where it came from and
   what the documents say about it.
 - **Direct reports.** Versioned report definitions combine sealed tables
-  with cited narrative. They are rendered as HTML, PDF, Word and Excel,
-  and published to fixed audiences on a schedule.
-- **BI tools.** A read-only, governed data service: an OData (Open Data Protocol)
-  HTTP feed for live queries, plus Apache Parquet columnar snapshots for
-  lakehouses and warehouses. On top of that sit:
-  - an "explain this number" API that BI tools call for cited
-    commentary;
-  - connectors and extensions for Power BI (with Fabric and Excel),
-    Tableau, Looker, Qlik Sense, Apache Superset and Grafana.
+  with cited narrative. Server protects the result and its evidence.
+- **Data service.** Use OData for live queries and Apache Parquet
+  snapshots for approved exports. The Explain API supplies a cited
+  explanation of a selected number.
 - **Shared metric definitions.** Matrix would read the metrics already
   defined in a customer's Power BI, Tableau or Looker semantic layer, so
   Munarium and the dashboards agree on what a metric means.
@@ -99,9 +93,8 @@ reviewed contracts. Server has no report object.
   - an ordered list of sections.
 - **Section types:**
   - **Table.** One reviewed Matrix contract, metric view or data view,
-    with fixed parameters, rendered from its sealed result.
-  - **Chart.** A table section drawn as a bar, line or stacked chart,
-    from the same sealed cells.
+    with fixed parameters and a sealed result.
+  - **Chart data.** A series derived from the same sealed cells.
   - **Narrative.** A question answered with citations from named
     collections and earlier table sections ([R2](#r2-cited-narrative-on-numbers)).
   - **Findings.** Open disputes and findings from the ledger for the
@@ -179,40 +172,19 @@ view is authored. An agent reaches Matrix only through per-query MCP tools.
 **Depends on.** Core turn-time parameters (C12) and the `analyst` tool set
 (C4).
 
-### R4 Report outputs and distribution
+### R4 Protected report outputs
 
-**What.** Reports are rendered in the formats business readers use, and
-delivered on a schedule to fixed audiences.
-
-**1.6 today.** Matrix query documents are Markdown. Server has no
-rendering or distribution.
-
-**Design.**
-- **HTML and PDF.**
-  - Citations appear as numbered references with links back to Server.
-  - Each report has a footer recording its `as_of` date, evidence IDs and
-    report version.
-- **Word (DOCX).**
-  - The same content, for teams that edit reports after review.
-  - Edits made afterwards are outside Munarium's record. The footer says
-    so.
-- **Excel (XLSX).**
-  - Each table section becomes a sheet with its sealed rows.
-  - Each sheet has a provenance block naming its evidence ID, source and
-    `as_of`.
-  - Narrative goes on a separate sheet with its citations.
-- **Storage and audience.** Outputs are protected artifacts with a fixed
-  audience, as in [AG-09](agentic.md#ag-09-protected-outputs-and-publication).
-  Publishing to a new audience needs review.
-- **Schedules.** Reports run on schedules through the scheduled research
-  template ([T2](agentic.md#6-agent-templates)), or through a simple
-  report scheduler when no agent is needed.
-- **Email and outside delivery.** Out of scope for 1.7, as decided in
-  agent decision D6.
+**What.** Store the result of a run as a protected artifact with a fixed
+audience. Include its definition version, as-of date, evidence IDs, cited
+sections, disputes and explicit failure states. Apply the publication
+checks in [AG-09](agentic.md#ag-09-protected-outputs-and-publication).
+Changing the audience requires review. Authorize and audit each read.
+A client can render a permitted result without access to the service's
+internal storage.
 
 **Size.** M.
 
-**Depends on.** R1. Schedules need AG-13 or a simple scheduler.
+**Depends on.** R1 and AG-09.
 
 ### R5 Governed BI data service
 
@@ -234,7 +206,7 @@ the evidence API. Nothing else is exposed for BI.
      - answer and citation metadata: question IDs, collections, citation
        counts, support results;
      - Munarium's own usage, cost, quality and agent data
-       ([R8](#r8-suite-analytics-pack)).
+       ([usage datasets](usage.md#u10-usage-datasets)).
    - **Queries.** Supports `$select`, `$filter`, `$orderby`, `$top`,
      `$skip` and server-driven paging over sealed results. It never
      passes a query through to a source: filters apply to sealed rows
@@ -336,53 +308,6 @@ queries against the BI tool's own query interface:
 **Depends on.** The Matrix [identity and transport
 crates](architecture.md#1-no-shared-cloud-identity-layer-and-identity-is-per-process).
 
-### R8 Suite analytics pack
-
-**What.** Ready-made datasets and dashboards about Munarium itself: usage,
-cost, budgets, audit volume, answer quality, review backlog and agent
-outcomes.
-
-**1.6 today.** The reports API serves this data as JSON, and the console
-shows fixed dashboards. Grafana can read `/metrics`.
-
-**Design.**
-- **Datasets.** The reports API data published through R5 as datasets.
-- **Dashboard templates:**
-  - a Power BI template (`.pbit`);
-  - a Tableau workbook;
-  - Superset dashboards;
-  - Grafana dashboards, from the [telemetry](telemetry.md#6-operator-assets)
-    work.
-- **Labeling.** Templates contain no data and are versioned with each
-  release.
-
-**Size.** S to M.
-
-**Depends on.** R5 for the BI datasets. The Grafana dashboards depend on
-telemetry T7.
-
-## BI tool stacks
-
-These stacks were selected for how widely they are used in enterprises,
-plus Apache Superset as an open-source option and Grafana for operations.
-Every stack uses the same R5 data service and R6 explain API; only the
-packaging differs.
-
-| Stack | Data path | AI path | Packaging | Priority |
-|---|---|---|---|---|
-| **Power BI, Fabric and Excel** | OData feed through a certified-style Power Query custom connector with Entra sign-in. Fabric reads Parquet snapshots through OneLake shortcuts. Excel uses the same Power Query connector | A Power BI custom visual and an Excel add-in that show R6 explanations for the selected data point | Power Query connector, custom visual, Excel add-in, `.pbit` templates | 1 |
-| **Tableau** | OData through Tableau's built-in connector at first. Then a connector built with the Tableau Connector SDK for sign-in and dataset discovery | A Tableau dashboard extension showing R6 explanations for selected marks | Connector, dashboard extension, workbook templates | 1 |
-| **Looker and Looker Studio** | Looker reads Parquet snapshots loaded into the customer's warehouse (BigQuery, Snowflake or PostgreSQL), with a generated LookML view per dataset. Looker Studio uses a community connector over the OData feed | Looker action or extension calling R6 | Generated LookML, community connector | 2 |
-| **Qlik Sense** | Qlik's REST connector over the OData feed, or snapshots in the customer's warehouse | A Qlik extension calling R6 | Connection guide, extension | 2 |
-| **Apache Superset** | Snapshots loaded into the customer's PostgreSQL or warehouse. Superset reads them through its usual database drivers | Not in 1.7 | Load scripts, dashboard templates | 3 |
-| **Grafana** | Prometheus `/metrics` (exists) and the R8 datasets | Not in 1.7 | Dashboards from the telemetry work | 3 |
-
-**What is not proposed.**
-- A JDBC or ODBC driver, or a SQL endpoint over sealed data. It would add
-  a large query surface that the OData feed and snapshots already cover.
-  Revisit if customers need SQL access ([decision 3](#decisions-needed)).
-- Writing back from BI tools into Munarium. BI tools only read.
-
 ## Governance of reports and exports
 
 | Concern | Rule |
@@ -390,7 +315,7 @@ packaging differs.
 | Lineage | Every figure links: report or dataset → sealed evidence ID → reviewed query version → Matrix source → `as_of` |
 | Reproducibility | A report or dataset re-run for the same `as_of` returns the same numbers. A changed query definition produces a new version, never a silent change |
 | Freshness | Each dataset states its refresh schedule and last `as_of`. Stale datasets are labeled in the feed and in reports |
-| Classification | Datasets and reports carry the highest classification of their inputs. BI extensions show it |
+| Classification | Datasets and reports carry the highest classification of their inputs. Return the classification with the result |
 | Export record | Every snapshot write and every feed read of a classified dataset is audited, and flows to the [audit export](compliance.md#audit-export-to-security-monitoring) |
 | Revocation | Revoking a user's access stops feed reads at once. Copies already in a warehouse are outside Munarium's control, which is why snapshots need approved destinations |
 | Legal hold | Sealed evidence under a legal hold cannot be purged (exists today). A report instance that cites held evidence inherits the hold |
@@ -403,15 +328,11 @@ packaging differs.
 | RP1 | Report definitions, versions and report runs (R1) | Server, clients | M | None |
 | RP2 | Cited narrative with number checks (R2) | Server | M | Core C11, C12 |
 | RP3 | Questions answered from governed metrics (R3) | Server, Matrix | M | Core C4, C12 |
-| RP4 | HTML, PDF, DOCX and XLSX rendering, protected outputs (R4) | Server | M | RP1 |
+| RP4 | Protected report outputs (R4) | Server | M | RP1, AG-09 |
 | RP5 | Dataset publication in the console (R5) | Server | S | Identity work for OIDC |
 | RP6 | OData v4 feed (R5) | Server | M | RP5 |
 | RP7 | Parquet snapshots to object stores (R5) | Server | M | RP5, cloud identity |
 | RP8 | Explain API (R6) | Server, clients | M | RP2, RP6 |
-| RP9 | Power BI connector, custom visual and Excel add-in | New `munarium-bi` repository | M | RP6, RP8 |
-| RP10 | Tableau connector and dashboard extension | `munarium-bi` | M | RP6, RP8 |
-| RP11 | Looker LookML generator, Looker Studio connector, Qlik extension | `munarium-bi` | M | RP6, RP7, RP8 |
-| RP12 | Superset load scripts and templates; suite analytics pack (R8) | Server, `munarium-bi` | S | RP6, RP7 |
 | RP13 | Power BI semantic model adapter (R7) | Matrix | M | Matrix identity and transport crates |
 | RP14 | Tableau and Looker semantic layer adapters (R7) | Matrix | M each | RP13 |
 
@@ -419,9 +340,9 @@ packaging differs.
 
 | Scope | Units | What it delivers |
 |---|---|---|
-| **Direct reports** | RP1, RP2, RP4 | Governed, cited reports in HTML, PDF, Word and Excel, with no BI tool needed |
-| **BI data** | RP5, RP6, RP7, RP12 | Governed datasets for any OData client or lakehouse, plus Munarium's own analytics |
-| **AI in BI tools** | BI data plus RP2, RP8, RP9, RP10 | Power BI, Excel and Tableau users get cited explanations next to their numbers |
+| **Direct reports** | RP1, RP2, RP4 | Versioned, protected report results with citations |
+| **BI data** | RP5, RP6, RP7 | Governed datasets for authorized readers and approved destinations |
+| **Explanations** | BI data plus RP1, RP2, RP8 | Cited explanations for selected metrics |
 | **Shared metrics** | RP3, RP13, RP14 | Munarium answers use the same metric definitions as the customer's dashboards |
 | **Full** | All | Everything on this page |
 
@@ -440,15 +361,5 @@ packaging differs.
 3. **SQL access.** Should 1.7 include a SQL endpoint or ODBC/JDBC driver?
    **Recommendation:** no. OData and snapshots cover the selected stacks.
    Revisit when a customer needs SQL access.
-4. **Integration packaging.** Where should the Power BI, Tableau and other
-   connectors and extensions live? **Recommendation:** a new
-   `munarium-bi` repository with its own release cycle. Marketplace
-   certification for Power BI and Tableau would be a later business
-   decision.
-5. **First stacks.** Which stacks come first? **Recommendation:** Power BI
-   (with Fabric and Excel) and Tableau in 1.7. Looker, Qlik and Superset
-   follow on demand.
-6. **Narrative cost.** Who pays for model use from BI explain calls?
-   **Recommendation:** the caller's quota and the collection's generation
-   policy, as for any other answer. BI extensions show the cost when it is
-   known.
+4. **Narrative cost.** Apply the caller's quota and the collection's
+   generation policy to explain calls. Return cost when known.

@@ -31,7 +31,7 @@ their implementation.
 | [Operations](operations.md) | HA/DR qualification, zero-downtime upgrades, active-passive regions, sizing baselines and tenant/application quotas |
 | [Deployment](deployment.md) | Product and suite charts, external databases, several Matrix deployments, resource settings and autoscaler packaging |
 | [Telemetry](telemetry.md) | The accepted profile, bounded metric labels, request propagation and optional traces. No new cross-workspace telemetry crate |
-| [Usage U7](usage.md#u7-capacity-and-scaling-advisor) and [U8](usage.md#u8-cost-and-value) | Capacity advice and cost reporting. Scaling measurements feed these features; the advisor does not apply changes |
+| [Usage U7](usage.md#u7-capacity-and-scaling-advisor) and [U8](usage.md#u8-measured-cost) | Capacity advice and cost reporting. Scaling measurements feed these features; the advisor does not apply changes |
 | [Core retrieval scale](core.md#retrieval-filters-and-scale) | Metadata filters, approximate semantic search and semantic Datastore serving |
 | [Agent design](agentic.md#2-decisions) | Accepted D1–D9, especially separate workers, fenced claims and shared budget reservations. The accepted [MCP tool-set decisions](core.md#decisions) are unchanged |
 
@@ -389,7 +389,7 @@ and the agent foundations. Test stale claims, revoked authority, lost receipts
 and unknown usage: scaling must retain reservations and stop dependent work,
 not make retries appear free.
 
-**Cost is part of sizing.** Use [U8](usage.md#u8-cost-and-value) to compare
+**Cost is part of sizing.** Combine [U8](usage.md#u8-measured-cost) with load measurements to compare
 cost per completed answer, indexed document and successful sync at the same
 quality and latency target. Include database capacity, retained versions,
 source calls, object requests/egress, idle standby capacity, model memory and

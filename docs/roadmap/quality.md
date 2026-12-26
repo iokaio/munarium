@@ -54,23 +54,23 @@ data, scripts and results anyone can re-run.
 
 **Size.** M to set up, S per release.
 
-## Q2 Customer evaluation kit
+## Q2 Frozen evaluation runner
 
-**What.** A kit a customer runs on their own documents during a trial, to
-measure Munarium on their own questions.
+**What.** A reusable evaluation runner for a collection and a local
+question set. Expose the same results to operators and authorized clients.
 
 **Design.**
-- **Steps.** The customer:
+- **Inputs.** An operator:
   1. chooses a collection;
   2. writes 30 to 100 questions with expected answers, or has subject
      experts grade answers afterwards;
-  3. runs the kit.
+  3. runs the evaluation.
 - **Answer keys.** Kept outside the corpus and the searchable prefixes,
   following the existing lab rules.
-- **Report.** The same measures as the public benchmark, plus a list of
-  failed questions with the evidence each answer used, so the customer
-  can see why.
-- **Running it.** The kit runs from the console as a
+- **Output.** Return the benchmark measures, failed questions and
+  authorized evidence references as a structured result. Preserve
+  refusals and missing evidence for comparison.
+- **Running it.** The runner works from the console as a
   [frozen evaluation](../../server/docs/guides/frozen-evaluation.md), or
   from the command line.
 - **Reuse.** Its question set becomes the starting evaluation set for
@@ -94,7 +94,7 @@ is monitored after the trial, not only measured once.
 |---|---|---|---|---|
 | QA1 | Benchmark corpora, answer keys and grader (Q1) | New `munarium-bench` repository | M | None |
 | QA2 | Baseline retrieval pipeline for comparison (Q1) | `munarium-bench` | S | QA1 |
-| QA3 | Customer evaluation kit in the console and command line (Q2) | Server | M | Core C11 for statement support |
+| QA3 | Frozen evaluation runner, operator console and CLI (Q2) | Server | M | Core C11 for statement support |
 | QA4 | Release benchmark run and publication (Q1) | `munarium-bench` | S per release | QA1, QA2 |
 
 ## Decisions needed

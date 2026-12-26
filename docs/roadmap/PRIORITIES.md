@@ -20,7 +20,7 @@ evidence before larger features:
 
 A **feature** occupies one lane: a work unit or a small bundle of closely related
 units from one page. Its cell names every included unit ID. Complete prerequisites
-inside a bundle in the stated order. Multiple adapters or packs inside a source
+inside a bundle in the stated order. Multiple adapters inside a source
 unit are built one at a time.
 
 There are **at most two active features**, lane A and lane B. Complete the active
@@ -58,7 +58,11 @@ interface (**API**) is consumed by a software development kit (**SDK**) or
 command-line interface (**CLI**). Transport Layer Security (**TLS**) protects
 connections. A Helm chart is a Kubernetes deployment package.
 
-This is a snapshot of all 28 roadmap pages at Server `dd60da0`.
+The schedule covers the public services, clients and operator tools.
+The sequence preserves work-unit IDs even when numbering has gaps. The
+[four additional assurance proposals](ai-assurance-and-governance.md)
+remain outside the 1.7 sequence. The original service analysis used
+Server `dd60da0`.
 Matrix connector coverage was also inspected at
 [`6c8468c50235b74212408c44ecb193dc8b8a7e1d`](https://github.com/iokaio/munarium-matrix/blob/6c8468c50235b74212408c44ecb193dc8b8a7e1d/docs/adapters/document-sources.md#connector-coverage),
 the roadmap's pinned revision. This plan is not evidence of new connector or
@@ -73,12 +77,11 @@ can actually start. P4 is the conditional tail within any category.
 |---|---|---|
 | Foundations and refactors | P1 | [Architecture](architecture.md), [maintenance](maintenance.md) and [telemetry](telemetry.md). Stable boundaries, contracts and measurements reduce rework across the plan. |
 | Trust and administration | P1 | [Identity](identity.md), [data protection](data-protection.md), [compliance](compliance.md), [administration](administration.md) and [lifecycle](lifecycle.md). These determine whether enterprise access, review and retention requirements can be met. |
-| Answers and user experience | P1 | [Core](core.md), [user experience](askthefilesux.md), [content](content.md) and [console help](console.md). Supported answers, usable citations and review make the product useful; uncommon content types can follow. |
-| Adoption and proof | P1 | [Onboarding](onboarding.md), [quality](quality.md) and [solution packs](solutions.md). A reproducible trial and evaluation precede claims of value; full packs wait for their templates. |
-| Data and integrations | P2 | [Connectors](connectors.md), [integrations](integrations.md), [model access](models.md) and [reporting](reporting.md). Prioritize existing document connectors and governed access, then broader systems and BI packaging. |
+| Answers and application APIs | P1 | [Core](core.md), [application APIs](application-apis.md), [content](content.md) and [console help](console.md). Supported answers, usable citations and review make the product useful; uncommon content types can follow. |
+| Adoption and proof | P1 | [Onboarding](onboarding.md) and [quality](quality.md). Validate a local trial and a reproducible evaluation before making quality claims. |
+| Data and integrations | P2 | [Connectors](connectors.md), [integrations](integrations.md), [model access](models.md) and [reporting](reporting.md). Prioritize existing document connectors and governed access, then broader systems and governed feeds. |
 | Scale and operations | P2 | [Scaling](scaling.md), [operations](operations.md), [deployment](deployment.md), [usage](usage.md), [alternative databases](alt-db.md) and [Lens runtime choice](onnx-v-candle.md). Measure first; add complexity only where capacity or deployment requirements justify it. |
 | Automation and learning | P3 | [Agents](agentic.md) and [learning](learning.md). Build on identity, review, budgets and evaluation; higher autonomy and model tuning belong after those controls. |
-
 
 The [README](README.md) says the trust/administration, scale/operations and
 lifecycle pages hold the thirty enterprise-readiness items accepted on
@@ -107,10 +110,10 @@ Milestones 5–6 extend that base; 7–8 require a separate demand or evidence t
 |---|---|---|---|---|
 | 1. Foundations, measurements and early safeguards | 1–22 | Stable boundaries and an evidence baseline | Contract fixtures, baseline retrieval, hold enforcement and no-content telemetry checks pass. | Core 1.7 |
 | 2. Governed access and usable core answers | 23–48 | Enterprise access, bounded clients and reviewed answers | Credential revocation, source permissions, quotas and certified-answer invalidation pass; each claimed connector has its own receipt. | Core 1.7 |
-| 3. Onboarding, content and evidence of value | 49–65 | A complete trial-to-reviewed-answer path | Trial, configuration export, source citations, review and customer evaluation work together; optional clients/content have separate acceptance. | Core 1.7 |
+| 3. Onboarding, content and evidence of value | 49–65 | A complete trial-to-reviewed-answer path | Trial, configuration export, source citations, review and local evaluation work together; optional clients/content have separate acceptance. | Core 1.7 |
 | 4. Measured scale and operational readiness | 66–93 | A bounded, operable deployment | Capacity, upgrade and recovery evidence matches the selected deployment; unmet environment gates remain explicit release exclusions. | Core 1.7 |
-| 5. Governed reporting and structured business sources | 94–100 | Reviewed datasets and explainable reports | Report numbers, exported datasets and BI clients retain scope, provenance and approved publication. | Extended 1.7 |
-| 6. Managed agents and feedback loops | 101–122 | Evaluated, budgeted automation with review | Dry runs, approvals, limits, internal outputs and template evaluations pass before packs claim supported behavior. | Extended 1.7 |
+| 5. Governed reporting and structured business sources | 94–100 | Reviewed datasets and explainable reports | Report numbers, exports and explanations retain scope, provenance and approved publication. | Extended 1.7 |
+| 6. Managed agents and feedback loops | 101–122 | Evaluated, budgeted automation with review | Dry runs, approvals, limits, internal outputs and operator template evaluations pass for each selected capability. | Extended 1.7 |
 | 7. Conditional runtime and database choices | 123–129 | Qualify only a selected alternative | Frozen conformance and quality comparisons justify each selected backend/runtime; an unselected lane does not block its partner. | Conditional |
 | 8. Conditional ecosystem and regulated deployments | 130–135 | Meet a named adopter or deployment requirement | Connector permissions, privacy and deployment qualification are evidenced separately; no publication or paid run is authorized by this plan. | Conditional |
 
@@ -159,7 +162,7 @@ Overlapping proposals have one implementation owner:
 
 | Step | Lane A: feature, units and size | Needs | Lane B: feature, units and size | Needs | Why the pair is safe |
 |---|---|---|---|---|---|
-| 13 | [Token verifier library update and typed time claims](maintenance.md#token-validation-library-update)<br>Unnumbered · S | 12A | [Support/version policy and edition boundary records](lifecycle.md#support-and-version-policy)<br>Unnumbered · S + S<br>[Edition boundary](lifecycle.md#edition-and-licensing-boundary)<br>**D: maintainer/business decisions** | 12A | Verifier code and policy records; policy does not edit token contracts. |
+| 13 | [Token verifier library update and typed time claims](maintenance.md#token-validation-library-update)<br>Unnumbered · S | 12A | [Support policy and public interface boundary](lifecycle.md#support-and-version-policy)<br>Unnumbered · S + S<br>[Edition boundary](lifecycle.md#edition-and-licensing-boundary)<br>**D: maintainer/business decisions** | 12A | Verifier code and policy records; policy does not edit token contracts. |
 | 14 | [Telemetry profile and conformance tests](telemetry.md#work-units)<br>`T1` · S | None new | [Baseline retrieval comparison](quality.md#work-units)<br>`QA2` · S | 3B | Telemetry contract and isolated retrieval comparison. |
 | 15 | [Common logs, aliases and event catalogs](telemetry.md#work-units)<br>`T3` · S | 1A, 5B, 14A | [Lens logs, ops listener and metrics](telemetry.md#work-units)<br>`T2` · M | 8B, 14A | Server/Matrix logging and Lens logging; use the agreed profile. |
 | 16 | [Residency labels and tenant/collection/source legal holds](data-protection.md#data-residency-legal-hold-and-erasure)<br>Unnumbered · S + M | 7A | [Lens per-stage limits and retained readiness failure categories (Lens item 6)](architecture.md#6-limits-and-load-failures-are-coarse)<br>Unnumbered · S | 15B | Server retention enforcement and Lens readiness. |
@@ -168,7 +171,7 @@ Overlapping proposals have one implementation owner:
 | 19 | [Metric conventions and contract counters](telemetry.md#work-units)<br>`T5` · S | 14A | [Trial Compose wrapper, sample content and trial certificates](onboarding.md#work-units)<br>`OB1` · M<br>**D: sample licensing/certificate policy and how to supply the Try a question page without trial-only product code. Use a Compose wrapper, published images and wrapper-level loopback acknowledgement; any console addition must be reusable and follow the extracted console.** | 5A | Metric conventions and a documentation-only Compose trial wrapper. |
 | 20 | [Request and trace context across the suite](telemetry.md#work-units)<br>`T4` · M | 15A, 15B | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 21 | [Optional trace export and no-content checks](telemetry.md#work-units)<br>`T6` · M | 20A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
-| 22 | [Dashboards, alerts and telemetry values for current/planned charts](telemetry.md#work-units)<br>`T7` · M | 19A, 21A | [Template format and first ten templates](onboarding.md#work-units)<br>`OB2` · M<br>**D: generic template ownership** | 7A | Operator dashboards/chart values and Server authoring templates. |
+| 22 | [Dashboards, alerts and telemetry values for current/planned charts](telemetry.md#work-units)<br>`T7` · M | 19A, 21A | [Template format and first ten templates](onboarding.md#work-units)<br>`OB2` · M<br>**D: generic template coverage** | 7A | Operator dashboards/chart values and Server authoring templates. |
 
 ### 2. Governed access and usable core answers
 
@@ -211,7 +214,7 @@ Overlapping proposals have one implementation owner:
 | Step | Lane A: feature, units and size | Needs | Lane B: feature, units and size | Needs | Why the pair is safe |
 |---|---|---|---|---|---|
 | 47 | [Foundry Agent Service tool registration](integrations.md#work-units)<br>`IN5` · S | 42A, 46A | [Optional Microsoft Foundry model provider](models.md#microsoft-foundry-model-access)<br>Unnumbered · not sized<br>**Optional; E: configured endpoint and model budget** | 24A | External tool-registration package and Server model provider. |
-| 48 | [Copilot Studio and Microsoft 365 connector](integrations.md#work-units)<br>`IN4` · M | 46A | [Declarative configuration bundles and reviewed mmctl apply](administration.md#configuration-as-code)<br>Unnumbered · M for apply; format not separately sized | 22B, 23A, 28A | External Copilot package and Server configuration bundle tooling. |
+| 48 | — | — | [Declarative configuration bundles and reviewed mmctl apply](administration.md#configuration-as-code)<br>Unnumbered · M for apply; format not separately sized | 22B, 23A, 28A | Single lane. |
 
 ### 3. Onboarding, content and evidence of value
 
@@ -219,16 +222,16 @@ Overlapping proposals have one implementation owner:
 
 | Step | Lane A: feature, units and size | Needs | Lane B: feature, units and size | Needs | Why the pair is safe |
 |---|---|---|---|---|---|
-| 49 | [Customer evaluation kit](quality.md#work-units)<br>`QA3` · M | 17A | [Power BI semantic-model adapter](reporting.md#work-units)<br>`RP13` · M<br>**D/E: reviewed vendor API and authorized environment** | 7B, 25B | Server evaluation kit and Matrix semantic-model adapter. |
+| 49 | [Frozen evaluation runner](quality.md#work-units)<br>`QA3` · M | 17A | [Power BI semantic-model adapter](reporting.md#work-units)<br>`RP13` · M<br>**D/E: reviewed vendor API and authorized environment** | 7B, 25B | Server evaluation runner and Matrix semantic-model adapter. |
 | 50 | [Usage store, rollups and privacy controls; store first, controls before exposure](usage.md#work-units)<br>`UR1`, `UR13` · M + S<br>**D: store location, retention and privacy defaults** | 4A, 14A | [Built-in role-aware console help](console.md#built-in-console-help)<br>Unnumbered · S to M | 5A | Usage persistence and console help content; reserve shared console scaffolding for B. |
-| 51 | [Durable stage timings](usage.md#work-units)<br>`UR5` · M | 20A, 50A | [Teams and Slack apps, one package at a time](askthefilesux.md#work-units)<br>`UX8` · M each<br>**D: chat-app scope; links may use authorized source-system evidence without the reference app** | 46A | Server timing records and external chat apps. |
-| 52 | [Original documents and page locators](askthefilesux.md#work-units)<br>`UX1` · M | 8A | [Word and Outlook add-ins](askthefilesux.md#work-units)<br>`UX9` · M<br>**No reference-app dependency: use public APIs and the signed-in user's authority** | 46A | Server document viewers and external Office add-ins. |
-| 53 | [Answer details and real progress events](askthefilesux.md#work-units)<br>`UX2` · S to M | 51A | [Console shape and runbook editors](onboarding.md#work-units)<br>`OB4` · L | 22B | Question progress endpoints and authoring editor routes; reserve shared console navigation for B. |
-| 54 | [Multi-collection answers with conflict reporting](askthefilesux.md#work-units)<br>`UX3` · M | 17A | [Console collection creation and uploads](onboarding.md#work-units)<br>`OB3` · M | 5A | Retrieval/answer logic and console collection/upload routes. |
-| 55 | [Immutable shared results, access checks, audit, expiry and update linkage](askthefilesux.md#work-units)<br>`UX10` · M to L<br>**D: changes to existing expiries; retain required 30-day configurable default** | 26A, 27A, 43A | [Multilingual Lens model family](content.md#work-units)<br>`CT1` · M<br>**D: choose first languages and frozen cases** | 11B, 16B | Server immutable sharing and Lens multilingual models. |
-| 56 | [Language detection, multilingual answers and vocabularies](content.md#work-units)<br>`CT2` · M<br>**D: supported languages and evaluation coverage** | 8A, 55B | [Munarium Ask, including shared-result review and update chat](askthefilesux.md#work-units)<br>`UX6` · L<br>**D: open app and separate repository** | 29A, 36A, 52A, 53A, 55A | Server language handling and external Ask app; app uses the existing API, then verifies language behavior. |
-| 57 | [Document intake review](askthefilesux.md#work-units)<br>`UX4` · M to L | 28A, 36A, 52A | [Embeddable ask, answer and viewer components](askthefilesux.md#work-units)<br>`UX7` · M | 56B | Server intake review and external embeddable components. |
-| 58 | [Shape-version changes with shadow rebuild and approved cutover](askthefilesux.md#work-units)<br>`UX5` · M to L | 7A | [Vocabulary learning](learning.md#work-units)<br>`LR3` · M | 36A, 39A | Shape rebuild/cutover and curation vocabulary rules; keep ledger/store helpers owned by A. |
+| 51 | [Durable stage timings](usage.md#work-units)<br>`UR5` · M | 20A, 50A | — | — | Single lane. |
+| 52 | [Original documents and page locators](application-apis.md#work-units)<br>`UX1` · M | 8A | — | — | Single lane. |
+| 53 | [Answer details and real progress events](application-apis.md#work-units)<br>`UX2` · S to M | 51A | [Console shape and runbook editors](onboarding.md#work-units)<br>`OB4` · L | 22B | Question progress endpoints and authoring editor routes; reserve shared console navigation for B. |
+| 54 | [Multi-collection answers with conflict reporting](application-apis.md#work-units)<br>`UX3` · M | 17A | [Console collection creation and uploads](onboarding.md#work-units)<br>`OB3` · M | 5A | Retrieval/answer logic and console collection/upload routes. |
+| 55 | [Immutable shared results, access checks, audit, expiry and update linkage](application-apis.md#work-units)<br>`UX10` · M to L<br>**D: changes to existing expiries; retain required 30-day configurable default** | 26A, 27A, 43A | [Multilingual Lens model family](content.md#work-units)<br>`CT1` · M<br>**D: choose first languages and frozen cases** | 11B, 16B | Server immutable sharing and Lens multilingual models. |
+| 56 | [Language detection, multilingual answers and vocabularies](content.md#work-units)<br>`CT2` · M<br>**D: supported languages and evaluation coverage** | 8A, 55B | — | — | Single lane. |
+| 57 | [Document intake review](application-apis.md#work-units)<br>`UX4` · M to L | 28A, 36A, 52A | — | — | Single lane. |
+| 58 | [Shape-version changes with shadow rebuild and approved cutover](application-apis.md#work-units)<br>`UX5` · M to L | 7A | [Vocabulary learning](learning.md#work-units)<br>`LR3` · M | 36A, 39A | Shape rebuild/cutover and curation vocabulary rules; keep ledger/store helpers owned by A. |
 | 59 | [Setup wizard and connector editors](onboarding.md#work-units)<br>`OB5` · M | 34A, 48B, 54B | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 60 | [Tables and forms with cell citations](content.md#work-units)<br>`CT3` · M | 8A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 
@@ -250,7 +253,7 @@ Overlapping proposals have one implementation owner:
 |---|---|---|---|---|---|
 | 66 | [Matrix report intake](usage.md#work-units)<br>`UR2` · S | 50A | — | — | Usage report intake and managed-PostgreSQL conformance runs; use isolated databases and a frozen test build. |
 | 67 | [Lens usage figures](usage.md#work-units)<br>`UR3` · S | 15B, 50A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
-| 68 | [Business labels](usage.md#work-units)<br>`UR4` · S | 48B, 50A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
+| 68 | [Usage metadata and grouping](usage.md#work-units)<br>`UR4` · S | 48B, 50A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 69 | [Capacity measurements, load scenarios and sizing receipts; initial baseline now](scaling.md#work-units)<br>`SC12` · M<br>**D: workloads and objectives; E for any paid baseline** | 3B, 19A, 51A, 67A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 70 | [Replica coordination and shared rate reservations](scaling.md#work-units)<br>`SC1` · M | 7A, 69A | [Matrix bounded workers, admission and source fairness](scaling.md#work-units)<br>`SC6` · M | 10B, 69A | Server replica coordination and Matrix bounded workers. |
 | 71 | [Fair background work and quota integration](scaling.md#work-units)<br>`SC5` · M | 29A, 69A | [Lens execution slots and admission alignment (Lens item 4); integrate existing stage limits](scaling.md#work-units)<br>`SC10` · M<br>**Measure defaults; reuse completed limits and logging** | 16B, 69A | Server background scheduling and Lens admission. |
@@ -271,8 +274,8 @@ Overlapping proposals have one implementation owner:
 | 81 | [Tenant placement and reviewed migration](scaling.md#work-units)<br>`SC3` · L<br>**D: measured contention or residency need** | 72A, 80A | [Placement across Matrix deployments](scaling.md#work-units)<br>`SC9` · M | 70B, 76A | Server tenant placement and Matrix deployment placement. |
 | 82 | [Health scorecard and content/source health](usage.md#work-units)<br>`UR6`, `UR8` · M + S<br>**D: service objectives** | 66A, 67A | [Production chart controls and resource settings](deployment.md#production-settings-in-the-charts)<br>Unnumbered · S to M<br>**Autoscaling implementation is owned by the following step** | 35B, 69A | Usage aggregation/UI and chart resource controls; keep chart changes in B. |
 | 83 | [Answer usefulness and gap topics](usage.md#work-units)<br>`UR7` · M<br>**D: audited topic-example access; needs an enrolled embedding endpoint** | 17A, 34B, 50A | [Mixed-version compatibility rule and upgrade CI](operations.md#zero-downtime-upgrades)<br>Unnumbered · M + M<br>**D: compatibility rule; test both rollout overlap and upgrades with real data** | 8A, 13B, 70A | Answer-usefulness analytics and upgrade compatibility/CI; use frozen migration fixtures. |
-| 84 | [Content-gap curation tasks](learning.md#work-units)<br>`LR4` · S | 36A, 83A | [Chart signing, provenance and release-scan workflow wiring](compliance.md#supply-chain-assurance)<br>Unnumbered · S; S to M; S<br>**D: response targets. Apply to every selected chart revision; publication needs its own authority** | 13B, 35B | Curation task generation and chart signing workflow wiring. |
-| 85 | [Capacity advice and cost/value reporting](usage.md#work-units)<br>`UR9`, `UR10` · M + M<br>**D: business-owned estimates; advice only** | 68A, 69A | [Product preflight commands and ordered chart hooks](operations.md#zero-downtime-upgrades)<br>Unnumbered · M + S<br>**Preflight first, then hooks** | 35B, 83B | Usage advice/reporting and preflight/Helm hooks; keep shared CLI changes in B. |
+| 84 | [Content-gap review proposals](learning.md#work-units)<br>`LR4` · S | 36A, 83A | [Chart signing, provenance and release-scan workflow wiring](compliance.md#supply-chain-assurance)<br>Unnumbered · S; S to M; S<br>**D: response targets. Apply to every selected chart revision; publication needs its own authority** | 13B, 35B | Review records and chart signing workflow wiring. |
+| 85 | [Capacity advice and measured costs](usage.md#work-units)<br>`UR9`, `UR10` · M + M<br>**D: advisory only, separate unpriced use** | 68A, 69A | [Product preflight commands and ordered chart hooks](operations.md#zero-downtime-upgrades)<br>Unnumbered · M + S<br>**Preflight first, then hooks** | 35B, 83B | Usage advice/reporting and preflight/Helm hooks; keep shared CLI changes in B. |
 | 86 | [Bounded autoscaling and drain policies](scaling.md#work-units)<br>`SC13` · M<br>**D: opt-in limits and drain policy** | 70A, 70B, 71A, 71B, 82B | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 87 | [Offline bundles, model delivery and blocked-egress test](deployment.md#installation-without-internet-access)<br>Unnumbered · M | 84B, 85B, 86A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 88 | [Tested VM, on-premises and cloud deployment designs](deployment.md#tested-deployment-designs)<br>Unnumbered · L<br>**E: owners and authorized environments; cloud runs need cost authority** | 82B, 85B | — | — | Single lane: avoid shared edits or wait for prerequisites. |
@@ -294,11 +297,11 @@ Overlapping proposals have one implementation owner:
 | Step | Lane A: feature, units and size | Needs | Lane B: feature, units and size | Needs | Why the pair is safe |
 |---|---|---|---|---|---|
 | 94 | [Governed report definitions, versions and runs](reporting.md#work-units)<br>`RP1` · M<br>**D: Server report object** | 8A | [SAP OData read-only extraction](connectors.md#sap-connectors)<br>Unnumbered · not sized<br>**D/E: approved endpoint and connector design; no implied interactive queries** | 23A, 70B | Server report definitions and Matrix SAP extraction. |
-| 95 | [Cited narrative with checked numbers](reporting.md#work-units)<br>`RP2` · M | 17A, 44A, 94A | [Dynamics 365 Dataverse connector](connectors.md#microsoft-dynamics-365-connectors)<br>Unnumbered · not sized<br>**E: approved environment** | 23A, 25B, 70B | Server report rendering and Matrix Dataverse connector. |
+| 95 | [Cited narrative with checked numbers](reporting.md#work-units)<br>`RP2` · M | 17A, 44A, 94A | [Dynamics 365 Dataverse connector](connectors.md#microsoft-dynamics-365-connectors)<br>Unnumbered · not sized<br>**E: approved environment** | 23A, 25B, 70B | Server narrative checks and Matrix Dataverse connector. |
 | 96 | [Questions over governed metrics](reporting.md#work-units)<br>`RP3` · M | 32B, 44A | [Dynamics 365 finance and operations connector](connectors.md#microsoft-dynamics-365-connectors)<br>Unnumbered · not sized<br>**E: approved environment** | 23A, 25B, 70B | Server governed questions and Matrix finance connector. |
 | 97 | [Reviewed dataset publication](reporting.md#work-units)<br>`RP5` · S<br>**D: classification and approved audiences** | 28A, 43A | [Dynamics 365 Business Central connector](connectors.md#microsoft-dynamics-365-connectors)<br>Unnumbered · not sized<br>**E: approved environment** | 23A, 25B, 70B | Server dataset publication and Matrix Business Central connector. |
 | 98 | [Governed OData feed](reporting.md#work-units)<br>`RP6` · M | 97A | [Tableau and Looker semantic adapters, one at a time](reporting.md#work-units)<br>`RP14` · M each<br>**Optional; D/E: vendor API and environment** | 49B | Server feed and Matrix semantic adapters. |
-| 99 | [Approved Parquet snapshots](reporting.md#work-units)<br>`RP7` · M<br>**D: destination policy and two-person approval for compartmented exports** | 97A | [Solution-pack format and installer](solutions.md#work-units)<br>`SP1` · S | 48B | Server report snapshots and authoring pack parser; separate crates, with shared API/store helpers owned by A. |
+| 99 | [Approved Parquet snapshots](reporting.md#work-units)<br>`RP7` · M<br>**D: destination policy and two-person approval for compartmented exports** | 97A | [Versioned configuration installation](administration.md#versioned-configuration-installation-sp1)<br>`SP1` · S | 48B | Server report snapshots and bundle validation; separate crates, with shared API/store helpers owned by A. |
 | 100 | [Explain API](reporting.md#work-units)<br>`RP8` · M | 29A, 95A, 98A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 
 ### 6. Managed agents and feedback loops
@@ -307,10 +310,10 @@ Overlapping proposals have one implementation owner:
 
 | Step | Lane A: feature, units and size | Needs | Lane B: feature, units and size | Needs | Why the pair is safe |
 |---|---|---|---|---|---|
-| 101 | [Agent definitions, immutable versions and runbook hashes](agentic.md#ag-01-agent-definitions-and-registry)<br>`AG-01` · M<br>**D: record shared semantics under accepted agent decision D9** | 30B | [Power BI connector, visual and Excel add-in](reporting.md#work-units)<br>`RP9` · M<br>**D: BI repository and first stacks; certification separate** | 46A, 100A | Server agent definitions and external Power BI/Excel package. |
-| 102 | [Durable run/step records, then autonomy enforcement](agentic.md#ag-02-run-records-and-run-states)<br>`AG-02`, `AG-07` · M + S<br>[Autonomy levels](agentic.md#ag-07-autonomy-levels) | 101A | [Tableau connector and extension](reporting.md#work-units)<br>`RP10` · M<br>**D: first-stack selection** | 100A | Server run records and external Tableau package. |
+| 101 | [Agent definitions, immutable versions and runbook hashes](agentic.md#ag-01-agent-definitions-and-registry)<br>`AG-01` · M<br>**D: record shared semantics under accepted agent decision D9** | 30B | — | — | Single lane. |
+| 102 | [Durable run/step records, then autonomy enforcement](agentic.md#ag-02-run-records-and-run-states)<br>`AG-02`, `AG-07` · M + S<br>[Autonomy levels](agentic.md#ag-07-autonomy-levels) | 101A | — | — | Single lane. |
 | 103 | [Agent identity and narrowed credential broker](agentic.md#ag-03-agent-identity-and-credential-broker)<br>`AG-03` · L | 27A, 101A | [Scoped Matrix journal reads for source-steward agents](agentic.md#6-agent-templates)<br>Unnumbered · not sized<br>**Publish/re-vendor any changed contract; reads remain scoped** | 23A, 41A | Server agent credentials and Matrix scoped journal API; keep journal contract changes in B. |
-| 104 | [Console Agents page](agentic.md#ag-15-console-agents-page)<br>`AG-15` · M | 101A | [Looker, Looker Studio and Qlik packages](reporting.md#work-units)<br>`RP11` · M<br>**Optional; D: customer demand** | 99A, 100A | Server Agents page and external BI packages. |
+| 104 | [Console Agents page](agentic.md#ag-15-console-agents-page)<br>`AG-15` · M | 101A | — | — | Single lane. |
 | 105 | [Worker queue, claims and recovery](agentic.md#ag-04-run-queue-worker-claims-and-recovery)<br>`AG-04` · L | 102A, 103A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 106 | [Run budget reservations and stop controls](agentic.md#ag-06-budgets-and-cost-accounting)<br>`AG-06`, `AG-10` · M + S<br>[Pause and stop switches](agentic.md#ag-10-pause-and-stop-switches) | 29A, 102A, 103A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 107 | [Optional agent worker](agentic.md#ag-05-agent-worker)<br>`AG-05` · M | 32B, 35A, 105A, 106A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
@@ -328,11 +331,11 @@ Overlapping proposals have one implementation owner:
 | 114 | [Event triggers with bounded causal chains](agentic.md#ag-14-event-triggers)<br>`AG-14` · M | 65B, 109A, 113A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 115 | [Agent definitions as code](agentic.md#ag-18-agent-definitions-as-code)<br>`AG-18` · S | 48B, 101A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 116 | [Agent capacity shares and scheduled-work limits](scaling.md#work-units)<br>`SC15` · M | 71A, 114A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
-| 117 | [Evaluate agent templates: suggest-only first, then approved writes and bounded policies](agentic.md#6-agent-templates)<br>Unnumbered · not separately sized<br>**D/E: enable each template only after its held-out assessment** | 38A, 39A, 40A, 103B, 116A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
-| 118 | [Report renderers, protected outputs and scheduled distribution](reporting.md#work-units)<br>`RP4` · M | 95A, 109A, 111A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
-| 119 | [Console Usage section and monthly report](usage.md#work-units)<br>`UR11` · M | 82A, 83A, 85A, 118A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
-| 120 | [Superset scripts and suite analytics templates](reporting.md#work-units)<br>`RP12` · S<br>**Optional Superset packaging follows customer demand** | 22A, 50A, 98A, 99A, 112A | [Curated growing evaluation sets](learning.md#work-units)<br>`LR1` · M | 36A, 49A, 83A | External analytics templates and Server evaluation-set curation. |
-| 121 | [Usage datasets and BI templates](usage.md#work-units)<br>`UR12` · S | 120A | [Financial-services compliance and IT-operations packs, one at a time](solutions.md#work-units)<br>`SP2` · M each<br>**D: first packs and open/separate content boundary** | 49A, 99B, 117A, 118A | Server usage datasets and external industry packs; freeze pack input schemas first. |
+| 117 | [Evaluate operator templates T4, T5 and T6](agentic.md#6-agent-templates)<br>Unnumbered · not separately sized<br>**D/E: require held-out assessment for each template** | 41A, 103B, 116A | — | — | Verify suggestion-only authority and scoped journal reads. |
+| 118 | [Protected report outputs](reporting.md#work-units)<br>`RP4` · M | 95A, 111A | — | — | Verify fixed audiences and reviewed changes. |
+| 119 | [Operator usage diagnostics](usage.md#work-units)<br>`UR11` · M | 82A, 83A, 85A | — | — | Test scoped drill-downs and suppression. |
+| 120 | — | — | [Curated growing evaluation sets](learning.md#work-units)<br>`LR1` · M | 36A, 49A, 83A | Keep expected answers outside searchable inputs. |
+| 121 | [Governed usage datasets](usage.md#work-units)<br>`UR12` · S | 50A, 98A, 99A, 112A | — | — | Verify suppression on feeds and snapshots. |
 | 122 | [Reviewed agent-memory consolidation](learning.md#work-units)<br>`LR7` · M | 38A, 113A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 
 ### 7. Conditional runtime and database choices
@@ -359,28 +362,27 @@ Overlapping proposals have one implementation owner:
 | 131 | [Tenant-local Lens fine-tuning](learning.md#work-units)<br>`LR6` · L<br>**Optional; D/E: customer hardware, data governance and model scope** | 11B, 120B | [Shared Gmail mailbox connector](connectors.md#mail-and-messages)<br>Unnumbered · M<br>**Optional; D/E: named opt-in mailbox** | 16A, 33A | Lens tenant-local training and Matrix Gmail connector. |
 | 132 | [Named Teams-channel ingestion](connectors.md#mail-and-messages)<br>Unnumbered · M<br>**Optional; D/E: opt-in channels** | 16A, 33A | — | — | Single lane: Matrix connector registration and contract changes. |
 | 133 | [Named Slack-channel ingestion](connectors.md#mail-and-messages)<br>Unnumbered · M<br>**Optional; D/E: opt-in channels** | 16A, 33A | — | — | Single lane: Matrix connector registration and contract changes. |
-| 134 | [FIPS build and algorithm/boundary documentation for each product](data-protection.md#fips-140-cryptography)<br>Unnumbered · M<br>**Optional; D/E: required validated boundary and qualified distribution** | 27A, 84B | [Further industry packs, one at a time](solutions.md#work-units)<br>`SP3` · M each<br>**Optional; D: domain demand and licensing** | 121B | Suite cryptography/build policy and external industry packs; freeze pack runtime inputs. |
+| 134 | [FIPS build and algorithm/boundary documentation for each product](data-protection.md#fips-140-cryptography)<br>Unnumbered · M<br>**Optional; D/E: required validated boundary and qualified distribution** | 27A, 84B | — | — | Single lane. |
 | 135 | [OpenShift images, charts and qualification](deployment.md#openshift-support)<br>Unnumbered · M<br>**Optional; E: OpenShift test environment** | 87A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 
 ## Critical path and delay points
 
 The sources give relative sizes, not durations, so a time-based critical path
-cannot yet be calculated. For the complete selected scope, **221 lane features**
-require at least **111 two-lane steps**, even if every pair were compatible.
-The longest path in the lane-level dependency graph has **20 feature
+cannot yet be calculated. For the complete selected scope, **210 lane features**
+require at least **105 two-lane steps**, even if every pair were compatible.
+The longest path in the lane-level dependency graph has **18 feature
 completions**; bundles may contain further serial work. This proposed
 **135-step** sequence is conservative about code overlap and priority, not a
 claim of optimal scheduling or a release commitment.
 
-The longest chain is:
+One longest chain is
 
-**1A → 2A → 3A → 4A → 5A → 6A → 7A → 8A → 25A → 30B → 101A → 102A → 105A → 107A → 113A → 114A → 116A → 117A → 121B → 134B.**
+**1A → 2A → 3A → 4A → 5A → 6A → 7A → 8A → 25A → 30B → 101A → 102A → 105A → 107A → 113A → 114A → 116A → 117A.**
 
-It runs from Server settings through lifecycle, library/store/feature boundaries,
-API tooling and tool sets, then agent definitions, run records, recovery, worker,
-evaluation, event triggers and capacity, ending in evaluated templates and packs.
-The final pack extension is optional. This path includes conservative ordering
-chosen here as well as source prerequisites.
+It runs from Server settings through lifecycle, library and store boundaries,
+API tooling and tool sets to the agent controller, worker, evaluation,
+event triggers, capacity and operator template qualification. The chain
+includes conservative ordering choices as well as source prerequisites.
 
 Two other branches deserve attention:
 
@@ -398,9 +400,7 @@ Two other branches deserve attention:
 A busy active lane can delay the next scheduled pair because staffing is capped
 at two. That does not create a technical edge between partners. A closed gate
 defers only that lane and its graph descendants. For example, unavailable
-connector tenants at 34A do not block feedback at 34B,
-and an unselected Ask app at 56B does not block the setup wizard,
-chat apps or Office add-ins.
+connector tenants at 34A do not block feedback at 34B.
 
 | Delay point | What it holds |
 |---|---|
@@ -410,11 +410,11 @@ chat apps or Office add-ins.
 | 27A, 29A | Bounded application access and user integrations. |
 | 17A | Supported multi-collection answers, evaluation, usefulness measures and report narrative. |
 | 50A, 51A, 69A | Usage views and measured scale choices; do not replace missing evidence with guessed defaults. |
-| 113A, 103B, 117A | Evaluated agents, source-steward operation and packs that include those templates. |
+| 113A, 103B, 117A | Evaluated operator templates, including source stewardship with scoped journal reads. |
 
 ## Items deliberately placed late or left out
 
-All 142 numbered work units are assigned in the sequence. None is omitted.
+All 131 numbered work units are assigned in the sequence. None is omitted.
 Conditional work remains visible without becoming a prerequisite for the Core
 release. Selected buyer requirements can move a branch earlier after its own
 prerequisites; they do not require unrelated gates to open.
@@ -422,11 +422,11 @@ prerequisites; they do not require unrelated gates to open.
 | Late or conditional work | Reason and trigger |
 |---|---|
 | Structured ERP connectors (94B–97B) | Unsized, externally gated work follows knowledge connectors and bounded Matrix workers, close to the reports that consume it. |
-| Managed agents and packs (milestone 6) | Identity, review, budgets and evaluation precede automation breadth. |
+| Managed agents (milestone 6) | Identity, review, budgets and evaluation precede automation. |
 | Candle and alternative stores (milestone 7) | Require measured runtime benefit or a committed backend need. PostgreSQL qualification is already early; Candle is not required for multilingual or ordinary Lens scaling. |
 | Self-tuning (128A) and tenant-local training (131A) | Curated evaluations, opt-in budgets and measured benefit first. Certified answers and vocabulary learning are earlier. |
 | Mail/channel ingestion, external runtimes and regulated deployments (milestone 8) | Named demand, permission scope, retention and distribution evidence are required. OpenShift and FIPS span the suite. |
-| Optional model/provider, GPU qualification and BI breadth within earlier milestones | Foundry provider work can proceed near its tool registration, but neither requires the other. Hardware and BI packages can be deferred independently of their paired Server feature. |
+| Optional provider, GPU and semantic adapters | Select independently after qualifying the relevant environment. |
 | Envelope encryption, erasure and regional qualification | After identity and explicit designs; a regulated buyer can move the complete dependency chain ahead of optional content. Early holds and live secret reload do not substitute for complete erasure/recovery evidence. |
 
 The following **unnumbered options are outside the default build sequence**.
@@ -436,14 +436,13 @@ projects, not forgotten units.
 | Option and source | Source size | Prerequisites and reason for exclusion |
 |---|---|---|
 | [Cloud marketplace listings](deployment.md#cloud-marketplace-listings) | Not sized here | Suite chart, external database mode, TLS/secrets and cloud qualification; seller onboarding and marketplace acceptance depend on outside parties and maintainer decisions. |
-| [Hosted trial/sandbox](lifecycle.md#hosted-trial-and-sandbox), also [onboarding's hosted sandbox](onboarding.md#o5-hosted-sandbox) | M; onboarding calls it a business decision | Trial bundle, isolated tenant lifecycle, quotas and evaluation kit; requires an operator, funding and terms. No customer-data service is implied. |
 | [Terraform provider or Kubernetes operator](administration.md#configuration-as-code) | L | The declarative bundle and apply command first. Add a new runtime/controller only for demonstrated deployment demand. |
 | [Outside security assessment](compliance.md#compliance-mapping-and-security-assurance) | Not sized | Threat models and a reference deployment first; budget and maintainer selection of an assessor remain open. The whitepaper must state what has actually been assessed. |
 | [Commissioned accessibility review](lifecycle.md#console-accessibility-and-translation) | Not sized | Automated checks and fixes first; the independent WCAG review requires a budget. Automated checks alone are not an external conformance assessment. |
 | [SAP HANA and legacy ECC RFC/BAPI options](connectors.md#sap-connectors) | Not sized here | Demonstrated customer demand, source authorization and distribution/licensing decisions. SAP OData is the 1.7 connector; do not imply interactive queries or support for every SAP access route. |
 | [A separate console process](architecture.md#9-the-console-is-html-strings-inside-the-server-binary) | Not separately sized | Extracted console and admin API first; an extra deployment unit needs a reason. |
 | [Additional primary-store engines](alt-db.md#decisions-needed) beyond the table's candidates | L per relational engine in the source summary | Customer need and full conformance first. NoSQL/warehouse primary stores are not proposed; use supported source/export paths instead. |
-| [SQL/ODBC/JDBC BI access and marketplace certification](reporting.md#decisions-needed) | Not sized | Customer demand or a later business decision. Keep the first BI surface to governed feeds and snapshots. |
+| [SQL/ODBC/JDBC BI access](reporting.md#decisions-needed) | Not sized | Revisit on demand after governed feeds and snapshots. |
 | [Higher-authority or external agent effects](agentic.md#2-decisions) | Not proposed for this scope | Accepted decisions keep operator actions with people and outputs internal. A broader design and authority would be separate work. |
 | [Patched RSA dependency](maintenance.md#token-validation-library-update) | Within the maintenance proposal; no separate size | Wait for a suitable stable patched release. The token-verifier update does not depend on inventing one. |
 
@@ -460,29 +459,28 @@ publication, a paid run or a hosted service.
 |---|---|
 | [Architecture boundaries](architecture.md#suggested-order) | Older gRPC compatibility affects 8A; contract version/grace rules affect 23A. Non-exhaustive adapter enums wait for a major interface. A separate console process stays deferred. |
 | [Core semantics](core.md#work-units) and [agent D9](agentic.md#2-decisions) | Record/export agreed semantics before 25A and 101A consume them. This is contract preparation, not reopening accepted authority decisions. |
-| [Support policy](lifecycle.md#support-and-version-policy) and [edition boundary](lifecycle.md#edition-and-licensing-boundary) | Set support, deprecation and open/separate boundaries early at 13B, before compatibility promises, framework packages, packs and backend support claims. |
+| [Support policy](lifecycle.md#support-and-version-policy) and [edition boundary](lifecycle.md#edition-and-licensing-boundary) | Set support, deprecation and open/separate boundaries early at 13B, before compatibility promises, framework packages and backend support claims. |
 | [Erasure design](data-protection.md#data-residency-legal-hold-and-erasure) | Key scope, historical reads and backups govern encryption through tenant deletion. A regulated buyer can advance that chain; unresolved erasure keeps deletion deferred. |
 | [Deployment targets](deployment.md#tested-deployment-designs), [recovery](operations.md#qualified-high-availability-and-disaster-recovery) and [FIPS](data-protection.md#fips-140-cryptography) | Select required clouds, restricted networks and crypto boundaries. Only their qualification branches move; each still needs environment and cost authority. Recovery documentation does not wait for those runs. |
 | [Content](content.md#decisions-needed) | First languages determine 55B and 56A, now adjacent. Frozen cases precede a support claim. Generated-text marking constrains transcripts/images. |
-| [Onboarding](onboarding.md#decisions-needed) and [trial boundary](architecture.md#adoption-pages) | Sample licensing and certificate policy gate 19B. Resolve the Try a question page against the published-image/no-trial-only-code boundary; use wrapper-level loopback acknowledgement. A reusable console addition, if needed, follows the console refactor. Template ownership affects 22B and packs. Hosted service decisions remain separate. |
+| [Onboarding](onboarding.md#decisions-needed) and [trial boundary](architecture.md#adoption-pages) | Sample licensing and certificate policy gate 19B. Resolve the Try a question page against the published-image/no-trial-only-code boundary; use wrapper-level loopback acknowledgement. A reusable console addition, if needed, follows the console refactor. Generic template coverage affects 22B. |
 | [Quality](quality.md#decisions-needed) | Repository and baseline choices affect 3B and 14B. Named-product comparisons add evidence work without blocking the customer kit. 93A waits for the selected published release and separate publication authority. |
-| [User experience](askthefilesux.md#decisions-needed) | Declining Ask defers its embeddable components. Chat/Office packages remain independent choices over the gateway and source-system evidence links. Existing-share expiry changes affect 55A; retain the required configurable 30-day default. |
+| [Shared results](application-apis.md#decisions-needed) | Retain the configurable 30-day default at 55A. Require an explicit audited action to change existing expiries. |
 | [Integrations](integrations.md#decisions-needed) | Repository choice changes packaging. Live queries and held-back unmapped labels remain requirements. Copying content into another index needs a new governance design. |
 | [Usage storage and privacy](usage.md#decisions-needed) | A separate analytics store adds infrastructure before 50A. Set per-user defaults, suppression and topic-example access before exposure, especially 83A. |
-| [Usage value and actions](usage.md#decisions-needed) | Business assumptions affect 85A. Automatic advisor actions need a separate authority design; advice remains advisory and chart autoscaling explicitly configured. |
+| [Usage costs and actions](usage.md#decisions-needed) | Keep unpriced use separate at 85A. Automatic advisor actions need a separate authority design; advice remains advisory and chart autoscaling explicitly configured. |
 | [Scale workloads and topology](scaling.md#decisions-needed) | Choose workload/objectives at 69A. Measured database contention advances routing/placement; queue contention advances workers. No external broker is assumed. |
 | [Read, cache and Lens policy](scaling.md#decisions-needed) | Read eligibility gates 72A; cache scope gates 75A. Conservative Lens defaults remain until slot/GPU/batching measurements. Autoscaling follows coordination and drain checks. |
 | [Report ownership and export](reporting.md#decisions-needed) | Moving definitions to Matrix changes 94A and its consumers. Snapshot destinations and two-person approval gate 99A; the live feed can proceed independently. |
-| [BI packaging and model cost](reporting.md#decisions-needed) | First stacks choose external packages after 100A. Caller quotas and collection budgets precede explain calls. SQL access and marketplace certification remain separately scoped options. |
-| [Packs](solutions.md#decisions-needed) | First industries and open/separate licensing select 121B and 134B. Included agent/report templates must pass evaluation first. |
+| [Explain calls](reporting.md#decisions-needed) | Apply caller quotas and collection budgets before returning explanations. |
 | [Learning](learning.md#decisions-needed) | Exact/normalized certified-answer matching keeps 37A bounded; semantic matching needs evidence. Owner budgets and customer-local training gate 128A and 131A. |
 | [Database choices](alt-db.md#decisions-needed) | Managed PostgreSQL stays the early default at 29B, needing external-database chart mode rather than the entire cloud-design milestone. Committed SQL Server/Oracle demand selects a backend after guarantee traits and full conformance. |
 | [Candle](onnx-v-candle.md#decisions-needed) | Set experiment boundary, numeric precision, tolerances, owner and platform floor before comparison. Retaining ONNX ends migration; accepting Candle requires 128B and does not automatically select quantization or Metal. |
 
 ## Coverage
 
-The sequence assigns all **142 numbered work units exactly once**, across
-**221 lane features in 135 steps**. Its 86 pairs and 49 single-lane steps retain
+The sequence assigns all **131 numbered work units exactly once**, across
+**210 lane features in 135 steps**. Its 75 pairs and 60 single-lane steps retain
 the two-feature ceiling. Bundled units execute in prerequisite order, especially
 usage-store/privacy, agent run/autonomy, manual/scheduled runs, and Candle
 comparison/audit and backend/loading. Unnumbered proposals are scheduled or
@@ -494,12 +492,13 @@ lane-specific, with transitive ancestors omitted.
 
 | Source page | Numbered units → step/lane | Unnumbered work → step/lane, or outside scope |
 |---|---|---|
-| [README](README.md) | — | —Grouping and accepted-item status; no work units. |
-| [administration](administration.md) | — | Declarative configuration bundles and reviewed mmctl apply → 48B; Event catalog and audited webhook delivery → 65B; Tenant lifecycle, export, deletion and AdminService parity → 80A Other options/decisions are listed above. |
-| [agentic](agentic.md) | AG-01 → 101A; AG-02 → 102A; AG-07 → 102A; AG-03 → 103A; AG-15 → 104A; AG-04 → 105A; AG-06 → 106A; AG-10 → 106A; AG-05 → 107A; AG-11 → 108A; AG-12 → 109A; AG-13 → 109A; AG-08 → 110A; AG-09 → 111A; AG-17 → 112A; AG-16 → 113A; AG-14 → 114A; AG-18 → 115A; AG-19 → 130A | Scoped Matrix journal reads for source-steward agents → 103B; Evaluate agent templates: suggest-only first, then approved writes and bounded policies → 117A Other options/decisions are listed above. |
+| [README](README.md) | — | Grouping and accepted decisions. |
+| [Assurance](ai-assurance-and-governance.md) | — | Four unnumbered proposals outside the 1.7 sequence. |
+| [administration](administration.md) | SP1 → 99B | Declarative configuration bundles and reviewed mmctl apply → 48B; Event catalog and audited webhook delivery → 65B; Tenant lifecycle, export, deletion and AdminService parity → 80A Other options/decisions are listed above. |
+| [agentic](agentic.md) | AG-01 → 101A; AG-02 → 102A; AG-07 → 102A; AG-03 → 103A; AG-15 → 104A; AG-04 → 105A; AG-06 → 106A; AG-10 → 106A; AG-05 → 107A; AG-11 → 108A; AG-12 → 109A; AG-13 → 109A; AG-08 → 110A; AG-09 → 111A; AG-17 → 112A; AG-16 → 113A; AG-14 → 114A; AG-18 → 115A; AG-19 → 130A | Scoped Matrix journal reads for source-steward agents → 103B; Evaluate operator templates T4, T5 and T6 → 117A Other options/decisions are listed above. |
 | [alt-db](alt-db.md) | DB1 → 29B; DB2 → 123A; DB3 → 124A; DB5 → 125A; DB4 → 126A; DB6 → 127A | — Other options/decisions are listed above. |
 | [architecture](architecture.md) | — | Typed Server settings and role enum → 1A; Temporarily exclude unregistered Graph/Drive/Box crates from default workspace members (Matrix item 6) → 1B; Server subsystem lifecycle and narrow handles → 2A; Matrix shared identity resolver → 2B; Server library entry point → 3A; SQL ratchet, feature store traits and tenant query helper; assess row-level security → 4A; Matrix shared HTTP transport → 4B; Extract console and adopt templates (Server items 1 and 9) → 5A; Matrix factory registry and typed connections (Matrix items 3–4) → 5B; Extract MCP feature crate (Server item 1) → 6A; Lens/Server golden wire fixtures (Lens item 1) → 6B; Extract inference, evidence, sessions and runbooks (rest of Server item 1) → 7A; Generic Matrix connector state and provenance → 7B; One API regeneration command, typed SDK models, canonical gRPC and CLI client (Server item 4) → 8A; Lens API, pipeline, loading and transport split (Lens item 2) → 8B; Move Server tests by feature and share store fixtures → 9A; Lens image-builder checks and multi-target Dockerfile (Lens item 5) → 9B; Repair crate layering and retrieval abstraction (Server item 6) → 10A; Split Matrix routes by resource → 10B; Matrix pin loading and audited CI baseline structure (Server item 7) → 11A; Lens model catalog and loaders (Lens item 3) → 11B; One version source per product and suite compatibility checks → 12A; Lens per-stage limits and retained readiness failure categories (Lens item 6) → 16B; Matrix database test groups, emulator tiers and conformance split → 18B; Version Matrix contracts, publish console profile and assess generated clients → 23A Other options/decisions are listed above. |
-| [askthefilesux](askthefilesux.md) | UX8 → 51B; UX1 → 52A; UX9 → 52B; UX2 → 53A; UX3 → 54A; UX10 → 55A; UX6 → 56B; UX4 → 57A; UX7 → 57B; UX5 → 58A | — |
+| [application-apis](application-apis.md) | UX1 → 52A; UX2 → 53A; UX3 → 54A; UX10 → 55A; UX4 → 57A; UX5 → 58A | — |
 | [compliance](compliance.md) | — | Durable audit export to security monitoring → 43A; Product and cross-product threat models → 77B; Shared-responsibility control mapping → 78B; Security whitepaper from the mapping and assessed evidence → 79B; Chart signing, provenance and release-scan workflow wiring → 84B Other options/decisions are listed above. |
 | [connectors](connectors.md) | — | Shared source-permission mapping, withdrawal and coverage checks → 33A; Qualify and register Graph, Drive and Box; restore default membership → 34A; ServiceNow knowledge and resolved incidents → 37B; Salesforce knowledge, cases and opportunities → 39B; Jira issues and comments → 40B; Zendesk articles and solved tickets → 41B; SAP OData read-only extraction → 94B; Dynamics 365 Dataverse connector → 95B; Dynamics 365 finance and operations connector → 96B; Dynamics 365 Business Central connector → 97B; Shared Exchange mailbox connector → 130B; Shared Gmail mailbox connector → 131B; Named Teams-channel ingestion → 132A; Named Slack-channel ingestion → 133A Other options/decisions are listed above. |
 | [console](console.md) | — | Built-in role-aware console help → 50B |
@@ -508,18 +507,17 @@ lane-specific, with transitive ancestors omitted.
 | [data-protection](data-protection.md) | — | Residency labels and tenant/collection/source legal holds → 16A; CSI secret mounts and cloud-managed encryption guidance → 30A; Safe live reload of file-based secrets → 31A; Native cloud/Vault secret references → 77A; Envelope encryption for documents, artifacts and connector credentials → 78A; Erasure workflow, ledger tombstones and index rebuilds → 79A; FIPS build and algorithm/boundary documentation for each product → 134A |
 | [deployment](deployment.md) | — | Lens CPU/GPU Helm chart → 26B; Server chart external PostgreSQL mode and required settings → 28B; Suite chart wiring → 35B; Several Matrix deployments: connection registry and keyed clients → 76A; Production chart controls and resource settings → 82B; Offline bundles, model delivery and blocked-egress test → 87A; Tested VM, on-premises and cloud deployment designs → 88A; OpenShift images, charts and qualification → 135A Other options/decisions are listed above. |
 | [identity](identity.md) | — | Cloud identity for Server database, stores and models → 24A; Per-source Matrix cloud principals: Azure, then AWS and Google Cloud → 25B; Direct OIDC console sign-in; retain the proxy path → 26A; Application credential lifecycle, asymmetric signing and revocation → 27A; Custom roles and two-person approval → 28A; Directory provisioning and group-to-role mapping → 32A |
-| [integrations](integrations.md) | IN1 → 43B; IN2 → 44B; IN3 → 46A; IN5 → 47A; IN4 → 48A; IN7 → 61A; IN8 → 63A; IN6 → 129A | — |
+| [integrations](integrations.md) | IN1 → 43B; IN2 → 44B; IN3 → 46A; IN5 → 47A; IN7 → 61A; IN8 → 63A; IN6 → 129A | — |
 | [learning](learning.md) | LR2 → 37A; LR3 → 58B; LR4 → 84A; LR1 → 120B; LR7 → 122A; LR5 → 128A; LR6 → 131A | — |
-| [lifecycle](lifecycle.md) | — | Support/version policy and edition boundary records → 13B; CUDA distribution license review → 24B; Console accessibility checks/fixes and translation catalogs → 65A; Qualify the existing ONNX target on cloud and on-premises GPUs → 74B; Suite operator handbook and tested incident procedures → 92A Other options/decisions are listed above. |
+| [lifecycle](lifecycle.md) | — | Support policy and public interface boundary → 13B; CUDA distribution license review → 24B; Console accessibility checks/fixes and translation catalogs → 65A; Qualify the existing ONNX target on cloud and on-premises GPUs → 74B; Suite operator handbook and tested incident procedures → 92A Other options/decisions are listed above. |
 | [maintenance](maintenance.md) | — | Token verifier library update and typed time claims → 13A Other options/decisions are listed above. |
 | [models](models.md) | — | Optional Microsoft Foundry model provider → 47B |
 | [onboarding](onboarding.md) | OB1 → 19B; OB2 → 22B; OB4 → 53B; OB3 → 54B; OB5 → 59A | — Other options/decisions are listed above. |
 | [onnx-v-candle](onnx-v-candle.md) | OC1 → 123B; OC2 → 123B; OC3 → 124B; OC4 → 124B; OC5 → 125B; OC6 → 126B; OC7 → 127B; OC8 → 128B; OC9 → 129B | — |
 | [operations](operations.md) | — | Matrix backup and restore guide → 17B; Recovery-point and recovery-time targets → 23B; Object-store versioning and replication guidance → 27B; Tenant/application request, ingest and storage quotas → 29A; Mixed-version compatibility rule and upgrade CI → 83B; Product preflight commands and ordered chart hooks → 85B; Multi-replica HA/DR qualification and timed restore drills → 89A; Active-passive region design and test → 90A |
 | [quality](quality.md) | QA1 → 3B; QA2 → 14B; QA3 → 49A; QA4 → 93A | — |
-| [reporting](reporting.md) | RP13 → 49B; RP1 → 94A; RP2 → 95A; RP3 → 96A; RP5 → 97A; RP6 → 98A; RP14 → 98B; RP7 → 99A; RP8 → 100A; RP9 → 101B; RP10 → 102B; RP11 → 104B; RP4 → 118A; RP12 → 120A | — Other options/decisions are listed above. |
+| [reporting](reporting.md) | RP13 → 49B; RP1 → 94A; RP2 → 95A; RP3 → 96A; RP5 → 97A; RP6 → 98A; RP14 → 98B; RP7 → 99A; RP8 → 100A; RP4 → 118A | — Other options/decisions are listed above. |
 | [scaling](scaling.md) | SC12 → 69A; SC1 → 70A; SC6 → 70B; SC5 → 71A; SC10 → 71B; SC2 → 72A; SC7 → 72B; SC8 → 73B; SC4 → 75A; SC11 → 76B; SC3 → 81A; SC9 → 81B; SC13 → 86A; SC14 → 91A; SC15 → 116A | — |
-| [solutions](solutions.md) | SP1 → 99B; SP2 → 121B; SP3 → 134B | — |
 | [telemetry](telemetry.md) | T1 → 14A; T3 → 15A; T2 → 15B; T5 → 19A; T4 → 20A; T6 → 21A; T7 → 22A | — |
 | [usage](usage.md) | UR1 → 50A; UR13 → 50A; UR5 → 51A; UR2 → 66A; UR3 → 67A; UR4 → 68A; UR6 → 82A; UR8 → 82A; UR7 → 83A; UR9 → 85A; UR10 → 85A; UR11 → 119A; UR12 → 121A | — |
 

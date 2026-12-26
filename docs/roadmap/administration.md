@@ -44,6 +44,18 @@ set of files with what is deployed.
 **Recommendation:** start with step 2, which serves GitOps pipelines with
 no new runtime component.
 
+### Versioned configuration installation (SP1)
+
+A reusable bundle declares compatible service versions, required resources
+and the definitions to install. Check compatibility and permissions before
+applying it. Show a dry-run diff and submit ordinary versioned definitions
+through the same approval paths as individual edits. Reapplying an unchanged
+bundle must leave the active definitions unchanged.
+
+| Unit | What | Owner | Size | Depends on |
+|---|---|---|---|---|
+| SP1 | Version checks and reviewed installation of reusable configuration bundles | Server | S | Configuration as code |
+
 ## Events and webhooks
 
 Other systems would learn about important changes without polling. Examples

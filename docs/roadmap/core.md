@@ -500,14 +500,14 @@ against the sealed rows they cite, as quotations are checked today.
 **Today.** Disputed claims and gate findings are recorded and shown
 read-only. Nothing assigns them or tracks a resolution.
 
-**Proposal (M, priority 2).** One console queue per collection and lineage
+**Proposal (M, priority 2).** One service queue per collection and lineage
 for disputed claims, findings, vocabulary proposals and flagged answers.
 Each item has an owner, a state and a recorded decision. A decision that
 changes canon is a new superseding claim, never an edit. New items raise
 [events](administration.md#events-and-webhooks).
 
-**Value.** This is what turns stored governance data into a workflow that
-a knowledge owner can run.
+Expose the same review records to the operator console and authorized
+clients. Enforce ownership, decision history and approval checks in Server.
 
 ### Answer feedback and quality tracking
 
@@ -516,8 +516,8 @@ a knowledge owner can run.
 There is no feedback record.
 
 **Proposal (S, priority 2).** Store feedback on a turn, through REST and
-`flag_answer`. Add a per-collection quality view: flagged rate,
-unsupported-sentence rate and refusal rate by evidence layer.
+`flag_answer`. Expose per-collection flagged rates, unsupported-sentence
+rates and refusals by evidence layer under the caller's scope.
 
 ### Retrieval filters and scale
 
@@ -560,7 +560,7 @@ semantic indexes are not served in datastore mode
 | C4 | `analyst` set, class-filtered paged listing, protocol revisions | Matrix | M | None |
 | C5 | Feedback and proposal records, REST routes | Server, clients | S | None |
 | C6 | `curation` set | Server | M | C1, C2, C5 |
-| C7 | Review queue in the console | Server | M | C5 |
+| C7 | Review records, decisions and operator queue | Server | M | C5 |
 | C8 | `audit_read` scope and `audit` set, answer trace | Server | M | C1 |
 | C9 | `ops_read` scope and `operator` set | Server | S | C1 |
 | C10 | Fixed prompts and resources | Server, Matrix | S | C1 |

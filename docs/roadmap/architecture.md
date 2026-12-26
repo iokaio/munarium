@@ -391,11 +391,10 @@ layout below, so a feature does not add to the structures that items 1 to
 ### Component map
 
 ```text
-                 End users, agent frameworks, BI tools, Microsoft 365
+                 Applications, SDKs and agent frameworks
                                      │
-      munarium-ask      munarium-integrations      munarium-bi      (new repos)
-      (web app, components)  (framework packages,   (BI connectors,
-                              OAuth gateway, Copilot) analytics pack)
+                   munarium-integrations (proposed)
+                  Framework packages and OAuth gateway
                                      │  public REST, gRPC, MCP, OData only
  ┌───────────────────────────────── Server ──────────────────────────────────┐
  │ munarium-server (thin process: wiring, routes, auth)                      │
@@ -413,7 +412,7 @@ layout below, so a feature does not add to the structures that items 1 to
  │ adapters and connectors, registered   │        │ · loaders · transport    │
  │ through the factory registry          │        └──────────────────────────┘
  └───────────────────────────────────────┘
-      munarium-bench (benchmark)        munarium-solutions (packs)   (new repos)
+       munarium-bench (proposed independent benchmark)
 ```
 
 An asterisk in the map marks a component that does not exist yet.
@@ -457,7 +456,7 @@ Rules for every feature below:
 | [ONNX Runtime or Candle](onnx-v-candle.md) | A Candle backend for Lens on CUDA | Lens | A Candle backend behind the existing embedding and rerank traits in `src/backend.rs`, with runtime, storage and compute precision as model catalog fields; selected by build feature | No silent fallback between runtimes; a changed embedding needs a new model identity and a re-index |
 | [Compliance](compliance.md) | Audit export, compliance mapping, supply chain | Server, Matrix; all three for supply chain | Audit exporter in `munarium-evidence` (Server) and Matrix's journal store; mapping documents in `docs/`; release workflows for supply chain | Exports read the audit store; they never write to it |
 | [Administration](administration.md) | Tenant lifecycle, configuration as code, events and webhooks | Server | *New* `munarium-admin` feature crate; configuration bundles parsed in `munarium-authoring`; an outbound event dispatcher with a delivery table | Bundles go through normal validation and approval |
-| [Lifecycle](lifecycle.md) | Support policy, edition boundary, handbook, hosted trial | All three | Documents; the one version source per product; a separate operations repository for any hosted trial | The hosted trial runs published images unchanged |
+| [Lifecycle](lifecycle.md) | Support policy, edition boundary and handbook | All three | Documentation and version metadata | State compatibility against tested product versions |
 | [Lifecycle](lifecycle.md) | Console accessibility and translation | Server | Templates and message catalogs in `munarium-console` | Strings live in catalogs, not in Rust |
 | [Lifecycle](lifecycle.md) | Lens on GPUs | Lens | The execution target from [Lens item 4](#4-concurrency-limits-overstate-real-parallelism) and the CUDA image | Qualification only when authorized |
 | [Models](models.md) | Microsoft Foundry model access | Server | A provider in `munarium-providers` using the identity provider trait | Same provider interface as other models |
@@ -483,14 +482,14 @@ Rules for every feature below:
 | [Core](core.md) | Statement support, turn-time parameters, review queue, feedback, filters | Server | Rules in `munarium-core`; the review queue in a *new* `munarium-review` feature crate shared with agents and reports; retrieval filters in `munarium-retrieval` | One review queue for all proposals |
 | [Agents](agentic.md) | Registry, run controller, credential broker, approvals, scheduler, evaluation | Server | *New* `munarium-agents` feature crate, with run state behind store traits | Authority is the intersection from D3, checked in `munarium-access` |
 | [Agents](agentic.md) | Agent worker | Server workspace, separate process | *New* `agent-worker` binary in the Server workspace with no dependency on `munarium-server` | Reaches the suite only through MCP and the run API |
-| [Reporting](reporting.md) | Report definitions, narrative, outputs, explain API, data service | Server | *New* `munarium-reports` feature crate; OData feed in its own module of that crate; renderers behind a trait | Numbers come only from sealed Matrix results |
-| [Reporting](reporting.md) | BI connectors, custom visuals, analytics pack | `munarium-bi` (*new* repository) | One package per BI tool | Public OData and explain APIs only |
+| [Reporting](reporting.md) | Report definitions, checked narrative, protected results, Explain API and data service | Server | *New* `munarium-reports` feature crate with an OData module | Numbers come only from sealed Matrix results |
 | [Reporting](reporting.md) | BI semantic layers as Matrix sources | Matrix | Adapter crates as for connectors | Same registry |
 | [Usage](usage.md) | Usage store, rollups, scorecard, timings, advisor, privacy | Server | *New* `munarium-usage` feature crate, with rollups behind a store trait; Matrix and Lens send figures through their existing report and metrics interfaces | Usage data follows its own retention and privacy settings |
 | [Learning](learning.md) | Growing evaluation sets, certified answers, vocabulary learning, gap loop, self-tuning, memory consolidation | Server | *New* `munarium-learning` feature crate that produces candidates; promotion reuses the existing cutover and approval code | Learning never promotes its own candidates |
 | [Learning](learning.md) | Domain-tuned Lens models | Lens | A training tool outside the serving binary, producing a manifest for the model catalog | The serving binary never trains |
-| [Quality](quality.md) | Customer evaluation kit | Server | Frozen evaluation code, a console page and an `mmctl` command | Answer keys stay outside searchable prefixes |
+| [Quality](quality.md) | Frozen evaluation runner | Server | Frozen evaluation code, a console page and an `mmctl` command | Answer keys stay outside searchable prefixes |
 | [Quality](quality.md) | Public benchmark | `munarium-bench` (*new* repository) | Corpora, grader, baseline pipeline and results | Runs against published releases only |
+| [Assurance](ai-assurance-and-governance.md) | Unscheduled citation, regression, permission and evidence proposals | Server | Reuse retrieval, evaluation, access and evidence services | Preserve per-caller scope and report coverage |
 
 ### Adoption pages
 
@@ -498,23 +497,18 @@ Rules for every feature below:
 |---|---|---|---|---|
 | [Onboarding](onboarding.md) | Trial bundle | All three | A compose file and sample data under Server's `docs/`, using published images | No trial-only code paths in the products |
 | [Onboarding](onboarding.md) | Setup wizard, console authoring, template library | Server | Wizard and editors in `munarium-console`; template format and validation in `munarium-authoring` | Editors save through the same validation as the API |
-| [Integrations](integrations.md) | Framework packages, Microsoft 365, Foundry, OAuth gateway | `munarium-integrations` (*new* repository) | One package per framework or product | Public APIs and MCP only |
+| [Integrations](integrations.md) | Framework packages, Foundry, OAuth gateway | `munarium-integrations` (*new* repository) | One package per framework or product | Public APIs and MCP only |
 | [Integrations](integrations.md) | A2A inbound and outbound | Server | A module in the `munarium-agents` crate | Uses agent authority rules |
 | [Integrations](integrations.md) | Sensitivity labels and lineage | Matrix, Server, `munarium-integrations` | Label mapping in connector crates; lineage export in Matrix; catalog clients in `munarium-integrations` | Unmapped labels are held back |
-| [Solutions](solutions.md) | Pack format and installer | Server | Pack parsing in `munarium-authoring`, installation through configuration as code | A pack creates ordinary definitions |
-| [Solutions](solutions.md) | Industry packs | `munarium-solutions` (*new* repository) | One folder per pack | Fictional or openly licensed content only |
-| [User experience](askthefilesux.md) | Originals, page locators, intake review, multi-collection answers, answer details, shape changes | Server | Originals and locators in `munarium-evidence` and `munarium-extract`; intake review in a *new* `munarium-intake` feature crate using the review queue; the rest in `munarium-sessions` and `munarium-runbooks` | Every read is checked and audited like evidence |
-| [User experience](askthefilesux.md) | Munarium Ask, components, Teams and Slack apps, Office add-ins | `munarium-ask` (*new* repository); Office add-ins in `munarium-integrations` | Web front end and components; chat apps as separate packages | Signed-in user's token only; no service-wide credential |
+| [Administration](administration.md#versioned-configuration-installation-sp1) | Versioned bundle installation | Server | Compatibility checks in `munarium-authoring` | Apply ordinary definitions with review |
+| [Application APIs](application-apis.md) | Originals, locators, intake, multi-collection answers, progress, shape changes and shared results | Server and clients | Evidence and extraction, intake and review, sessions and runbooks | Check current permissions on each read, audit access and preserve immutable shares |
 
 ### New repositories
 
 | Repository | Holds | Depends on |
 |---|---|---|
-| `munarium-ask` | Reference web application, embeddable components, Teams and Slack apps | Server public API and SDKs; OAuth gateway in `munarium-integrations` for Teams and Slack |
-| `munarium-integrations` | Agent framework packages, Microsoft 365 and Foundry registrations, OAuth gateway, Office add-ins, catalog clients | Server and Matrix public APIs, MCP |
-| `munarium-bi` | BI connectors, custom visuals, analytics pack | Server OData and explain APIs |
+| `munarium-integrations` | Agent framework packages, Foundry registrations, OAuth gateway, catalog clients | Server and Matrix public APIs, MCP |
 | `munarium-bench` | Public benchmark corpora, grader and results | Published releases |
-| `munarium-solutions` | Industry solution packs | Pack format, published releases |
 
 Each new repository has its own release cycle, license check and CI, and
 states the suite versions it was tested with. None of them is needed to

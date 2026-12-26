@@ -16,10 +16,11 @@ Confluence together in one Matrix deployment.
 ## Cloud marketplace listings
 
 Listing Munarium on the AWS Marketplace, the Microsoft commercial marketplace
-(Azure) and Google Cloud Marketplace is under analysis for 1.7. The proposal
-is one free listing per cloud: Server always installed, with Matrix and Lens
-CPU as optional components. It would use an Azure Kubernetes application, an
-AWS container product with Helm delivery and a Google Terraform Kubernetes app.
+and Google Cloud Marketplace is under analysis for 1.7. Only free
+listings of the open suite are in scope. Each would install Server
+with Matrix and Lens CPU as optional components. The options are an Azure
+Kubernetes application, an AWS container product with Helm delivery and a
+Google Terraform Kubernetes app.
 The charts need an external database mode, install-time TLS and secrets, a
 Lens chart and an umbrella bundle first. Seller onboarding and cloud
 qualification need separate maintainer decisions and approval of paid
