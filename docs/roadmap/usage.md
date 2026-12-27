@@ -333,6 +333,20 @@ Show service health, stage times, usefulness, content health, capacity and
 measured costs in the operator console. Authorize drill-downs independently
 and preserve suppression thresholds and retention limits.
 
+**Proposed support export for review.** Give an authorized operator a
+local, time-bounded incident summary that works offline. Include component
+and telemetry profile versions, safe event codes, aggregate timings, missing
+intervals and the status of [request correlation](telemetry.md#2-one-request-id-and-trace-context).
+Use export-local references to match events. Exclude raw logs, source
+content, tenant and user identifiers, configuration values and secrets.
+
+Require separate permission to export, a purpose, preview of the exact
+fields, recorded approval, an audience and expiry. Recheck access before
+release. Record creation and download in the audit. Never send the file
+automatically. Test denied access, a missing component, revoked access
+after preview and a distinctive fictional identifier in a nested field.
+Verify the summary omits the identifier and labels gaps explicitly.
+
 **Size.** M.
 
 **Depends on.** U1 to U8 as available.

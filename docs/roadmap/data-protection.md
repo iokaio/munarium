@@ -51,6 +51,15 @@ artifacts.
 
 Step 2 is also the basis for erasure by key destruction in the next item.
 
+**Proposed recovery checks.** Keep a restricted inventory of key versions,
+owners, protected stores, backup dependencies and retention obligations.
+Report rotation progress without secret values. Restore an older authorized
+copy after rotation. Verify that held content remains available to permitted
+readers and that a retired or erased copy cannot reappear in an index.
+Exercise key-service interruption, incomplete rotation and loss of one
+tenant's key access without affecting a neighbor. Require a disposition
+record covering backups and holds before retiring a required key.
+
 ## Data residency, legal hold and erasure
 
 Enterprises need to keep data in a chosen region, stop deletion while a

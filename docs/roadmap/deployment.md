@@ -65,6 +65,42 @@ recorded test run:
 | Kubernetes on-premises | The umbrella chart, CloudNativePG (a PostgreSQL operator for Kubernetes), an S3-compatible store such as MinIO, cert-manager |
 | Single virtual machine | Docker Compose with PostgreSQL and a local file store, for small or evaluation deployments |
 
+### Dedicated suite per tenant
+
+**Proposed deployment profile for review.** Allow an operator to reserve
+one installation for one tenant, with its own Server, Matrix and Lens
+workloads. A full three-component deployment includes all three. Record
+omitted optional components explicitly and qualify that configuration
+separately. One Server managing several Matrix deployments is a different
+arrangement.
+
+Provide repeatable installation instructions for two independent copies
+on a supported target. Keep service discovery, identities, credentials,
+databases, object storage, indexes, inference endpoints, caches and
+backup destinations scoped to their installation. Require independent
+access and restore controls. List any shared infrastructure, source
+systems or external providers and their common failure modes. Document
+when separate hosts, clusters or accounts are needed.
+
+- Bind the reservation to the installation identity and tenant. Enforce it
+  across provisioning, configuration import, credential changes and restore.
+  Reject conflicting assignments. Make release of a reservation an explicit
+  operator action after retirement and retention checks.
+- Publish the observed assignment, component coverage, revision, observation
+  time and verification limits through the
+  [scoped capability report](operations.md#read-only-capability-report).
+  Separate operator declarations from facts the service can verify. Omit
+  infrastructure details and information about other tenants.
+- Record per-installation capacity, minimum footprint, costs, upgrade
+  order and recovery targets. Test independent scaling, upgrade and
+  [restore](operations.md#coordinated-recovery-checks) under load while a
+  second installation continues serving. Verify permitted and denied
+  requests, including identical local names in the two installations.
+- Repeat installation and verification offline for disconnected targets.
+  Test for accidental reuse of endpoints, storage, model caches or backup
+  credentials. A distinct release name or namespace alone proves no
+  isolation.
+
 ## Installation without internet access
 
 Many on-premises and regulated sites have no outbound internet access.

@@ -89,6 +89,37 @@ and show honest progress.
 
 **Size.** S to M.
 
+#### Bounded evidence reads
+
+**Proposed for review with UX2.** An application checking several related
+facts needs to explain which evidence it used and whether anything was
+missing. Size this extension separately before scheduling it.
+
+- Advertise supported read modes and limits. Accept a bounded list of
+  independent, typed queries with field selection, stable ordering and a
+  deadline. Authorize every member and filter rows and fields before
+  aggregating. Apply [shared quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application).
+- Distinguish current reads, reads pinned to an exact revision, historical
+  reads and pages from a stable snapshot. Identify the effective date and
+  knowledge cutoff separately where supported. Refuse unsupported semantics
+  explicitly. A batch by itself promises no common snapshot.
+- Return a correlation ID, status, completeness, safe source references
+  and revision or cutoff per member. Distinguish a verified empty result
+  from incomplete coverage, stale data and unavailability. Denials must
+  reveal no protected identifiers, counts or existence information.
+- Bind opaque continuations to the caller, scope, query and source version.
+  Recheck access on every page and before delivery. On expiry or drift,
+  require a restart. Let a caller revalidate references and access before
+  relying on the result. State the time of that check.
+- On cancellation or expiry, stop scheduling work, propagate cancellation
+  where supported and discard late results. Expose consistent machine-readable
+  outcomes across supported transports and client libraries.
+
+**Acceptance.** Exercise a mixed batch, a source change between pages,
+access loss during a read, an expired cursor, a legitimate zero and a
+missing source. Verify the caller can distinguish safe outcomes without
+learning anything about excluded records.
+
 ### U5 Shape changes without new collections
 
 **What.** A collection can move to a new shape version without being
