@@ -1,11 +1,14 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Code Mode for read-only evidence
 
-**Implement Option A first.** Add one checked evidence reader, a reviewed count example and its fixtures to the [Python client](../../clients/python/README.md). Use the existing REST reads when available and document the equivalent MCP calls. This gives an agent a small, attributable answer without filling its context with rows. It requires no Server change and no generated code.
+**Implement both options and enable both by default.** An administrator can turn either one off independently in the [Server admin console](#server-policy-in-the-admin-console). Both answer the same question about sealed evidence. The difference is where the rows travel.
 
-**Choose Option B when the computation must run at Server.** An editor with an MCP connection but no place to install a helper could still request a count. A remote application could avoid transferring thousands of rows and paying for repeated scans. First try one fixed Server tool with a typed filter. A JavaScript program should clear a separate, higher bar.
+- **[A · Client](#option-a--a-helper-in-the-client)** ships a checked reader, a reviewed count helper and fixtures in the [Python client](../../clients/python/README.md). A trusted application reads pages over REST or MCP and counts locally. Only the checked summary goes to the model.
+- **[B · Server](#option-b--a-read-only-server-tool)** ships a read-only MCP tool, `compute_evidence`. Server applies a typed rule and returns a count with provenance. This works for hosts that cannot install a helper and avoids sending the rows across the network.
 
-This proposal is outside the current 1.7 build sequence. It was checked against Munarium `476786b` on 27 December 2026. Neither option has been implemented or benchmarked here. The [decision criteria](#when-to-switch) are proposed.
+Both counts work without generated code. Running an agent's JavaScript is a separate, optional extension that stays off by default in both places.
+
+This roadmap proposal sits outside the current 1.7 build sequence. The existing interfaces were checked against Munarium `476786b` on 27 December 2026. The controls and both implementations are planned. Neither path has been benchmarked here.
 
 [Cloudflare Code Mode](https://developers.cloudflare.com/agents/tools/codemode/) lets a model write a function against typed tools. Its [hosted executor](https://developers.cloudflare.com/agents/tools/codemode/how-it-works/) isolates the code and mediates tool calls. Borrow the idea of computing near the data and returning only the result. With six Server tools, shrinking the catalog is a weak reason to introduce a runtime. This design gives a program one table and **no tools**.
 
@@ -60,13 +63,35 @@ Both paths start with a trusted client. Obtain the user's consent for the source
 | Across the model boundary | Approved summary or safe status | Same. Returning the whole protocol envelope to the model would defeat the policy. |
 | Authority | Server checks every read. The application controls its budget, any worker and display. | Server also controls computation, cleanup and release to the caller. The client still checks the recipient before display. |
 
+## Server policy in the admin console
+
+Add a **Code Mode** section to Server configuration with two independent switches, **Client computation (A)** and **Server computation (B)**. Apply these settings across the deployment. Show which paths a selected caller can actually use alongside the saved settings. For example, B can be on while MCP is disabled. Show that prerequisite in the console and leave MCP disabled.
+
+| Client (A) | Server (B) | What an authorized caller can do |
+|---|---|---|
+| On | On | **Default.** Choose the local helper or the Server tool before starting a count. |
+| On | Off | Count locally. Omit `compute_evidence` from every listing and refuse direct calls. |
+| Off | On | Request a Server count. Hide the managed helper and refuse its reads. |
+| Off | Off | Run neither Code Mode path. Ordinary authorized evidence reads remain available. |
+
+Initialize both switches to on at installation or the first upgrade that introduces them. Preserve saved choices across restarts and upgrades. Only an authorized administrator can save a change. Follow the [reviewed console write](core.md#mcp-tool-sets) process. Check the expected version to prevent lost updates, record the decision ID, administrator, time and old and new values, then apply the change without a restart.
+
+### Enforcing the switches
+
+1. **Select a path.** The trusted host asks the deployment broker which paths are eligible for this user and source. Intersect Server policy with the client's capabilities, the user's grants and the available transports. Choose [where to count](#choosing-where-to-count) before requesting access. If the requested path is unavailable, explain why to the authorized caller. Never silently move the rows or retry on the other path.
+2. **Bind the request.** Extend short-lived capabilities with a Code Mode purpose, the selected path, the evidence ID and that path's policy revision. The broker checks current Server policy before issuance. Require these claims for managed calls. They can only narrow the caller's existing authority. The helper must never substitute an ordinary read credential. Keep these claims out of model-supplied arguments.
+3. **Enforce on Server.** For A, check the grant and current A revision on both REST and MCP reads, including every page and the final manifest check. For B, filter discovery and check B again at dispatch and release, even for a cached tool name. Reject a grant for the wrong path or source. Require the trusted host to confirm current permission before displaying the result.
+4. **Handle changes during a run.** A save advances the revision of each changed path. Stop admitting work under its old revision and cancel affected work where possible. Withhold pending results and discard buffered rows on a failed check. A replica that cannot verify current policy must refuse managed work. Never treat missing policy as a new installation. Re-enabling a path requires a fresh grant. A change to A alone leaves active B grants intact, and vice versa.
+
+**What turning off A means.** Server can stop issuing and honoring grants for the managed helper. It cannot stop someone who has ordinary row access from counting those rows independently or recall data already delivered. To keep rows off a device, restrict raw access separately as described under [tool placement](#tool-placement). An older Server without verifiable policy supports ordinary reads only for the new client.
+
 ## What an MCP client can call
 
 The [operator guide](../../server/docs/ops/mcp.md) and [handler](../../server/src/munarium-server/src/mcp.rs) describe the current Server. The HTTP path selects a service, the JSON-RPC method selects a protocol operation and `params.name` selects a tool.
 
-| Layer | Today and Option A | Option B proposal |
+| Layer | Existing calls used by A | Proposed additions for B |
 |---|---|---|
-| HTTP | Enable `MUNARIUM_MCP=enabled` for `POST /mcp` on the REST listener. Otherwise the route is absent. One JSON-RPC 2.0 message per POST, unary JSON replies. GET and DELETE return 405. | Reuse that POST if approved for the seventh slot. No dedicated execution URL, port, REST operation or gRPC method. See [tool placement](#tool-placement). |
+| HTTP | Enable `MUNARIUM_MCP=enabled` for `POST /mcp` on the REST listener. Otherwise the route is absent. One JSON-RPC 2.0 message per POST, unary JSON replies. GET and DELETE return 405. | Use `POST /mcp/evidence` under the planned tool-set routing. No dedicated execution URL, port, REST operation or gRPC method. See [tool placement](#tool-placement). |
 | Protocol | `server/discover` on the modern revision or `initialize` on the legacy revision. Both support `ping`, `tools/list` and `tools/call`. Only the tools capability is advertised. | No extra method, session, streaming, resource, task or prompt capability. |
 | Catalog | With `mcp` and `query`, `list` enumerates collections or runbooks, `search` retrieves, `ask` can generate, `get_session` reads and `close_session` closes. With `mcp` and `evidence_read`, `get_evidence` reads a sealed manifest or row page. | Add only `compute_evidence`, gated separately. Keep all six existing schemas and behaviors. |
 
@@ -112,7 +137,7 @@ Inspect the listing under the actual bearer and URL. Check the advertised forms 
 
 ## Option A · A helper in the client
 
-The host registers one local function, for example `countWaiting(dome)`. The trusted implementation binds the reference and the fixed statuses. It can compute the answer without asking the model to choose pages or evaluate rows.
+When A is available, the host registers one local function, for example `countWaiting(dome)`. The trusted implementation binds the reference and the fixed statuses. It can compute the answer without asking the model to choose pages or evaluate rows.
 
 1. Read `GET /v1/evidence/{id}` with `evidence_read` or call `get_evidence` with only `evidence_id` in its arguments. Require an authorized, committed manifest matching the binding and the [coverage checks](#evidence-and-release). Stop if the caller lacks permission to read the whole artifact.
 2. Request `GET /v1/evidence/{id}/rows?from=0&limit=1000`, or use the following legacy MCP call. REST clamps the limit to 1,000. MCP rejects limits above 200.
@@ -154,7 +179,7 @@ Use the four-row example with a page limit of two as the first test. Both pages 
 
 Repeat with a second page starting at 3, a missing `has_more` and a refusal on the final manifest read, one fault at a time. Each must suppress the entire count. A verified table containing only east-dome rows is the control for a genuine zero.
 
-If users repeatedly vary conditions, first let the helper accept the [typed rule](#typed-count) below. Evaluate it directly in the client. If a program later qualifies, the client starts the [isolated worker](#the-optional-program-worker) locally, supplies checked fields and verifies its output before the final manifest check. The Server sees ordinary evidence reads in all three cases. An MCP-only client that can install this helper can still use A.
+If users repeatedly vary conditions, first let the helper accept the [typed rule](#typed-count) below. Evaluate it directly in the client. If a program later qualifies, the client starts the [isolated worker](#the-optional-program-worker) locally, supplies checked fields and verifies its output before the final manifest check. All three use the same evidence operations with the A grant. No new MCP tool is needed for A. An MCP-only client that can install this helper can still use A.
 
 ## Option B · A read-only Server tool
 
@@ -162,15 +187,15 @@ If users repeatedly vary conditions, first let the helper accept the [typed rule
 
 Propose `compute_evidence` with one dedicated handler for one sealed table. Require `mcp`, `evidence_read` and a new `evidence_compute` scope. An upgrade cannot silently grant compute to existing readers. Computing returns less data, but `evidence_read` still permits native reads. **This is not a counts-only permission.** Where clients must never receive rows, keep the bearer behind a trusted gateway that enforces that restriction independently or decline the workload.
 
-Resolve these choices before implementation.
+Use the following placement and record the shared contract decisions before implementation.
 
-- The [tool-set roadmap](core.md#decisions) limits each listing to seven. The planned `research` set keeps its spare slot. Before sets ship, using that seventh slot on `POST /mcp` requires an explicit roadmap change. If sets ship first, leave `research` alone. Use the planned `POST /mcp/{set}` mechanism with an operator-defined `evidence` set containing only `get_evidence` and `compute_evidence`. Check the set claim and source policy at listing and dispatch. Never merge listings.
+- Use the [planned tool sets](core.md#mcp-tool-sets) as a prerequisite for B. Include a default `evidence` set with `get_evidence` and `compute_evidence` on `POST /mcp/evidence`. Leave the six tools and spare slot in `research` on `POST /mcp` unchanged. Check the set claim, operation scopes and source policy at listing and dispatch. Existing credentials without a set claim still reach only `research`. Turning B off removes only `compute_evidence` from the caller's view. Never merge listings.
 - Record the scope and wire semantics through the shared decision and contract process. Document the intentional MCP-only interface. The [closed mapping rule](../../server/docs/design/mcp-analysis.md#3-design-rules) still applies. The tool cannot select an HTTP route, RPC method, SQL query, connector or another tool. The typed rule below is a closed object with fixed operators. Ask maintainers to confirm that it meets the roadmap restriction on free-form query languages. Accepting a JavaScript program requires an explicit exception.
 - Keep `search`, `ask`, sessions, discovery, live queries, ledger access, ingestion, sealing, publication, index changes, provider calls and administration outside the computation. No paid generation or effects. Read-only still incurs durable admission, access logs, accounting and CPU time.
 
 ### Typed count
 
-Start with `MUNARIUM_MCP_COMPUTE=enabled`, proposed off by default. Advertise only the `count` form. The proposed `tools/list` entry names `compute_evidence` and carries `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`. Treat annotations as hints, never as authorization. Use a closed input object with all fields shown below required. This legacy example needs no worker.
+Use the [Server computation switch](#server-policy-in-the-admin-console) as the single B setting. When B is available, advertise only the `count` form by default. The proposed `tools/list` entry names `compute_evidence` and carries `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`. Treat annotations as hints, never as authorization. Use a closed input object with all fields shown below required. This legacy example needs no worker.
 
 ```json
 {
@@ -199,7 +224,7 @@ The trusted handler applies the rule once as it scans the table. It would return
 
 ### Optional program
 
-Only after separate approval, propose `MUNARIUM_MCP_COMPUTE_PROGRAMS=enabled` in addition to the first switch. Add a second closed form to the same tool's `inputSchema`. Require `mode: "program"`, the same binding and typed rule, a `program` string and `output` equal to `count` or `by_dome` for this profile. Require an explicit program grant in deployment policy. Check it again on direct calls.
+For B, require the Server computation switch **and** a separately approved opt-in, proposed as `MUNARIUM_MCP_COMPUTE_PROGRAMS=enabled`. Add a second closed form to the same tool's `inputSchema`. Require `mode: "program"`, the same binding and typed rule, a `program` string and `output` equal to `count` or `by_dome` for this profile. Require an explicit program grant in deployment policy. Check it again on direct calls. A local worker likewise needs A and a separate client program opt-in.
 
 The client supplies TypeScript declarations as guidance. Field names and permitted values come from the approved binding. This example uses two non-null string columns.
 
@@ -421,11 +446,13 @@ These are proposed ceilings for a trial, independent of any model limit. The own
 
 Ship a versioned offline worker bundle separately from the ordinary binary. Verify its digest, runtime, no-import check, policy and OS isolation at startup. The [Server image](../../server/Dockerfile) targets a static musl build below 30 MB. [Wasmtime lists both Linux musl targets as Tier 3](https://docs.wasmtime.dev/stability-tiers.html). Qualify each worker build, license and update path independently. Do not assume it fits that image. No hosted executor is required.
 
-When compute is requested, require MCP, authentication, durable audit, live revocation checks and consistent policy on every serving replica. Refuse invalid startup configurations. Enable only on an isolated deployment first. Verify both revisions before issuing grants. To withdraw, stop admissions, cancel and reconcile active work, revoke grants and disable the feature across replicas. Current `recovery-only` behavior for keyed tools cannot drain this new read by itself.
+Require authentication, durable audit, live revocation checks and consistent policy across replicas for both paths. MCP must be enabled for B and for A over MCP. A over REST can operate independently. Qualify both MCP revisions on an isolated deployment. To withdraw a path, turn it off, revoke affected grants and reconcile active work. Current `recovery-only` behavior for keyed tools cannot drain this new read by itself.
 
-## When to switch
+## Choosing where to count
 
-For **600 small rows** within byte limits, assume one known reference, no retries, no discovery overhead and the final authorization checks above. Each [current rows request](../../server/src/munarium-server/src/evidence_api.rs) loads and scans the entire CSV. These are calculated costs, not timings.
+When both paths are available, choose according to where rows may travel and what the host can run. Use the same approved rule and evidence checks in either location.
+
+For **600 small rows** within byte limits, assume one known reference, no retries, no discovery overhead and the final authorization checks above. Each [current rows request](../../server/src/munarium-server/src/evidence_api.rs) loads and scans the entire CSV. These estimates count evidence requests only. Measure grant issuance and policy checks separately and include them in end-to-end timings.
 
 | Path | Requests over the network | Full CSV scans in Server | Rows delivered to client / forwarded to model |
 |---|---:|---:|---:|
@@ -436,9 +463,16 @@ For **600 small rows** within byte limits, assume one known reference, no retrie
 
 For four rows, both A transports take three requests and one scan. B still needs authority checks, storage access and audit. Add any independent client manifest reads to its cost. A program also pays for startup, copying and verification. For frequent fixed reports, compare an existing reviewed aggregate before adding any new computation.
 
-- **Stay with A** for trusted applications, small extracts, nearby deployments or infrequent work. A host restricted to MCP can still run A if it can install local logic. Start with one client and expand only after repeated demand.
-- **Consider B** when a trusted MCP host cannot install a helper, or repeated full reads over a slow link dominate cost. Measure actual demand with instrumented request traces. The existing [invocation](../../server/src/munarium-store-pg/migrations/0070_mcp_endpoint.sql) and [access](../../server/src/munarium-store-pg/migrations/0023_evidence.sql) tables lack a shared run key. Avoid inferring completed scans from timestamps.
-- **Proposed gate.** Compare direct MCP, both A transports and typed B on the same inputs. Randomize at least 100 runs per case on a pinned test deployment with a second tenant under load. Record correctness, proof, bytes to the model and client, p95 completion time, scans, CPU, memory, audit cost and neighbor throughput. Require a verified placement need or at least 30% lower p95 than the best feasible A, within a predeclared operating cost ceiling and at most 5% neighbor throughput loss. Require exact answers and safe failures throughout. Reject on any disclosure, wrong count, missed revocation, missing required audit or cleanup failure.
+- **Use A** for trusted applications with a local helper and small or nearby extracts. A host restricted to MCP can still use A if it can install local logic.
+- **Use B** when the host cannot install a helper or when repeated scans and transfers dominate. Measure demand with instrumented request traces. The existing [invocation](../../server/src/munarium-store-pg/migrations/0070_mcp_endpoint.sql) and [access](../../server/src/munarium-store-pg/migrations/0023_evidence.sql) tables lack a shared run key. Avoid inferring completed scans from timestamps.
+- **Measure placement costs.** Compare direct MCP, both A transports and typed B on the same inputs. Randomize at least 100 runs per case on a pinned test deployment with a second tenant under load. Record correctness, proof, bytes to the model and client, p95 completion time, scans, CPU, memory, audit cost and neighbor throughput. For hosts that can run either path, recommend B on performance grounds if it lowers p95 by at least 30% over the best feasible A within a predeclared cost ceiling and at most 5% neighbor throughput loss. This threshold guides the caller's choice. Both paths ship regardless of which is faster.
 - **Consider programs last.** Compare with a typed rule extended to grouping. Require a measured improvement in correct completions on unseen tasks within the same budgets and independent containment review. If the same trusted rule gives the same answer, keep the typed implementation.
 
-Extend [Server tests](../../server/src/munarium-server/src/mcp_tests.rs), especially `the_compiled_table_is_closed`, A1, A3, A4 and A6. Assert the original six when disabled and the exact allowlist when enabled. Test hidden direct calls, both transports for A, wrong tenants, missing fields, invalid coverage, cancellation during I/O, revocation before release, worker traps, lost audit acknowledgements and rollback. Run the [real-client qualification](../../server/docs/ops/mcp-client-qualification.md) on both revisions with the [SDK harness](../../server/tools/compat/mcp_sdk.mjs). A passing schema check alone cannot establish interoperability.
+## Acceptance tests
+
+- **Console and policy.** Test all four combinations, first install, upgrade, restart, unauthorized writes, concurrent saves and the audit trail. Disable one path mid-run, then re-enable it. Verify the old grant stays invalid, the other path keeps working and a stale replica cannot release a result.
+- **Client.** Exercise A over REST and MCP. With A off, check that the helper is unavailable and a cached A grant fails on each transport. With both off, verify an ordinary authorized reader can still read. With MCP disabled, verify A still works over REST. Test a missing policy, a changed source and a refusal without fallback.
+- **Server.** Extend [Server tests](../../server/src/munarium-server/src/mcp_tests.rs), especially `the_compiled_table_is_closed`, A1, A3, A4 and A6. Preserve the six-tool research catalog. Check the evidence listing for each grant, a direct call after B is disabled, wrong tenants and grants used on the wrong path. Neither default switch may enable programs.
+- **Parity and safe failure.** Require both paths to return 2 of 4 for the example with matching evidence and coverage. Test missing fields, invalid coverage, cancellation during I/O, revocation before release, lost audit acknowledgements and rollback. Test traps and cleanup if programs are enabled. Any disclosure, wrong count, missed revocation, missing required audit or failed cleanup blocks release.
+
+Run the [real-client qualification](../../server/docs/ops/mcp-client-qualification.md) on both revisions with the [SDK harness](../../server/tools/compat/mcp_sdk.mjs). A passing schema check alone cannot establish interoperability.
