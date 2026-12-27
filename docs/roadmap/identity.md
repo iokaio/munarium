@@ -128,6 +128,13 @@ the organization.
   and groups. Removing a user ends their console sessions at once and is
   audited.
 - Directory groups map to roles (see the next item).
+- Bind accounts to a verified issuer and stable subject. Preserve audit
+  history on provider changes. Test reused email addresses, incomplete
+  memberships, duplicate events and an older update arriving after
+  removal. Stale information must never reinstate a grant.
+- Measure delivery delay separately from enforcement across replicas.
+  Show the last successful reconciliation. Hold dependent actions if
+  membership cannot be verified within the configured time.
 
 ## Custom roles and two-person approval
 
@@ -163,3 +170,41 @@ change.
 - Applications that run in a cloud can sign in with their [workload
   identity](#cloud-identity-for-server-deployments) instead of holding a
   key.
+
+### Delegated access and scheduled work
+
+**Proposed requirements for step 27A.** In 1.6 an application authenticates
+the user and requests a token through a
+[management credential](../../server/docs/security-posture.md#4-capability-tokens-what-they-are-and-what-they-are-not).
+A reporting application should be able to request a brief, read-only
+grant without acquiring general management rights.
+
+- Bind each registered caller to a tenant, eligible subjects or groups,
+  permitted operations, clearance, compartments, runbooks and a maximum
+  lifetime. Verify who may represent whom. A user ID alone cannot establish
+  delegation. Limit grants to the intersection of the registration,
+  current subject authority and requested purpose. Refuse wider requests.
+- Give unattended work a distinct service identity, accountable owner,
+  explicit scope and review or expiry date. Identify the calling workload
+  separately. Suspension or overdue review stops renewal and subsequent
+  reads. Never silently switch a scheduled report to its owner's identity.
+- Let callers inspect and revoke only their own grants. Reconcile an
+  uncertain issue or revocation by operation ID without returning bearer
+  values in reports. Expose equivalent results and refusal reasons
+  through REST and gRPC, with client conformance checks.
+- Correlate tenant, caller, subject, principal type, purpose, authorization
+  revision, issuance, use, denial and revocation in restricted audit using
+  the [request ID](telemetry.md). Preserve attribution across key rotation.
+  Keep credentials and identity details out of ordinary diagnostics.
+
+**Acceptance checks.** Issue a read for a permitted user and a separate
+scheduled report. Refuse another tenant, an unapproved subject, a wider
+scope and a suspended service identity. Revoke a valid grant before expiry
+and verify the next use is refused on every serving replica. Distinguish
+revocation from natural expiry. Repeat during renewal, failover and
+[recovery](operations.md#coordinated-recovery-checks). Verify an existing
+search session cannot retain a removed clearance.
+
+**Open decisions.** Specify acceptable delegation proofs and the maximum
+enforcement delay when the directory is unreachable. Preserve the
+[additional limits for agent runs](agentic.md#ag-03-agent-identity-and-credential-broker).

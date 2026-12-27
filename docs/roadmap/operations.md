@@ -28,6 +28,27 @@ setup tested on real clusters.
 4. Document object store versioning and replication, which source
    documents and artifacts need (S).
 
+### Coordinated recovery checks
+
+**Proposal for the restore drill.** Record a recovery point an application
+can compare with its own backup. Include Server database time and ledger
+position, matching source and artifact versions, Matrix store and source
+positions, and component versions. Mark unaligned copies explicitly.
+Each operator retains control of their backups.
+
+- Exercise a planned pause and independently timed backups. Follow the
+  [Server restore gates](../../server/docs/ops/backup-restore.md) and
+  reconcile corrections already accepted by Server under the
+  [Matrix rollback procedure](../../matrix/docs/ops/upgrade-1.6.md).
+- Reconcile later denials, revoked grants and suspended applications
+  against independently retained authority. Keep affected access closed
+  if continuity is uncertain. Test an old token and a revoked identity.
+- Let authorized clients check previously cited revisions. Exercise a
+  missing artifact, a newer revision and an unchanged reference after a
+  storage move. A denial must never disclose a restricted source.
+- Record elapsed time, any loss interval, outstanding checks and the
+  operator's release decision. Repeat the checks after failover.
+
 ## Zero-downtime upgrades
 
 Operators would upgrade without an outage and know in advance whether an
@@ -48,6 +69,24 @@ update is not stated for each release.
 3. CI that upgrades from each of the previous two minor versions with real
    data (M).
 4. Helm hooks that run the preflight and migrations in order (S).
+
+### Read-only capability report
+
+**Proposal for preflight.** Provide a versioned Server report under a
+dedicated permission that grants no evidence access, token issuance or
+administrative changes. Scope it to the caller's tenant. Report observed
+component versions, contract compatibility, enabled capabilities, revocation
+enforcement, observation time and configuration revision. Distinguish
+disabled, incompatible, unverified and unavailable states. Flag stale
+observations. Exclude credentials, internal addresses, source names, user
+details and other tenants' configuration.
+
+Compare reports before and after upgrades, configuration changes and
+restores. Test a missing optional component, Matrix version mismatch,
+disabled revocation checks, mixed replica settings and an unauthorized
+caller. A positive report cannot replace permitted and denied requests
+against the actual source. Use the same status meanings in REST, gRPC
+and the preflight command.
 
 ## Multi-region active-passive deployment
 

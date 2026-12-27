@@ -54,7 +54,7 @@ hold the thirty enterprise-readiness items accepted on 9 December 2026.
 
 | Page | Summary |
 |---|---|
-| [Identity and access](identity.md) | Covers:<br>• cloud identity for Server;<br>• cloud service principals for Matrix sources;<br>• direct sign-in for the console;<br>• directory provisioning;<br>• custom roles and two-person approval;<br>• the application credential lifecycle. |
+| [Identity and access](identity.md) | Covers:<br>• cloud identity for Server;<br>• cloud service principals for Matrix sources;<br>• direct sign-in for the console;<br>• directory provisioning;<br>• custom roles and two-person approval;<br>• delegated access, scheduled work and the application credential lifecycle. |
 | [Secrets and data protection](data-protection.md) | External secret stores, customer-managed encryption keys, data residency, legal hold and erasure, and FIPS 140 cryptography. |
 | [Governance, compliance and supply chain](compliance.md) | Audit export to security monitoring, compliance mapping and security assurance, and supply chain assurance. |
 | [Tenants and administration](administration.md) | Tenant lifecycle, configuration as code, versioned bundle installation, and events and webhooks. |
@@ -76,7 +76,7 @@ Large deployments need predictable capacity, recovery and visibility.
 |---|---|
 | [Scaling](scaling.md) | How each of Server, Matrix and Lens scales today; what can be done now with configuration alone; and the code changes for better scaling. These include read routing, tenant placement, bounded workers, Lens session pools and batching, capacity signals, autoscaling and regional capacity. |
 | [ONNX Runtime or Candle in Lens](onnx-v-candle.md) | Whether Lens's CUDA build could drop ONNX Runtime for the Rust Candle framework, loading FP16 safetensors and converting them once at load. Covers pros and cons, how the GPU is still used through Candle's CUDA backend, and the effect on model identity and re-indexing. Recommends a side-by-side evaluation, with Candle for CUDA and ONNX kept for CPU INT8 only if measurements justify it. |
-| [Resilience and operations](operations.md) | Qualified high availability and disaster recovery, zero-downtime upgrades, multi-region active-passive deployment, a sizing guide and rate limits and quotas. |
+| [Resilience and operations](operations.md) | Qualified high availability, coordinated recovery checks, a read-only capability report, zero-downtime upgrades, multi-region active-passive deployment, a sizing guide and rate limits and quotas. |
 | [Deployment and distribution](deployment.md) | Covers:<br>• several Matrix deployments per Server;<br>• cloud marketplace listings;<br>• Helm charts for Lens and the whole suite;<br>• tested deployment designs;<br>• installation without internet access;<br>• OpenShift;<br>• production settings and external databases in the charts. |
 | [Alternative database backends](alt-db.md) | Which database and cloud data platforms could replace PostgreSQL as the backing store. Managed PostgreSQL services work without loss of functionality. SQL Server, Azure SQL, Oracle and MySQL would need a second store implementation. Distributed PostgreSQL-compatible engines are partial. Document stores and data warehouses fit only as sources and export destinations. |
 | [Usage reporting and analytics](usage.md) | Scoped aggregates, usefulness measures, operator diagnostics, costs and governed usage datasets. |
