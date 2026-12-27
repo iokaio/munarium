@@ -114,3 +114,7 @@ proposal behind the marketplace listings item.
 citation checks, answer regression tests, permission rehearsals, evidence
 and verifiable evidence exports. These proposals are outside the current
 1.7 build sequence.
+
+[Code Mode for read-only evidence](codemode.md) compares a client helper
+with a proposed Server MCP tool for counting rows in sealed evidence.
+It recommends starting with the client helper.
