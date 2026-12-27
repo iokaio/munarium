@@ -229,6 +229,31 @@ services (see [Decisions](#decisions)).
   health through their existing endpoints. This proposal adds no telemetry
   backend to the console.
 
+### 7. Checking a deployment with other services
+
+**Proposed acceptance checks for T1, T4, T6 and T7.** Let an operator
+verify a deployment with a calling application and a local collector.
+Keep the [decisions below](#decisions) in force, including optional trace
+export and Prometheus metrics.
+
+- Include the telemetry profile version, supported and enabled signals,
+  propagation coverage and last check time in the scoped
+  [capability report](operations.md#read-only-capability-report). Show
+  missing or unverified hops. Omit destinations, resource attributes,
+  credentials and internal addresses. A disabled exporter is a valid state.
+- Follow a fictional request through Server, Matrix and an enabled Lens.
+  Repeat with a denied request, a retry and an untrusted incoming trace.
+  Match the response ID to the correct attempt even when a new trace starts
+  or sampling omits spans. Keep identifiers out of metric labels.
+- Check both OTLP transports with local collection and no Internet access.
+  Disconnect the collector, fill the queue and reconnect. Show drops and
+  gaps, preserve service availability and verify the required audit records
+  independently. A missing interval cannot count as healthy operation.
+- Supply an example collector policy for a destination that permits no
+  tenant identity. Remove tenant IDs and pseudonyms, including resource
+  attributes, before forwarding. Test the output with fictional markers.
+  Keep local diagnostics separate from [reviewed support exports](usage.md#u9-operator-diagnostics).
+
 ## Work units
 
 | Unit | What | Components | Size | Depends on |

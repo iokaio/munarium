@@ -136,6 +136,16 @@ bounded fan-out and complete per-collection provenance. Depends on SC2,
 SC12 and tenant lifecycle. Accept migration only when old pins resolve,
 tenant boundaries hold and routing changes cannot produce two writers.
 
+For SC3, rehearse the [tenant handover](administration.md#recovering-a-tenant-operation)
+in a maintenance window. Record a durable transfer ID and both installation
+identities. Verify that the former writer stays blocked after a restart or
+restore. Check current access, holds, historical citations and pending
+work at the destination. Interrupt the move before and after its first live
+write. Before that write, test a reviewed return to the isolated source
+after blocking the target. After a live write, reconcile later changes
+before a reverse migration. If ownership is uncertain, keep both sides
+closed to writes and report the unresolved handover.
+
 **SC4 — Retrieval tiers and bounded caches (L).** Deliver the existing
 [core retrieval scale items](core.md#retrieval-filters-and-scale) in
 `munarium-retrieval`, `munarium-retrieval-pg` and `munarium-datastore`.

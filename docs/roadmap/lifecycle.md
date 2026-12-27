@@ -21,6 +21,39 @@ and the clients is stated in several places across the component directories.
 - Keep one compatibility matrix for the suite, which the [shared version
   source](architecture.md#problems-shared-by-all-three) checks.
 
+## Release evidence for independent consumers
+
+**1.6 today.** The [client compatibility record](../../clients/compatibility.json)
+lists package versions and supported Server minors. The [client guide](../../clients/README.md#installation-and-publication)
+records which packages reached their registries. An application team also
+needs to establish which interface definitions and tests match those packages.
+
+**Proposal.** Extend the shared version check at step 12A and the support
+policy at 13B. Apply the following acceptance checks to each affected
+release. The product that owns an interface publishes its contract through
+its existing release process. Keep contract, SDK and service versions
+independent and preserve the Matrix publisher and consumer pin procedure.
+
+| Consumer question | Evidence from the release owner |
+|---|---|
+| What can I build against? | Versioned API definitions or wire profiles for each supported interface, the corresponding SDK package coordinates where available, immutable artifact digests and retrieval instructions. Identify unpublished or unavailable packages explicitly. |
+| Which combinations work? | A downloadable, machine-readable record generated from the product version sources. Map service, contract, transport and SDK versions to tested combinations, declared ranges and known gaps. Include deprecation notice, replacement and earliest removal version when applicable. |
+| Can I check a client independently? | Versioned, redistributable examples with fictional inputs and expected responses or errors. Cover a permitted call, denied access, an incompatible version and transport differences. Run the same cases in producer and consumer tests. |
+
+**Acceptance check.** In an empty workspace without a suite checkout,
+install the declared packages and build a small client from the documented
+inputs. Run the applicable examples against the exact service images for
+each combination claimed as tested. Check the supported upgrade path and
+confirm that an unsupported combination is identified. Record artifact
+versions, digests, results, skips and limitations with the release. A local
+source dependency, a missing published input or a skipped test leaves that
+combination unverified. Distinguish candidate rehearsals from checks of
+published artifacts.
+
+Make this evidence usable offline after download. The record describes
+tested releases. Use the [read-only capability report](operations.md#read-only-capability-report)
+to check what a particular installation enables.
+
 ## Edition and licensing boundary
 
 **1.6 today.** Everything in the public repositories is Apache-2.0, while

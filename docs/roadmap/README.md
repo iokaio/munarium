@@ -32,7 +32,7 @@ Applications need attributable answers, current permissions and evidence.
 | Page | Summary |
 |---|---|
 | [Core capabilities and MCP tool sets](core.md) | Use cases, MCP tool sets grouped by type of work (no more than seven tools per listing, configured in the console), statement-level answer support, a review queue, answer feedback and retrieval scale. |
-| [APIs for applications](application-apis.md) | Original documents and page locators, intake review, multi-collection answers, progress, shape changes and shared results with audited access, configurable expiry (30 days by default) and fresh queries. |
+| [APIs for applications](application-apis.md) | Original documents and page locators, intake review, multi-collection answers, progress, [bounded evidence reads](application-apis.md#bounded-evidence-reads), shape changes and shared results with audited access, configurable expiry (30 days by default) and fresh queries. |
 | [Languages and content types](content.md) | Multilingual retrieval and answers, meeting transcripts with speaker and time citations, tables and forms with cell citations, and images. |
 
 ## 2. Connecting enterprise data and AI platforms
@@ -57,7 +57,7 @@ hold the thirty enterprise-readiness items accepted on 9 December 2026.
 | [Identity and access](identity.md) | Covers:<br>• cloud identity for Server;<br>• cloud service principals for Matrix sources;<br>• direct sign-in for the console;<br>• directory provisioning;<br>• custom roles and two-person approval;<br>• delegated access, scheduled work and the application credential lifecycle. |
 | [Secrets and data protection](data-protection.md) | External secret stores, customer-managed encryption keys, data residency, legal hold and erasure, and FIPS 140 cryptography. |
 | [Governance, compliance and supply chain](compliance.md) | Audit export to security monitoring, compliance mapping and security assurance, and supply chain assurance. |
-| [Tenants and administration](administration.md) | Tenant lifecycle, configuration as code, versioned bundle installation, and events and webhooks. |
+| [Tenants and administration](administration.md) | Tenant lifecycle, configuration as code, reviewed bundles, consumer requirements and receipts, console navigation and change notifications. |
 
 ## 4. Adoption and proof of value
 
@@ -76,11 +76,11 @@ Large deployments need predictable capacity, recovery and visibility.
 |---|---|
 | [Scaling](scaling.md) | How each of Server, Matrix and Lens scales today; what can be done now with configuration alone; and the code changes for better scaling. These include read routing, tenant placement, bounded workers, Lens session pools and batching, capacity signals, autoscaling and regional capacity. |
 | [ONNX Runtime or Candle in Lens](onnx-v-candle.md) | Whether Lens's CUDA build could drop ONNX Runtime for the Rust Candle framework, loading FP16 safetensors and converting them once at load. Covers pros and cons, how the GPU is still used through Candle's CUDA backend, and the effect on model identity and re-indexing. Recommends a side-by-side evaluation, with Candle for CUDA and ONNX kept for CPU INT8 only if measurements justify it. |
-| [Resilience and operations](operations.md) | Qualified high availability, coordinated recovery checks, a read-only capability report, zero-downtime upgrades, multi-region active-passive deployment, a sizing guide and rate limits and quotas. |
-| [Deployment and distribution](deployment.md) | Covers:<br>• several Matrix deployments per Server;<br>• cloud marketplace listings;<br>• Helm charts for Lens and the whole suite;<br>• tested deployment designs;<br>• installation without internet access;<br>• OpenShift;<br>• production settings and external databases in the charts. |
+| [Resilience and operations](operations.md) | Qualified high availability, installation identity and recovery checks, [capability definitions and verification](operations.md#capability-definitions-and-verification), read-only reports, upgrade preflight, multi-region deployment, sizing and quotas. |
+| [Deployment and distribution](deployment.md) | Several Matrix deployments per Server, cloud marketplace listings, Helm charts for Lens and the suite, tested deployment designs, a [dedicated suite per tenant](deployment.md#dedicated-suite-per-tenant), offline installation, OpenShift, production settings and external databases. |
 | [Alternative database backends](alt-db.md) | Which database and cloud data platforms could replace PostgreSQL as the backing store. Managed PostgreSQL services work without loss of functionality. SQL Server, Azure SQL, Oracle and MySQL would need a second store implementation. Distributed PostgreSQL-compatible engines are partial. Document stores and data warehouses fit only as sources and export destinations. |
 | [Usage reporting and analytics](usage.md) | Scoped aggregates, usefulness measures, operator diagnostics, costs and governed usage datasets. |
-| [Telemetry and logging](telemetry.md) | One log format, one request ID, shared metric conventions and optional OpenTelemetry trace export, across all three products. |
+| [Telemetry and logging](telemetry.md) | One log format, request correlation, shared metrics, optional OpenTelemetry trace export and [deployment checks](telemetry.md#7-checking-a-deployment-with-other-services) across all three products. See also [operator diagnostics and support exports](usage.md#u9-operator-diagnostics). |
 
 ## 6. Automation and continuous improvement
 
@@ -101,7 +101,7 @@ terms customers plan around.
 | Page | Summary |
 |---|---|
 | [Code organization](architecture.md) | Structural problems in Server, Matrix and Lens that slow change, with a proposal for each. Its [Where 1.7 features live](architecture.md#where-17-features-live) section places every roadmap feature in a repository, crate or module. |
-| [Product lifecycle](lifecycle.md) | Covers:<br>• the support and version policy;<br>• the boundary between the open edition and anything offered separately;<br>• console accessibility and translation;<br>• Lens on GPUs in production;<br>• an operator handbook. |
+| [Product lifecycle](lifecycle.md) | Support and version policy, [release evidence for independent consumers](lifecycle.md#release-evidence-for-independent-consumers), the open edition boundary, console accessibility and translation, Lens on GPUs and an operator handbook. |
 | [Operator console](console.md) | Built-in help in the console. |
 | [Dependency maintenance](maintenance.md) | The token validation library update. |
 

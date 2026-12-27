@@ -133,6 +133,23 @@ Overlapping proposals have one implementation owner:
   item 4 integrates those controls later; batching is separate.
 - Capacity work includes the operations sizing method and initial baseline.
   Later scale changes rerun affected scenarios as acceptance work.
+- Review [evidence changes](administration.md#changes-to-evidence-already-used)
+  with 65B, [key recovery](data-protection.md#customer-managed-encryption-keys)
+  with 78A and 79A, and [regional failback](operations.md#multi-region-active-passive-deployment)
+  with 23B and 90A. Estimate additions separately. Existing dependencies
+  and qualification approvals still apply.
+- Review the [dedicated suite profile](deployment.md#dedicated-suite-per-tenant)
+  with tenant lifecycle (80A), recovery targets (23B) and deployment
+  qualification (88A). Review [operation receipts and retirement](administration.md#recovering-a-tenant-operation)
+  with 80A and interrupted handovers with the conditional SC3 migration
+  work (81A). Size any additional work before scheduling it.
+- Review [telemetry interoperability](telemetry.md#7-checking-a-deployment-with-other-services)
+  with T1, T4, T6 and T7. Review the
+  [support export](usage.md#u9-operator-diagnostics) with UR11 and UR13.
+  Estimate any additional implementation work before scheduling it.
+- Review [bounded evidence reads](application-apis.md#bounded-evidence-reads)
+  with UX2 (53A) and their resource limits with tenant quotas (29A).
+  Estimate the extension separately before adding implementation work.
 - Core indexes precede retrieval/cache integration. Chart resource controls
   precede autoscaling. Signing is workflow wiring applied to every chart revision;
   offline packaging waits for finished controls, drain behavior and upgrade hooks.
@@ -156,13 +173,13 @@ Overlapping proposals have one implementation owner:
 | 9 | [Move Server tests by feature and share store fixtures](architecture.md#8-tests-are-compiled-into-the-binary-and-named-after-tickets)<br>Unnumbered · M | 7A | [Lens image-builder checks and multi-target Dockerfile (Lens item 5)](architecture.md#5-pull-requests-never-build-the-images)<br>Unnumbered · S to M | None new | Server tests and Lens container builds. |
 | 10 | [Repair crate layering and retrieval abstraction (Server item 6)](architecture.md#6-crate-dependencies-do-not-match-the-documented-layering)<br>Unnumbered · S | 4A | [Split Matrix routes by resource](architecture.md#9-restrs-holds-every-route)<br>Unnumbered · S to M | 5B | Server retrieval boundaries and Matrix routes. |
 | 11 | [Matrix pin loading and audited CI baseline structure (Server item 7)](architecture.md#7-repinning-matrix-requires-a-governed-ci-baseline-edit)<br>Unnumbered · S to M | None new | [Lens model catalog and loaders (Lens item 3)](architecture.md#3-the-model-family-is-wired-in)<br>Unnumbered · M | 8B | Server pin tooling and Lens model loading. |
-| 12 | [One version source per product and suite compatibility checks](architecture.md#problems-shared-by-all-three)<br>Unnumbered · S per product | 9B, 11A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
+| 12 | [One version source per product and suite compatibility checks](architecture.md#problems-shared-by-all-three)<br>Include the [machine-readable compatibility record](lifecycle.md#release-evidence-for-independent-consumers).<br>Unnumbered · S per product | 9B, 11A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 
 #### 1b. Early safeguards and telemetry
 
 | Step | Lane A: feature, units and size | Needs | Lane B: feature, units and size | Needs | Why the pair is safe |
 |---|---|---|---|---|---|
-| 13 | [Token verifier library update and typed time claims](maintenance.md#token-validation-library-update)<br>Unnumbered · S | 12A | [Support policy and public interface boundary](lifecycle.md#support-and-version-policy)<br>Unnumbered · S + S<br>[Edition boundary](lifecycle.md#edition-and-licensing-boundary)<br>**D: maintainer/business decisions** | 12A | Verifier code and policy records; policy does not edit token contracts. |
+| 13 | [Token verifier library update and typed time claims](maintenance.md#token-validation-library-update)<br>Unnumbered · S | 12A | [Support policy and public interface boundary](lifecycle.md#support-and-version-policy)<br>Define [release checks for contracts, SDKs and independent clients](lifecycle.md#release-evidence-for-independent-consumers).<br>Unnumbered · S + S<br>[Edition boundary](lifecycle.md#edition-and-licensing-boundary)<br>**D: maintainer/business decisions** | 12A | Verifier code and policy records; policy does not edit token contracts. |
 | 14 | [Telemetry profile and conformance tests](telemetry.md#work-units)<br>`T1` · S | None new | [Baseline retrieval comparison](quality.md#work-units)<br>`QA2` · S | 3B | Telemetry contract and isolated retrieval comparison. |
 | 15 | [Common logs, aliases and event catalogs](telemetry.md#work-units)<br>`T3` · S | 1A, 5B, 14A | [Lens logs, ops listener and metrics](telemetry.md#work-units)<br>`T2` · M | 8B, 14A | Server/Matrix logging and Lens logging; use the agreed profile. |
 | 16 | [Residency labels and tenant/collection/source legal holds](data-protection.md#data-residency-legal-hold-and-erasure)<br>Unnumbered · S + M | 7A | [Lens per-stage limits and retained readiness failure categories (Lens item 6)](architecture.md#6-limits-and-load-failures-are-coarse)<br>Unnumbered · S | 15B | Server retention enforcement and Lens readiness. |
@@ -243,7 +260,7 @@ Overlapping proposals have one implementation owner:
 | 62 | [Transcript ingestion with speaker/time citations](content.md#work-units)<br>`CT4` · M<br>**D: generated-text marking; opt-in sources** | 33A | — | — | Single lane: extraction and Matrix transcript-source contracts. |
 | 63 | [Catalog lineage for Purview, Collibra and Alation](integrations.md#work-units)<br>`IN8` · M | 61A | — | — | Single lane: Matrix/Server lineage and external catalog clients. |
 | 64 | [Image descriptions and citations](content.md#work-units)<br>`CT5` · M<br>**D: generated-text marking and configured processing** | 8A | — | — | Server image extraction and benchmark tooling/results; freeze evaluated build, rerun affected cases after A. |
-| 65 | [Console accessibility checks/fixes and translation catalogs](lifecycle.md#console-accessibility-and-translation)<br>Unnumbered · M + M<br>**External WCAG review remains separately gated** | 59A | [Event catalog and audited webhook delivery](administration.md#events-and-webhooks)<br>Unnumbered · M | 15A, 27A | Console UI/catalogs and webhook delivery worker; reserve shared routes for A. |
+| 65 | [Console accessibility checks/fixes and translation catalogs](lifecycle.md#console-accessibility-and-translation)<br>Unnumbered · M + M<br>**External WCAG review remains separately gated** | 59A | [Event catalog and audited webhook delivery](administration.md#events-and-webhooks)<br>Unnumbered · M | 15A, 27A | Define scoped change notices and replay handling. Reserve shared console routes for A. Test reconciliation with the report at 85B. |
 
 ### 4. Measured scale and operational readiness
 
@@ -275,11 +292,11 @@ Overlapping proposals have one implementation owner:
 | 82 | [Health scorecard and content/source health](usage.md#work-units)<br>`UR6`, `UR8` · M + S<br>**D: service objectives** | 66A, 67A | [Production chart controls and resource settings](deployment.md#production-settings-in-the-charts)<br>Unnumbered · S to M<br>**Autoscaling implementation is owned by the following step** | 35B, 69A | Usage aggregation/UI and chart resource controls; keep chart changes in B. |
 | 83 | [Answer usefulness and gap topics](usage.md#work-units)<br>`UR7` · M<br>**D: audited topic-example access; needs an enrolled embedding endpoint** | 17A, 34B, 50A | [Mixed-version compatibility rule and upgrade CI](operations.md#zero-downtime-upgrades)<br>Unnumbered · M + M<br>**D: compatibility rule; test both rollout overlap and upgrades with real data** | 8A, 13B, 70A | Answer-usefulness analytics and upgrade compatibility/CI; use frozen migration fixtures. |
 | 84 | [Content-gap review proposals](learning.md#work-units)<br>`LR4` · S | 36A, 83A | [Chart signing, provenance and release-scan workflow wiring](compliance.md#supply-chain-assurance)<br>Unnumbered · S; S to M; S<br>**D: response targets. Apply to every selected chart revision; publication needs its own authority** | 13B, 35B | Review records and chart signing workflow wiring. |
-| 85 | [Capacity advice and measured costs](usage.md#work-units)<br>`UR9`, `UR10` · M + M<br>**D: advisory only, separate unpriced use** | 68A, 69A | [Product preflight commands and ordered chart hooks](operations.md#zero-downtime-upgrades)<br>Unnumbered · M + S<br>**Preflight first, then hooks** | 35B, 83B | Review the [read-only capability report](operations.md#read-only-capability-report) alongside preflight. Keep shared CLI changes in B. |
+| 85 | [Capacity advice and measured costs](usage.md#work-units)<br>`UR9`, `UR10` · M + M<br>**D: advisory only, separate unpriced use** | 68A, 69A | [Product preflight commands and ordered chart hooks](operations.md#zero-downtime-upgrades)<br>Unnumbered · M + S<br>**Preflight first, then hooks** | 35B, 83B | Review the [read-only report](operations.md#read-only-capability-report), [capability tests and change impact](operations.md#capability-definitions-and-verification) with preflight. Test polling independently and notifications with 65B. Keep shared CLI changes in B. |
 | 86 | [Bounded autoscaling and drain policies](scaling.md#work-units)<br>`SC13` · M<br>**D: opt-in limits and drain policy** | 70A, 70B, 71A, 71B, 82B | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 87 | [Offline bundles, model delivery and blocked-egress test](deployment.md#installation-without-internet-access)<br>Unnumbered · M | 84B, 85B, 86A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 | 88 | [Tested VM, on-premises and cloud deployment designs](deployment.md#tested-deployment-designs)<br>Unnumbered · L<br>**E: owners and authorized environments; cloud runs need cost authority** | 82B, 85B | — | — | Single lane: avoid shared edits or wait for prerequisites. |
-| 89 | [Multi-replica HA/DR qualification](operations.md#qualified-high-availability-and-disaster-recovery) and [timed recovery checks](operations.md#coordinated-recovery-checks)<br>Unnumbered · L<br>**E: approved environments and paid-run authority** | 17B, 23B, 27B, 70B, 88A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
+| 89 | [Multi-replica HA/DR qualification](operations.md#qualified-high-availability-and-disaster-recovery) and [timed recovery checks](operations.md#coordinated-recovery-checks)<br>Unnumbered · L<br>**E: approved environments and paid-run authority** | 17B, 23B, 27B, 70B, 88A | — | — | Verify installation identity and recovery epoch after replacement, restore and failover. |
 
 #### 4c. Recovery and release evidence
 
@@ -301,7 +318,7 @@ Overlapping proposals have one implementation owner:
 | 96 | [Questions over governed metrics](reporting.md#work-units)<br>`RP3` · M | 32B, 44A | [Dynamics 365 finance and operations connector](connectors.md#microsoft-dynamics-365-connectors)<br>Unnumbered · not sized<br>**E: approved environment** | 23A, 25B, 70B | Server governed questions and Matrix finance connector. |
 | 97 | [Reviewed dataset publication](reporting.md#work-units)<br>`RP5` · S<br>**D: classification and approved audiences** | 28A, 43A | [Dynamics 365 Business Central connector](connectors.md#microsoft-dynamics-365-connectors)<br>Unnumbered · not sized<br>**E: approved environment** | 23A, 25B, 70B | Server dataset publication and Matrix Business Central connector. |
 | 98 | [Governed OData feed](reporting.md#work-units)<br>`RP6` · M | 97A | [Tableau and Looker semantic adapters, one at a time](reporting.md#work-units)<br>`RP14` · M each<br>**Optional; D/E: vendor API and environment** | 49B | Server feed and Matrix semantic adapters. |
-| 99 | [Approved Parquet snapshots](reporting.md#work-units)<br>`RP7` · M<br>**D: destination policy and two-person approval for compartmented exports** | 97A | [Versioned configuration installation](administration.md#versioned-configuration-installation-sp1)<br>`SP1` · S | 48B | Server report snapshots and bundle validation; separate crates, with shared API/store helpers owned by A. |
+| 99 | [Approved Parquet snapshots](reporting.md#work-units)<br>`RP7` · M<br>**D: destination policy and two-person approval for compartmented exports** | 97A | [Versioned configuration installation](administration.md#versioned-configuration-installation-sp1)<br>`SP1` · S | 48B | Review consumer requirements, receipts and authorized console links in B. Keep shared API and store helpers with A. |
 | 100 | [Explain API](reporting.md#work-units)<br>`RP8` · M | 29A, 95A, 98A | — | — | Single lane: avoid shared edits or wait for prerequisites. |
 
 ### 6. Managed agents and feedback loops
@@ -509,7 +526,7 @@ lane-specific, with transitive ancestors omitted.
 | [identity](identity.md) | — | Cloud identity for Server database, stores and models → 24A; Per-source Matrix cloud principals: Azure, then AWS and Google Cloud → 25B; Direct OIDC console sign-in; retain the proxy path → 26A; Application credential lifecycle, asymmetric signing and revocation → 27A; Custom roles and two-person approval → 28A; Directory provisioning and group-to-role mapping → 32A |
 | [integrations](integrations.md) | IN1 → 43B; IN2 → 44B; IN3 → 46A; IN5 → 47A; IN7 → 61A; IN8 → 63A; IN6 → 129A | — |
 | [learning](learning.md) | LR2 → 37A; LR3 → 58B; LR4 → 84A; LR1 → 120B; LR7 → 122A; LR5 → 128A; LR6 → 131A | — |
-| [lifecycle](lifecycle.md) | — | Support policy and public interface boundary → 13B; CUDA distribution license review → 24B; Console accessibility checks/fixes and translation catalogs → 65A; Qualify the existing ONNX target on cloud and on-premises GPUs → 74B; Suite operator handbook and tested incident procedures → 92A Other options/decisions are listed above. |
+| [lifecycle](lifecycle.md) | — | Compatibility record → 12A. Support policy, public interface boundary and per-release consumer checks → 13B. CUDA distribution license review → 24B. Console accessibility checks/fixes and translation catalogs → 65A. Qualify the existing ONNX target on cloud and on-premises GPUs → 74B. Suite operator handbook and tested incident procedures → 92A. Other options/decisions are listed above. |
 | [maintenance](maintenance.md) | — | Token verifier library update and typed time claims → 13A Other options/decisions are listed above. |
 | [models](models.md) | — | Optional Microsoft Foundry model provider → 47B |
 | [onboarding](onboarding.md) | OB1 → 19B; OB2 → 22B; OB4 → 53B; OB3 → 54B; OB5 → 59A | — Other options/decisions are listed above. |

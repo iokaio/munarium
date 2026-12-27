@@ -36,6 +36,15 @@ position, matching source and artifact versions, Matrix store and source
 positions, and component versions. Mark unaligned copies explicitly.
 Each operator retains control of their backups.
 
+- Give the logical installation an opaque identity that survives a routine
+  replica change. A separate clone or replacement must have a distinct
+  identity. Advance a recovery epoch on restore or loss of continuity.
+  Keep independent evidence outside the restored backup so an old epoch
+  cannot appear current. Flag unknown continuity until reconciled.
+- Return the installation identity, epoch and recovery reference to
+  authorized consumers in a form they can compare with their own records.
+  Test a restore to the same service version and address. A consumer must
+  still be able to detect that earlier observations no longer apply.
 - Exercise a planned pause and independently timed backups. Follow the
   [Server restore gates](../../server/docs/ops/backup-restore.md) and
   reconcile corrections already accepted by Server under the
@@ -48,6 +57,15 @@ Each operator retains control of their backups.
   storage move. A denial must never disclose a restricted source.
 - Record elapsed time, any loss interval, outstanding checks and the
   operator's release decision. Repeat the checks after failover.
+
+For a [dedicated installation](deployment.md#dedicated-suite-per-tenant),
+restore into isolation and verify the intended tenant, installation identity,
+component endpoints, model and index versions, store ownership and backup
+provenance before restoring traffic. Reject a backup for another installation
+or a stale assignment. Prove that the former writer is fenced, old access
+cannot resume and no other installation was rewound. Measure the loss
+interval and recovery time independently. If a shared dependency was also
+restored, identify and verify every affected installation.
 
 ## Zero-downtime upgrades
 
@@ -88,6 +106,39 @@ caller. A positive report cannot replace permitted and denied requests
 against the actual source. Use the same status meanings in REST, gRPC
 and the preflight command.
 
+### Capability definitions and verification
+
+**Proposed additions to preflight.** Publish a versioned catalogue of
+stable capability identifiers, meanings, prerequisites, supported
+operations, verification methods, status codes and deprecations. Give a
+changed meaning a new incompatible version. A catalogue describes what a
+release can do. The tenant report describes the observed installation.
+
+Bind the report to the installation identity, recovery epoch, tenant,
+catalogue version and observation window. Include the configuration and
+serving replica set revisions, scoped to what the caller may know. Give
+clients a cheap way to compare revisions and detect missed
+[notifications](administration.md#events-and-webhooks). Mark partial
+coverage and unknown observations explicitly.
+
+| Question | Proposed evidence through Server |
+|---|---|
+| Does Matrix match? | Compare expected and observed contract identities per authorized connection. Distinguish an exact match, mismatch, unreachable service and unchecked pairing. Give the times and outcomes of the last structured check and evidence reference resolution. |
+| Can the configured inference stage run? | Report availability by stage, required or preferred mode, time and outcome of the last bounded check and any fallback. Separate an absent optional Lens instance from a failed required stage. |
+| Are all serving replicas consistent? | Report coverage of the current serving set, disagreement on configuration or revocation enforcement and any unchecked members. Never infer cluster success from a single response. Recheck on membership change. |
+
+Provide bounded, operator-approved checks with fictional fixtures, timeouts,
+rate limits and audit references. Keep execution permission separate from
+report access. Test allowed, denied, incomplete and stale results. A read
+of the report must never trigger ingestion, token issuance, an inference
+charge or a change to a business record.
+
+For a planned change, let an authorized consumer compare a versioned list
+of requirements with the current report and a proposed target release.
+Return known incompatibilities, missing information and checks that must
+be repeated on site. A target release cannot prove the state of a future
+deployment. Exercise the comparison offline using exported, scoped records.
+
 ## Multi-region active-passive deployment
 
 A standby deployment in a second region would take over when the primary
@@ -105,6 +156,16 @@ a warm standby:
 
 Active-active writes are out of scope, because the ledger's ordering
 depends on one primary database.
+
+**Additional qualification checks.** Exercise the loss of the busiest
+availability zone with the database writer and active workers together.
+Measure surviving capacity and acknowledged data continuity. Qualify a
+regional promotion separately. Verify that the old writer remains blocked
+through restart, record replication gaps across databases and object stores,
+and recheck permissions, credentials and evidence references before opening.
+Measure interruption until dependent reads and background work both recover.
+Rehearse return to the original region as a second reviewed handover after
+resynchronization. Report each untested failure scope explicitly.
 
 ## Sizing guide and performance baselines
 
@@ -147,3 +208,10 @@ others.
 - Requests over a limit get 429 with `Retry-After`.
 - The console shows each tenant's use against its limits.
 - Admission stays as the per-process overload guard.
+
+For [bounded evidence reads](application-apis.md#bounded-evidence-reads),
+count each query in a batch and each page against the caller's allowance.
+Limit simultaneous work, rows, bytes, elapsed time and aggregate query cost.
+Reserve capacity before starting a batch and account for work already done
+on cancellation. Test that a slow or oversized batch cannot exhaust another
+tenant's allocation across replicas. Publish safe refusal and retry guidance.
