@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "files": [
+    "manuals/fernwick-display.md",
+    "manuals/mothbell-adjustment.md",
+    "policy/public/closure-notice.md",
+    "policy/public/permit-review.md",
+    "policy/restricted/maintenance-brief.md",
+    "tables/larksedge-deliveries.md",
+    "tables/sedgewick-storage.md"
+  ]
+}

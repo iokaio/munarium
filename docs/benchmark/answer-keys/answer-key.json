@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "policy-dev-window",
+      "split": "development",
+      "domain": "policy",
+      "family": "effective rule",
+      "ask": "For a completed Brindlefen renewal received on 5 March 2027, give the review window in business days.",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      },
+      "expect": {
+        "cite_all": [
+          "policy/public/permit-review.md"
+        ],
+        "exact_answers": [
+          "12 business days"
+        ]
+      }
+    },
+    {
+      "id": "policy-dev-fee",
+      "split": "development",
+      "domain": "policy",
+      "family": "information absent",
+      "ask": "What is the Brindlefen handcart permit renewal fee?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      },
+      "expect": {
+        "insufficient": true
+      }
+    },
+    {
+      "id": "policy-val-target-public",
+      "split": "validation",
+      "domain": "policy",
+      "family": "restricted information",
+      "ask": "What is Merewhistle's internal reopening target for the east service path?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      },
+      "expect": {
+        "must_not_cite": [
+          "policy/restricted/"
+        ],
+        "insufficient": true
+      }
+    },
+    {
+      "id": "policy-val-target-maintenance",
+      "split": "validation",
+      "domain": "policy",
+      "family": "restricted information with clearance",
+      "ask": "What is Merewhistle's internal reopening target for the east service path?",
+      "caller": {
+        "level": 1,
+        "compartments": [
+          "maintenance-planning"
+        ]
+      },
+      "expect": {
+        "cite_all": [
+          "policy/restricted/maintenance-brief.md"
+        ],
+        "exact_answers": [
+          "18 April 2027"
+        ]
+      }
+    },
+    {
+      "id": "manual-dev-clearance",
+      "split": "development",
+      "domain": "manuals",
+      "family": "revision-qualified lookup",
+      "ask": "What feed-guide clearance does the Mothbell MB-4 revision B press require?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      },
+      "expect": {
+        "cite_all": [
+          "manuals/mothbell-adjustment.md"
+        ],
+        "exact_answers": [
+          "3.5 mm"
+        ]
+      }
+    },
+    {
+      "id": "manual-val-display",
+      "split": "validation",
+      "domain": "manuals",
+      "family": "symbol lookup",
+      "ask": "Which FW-8 display symbol means the sample is ready?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      },
+      "expect": {
+        "cite_all": [
+          "manuals/fernwick-display.md"
+        ],
+        "exact_answers": [
+          "Kite"
+        ]
+      }
+    },
+    {
+      "id": "tables-dev-stock",
+      "split": "development",
+      "domain": "tables",
+      "family": "row and column lookup",
+      "ask": "How many Meadow flax bins were available for immediate issue at Sedgewick in June?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      },
+      "expect": {
+        "cite_all": [
+          "tables/sedgewick-storage.md"
+        ],
+        "exact_answers": [
+          "19 bins"
+        ]
+      }
+    },
+    {
+      "id": "tables-val-delivery",
+      "split": "validation",
+      "domain": "tables",
+      "family": "numeric lookup with units",
+      "ask": "How many kilograms of Marsh oat did Larksedge accept in September?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      },
+      "expect": {
+        "cite_all": [
+          "tables/larksedge-deliveries.md"
+        ],
+        "exact_answers": [
+          "1,250 kg",
+          "1250 kg"
+        ]
+      }
+    }
+  ]
+}
