@@ -381,7 +381,7 @@ Server checks at listing, at the call and again before the result is released. T
 
 **Proposed tool set.** A seventh built-in set, `evidence`, holds `get_evidence` and `compute_evidence` at `POST /mcp/evidence`. The `research` set on `POST /mcp` does not change. Operators can add the tool to their own sets within the seven-tool limit.
 
-**An exception is needed.** The [tool-set design](core.md#design) says a tool never takes a free-form query language. This one does. By placing Code Mode in 1.7.0, the maintainer accepted that it will be built. [CM1](#work-units) records the exception in writing before implementation, with the containment and the `derived` marking as its conditions.
+**An exception is needed.** The [tool-set design](core.md#design) says a tool never takes a free-form query language. This one does. By placing Code Mode in 1.7.0, the maintainer accepted that it will be built. [CM1](#work-units) records the exception in writing before implementation, with the containment and the `derived` marking as its conditions (see the proposed [Code Mode decision record](../../server/docs/design/code-mode-decision.md)).
 
 ### What users and administrators should know
 
@@ -437,7 +437,7 @@ Sizes are first estimates.
 
 | Unit | Work | Size | Needs | Release |
 |---|---|---|---|---|
-| CM1 | Decision record: free-form language exception, scope, tool set, result contract | S | None | 1.7.0 |
+| CM1 | [Decision record](../../server/docs/design/code-mode-decision.md): free-form language exception, scope, tool set, result contract | S | None | 1.7.0 |
 | CM2 | Worker trial: interpreter, limits at both profiles, repeatable results, isolation in Kubernetes | M | CM1 | 1.7.0 |
 | CM3 | Compute worker: image, supervisor, private connection, chart | L | CM2 | 1.7.0 |
 | CM4 | Independent containment review | M | CM3 | 1.7.0 |
