@@ -70,6 +70,7 @@ How to carry out a task. Server guides are in `server/docs/guides/`, client guid
 | [The governance lab](lab/README.md) | The runnable companion, in four parts: [rig and corpus](lab/01-rig-and-corpus.md), [shape, runbook, index](lab/02-shape-runbook-index.md), [grading](lab/03-grading.md) and [memory governance](lab/04-memory-governance.md), with a [worked example](lab/example/README.md) |
 | [Matrix, Server and Lens integration pilot](lab/integration/README.md) | A runnable local stack: Matrix folder and PostgreSQL sources into Server, hash against Lens CPU retrieval, governance checks and rollback, with the [recorded run](lab/integration/RECORDED-RUN.md) |
 | [Frozen evaluation](../server/docs/guides/frozen-evaluation.md) | Frozen manifests, immutable outcomes and the retrieval-quality runner |
+| [Public answer-quality benchmark](benchmark/README.md) | Fictional benchmark corpora, separate answer keys, and offline grading |
 | [Measuring performance](../server/docs/guides/measuring-performance.md) | Metrics, repeatable benchmarks and bottleneck diagnosis |
 
 ### Platform, providers and accounting
