@@ -102,6 +102,8 @@ is monitored after the trial, not only measured once.
 1. **Where the benchmark lives.** **Recommendation:** a separate public
    `munarium-bench` repository, so its corpora and results do not enlarge the
    product repositories, and so others can contribute systems to compare.
+   **Decided 27 December 2026:** in this repository for 1.7.0 to 1.7.2. A
+   separate repository is considered again when publication is sought.
 2. **Comparison with named products.** **Recommendation:** compare only
    with a documented baseline pipeline, not with named commercial
-   products.
+   products. **Decided 27 December 2026:** as recommended.

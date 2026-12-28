@@ -247,7 +247,9 @@ correctly, and can tell when it has not received the whole table.
 
 **Compatibility.** Returning null instead of empty text changes a reply that
 applications may depend on. Decide whether it needs an opt-in or a new API
-version before UX11 ships.
+version before UX11 ships. **Decided 27 December 2026:** neither. From 1.7.0
+the existing route returns null only where the sealed file holds a null, and
+empty text for an empty string. The change is announced in the release notes.
 
 **Acceptance.** Read tables with nulls, empty strings, line breaks inside
 quotes, blank lines and duplicate column names. Paging, the client helper and

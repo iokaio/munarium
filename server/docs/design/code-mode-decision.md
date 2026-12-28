@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Code Mode: the exception for agent-written code
 
-**Status: proposed, 27 December 2026. Awaiting the maintainer's decision.** This is the decision record that the [Code Mode page](../../../docs/roadmap/codemode.md#work-units) calls CM1 and the [release plan](../../../docs/roadmap/PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) calls 1.7.0-B1. No Code Mode code may be written before it is accepted. The maintainer has already decided one thing: on 27 December 2026, Code Mode was placed in release 1.7.0. Everything else here is a recommendation.
+**Status: accepted by the maintainer, 27 December 2026.** The maintainer accepted the exception and, with it, the recommendation for each [open item](#what-stays-open) the maintainer decides. Items that wait for evidence, or name another decider, stay open. This is the decision record that the [Code Mode page](../../../docs/roadmap/codemode.md#work-units) calls CM1 and the [release plan](../../../docs/roadmap/PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) calls 1.7.0-B1. No Code Mode code could be written before it was accepted. The maintainer had already placed Code Mode in release 1.7.0 on the same day. The text below is kept as proposed.
 
 Statements about the current code were checked at revision `68271eb`. Limits, program rules and the sandbox design stay on the [Code Mode page](../../../docs/roadmap/codemode.md). This record owns the exception, the scope, the tool set and the result contract.
 
