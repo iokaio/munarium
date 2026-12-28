@@ -54,9 +54,9 @@ fn test_config(max_concurrency: usize, auth: AuthMode) -> Config {
 /// mgmt "m", rw "w", ro "r", all in tenant "t".
 fn static_auth() -> AuthMode {
     AuthMode::Static(vec![
-        ("m".into(), "t".into(), "mgmt".into()),
-        ("w".into(), "t".into(), "rw".into()),
-        ("r".into(), "t".into(), "ro".into()),
+        ("m".into(), "t".into(), crate::config::StaticRole::Mgmt),
+        ("w".into(), "t".into(), crate::config::StaticRole::Rw),
+        ("r".into(), "t".into(), crate::config::StaticRole::Ro),
     ])
 }
 

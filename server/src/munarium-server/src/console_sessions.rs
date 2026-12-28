@@ -871,7 +871,7 @@ async fn create_bound(
             .bind(handle_digest(&handle))
             .bind(&session_id)
             .bind(&ctx.tenant_id)
-            .bind(&ctx.role)
+            .bind(ctx.role.as_str())
             .bind(&credential_digest)
             .bind(&binding_secret)
             .bind(&created_by)
@@ -918,7 +918,7 @@ async fn create_bound(
                     record: SessionRecord {
                         session_id,
                         tenant_id: ctx.tenant_id.clone(),
-                        role: ctx.role.clone(),
+                        role: ctx.role.as_str().to_owned(),
                         auth_kind: auth_kind.to_owned(),
                         issuer: issuer.map(str::to_owned),
                         subject: subject.map(str::to_owned),
@@ -1006,7 +1006,7 @@ async fn resolve_bound(
     let identity = proxy.map(|(ctx, op)| {
         (
             ctx.tenant_id.as_str(),
-            ctx.role.as_str(),
+            ctx.role,
             op.issuer.as_str(),
             op.subject.as_str(),
         )
@@ -1035,7 +1035,7 @@ async fn resolve_bound(
         .bind(state.fleet.environment())
         .bind(expected)
         .bind(identity.map(|i| i.0))
-        .bind(identity.map(|i| i.1))
+        .bind(identity.map(|i| i.1.as_str()))
         .bind(identity.map(|i| i.2))
         .bind(identity.map(|i| i.3))
         .fetch_optional(pool)
@@ -1050,7 +1050,8 @@ async fn resolve_bound(
                         && s.record.auth_kind == expected
                         && identity.is_none_or(|(tenant, role, issuer, subject)| {
                             s.record.tenant_id == tenant
-                                && s.record.role == role
+                                && crate::config::ServerRole::parse_persisted(&s.record.role)
+                                    == Some(role)
                                 && s.record.issuer.as_deref() == Some(issuer)
                                 && s.record.subject.as_deref() == Some(subject)
                         }) =>
@@ -1094,8 +1095,8 @@ async fn resolve_bound(
         return Ok(None);
     };
     let authorized = tenant.tenant_id == tenant_id
-        && tenant.role == role
-        && (tenant.role == "mgmt" || tenant.disabled_mode);
+        && crate::config::ServerRole::parse_persisted(&role) == Some(tenant.role)
+        && (tenant.role == crate::config::ServerRole::Mgmt || tenant.disabled_mode);
     Ok(authorized.then_some(LiveSession {
         session_id,
         tenant,
@@ -1679,5 +1680,104 @@ mod tests {
             &ConsoleSessionSettings::enabled()
         ));
         assert_eq!(liveness_bounds(&legacy), (86_400, 604_800));
+    }
+
+    #[tokio::test]
+    async fn malformed_persisted_role_fails_session_resolution_and_view_stays_typed() {
+        use crate::config::{AuthMode, ServerRole, StaticRole};
+        use crate::dashboard::{ConsoleRole, Operator, SignInKind};
+
+        let mut cfg = crate::providers_api::usage_tests::test_config(
+            None,
+            AuthMode::Static(vec![("m".into(), "t".into(), StaticRole::Mgmt)]),
+            false,
+        );
+        cfg.auth = AuthMode::Static(vec![("m".into(), "t".into(), StaticRole::Mgmt)]);
+        let state = AppState::new_with_console(cfg, ConsoleSessionSettings::enabled())
+            .await
+            .unwrap();
+        let mgmt_ctx = TenantCtx {
+            tenant_id: "t".into(),
+            role: ServerRole::Mgmt,
+            disabled_mode: false,
+        };
+        let handle = create(&state, &mgmt_ctx, "m")
+            .await
+            .unwrap()
+            .expect("created token session");
+        assert!(resolve(&state, &handle, Use::Passive)
+            .await
+            .unwrap()
+            .is_some());
+
+        // A corrupted stored role string fails the session match instead of
+        // matching an enum variant.
+        {
+            let mut mem = state.console.lock();
+            mem.sessions
+                .get_mut(&handle_digest(&handle))
+                .unwrap()
+                .record
+                .role = "unknown-role".into();
+        }
+        assert!(resolve(&state, &handle, Use::Passive)
+            .await
+            .unwrap()
+            .is_none());
+
+        // Proxy view role resolves for View and fails for Mgmt or corrupted role.
+        let view_ctx = TenantCtx {
+            tenant_id: "t".into(),
+            role: ServerRole::View,
+            disabled_mode: false,
+        };
+        let op = Operator {
+            issuer: "https://issuer.example".into(),
+            subject: "sub-view".into(),
+            display: "Viewer".into(),
+            role: ConsoleRole::View,
+            sign_in: SignInKind::Proxy,
+        };
+        let nonce = match create_proxy(&state, &view_ctx, &op, None, "cs-view".into())
+            .await
+            .unwrap()
+        {
+            SessionCreation::Blocked(Some(reentry)) => reentry.nonce,
+            _ => panic!("expected initial reentry challenge"),
+        };
+        let proxy_handle =
+            match create_proxy(&state, &view_ctx, &op, Some(&nonce), "cs-view".into())
+                .await
+                .unwrap()
+            {
+                SessionCreation::Created(h) => h,
+                _ => panic!("expected Created session"),
+            };
+        assert!(
+            resolve_proxy(&state, &proxy_handle, Use::Passive, &view_ctx, &op)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            resolve_proxy(&state, &proxy_handle, Use::Passive, &mgmt_ctx, &op)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        {
+            let mut mem = state.console.lock();
+            mem.sessions
+                .get_mut(&handle_digest(&proxy_handle))
+                .unwrap()
+                .record
+                .role = "VIEW".into();
+        }
+        assert!(
+            resolve_proxy(&state, &proxy_handle, Use::Passive, &view_ctx, &op)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

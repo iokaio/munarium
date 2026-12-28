@@ -346,7 +346,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
             .await
             .map_err(|e| to_status(&e))?;
         match &principal {
-            Principal::Static(ctx) if ctx.role == "ro" => {
+            Principal::Static(ctx) if ctx.role == crate::config::ServerRole::Ro => {
                 return Err(to_status(&munarium_core::KernelError::Forbidden(
                     "role 'ro' cannot close sessions (a close is a write)".into(),
                 )));

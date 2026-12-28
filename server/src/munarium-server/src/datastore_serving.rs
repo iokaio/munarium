@@ -1023,7 +1023,11 @@ mod tests {
         let tenant = format!("retention-rollout-{}", uuid::Uuid::new_v4().simple());
         let state = crate::providers_api::usage_tests::test_state_with_auth(
             Some(url),
-            crate::config::AuthMode::Static(vec![("admin".into(), tenant.clone(), "mgmt".into())]),
+            crate::config::AuthMode::Static(vec![(
+                "admin".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Mgmt,
+            )]),
         )
         .await;
         let pg = state.retrieval_for(&tenant).unwrap();

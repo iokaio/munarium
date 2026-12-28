@@ -259,8 +259,16 @@ mod tests {
 
     async fn request_filter(database: Option<String>) {
         let auth = AuthMode::Static(vec![
-            ("s10-fixture-a".into(), "s10-a".into(), "mgmt".into()),
-            ("s10-fixture-b".into(), "s10-b".into(), "mgmt".into()),
+            (
+                "s10-fixture-a".into(),
+                "s10-a".into(),
+                crate::config::StaticRole::Mgmt,
+            ),
+            (
+                "s10-fixture-b".into(),
+                "s10-b".into(),
+                crate::config::StaticRole::Mgmt,
+            ),
         ]);
         let mut config = crate::providers_api::usage_tests::test_config(None, auth, false);
         if let Some(url) = database {

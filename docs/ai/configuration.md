@@ -7,10 +7,11 @@ names and meanings are a stable contract across 1.x. A variable that is required
 the Server at startup; it does not fall back silently.
 
 This page lists the variables an integrating project usually sets. It is a subset. The complete
-table, with every variable and default, is in
-[server/README.md](../../server/README.md#configuration-env-vars), and the code that reads them
-is `server/src/munarium-server/src/config.rs`. Do not invent a variable that is not in that
-table.
+generated reference, with every Server setting, type, runtime default, secret status and restart
+requirement, is in [server/docs/reference/settings.md](../../server/docs/reference/settings.md)
+(with the summary table in [server/README.md](../../server/README.md#configuration-env-vars) and
+the registry in `server/src/munarium-server/src/settings/catalog.rs`). Do not invent a variable
+that is not in that reference.
 
 Server 1.6 defaults REST and direct gRPC to TLS. Configure the listener
 certificate, key and outbound CA as needed. [Transport settings](../../server/docs/guides/transport-security.md)
@@ -27,7 +28,7 @@ certificate, key and outbound CA as needed. [Transport settings](../../server/do
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MUNARIUM_STORE` | `postgres` | `postgres` or `memory`. `memory` is per-process and temporary |
+| `MUNARIUM_STORE` | `memory` | `postgres` or `memory`. The in-memory store is per-process and temporary |
 | `MUNARIUM_DATABASE_URL` | none | PostgreSQL connection URI. Required with `postgres` |
 | `MUNARIUM_DB_MAX_CONNS` | `10` | Connection pool size per instance |
 | `MUNARIUM_SOURCE_STORE` | `az` with the PostgreSQL store, `mem` with the memory store | Where document bytes live: `az`, `pg`, `mem`, `s3`, `gcs` or `file`. Set `pg` for a self-contained deployment |
@@ -71,15 +72,15 @@ Named provider configurations, including a local Ollama endpoint, are applied th
 | `MUNARIUM_MCP` | `disabled` | `enabled` registers `POST /mcp`. Requires authentication and `MUNARIUM_TOKEN_SECRET` |
 | `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions over MCP |
 | `MUNARIUM_MATRIX_BASE_URL` | unset | The service-to-service address of a Matrix deployment. Needed only by runbooks that declare data views |
-| `MUNARIUM_MATRIX_ADMIN_URL` | unset | Where a browser reaches the Matrix console, for a link in the Server console |
+| `MUNARIUM_MATRIX_ADMIN_URL` | unset | Legacy Matrix console address. Ignored because the former console link has been retired; use the Matrix pages in the Server console |
 | `MUNARIUM_DOCINTEL` | `none` | `azure` enables paid OCR escalation for unreadable scans |
 | `MUNARIUM_PDF_EXTRACTION` | `inline` | `isolated` extracts PDFs in a resource-limited child process |
 | `MUNARIUM_CONSOLE_SESSIONS` | `legacy` | `enabled` allows revocable console sessions |
-| `MUNARIUM_DATASTORE_BUILDER` | unset | `enabled` runs the durable build-job loop on this process |
+| `MUNARIUM_DATASTORE_BUILDER` | `disabled` (unset) | `enabled` runs the durable build-job loop on this process |
 
-The two `MUNARIUM_MATRIX_*` variables are read in `config.rs` and documented in the
-[evidence hierarchy guide](../../server/docs/guides/evidence-hierarchy.md). They are not in the
-README table.
+`MUNARIUM_MATRIX_BASE_URL` sets the Matrix query address, is read in `config.rs`, and is documented
+in the [evidence hierarchy guide](../../server/docs/guides/evidence-hierarchy.md). Neither
+`MUNARIUM_MATRIX_BASE_URL` nor the retired `MUNARIUM_MATRIX_ADMIN_URL` is in the README table.
 
 ## Capacity and behavior
 

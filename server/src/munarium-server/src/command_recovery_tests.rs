@@ -164,10 +164,26 @@ async fn guarded_policy_authority_legacy_replay_scope_and_two_pool_race() {
     };
     let tenant = format!("guarded-{}", uuid::Uuid::new_v4());
     let auth = crate::config::AuthMode::Static(vec![
-        ("admin".into(), tenant.clone(), "mgmt".into()),
-        ("writer".into(), tenant.clone(), "rw".into()),
-        ("reader".into(), tenant.clone(), "ro".into()),
-        ("other".into(), format!("other-{tenant}"), "mgmt".into()),
+        (
+            "admin".into(),
+            tenant.clone(),
+            crate::config::StaticRole::Mgmt,
+        ),
+        (
+            "writer".into(),
+            tenant.clone(),
+            crate::config::StaticRole::Rw,
+        ),
+        (
+            "reader".into(),
+            tenant.clone(),
+            crate::config::StaticRole::Ro,
+        ),
+        (
+            "other".into(),
+            format!("other-{tenant}"),
+            crate::config::StaticRole::Mgmt,
+        ),
     ]);
     let first =
         crate::providers_api::usage_tests::test_state_with_auth(Some(url.clone()), auth.clone())

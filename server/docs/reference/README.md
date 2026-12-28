@@ -6,6 +6,7 @@ the console read it there. The index of all Server documentation is [../README.m
 
 | Document | What it is |
 |---|---|
+| [settings.md](settings.md) | Generated Server environment settings with types, defaults, secret handling and restart requirements |
 | [citation-locators.md](citation-locators.md) | The precision each response surface gives a citation, and the gaps |
 | [wire-compatibility.md](wire-compatibility.md) | Integer carriers and store limits, the unknown-field and presence policy, and SDK boundaries |
 | [platform-stage1.md](platform-stage1.md) | The experimental `platform-v1` authority profile: mTLS peers, tenants, decision records |
@@ -22,4 +23,4 @@ Reference pages that stay elsewhere:
 | [../api/openapi.json](../api/openapi.json) | Generated OpenAPI document |
 | [../tokenbudgets.md](../tokenbudgets.md) | The eight per-call output ceilings and how to set them |
 | [../embedded-support.md](../embedded-support.md) | Which crates are supported as Rust libraries |
-| [The configuration table](../../README.md#configuration-env-vars) | Every `MUNARIUM_*` variable with its default |
+| [The configuration table](../../README.md#configuration-env-vars) | Common Server settings and deployment notes |

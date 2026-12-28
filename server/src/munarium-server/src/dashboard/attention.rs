@@ -300,7 +300,7 @@ async fn matrix(state: &AppState, admin: &AdminCtx) -> (String, Vec<Check>) {
     let mut identity_issue = None;
     let mapping = match identity {
         Ok(Ok(caller)) => {
-            if !caller.roles.iter().any(|role| role == "mgmt") {
+            if !crate::matrix_mgmt::ActionRole::Mgmt.granted_in(&caller.roles) {
                 identity_issue = Some("Matrix credential does not grant the mgmt role");
             }
             Ok(0)

@@ -53,7 +53,7 @@ async fn enqueue_persists_selected_recipe_for_direct_and_semantic_jobs() {
             crate::config::AuthMode::Static(vec![(
                 "fixture-token".into(),
                 tenant.clone(),
-                "rw".into(),
+                crate::config::StaticRole::Rw,
             )]),
             false,
         );
@@ -97,7 +97,7 @@ async fn shape_and_queued_recipes_select_exact_only_on_opt_in() {
         crate::config::AuthMode::Static(vec![(
             "fixture-token".into(),
             tenant.clone(),
-            "rw".into(),
+            crate::config::StaticRole::Rw,
         )]),
     )
     .await;

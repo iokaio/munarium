@@ -2305,7 +2305,7 @@ pub async fn close_session(
     let tenant = principal.tenant_id().to_string();
     let current = op_get_session(&state, &tenant, &id).await?;
     match &principal {
-        crate::state::Principal::Static(ctx) if ctx.role == "ro" => {
+        crate::state::Principal::Static(ctx) if ctx.role == crate::config::ServerRole::Ro => {
             return Err(ApiError::Mesh(KernelError::Forbidden(
                 "role 'ro' cannot close sessions (a close is a write)".into(),
             )));

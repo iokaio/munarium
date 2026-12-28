@@ -51,7 +51,11 @@ mod outbound_tests {
     async fn state(outbound: OutboundPolicy) -> Arc<AppState> {
         let mut config = usage_tests::test_config(
             None,
-            crate::config::AuthMode::Static(vec![("writer".into(), "tenant".into(), "rw".into())]),
+            crate::config::AuthMode::Static(vec![(
+                "writer".into(),
+                "tenant".into(),
+                crate::config::StaticRole::Rw,
+            )]),
             false,
         );
         config.outbound = outbound;

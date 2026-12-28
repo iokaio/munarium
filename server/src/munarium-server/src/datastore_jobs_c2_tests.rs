@@ -78,7 +78,11 @@ async fn c2_t1_get_and_list_return_safe_messages_and_registered_codes() {
     let tenant = format!("tenant-c2-t1-{}", uuid::Uuid::new_v4().simple());
     let state = crate::providers_api::usage_tests::test_state_with_auth(
         Some(url),
-        crate::config::AuthMode::Static(vec![("reader".into(), tenant.clone(), "ro".into())]),
+        crate::config::AuthMode::Static(vec![(
+            "reader".into(),
+            tenant.clone(),
+            crate::config::StaticRole::Ro,
+        )]),
     )
     .await;
     let pool = state.pg_pool().unwrap().clone();

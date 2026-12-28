@@ -544,13 +544,13 @@ pub(super) async fn review(
                 action.verification().is_some(),
             )
             .await?;
-        let role = action.role().as_str();
-        if identity.is_some_and(|caller| !caller.roles.iter().any(|grant| grant == role)) {
+        let role = action.role();
+        if identity.is_some_and(|caller| !role.granted_in(&caller.roles)) {
             return Err(Error::Refused {
                 from_matrix: false,
                 code: "forbidden".into(),
                 class: None,
-                message: format!("Your Matrix role does not include {role}."),
+                message: format!("Your Matrix role does not include {}.", role.as_str()),
                 seen_as: None,
                 request_id: page.request_id.clone(),
             });

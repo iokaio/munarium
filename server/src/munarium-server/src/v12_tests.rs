@@ -156,8 +156,16 @@ async fn vocabulary_scenario(grpc: bool) {
         database_url: Some(database_url),
         platform: None,
         auth: AuthMode::Static(vec![
-            ("fixture-rw".into(), tenant.clone(), "rw".into()),
-            ("fixture-ro".into(), tenant.clone(), "ro".into()),
+            (
+                "fixture-rw".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Rw,
+            ),
+            (
+                "fixture-ro".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Ro,
+            ),
         ]),
         shutdown_grace_secs: 1,
         token_secret: Some(vec![47; 32]),

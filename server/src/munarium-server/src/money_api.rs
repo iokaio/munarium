@@ -451,13 +451,25 @@ mod tests {
         };
         let tenant = format!("money-api-{}", uuid::Uuid::new_v4());
         let auth = crate::config::AuthMode::Static(vec![
-            ("money-admin".into(), tenant.clone(), "mgmt".into()),
-            ("money-reader".into(), tenant.clone(), "ro".into()),
-            ("money-writer".into(), tenant.clone(), "rw".into()),
+            (
+                "money-admin".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Mgmt,
+            ),
+            (
+                "money-reader".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Ro,
+            ),
+            (
+                "money-writer".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Rw,
+            ),
             (
                 "other-admin".into(),
                 format!("other-{tenant}"),
-                "mgmt".into(),
+                crate::config::StaticRole::Mgmt,
             ),
         ]);
         let state = crate::providers_api::usage_tests::test_state_with_auth(Some(url), auth).await;

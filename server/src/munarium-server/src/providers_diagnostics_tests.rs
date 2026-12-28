@@ -56,10 +56,26 @@ async fn managed_probes_and_aliases_enforce_authority_and_shared_caps() {
     let state = usage_tests::test_state_with_diagnostics(
         None,
         crate::config::AuthMode::Static(vec![
-            ("admin".into(), "tenant".into(), "mgmt".into()),
-            ("reader".into(), "tenant".into(), "ro".into()),
-            ("writer".into(), "tenant".into(), "rw".into()),
-            ("other".into(), "other".into(), "mgmt".into()),
+            (
+                "admin".into(),
+                "tenant".into(),
+                crate::config::StaticRole::Mgmt,
+            ),
+            (
+                "reader".into(),
+                "tenant".into(),
+                crate::config::StaticRole::Ro,
+            ),
+            (
+                "writer".into(),
+                "tenant".into(),
+                crate::config::StaticRole::Rw,
+            ),
+            (
+                "other".into(),
+                "other".into(),
+                crate::config::StaticRole::Mgmt,
+            ),
         ]),
         true,
     )
@@ -219,7 +235,11 @@ async fn managed_probes_and_aliases_enforce_authority_and_shared_caps() {
 async fn legacy_health_access_is_preserved_without_disclosing_missing_references() {
     let state = usage_tests::test_state_with_auth(
         None,
-        crate::config::AuthMode::Static(vec![("reader".into(), "tenant".into(), "ro".into())]),
+        crate::config::AuthMode::Static(vec![(
+            "reader".into(),
+            "tenant".into(),
+            crate::config::StaticRole::Ro,
+        )]),
     )
     .await;
     state.providers.apply(&state, "tenant", "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {name: fixture}\nspec:\n  provider: ollama\n  endpoint: http://127.0.0.1:1\n  credentialRef: {env: FICTIONAL_DIAGNOSTIC_MISSING_REFERENCE}\n").await.unwrap();
@@ -257,8 +277,16 @@ async fn provider_diagnostics_redact_references_and_upstream_secrets_across_tran
     let state = usage_tests::test_state_with_diagnostics(
         None,
         crate::config::AuthMode::Static(vec![
-            ("admin".into(), "tenant".into(), "mgmt".into()),
-            ("writer".into(), "tenant".into(), "rw".into()),
+            (
+                "admin".into(),
+                "tenant".into(),
+                crate::config::StaticRole::Mgmt,
+            ),
+            (
+                "writer".into(),
+                "tenant".into(),
+                crate::config::StaticRole::Rw,
+            ),
         ]),
         true,
     )

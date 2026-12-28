@@ -72,7 +72,7 @@ async fn authority_rejections_create_no_evidence_or_grant_on_either_transport() 
         let mut config = test_config();
         config.require_uid = true;
         if let AuthMode::Static(tokens) = &mut config.auth {
-            tokens.push(("ro-token".into(), "tenant-default".into(), "ro".into()));
+            tokens.push(("ro-token".into(), "tenant-default".into(), crate::config::StaticRole::Ro));
         }
         let state = AppState::new(config).await.unwrap();
         let raw = manifest(2, &["fin"]);
@@ -250,7 +250,7 @@ async fn typed_service_binds_uid_even_without_capture_middleware() {
 async fn static_roles_and_disabled_mode_keep_their_existing_authority() {
     let mut config = test_config();
     if let AuthMode::Static(tokens) = &mut config.auth {
-        tokens.push(("ro-token".into(), "tenant-default".into(), "ro".into()));
+        tokens.push(("ro-token".into(), "tenant-default".into(), crate::config::StaticRole::Ro));
     }
     let state = AppState::new(config).await.unwrap();
     for bearer in ["rw-token", "ro-token"] {

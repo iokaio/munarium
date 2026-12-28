@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use super::{Display, Kind, Spec, UNSET};
+
+macro_rules! settings {
+    ($($group:literal $( [ $visible:literal ] )? => {
+        $($name:ident: $kind:ident, $default:expr, $display:ident, $description:literal $(, console = $console_default:expr)?;)*
+    })*) => {
+        $(
+            $(pub(crate) const $name: Spec = Spec {
+                key: stringify!($name),
+                name: concat!("MUNARIUM_", stringify!($name)),
+                kind: Kind::$kind,
+                default: $default,
+                console_default: settings!(@console $default $(, $console_default)?),
+                display: Display::$display,
+                restart_required: true,
+                description: $description,
+            };)*
+        )*
+        pub(crate) const GROUPS: &[(&str, &[Spec], bool)] = &[
+            $(($group, &[$($name),*], settings!(@visible $($visible)?))),*
+        ];
+    };
+    (@visible $visible:literal) => { $visible };
+    (@visible) => { true };
+    (@console $default:expr, $console_default:expr) => { $console_default };
+    (@console $default:expr) => { $default };
+}
+
+settings! {
+    "Store" => {
+        STORE: Choice, "memory", Value, "Selects the PostgreSQL or in-memory ledger store.";
+        DATABASE_URL: ConnectionString, UNSET, Secret, "Connection URI for the PostgreSQL store.";
+        DB_MAX_CONNS: UnsignedInteger, "10", Value, "Connection pool limit per Server process.";
+        PG_INDEX_BUILD_METRICS: Boolean, "false", Value, "Enables PostgreSQL index-build phase metrics.";
+    }
+    "Listeners" => {
+        HTTP_ADDR: Address, "0.0.0.0:8080", Value, "Bind address for REST and the console.";
+        GRPC_ADDR: Address, "0.0.0.0:50051", Value, "Bind address for direct gRPC. The value disabled turns off the listener.";
+        OPS_ADDR: Address, "0.0.0.0:9090", Value, "Plain HTTP bind address for the operations listener.", console = "0.0.0.0:9090 (HTTP only)";
+        SHUTDOWN_GRACE_SECS: Seconds, "20", Value, "Maximum time to drain requests on shutdown.";
+    }
+    "Transport" => {
+        TLS: Choice, "enabled", Value, "Enables TLS or opts in to plaintext REST and gRPC listeners.";
+        TLS_CERT_FILE: File, UNSET, File, "Certificate chain for the TLS listeners.";
+        TLS_KEY_FILE: File, UNSET, File, "Private key file for the TLS listeners.";
+        OUTBOUND_TLS: Choice, "required", Value, "Controls whether outbound HTTP peers may use plaintext.";
+        CA_BUNDLE_FILE: File, UNSET, File, "Additional trusted CA certificates for outbound TLS.";
+    }
+    "Authentication" => {
+        AUTH_MODE: Choice, "static", Value, "Selects static credential authentication or disables authentication.";
+        REQUIRE_UID: Boolean, "true", Value, "Requires an asserted user ID on authenticated data-plane requests.";
+        TOKEN_TTL_SECS: Seconds, "3600", Value, "Default lifetime of a newly issued capability token.";
+        TOKEN_REVOCATION_CHECK: Boolean, "false", Value, "Checks token revocation on every capability token verification.";
+        STATIC_TOKENS: TokenList, UNSET, Secret, "Comma-separated static credentials in token:tenant:role form.";
+        STATIC_TOKEN_FILE: File, UNSET, File, "File containing static credentials when the inline setting is absent.";
+        TOKEN_SECRET: Credential, UNSET, Secret, "Signing key for data-plane capability tokens.";
+        TOKEN_SECRET_FILE: File, UNSET, File, "File containing the signing key when the inline setting is absent.";
+    }
+    "Console" => {
+        CONSOLE_SESSIONS: Choice, "legacy", Value, "Selects legacy console authentication or revocable sessions.";
+        CONSOLE_SESSION_IDLE_SECS: Seconds, "1800", Value, "Idle expiration for revocable console sessions.";
+        CONSOLE_SESSION_MAX_SECS: Seconds, "28800", Value, "Absolute lifetime of a revocable console session.";
+        CONSOLE_COOKIE_SECURE: Boolean, "false on plaintext, always secure over TLS", Value, "Marks the console cookie Secure even on a plaintext browser path.", console = "true";
+        CONSOLE_PUBLIC_URL: Url, UNSET, Url, "Public browser address of the Server console.";
+        CONSOLE_AUTH: Choice, "token", Value, "Selects static-token sign-in or sign-in through an OIDC proxy.";
+        CONSOLE_OIDC_ISSUER: Url, UNSET, Url, "Expected issuer for ID tokens presented by the sign-in proxy.";
+        CONSOLE_OIDC_AUDIENCE: Text, UNSET, Value, "Expected audience for ID tokens presented by the sign-in proxy.";
+        CONSOLE_OIDC_JWKS_URL: Url, "OIDC discovery in proxy mode", Url, "Overrides key discovery for the sign-in proxy issuer.";
+        CONSOLE_PROXY_TOKEN_HEADER: Text, "authorization", Value, "Request header that carries the sign-in proxy ID token.";
+        CONSOLE_PROXY_SIGN_OUT_URL: Url, UNSET, Url, "Identity-provider endpoint used to end the proxy sign-in session.";
+        CONSOLE_IDENTITY_MAP_FILE: File, UNSET, File, "Mapping from verified proxy identities to console roles and tenants.";
+        CONSOLE_TOKEN_SIGN_IN: Choice, "enabled", Value, "Controls static bearer and token sign-in access to the console in proxy mode.", console = "enabled in token mode; disabled in proxy mode";
+        CONSOLE_MATRIX_SHARED: Choice, "enabled", Value, "Controls shared Matrix credentials on the console.";
+    }
+    "Matrix connection" => {
+        MATRIX_BASE_URL: Url, UNSET, Url, "Matrix query service address.";
+        MATRIX_CONTROL_URL: Url, "uses the base URL", Url, "Matrix control service address when it differs from the query address.";
+        MATRIX_TOKEN: Credential, UNSET, Secret, "Bearer credential for Server requests to the Matrix query service.";
+        MATRIX_CONSOLE_TOKEN_REF: CredentialReference, UNSET, Secret, "Reference to the Matrix credential used by the Server console.";
+    }
+    "Limits" => {
+        MAX_CONCURRENCY: UnsignedInteger, "512", Value, "Total in-flight request slots per Server plane.";
+        CONTROL_RESERVE: UnsignedInteger, "0", Value, "Request slots reserved within each plane for designated control operations.";
+        HEAVY_CONCURRENCY: UnsignedInteger, "0", Value, "Maximum in-flight heavy requests within each plane's ordinary slots.";
+        INTERACTION_BODY_MAX: Bytes, "32768", Value, "Maximum interaction body stored verbatim before Server stores a summary.";
+        IDEMPOTENCY_TTL_SECS: Seconds, "86400", Value, "Retention period for idempotency records. Zero keeps them indefinitely.";
+        REGISTRY_TTL_SECS: Seconds, "15", Value, "Refresh interval for shared registries. Zero loads them once.";
+        SESSION_IDLE_TTL_SECS: Seconds, "0", Value, "Idle expiration for question sessions. Zero disables idle expiration.";
+        EVIDENCE_PURGE_INTERVAL_SECS: Seconds, "0", Value, "Interval between expired-evidence cleanup runs. Zero disables periodic cleanup.";
+    }
+    "Token budgets" => {
+        MAX_TOKENS_TURN_COMPLETION: UnsignedInteger, "2048", Value, "Default output limit for a question session's completion.";
+        MAX_TOKENS_QUERY_EXPANSION: UnsignedInteger, "256", Value, "Default output limit for query expansion.";
+        MAX_TOKENS_COMPLETE_DEFAULT: UnsignedInteger, "1024", Value, "Default output limit for a direct provider completion request.";
+        MAX_TOKENS_HEALTHAI_PROBE: UnsignedInteger, "512", Value, "Default output limit for a provider health check completion.";
+        MAX_TOKENS_HIERARCHY_CLASSIFIER: UnsignedInteger, "32", Value, "Default output limit for evidence-hierarchy classification.";
+        MAX_TOKENS_HIERARCHY_INTENT: UnsignedInteger, "480", Value, "Default output limit for evidence-hierarchy semantic intent.";
+        MAX_TOKENS_RUNBOOK_ADVISORY: UnsignedInteger, "2048", Value, "Default output limit for runbook validation advice.";
+        MAX_TOKENS_AUTHORING_ASSIST: UnsignedInteger, "8192", Value, "Default output limit for guided runbook authoring.";
+    }
+    "Fleet" => {
+        INSTANCE_ID: Text, "host name or generated ID", Value, "Instance identifier recorded in logs and interaction records.";
+        REPLICA_COUNT: UnsignedInteger, "1", Value, "Declared number of replicas sharing a database.";
+        DEPLOYMENT_PLANE: Text, "rest", Value, "Plane label for node snapshots and fleet readiness.";
+        DEPLOYMENT_REVISION: Text, "local", Value, "Revision label for node snapshots and fleet readiness.";
+        DEPLOYMENT_ENVIRONMENT_ID: Text, "local", Value, "Environment identifier shared by replicas in the same fleet.";
+    }
+    "Source store" => {
+        SOURCE_STORE: Choice, "mem with the memory store, az with PostgreSQL", Value, "Selects where the Server stores source document bytes.", console = "mem on memory; az on PostgreSQL";
+        AZURE_STORAGE_ACCOUNT: Text, UNSET, Value, "Storage account for Azure Blob sources.";
+        AZURE_BLOB_CONTAINER: Text, "sources", Value, "Container for Azure Blob sources.";
+        BLOB_AUTH: Choice, "managed_identity", Value, "Selects managed identity or a SAS reference for Azure Blob.";
+        BLOB_SAS_REF: CredentialReference, UNSET, Reference, "Reference to the SAS credential for Azure Blob.";
+        AZURE_CLIENT_ID: Text, UNSET, Value, "Client identifier for user-assigned Azure managed identity.";
+        AZURE_BLOB_ENDPOINT: Url, UNSET, Url, "Optional Azure Blob service endpoint override.";
+        S3_BUCKET: Text, UNSET, Value, "Bucket for S3-compatible sources.";
+        S3_REGION: Text, "AWS environment or us-east-1 with a custom endpoint", Value, "Region used for S3 requests.";
+        S3_ENDPOINT: Url, UNSET, Url, "Optional S3-compatible service endpoint.";
+        S3_FORCE_PATH_STYLE: Boolean, "true with a custom endpoint", Value, "Uses bucket-in-path addressing for S3 requests.";
+        S3_ACCESS_KEY_ID: Credential, UNSET, Secret, "Access key identifier for explicit S3 credentials.";
+        S3_SECRET_KEY_REF: CredentialReference, UNSET, Reference, "Reference to the secret part of the S3 credential.";
+        GCS_BUCKET: Text, UNSET, Value, "Bucket for Google Cloud Storage sources.";
+        GCS_CREDENTIALS_REF: CredentialReference, UNSET, Reference, "Reference to Google Cloud service account credentials.";
+        FILE_ROOT: Directory, UNSET, Directory, "Local root for the file source store.";
+    }
+    "Document intelligence" => {
+        DOCINTEL: Choice, "none", Value, "Selects the optional document intelligence provider.";
+        DOCINTEL_ENDPOINT: Url, UNSET, Url, "Azure Document Intelligence endpoint.";
+        DOCINTEL_AUTH: Choice, "managed_identity", Value, "Selects managed identity or a key reference for document intelligence.";
+        DOCINTEL_KEY_REF: CredentialReference, UNSET, Reference, "Reference to the document intelligence credential.";
+        DOCINTEL_MODEL: Text, "prebuilt-read", Value, "Azure Document Intelligence model used to read documents.";
+        DOCINTEL_MAX_BYTES: Bytes, "104857600", Value, "Maximum document size sent to document intelligence.";
+        DOCINTEL_TIMEOUT_SECS: Seconds, "180", Value, "Time limit for a document intelligence request.";
+    }
+    "PDF extraction" => {
+        PDF_EXTRACTION: Choice, "inline", Value, "Selects inline PDF extraction or a resource-limited child process.";
+        PDF_EXTRACTION_MEMORY_MIB: UnsignedInteger, "512", Value, "Memory ceiling in MiB for the isolated PDF child process.";
+        PDF_EXTRACTION_CPU_SECS: Seconds, "30", Value, "CPU time ceiling for the isolated PDF child process.";
+        PDF_EXTRACTION_TIMEOUT_SECS: Seconds, "60", Value, "Wall-clock time ceiling for isolated PDF extraction.";
+        PDF_EXTRACTION_MAX_OUTPUT_MIB: UnsignedInteger, "64", Value, "Maximum size in MiB of the child process's extraction output.";
+        PDF_EXTRACTION_CONCURRENCY: UnsignedInteger, "2", Value, "Maximum number of isolated PDF extractions running at once.";
+        PDF_EXTRACTION_QUEUE_SECS: Seconds, "120", Value, "Maximum wait for an isolated PDF extraction slot.";
+        PDF_EXTRACTION_ESCALATE_OVER_BUDGET: Boolean, "false", Value, "Allows a configured OCR provider to handle PDF extraction over the local budget.";
+        PDF_EXTRACTION_DEFERRED: Choice, "skip", Value, "Action when isolated extraction defers a PDF.";
+    }
+    "Indexing and datastore" => {
+        INDEX_RECIPE: Choice, "legacy", Value, "Selects the index recipe and explicit extraction-reuse version.";
+        RETRIEVAL_MODE: Choice, "postgres", Value, "Selects PostgreSQL, mirror, shadow or Datastore retrieval.";
+        DATASTORE_DIRECT_SPOOL: Choice, "off", Value, "Enables a bounded staging spool for direct Datastore builds.";
+        DATASTORE_DIRECT_SPOOL_SOURCES: UnsignedInteger, "2", Value, "Maximum source preparations in flight in the direct build spool.";
+        DATASTORE_DIRECT_PREPARATION_BYTES: Bytes, "268435456", Value, "Maximum preparation bytes in flight for direct builds.";
+        DATASTORE_DIRECT_SPOOL_BYTES: Bytes, "8589934592", Value, "Maximum staged bytes in the direct build spool.";
+        DATASTORE_DIRECT_SEAL_BYTES: Bytes, UNSET, Value, "Optional memory bound for the direct-build sealing phase.";
+        DATASTORE_BUILDER: Choice, "disabled", Value, "Enables the durable Datastore build-job worker.";
+        DATASTORE_BUILDER_POLL_MS: Milliseconds, "5000", Value, "Interval for polling the durable build queue.";
+        DATASTORE_JOB_SCHEDULING: Choice, "fifo", Value, "Scheduling policy for Datastore build jobs.";
+        DATASTORE_JOB_EVENTS_PER_TENANT: UnsignedInteger, "database retention policy", Value, "Optional per-tenant limit for retained build-job events.";
+        DATASTORE_JOB_LEASE_SECS: Seconds, "600", Value, "Time before a build job claim requires renewal or can be offered again.";
+        DATASTORE_ARTIFACT_STORE: Choice, "file for builds (capability detection requires an explicit setting)", Value, "Backend for sharing sealed Datastore artifacts.", console = "file";
+        DATASTORE_ARTIFACT_ROOT: Directory, "l2 under the local root", Directory, "Root for artifacts written by the file backend.", console = UNSET;
+        DATASTORE_ARTIFACT_CONTAINER: Text, "indexes", Value, "Cloud container or bucket for Datastore artifacts.";
+        DATASTORE_ARTIFACT_PREFIX: Text, "v1", Value, "Object key prefix within the artifact container or bucket.";
+        DATASTORE_LOCAL_ROOT: Directory, UNSET, Directory, "Root for locally hydrated Datastore artifacts.";
+        DATASTORE_STAGING_ROOT: Directory, "staging under the local root", Directory, "Directory used to assemble an index before sealing.", console = UNSET;
+        DATASTORE_QUERY_TIMEOUT_MS: Milliseconds, "5000", Value, "Deadline for a shadow Datastore query.";
+        DATASTORE_PIN_HORIZON: Seconds, "derived from session and runbook lifetimes", Value, "Minimum time a retired index remains available to pinned sessions.", console = UNSET;
+        DATASTORE_ALLOW_SHORT_PIN_HORIZON: Boolean, "false", Value, "Allows the configured pin horizon to be shorter than the derived requirement.";
+        DATASTORE_RETIRED_RETENTION: Seconds, "twice the derived pin horizon", Value, "Retention period for retired artifacts.", console = UNSET;
+        DATASTORE_RECONCILE_INTERVAL_SECS: Seconds, "60", Value, "Interval between checks for interrupted Datastore builds and publication.";
+        DATASTORE_L1_HIGH_WATERMARK: Bytes, "8589934592", Value, "Disk usage threshold that starts local artifact eviction.";
+        DATASTORE_L1_LOW_WATERMARK: Bytes, "6442450944", Value, "Disk usage target for local artifact eviction.";
+        DATASTORE_SHADOW_SAMPLE_RATE: UnsignedInteger, "0", Value, "Samples one in this many requests for shadow retrieval. Zero disables sampling.";
+        DATASTORE_SHADOW_MAX_CONCURRENT: UnsignedInteger, "2", Value, "Maximum number of concurrent shadow queries.";
+        DATASTORE_L0_OPEN_SHARDS: UnsignedInteger, "8", Value, "Maximum number of open artifact shards held in memory.";
+        DATASTORE_ROLLOUT_REFRESH_MS: Milliseconds, "15000", Value, "Interval between checks for changed retrieval rollout selections.";
+        DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS: Milliseconds, "120000", Value, "Time allowed for startup artifact hydration before readiness reports a problem.";
+        DATASTORE_VECTOR_APPROX_THRESHOLD: CountOrOff, "4096 when compiled with approximate vector search", Value, "Chunk threshold for approximate vector search in direct builds when compiled in.", console = UNSET;
+        ARTIFACT_DAMAGE_MODE: Choice, "off", Value, "Controls recording and enforcement of damaged artifact status.", console = UNSET;
+        ARTIFACT_DAMAGE_REPLICAS: Choice, "multi", Value, "Selects how many verifier identities must confirm damaged artifact status.", console = UNSET;
+        ARTIFACT_DAMAGE_SINGLE_INTERVAL_SECS: Seconds, "300 in single-replica mode", Value, "Minimum time between two checks by a single artifact verifier.", console = UNSET;
+        ARTIFACT_VERIFIER_KEY_FILE: File, UNSET, File, "File containing this replica's artifact verification identity key.";
+    }
+    "Inference and providers" => {
+        INFERENCE: Choice, "disabled", Value, "Allows calls to configured inference endpoints for enrolled collections.";
+        INFERENCE_CONCURRENCY: UnsignedInteger, "8", Value, "Maximum concurrent outbound inference requests per process.";
+        MANAGED_PROVIDER_DIAGNOSTICS: Boolean, "false", Value, "Limits paid provider diagnostics to management callers and applied provider definitions.";
+        SECRET_ANTHROPIC: Credential, UNSET, Secret, "Default Anthropic provider credential.";
+        SECRET_OPENAI: Credential, UNSET, Secret, "Default OpenAI provider credential.";
+        SECRET_OPENROUTER: Credential, UNSET, Secret, "Default OpenRouter provider credential.";
+    }
+    "MCP" => {
+        MCP: Choice, "disabled", Value, "Enables the optional MCP route.";
+        MCP_ALLOWED_ORIGINS: List, UNSET, Value, "Browser origins permitted to send MCP requests with an Origin header.";
+        MCP_MAX_CONCURRENCY: UnsignedInteger, "0", Value, "Maximum concurrent MCP requests within the REST request ceiling.";
+        MCP_PAID_TOOLS: Choice, "disabled", Value, "Controls whether the MCP endpoint offers new paid generation calls.";
+        MCP_EXECUTION: Choice, "enabled", Value, "Selects normal execution or receipt recovery only.";
+        MCP_RESULT_MAX_BYTES: Bytes, "262144", Value, "Maximum size of a complete MCP response.";
+        MCP_INPUT_MAX_BYTES: Bytes, "1048576", Value, "Maximum size of an MCP request body.";
+        MCP_AUDIT_DEADLINE_MS: Milliseconds, "2000", Value, "Deadline for recording durable MCP admission.";
+        MCP_CALL_DEADLINE_SECS: Seconds, "300", Value, "Deadline for an admitted MCP tool call.";
+        MCP_KEY_MAX_VALIDITY_SECS: Seconds, "86400", Value, "Maximum lifetime of an MCP operation key.";
+        MCP_GENERATION_POLICY: File, UNSET, File, "Path to the MCP generation budget policy.";
+    }
+    "Platform and logging" => {
+        AUTHORITY_PROFILE: Choice, "legacy", Value, "Selects the Server authority profile.";
+        PLATFORM_CONFIG_FILE: File, UNSET, File, "Path to the settings for the experimental Platform profile.";
+        LOG: Text, "info", Value, "Tracing filter for Server logs.";
+        LOG_FORMAT: Choice, "pretty", Value, "Selects structured JSON or human-readable logs.";
+    }
+    "Compatibility and bootstrap" [false] => {
+        MATRIX_ADMIN_URL: Url, UNSET, Url, "Legacy Matrix console address. The former link has been retired.";
+        CONSOLE_BOOTSTRAP: Choice, "disabled", Value, "Enables a one-time management sign-in token for a new PostgreSQL-backed installation.";
+    }
+}
+
+pub(crate) const CONSOLE_EXCLUSIONS: &[(Spec, &str)] = &[
+    (
+        MATRIX_ADMIN_URL,
+        "Legacy Matrix console link; removed with the standalone console.",
+    ),
+    (CONSOLE_BOOTSTRAP, "Bootstrap sign-in is delivered by S-07."),
+];

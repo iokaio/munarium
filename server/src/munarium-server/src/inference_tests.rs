@@ -494,8 +494,8 @@ async fn harness_with_metrics(
     use crate::providers_api::usage_tests::{test_config, test_state_with_auth};
 
     let auth = AuthMode::Static(vec![
-        (MGMT.into(), tenant.clone(), "mgmt".into()),
-        (READER.into(), tenant.clone(), "rw".into()),
+        (MGMT.into(), tenant.clone(), crate::config::StaticRole::Mgmt),
+        (READER.into(), tenant.clone(), crate::config::StaticRole::Rw),
     ]);
     let state = if let Some(metrics) = metrics {
         let mut config = test_config(Some(url), auth, false);
@@ -1133,10 +1133,26 @@ async fn semantic_inference_never_combines_equal_text_across_tenants() {
     let state = crate::providers_api::usage_tests::test_state_with_auth(
         Some(url),
         AuthMode::Static(vec![
-            (MGMT.into(), a_tenant.clone(), "mgmt".into()),
-            (READER.into(), a_tenant.clone(), "rw".into()),
-            (OTHER_MGMT.into(), b_tenant.clone(), "mgmt".into()),
-            (OTHER_READER.into(), b_tenant.clone(), "rw".into()),
+            (
+                MGMT.into(),
+                a_tenant.clone(),
+                crate::config::StaticRole::Mgmt,
+            ),
+            (
+                READER.into(),
+                a_tenant.clone(),
+                crate::config::StaticRole::Rw,
+            ),
+            (
+                OTHER_MGMT.into(),
+                b_tenant.clone(),
+                crate::config::StaticRole::Mgmt,
+            ),
+            (
+                OTHER_READER.into(),
+                b_tenant.clone(),
+                crate::config::StaticRole::Rw,
+            ),
         ]),
     )
     .await;

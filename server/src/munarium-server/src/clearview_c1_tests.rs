@@ -73,7 +73,11 @@ async fn fixture(url: String) -> Fixture {
     let tenant = format!("c1-{}", uuid::Uuid::new_v4().simple());
     let state = crate::providers_api::usage_tests::test_state_with_auth(
         Some(url),
-        AuthMode::Static(vec![(TOKEN.into(), tenant.clone(), "rw".into())]),
+        AuthMode::Static(vec![(
+            TOKEN.into(),
+            tenant.clone(),
+            crate::config::StaticRole::Rw,
+        )]),
     )
     .await;
     let prompts = Arc::new(Mutex::new(Vec::<String>::new()));

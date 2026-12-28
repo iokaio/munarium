@@ -91,13 +91,24 @@ pub(super) async fn page(
     render(&admin, "settings", "Settings", &body)
 }
 
-fn row(name: &str, value: String, default: &str, source: &str) -> Vec<String> {
+fn row(
+    name: &str,
+    value: String,
+    default: &str,
+    source: &str,
+    restart_required: bool,
+) -> Vec<String> {
     vec![
         format!("<code>{}</code>", esc(name)),
         value,
         esc(default),
         esc(source),
-        "restart to change".into(),
+        if restart_required {
+            "restart to change"
+        } else {
+            "live"
+        }
+        .into(),
     ]
 }
 
@@ -273,6 +284,7 @@ fn matrix_rows(cfg: EffectiveConfigResponse) -> String {
                 rendered,
                 default,
                 source,
+                true,
             ))
         })
         .collect();
@@ -333,7 +345,8 @@ fn matrix_token_counts(detail: &str) -> bool {
         || detail.strip_prefix("this tenant: ").is_some_and(|counts| {
             counts.split(", ").all(|count| {
                 count.split_once(' ').is_some_and(|(role, total)| {
-                    matches!(role, "mgmt" | "rw" | "ro" | "view") && total.parse::<usize>().is_ok()
+                    crate::config::ServerRole::parse_persisted(role).is_some()
+                        && total.parse::<usize>().is_ok()
                 })
             })
         })

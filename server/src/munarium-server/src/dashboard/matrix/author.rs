@@ -233,7 +233,8 @@ async fn seed_form(page: &MatrixPage<'_>) -> String {
             return Err(Error::NotSupported { feature: SEED, version: version.version });
         }
         if page.admin.operator_token.is_some()
-            && !client.whoami(&page.admin, &page.request_id).await?.roles.iter().any(|role| role == "rw")
+            && !crate::matrix_mgmt::ActionRole::Rw
+                .granted_in(&client.whoami(&page.admin, &page.request_id).await?.roles)
         {
             return Ok("<p>Your Matrix role does not include rw.</p>".into());
         }
@@ -547,7 +548,11 @@ async fn validate(
                 Ok(()) => {
                     if page.admin.operator_token.is_some() {
                         match client.whoami(&page.admin, id).await {
-                            Ok(who) if who.roles.iter().any(|role| role == "rw") => true,
+                            Ok(who)
+                                if crate::matrix_mgmt::ActionRole::Rw.granted_in(&who.roles) =>
+                            {
+                                true
+                            }
                             Ok(_) => {
                                 notice.push_str("<p>Your Matrix role does not include rw.</p>");
                                 false

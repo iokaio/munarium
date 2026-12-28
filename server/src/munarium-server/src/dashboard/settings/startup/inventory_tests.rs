@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{EXCLUDED, INVENTORY};
+use crate::settings::{Spec, CONSOLE_EXCLUSIONS, GROUPS};
 use crate::test_support::rust_sources::{is_cfg_test, production_files};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -86,21 +86,86 @@ impl<'ast> Visit<'ast> for SettingsNames {
     }
 }
 
-#[test]
-fn startup_inventory_covers_config_reader_names() {
-    let mut listed = BTreeSet::new();
-    for (_, entries) in INVENTORY {
-        for (name, _, _) in *entries {
-            assert!(listed.insert(*name), "duplicate setting {name}");
+fn inventory_names(
+    groups: &[(&str, &[Spec], bool)],
+    exclusions: &[(Spec, &str)],
+) -> Result<BTreeSet<&'static str>, String> {
+    let mut visible = BTreeSet::new();
+    let mut hidden = BTreeSet::new();
+    for (_, entries, is_visible) in groups {
+        for spec in *entries {
+            if visible.contains(spec.key) || hidden.contains(spec.key) {
+                return Err(format!("duplicate setting {}", spec.name));
+            }
+            if *is_visible {
+                visible.insert(spec.key);
+            } else {
+                hidden.insert(spec.key);
+            }
         }
     }
-    for (name, reason) in EXCLUDED {
-        assert!(!reason.is_empty());
-        assert!(
-            listed.insert(*name),
-            "displayed setting {name} also excluded"
-        );
+    let mut excluded = BTreeSet::new();
+    for (spec, reason) in exclusions {
+        if reason.trim().is_empty() {
+            return Err(format!("missing exclusion reason for {}", spec.name));
+        }
+        if !excluded.insert(spec.key) {
+            return Err(format!("duplicate exclusion {}", spec.name));
+        }
+        if visible.contains(spec.key) {
+            return Err(format!("displayed setting {} also excluded", spec.name));
+        }
+        if !hidden.contains(spec.key) {
+            return Err(format!("missing excluded setting {}", spec.name));
+        }
     }
+    if hidden != excluded {
+        let unexplained: Vec<_> = hidden.difference(&excluded).copied().collect();
+        return Err(format!(
+            "hidden settings without console exclusion: {unexplained:?}"
+        ));
+    }
+    Ok(visible.union(&hidden).copied().collect())
+}
+
+#[test]
+fn inventory_refuses_an_excluded_setting_in_a_visible_group() {
+    let (spec, reason) = CONSOLE_EXCLUSIONS[0];
+    assert!(
+        inventory_names(&[("Visible", &[spec], true)], &[(spec, reason)]).is_err(),
+        "inventory accepted a visible setting with an exclusion"
+    );
+}
+
+#[test]
+fn inventory_refuses_a_hidden_setting_without_an_explanation() {
+    let (spec, _) = CONSOLE_EXCLUSIONS[0];
+    assert!(
+        inventory_names(&[("Hidden", &[spec], false)], &[]).is_err(),
+        "inventory accepted a hidden setting without an exclusion"
+    );
+}
+
+#[test]
+fn inventory_refuses_duplicate_or_blank_exclusions() {
+    let (spec, reason) = CONSOLE_EXCLUSIONS[0];
+    assert!(
+        inventory_names(&[("Hidden", &[spec], false)], &[(spec, "   ")]).is_err(),
+        "inventory accepted a blank exclusion reason"
+    );
+    assert!(
+        inventory_names(
+            &[("Hidden", &[spec], false)],
+            &[(spec, reason), (spec, reason)],
+        )
+        .is_err(),
+        "inventory accepted a duplicate exclusion"
+    );
+}
+
+#[test]
+fn startup_inventory_covers_config_reader_names() {
+    let listed = inventory_names(GROUPS, CONSOLE_EXCLUSIONS).unwrap();
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace_sources = root.parent().unwrap();
@@ -173,5 +238,50 @@ fn inventory_scan_skips_test_items_and_finds_later_production_readers() {
         ["LATE_SWITCH", "METRICS", "NESTED"]
             .map(String::from)
             .into()
+    );
+}
+
+#[test]
+fn typed_settings_registry_owns_inventory_and_core_config_reads() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let main_src = fs::read_to_string(root.join("src/main.rs")).unwrap();
+    let main_ast = syn::parse_file(&main_src).unwrap();
+    let has_settings_mod = main_ast.items.iter().any(|item| {
+        matches!(
+            item,
+            syn::Item::Mod(m) if !is_cfg_test(&m.attrs) && m.ident == "settings"
+        )
+    });
+    assert!(
+        has_settings_mod
+            && (root.join("src/settings.rs").is_file()
+                || root.join("src/settings/mod.rs").is_file()),
+        "munarium-server must declare a Server-local `settings` registry module"
+    );
+
+    let startup_src = fs::read_to_string(root.join("src/dashboard/settings/startup.rs")).unwrap();
+    let startup_ast = syn::parse_file(&startup_src).unwrap();
+    let startup_owns_inventory = startup_ast.items.iter().any(|item| {
+        matches!(
+            item,
+            syn::Item::Const(c) if !is_cfg_test(&c.attrs) && c.ident == "INVENTORY"
+        )
+    });
+    assert!(
+        !startup_owns_inventory,
+        "dashboard/settings/startup.rs must read metadata from the typed settings registry instead of defining its own INVENTORY"
+    );
+
+    let config_src = fs::read_to_string(root.join("src/config.rs")).unwrap();
+    let config_ast = syn::parse_file(&config_src).unwrap();
+    let config_uses_raw_env_or = config_ast.items.iter().any(|item| {
+        matches!(
+            item,
+            syn::Item::Fn(f) if !is_cfg_test(&f.attrs) && f.sig.ident == "env_or"
+        )
+    });
+    assert!(
+        !config_uses_raw_env_or,
+        "config.rs must parse core settings through the typed settings registry rather than a raw env_or helper"
     );
 }

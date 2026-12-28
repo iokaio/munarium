@@ -185,8 +185,8 @@ async fn fan(url: String) -> Fan {
     let state = crate::providers_api::usage_tests::test_state_with_auth(
         Some(url),
         crate::config::AuthMode::Static(vec![
-            (MGMT.into(), tenant.clone(), "mgmt".into()),
-            (READER.into(), tenant.clone(), "rw".into()),
+            (MGMT.into(), tenant.clone(), crate::config::StaticRole::Mgmt),
+            (READER.into(), tenant.clone(), crate::config::StaticRole::Rw),
         ]),
     )
     .await;
