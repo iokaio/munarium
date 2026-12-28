@@ -332,7 +332,11 @@ async fn s17_attention_postgres_reads_only_the_signed_in_tenant() {
     })));
     let mut config = crate::providers_api::usage_tests::test_config(
         Some(url),
-        AuthMode::Static(vec![(MGMT_TOKEN.into(), tenant.clone(), "mgmt".into())]),
+        AuthMode::Static(vec![(
+            MGMT_TOKEN.into(),
+            tenant.clone(),
+            crate::config::StaticRole::Mgmt,
+        )]),
         false,
     );
     config.outbound = munarium_providers::outbound::OutboundPolicy::default()

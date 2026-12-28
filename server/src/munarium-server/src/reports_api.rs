@@ -1776,7 +1776,7 @@ mod endpoint_route_tests {
             crate::config::AuthMode::Static(vec![(
                 "s03-admin".into(),
                 tenant.clone(),
-                "mgmt".into(),
+                crate::config::StaticRole::Mgmt,
             )]),
         )
         .await;

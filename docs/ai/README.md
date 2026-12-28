@@ -49,7 +49,7 @@ Use these when you need more than a summary.
 - [gRPC guide](../../server/docs/api/grpc.md) and
   [generated gRPC reference](../../server/docs/api/grpc-reference.md)
 - [Error registry](../../server/docs/api/errors.md)
-- [Configuration table](../../server/README.md#configuration-env-vars)
+- [Generated Server settings reference](../../server/docs/reference/settings.md)
 - [Container guide and publication record](../../server/CONTAINER.md)
 - [Getting started](../../server/docs/guides/getting-started.md)
 - [Semantic search with Lens](../../server/docs/guides/lens.md)

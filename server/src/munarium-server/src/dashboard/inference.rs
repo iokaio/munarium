@@ -1425,8 +1425,12 @@ mod tests {
         let tenant = format!("s14-{}", uuid::Uuid::new_v4());
         let other = format!("{tenant}-other");
         let auth = AuthMode::Static(vec![
-            (TOKEN.into(), tenant.clone(), "mgmt".into()),
-            (OTHER.into(), other.clone(), "mgmt".into()),
+            (
+                TOKEN.into(),
+                tenant.clone(),
+                crate::config::StaticRole::Mgmt,
+            ),
+            (OTHER.into(), other.clone(), crate::config::StaticRole::Mgmt),
         ]);
         let mut config = test_config(Some(url), auth, false);
         config.outbound = OutboundPolicy::plaintext_allowed()

@@ -34,7 +34,7 @@ fn admin(proxy: bool) -> AdminCtx {
     AdminCtx {
         tenant: TenantCtx {
             tenant_id: "tenant-a".into(),
-            role: "mgmt".into(),
+            role: crate::config::ServerRole::Mgmt,
             disabled_mode: false,
         },
         view_only: false,
@@ -1009,4 +1009,30 @@ fn reset_pass_decodes_matrix_boolean_response() {
         assert_eq!(response.asset_ref, "documents@1");
         assert_eq!(response.reset, expected);
     }
+}
+
+#[test]
+fn matrix_role_helpers_match_exact_typed_grants_and_ignore_unfamiliar_values() {
+    assert!(ActionRole::Rw.granted_in(&["custom".into(), "rw".into()]));
+    assert!(!ActionRole::Rw.granted_in(&["RW".into(), "view".into(), "mgmt".into()]));
+    assert!(ActionRole::Mgmt.granted_in(&["mgmt".into(), "future-role".into()]));
+    assert!(!ActionRole::Mgmt.granted_in(&["MGMT".into(), "ro".into()]));
+
+    assert_eq!(
+        MatrixPlaneRole::parse("control"),
+        Some(MatrixPlaneRole::Control)
+    );
+    assert_eq!(
+        MatrixPlaneRole::parse("query"),
+        Some(MatrixPlaneRole::Query)
+    );
+    assert_eq!(MatrixPlaneRole::parse("all"), Some(MatrixPlaneRole::All));
+    assert_eq!(MatrixPlaneRole::parse("CONTROL"), None);
+    assert_eq!(MatrixPlaneRole::parse("unknown"), None);
+    assert!(MatrixPlaneRole::Control.serves(Plane::Control));
+    assert!(!MatrixPlaneRole::Control.serves(Plane::Query));
+    assert!(MatrixPlaneRole::Query.serves(Plane::Query));
+    assert!(!MatrixPlaneRole::Query.serves(Plane::Control));
+    assert!(MatrixPlaneRole::All.serves(Plane::Control));
+    assert!(MatrixPlaneRole::All.serves(Plane::Query));
 }

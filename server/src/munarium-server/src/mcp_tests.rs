@@ -36,7 +36,11 @@ fn config(database_url: Option<String>, tenant: &str, instance: &str) -> Config 
         source_store: SourceStoreConfig::Mem,
         database_url,
         platform: None,
-        auth: AuthMode::Static(vec![(RW.into(), tenant.into(), "rw".into())]),
+        auth: AuthMode::Static(vec![(
+            RW.into(),
+            tenant.into(),
+            crate::config::StaticRole::Rw,
+        )]),
         shutdown_grace_secs: 1,
         token_secret: Some(SECRET.to_vec()),
         token_ttl_secs: 3600,
@@ -3529,8 +3533,8 @@ const MGMT: &str = "mcp-test-mgmt";
 fn broker_config(database_url: Option<String>, tenant: &str, instance: &str, ttl: u64) -> Config {
     let mut c = config(database_url, tenant, instance);
     c.auth = AuthMode::Static(vec![
-        (RW.into(), tenant.into(), "rw".into()),
-        (MGMT.into(), tenant.into(), "mgmt".into()),
+        (RW.into(), tenant.into(), crate::config::StaticRole::Rw),
+        (MGMT.into(), tenant.into(), crate::config::StaticRole::Mgmt),
     ]);
     c.token_ttl_secs = ttl;
     c

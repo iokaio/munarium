@@ -81,6 +81,21 @@ pub(crate) fn storage_err(e: sqlx::Error) -> KernelError {
     source_retention::storage_or_denied(e)
 }
 
+/// Connection errors can include parsed URI components, query option values or
+/// host details from the connection string; return fixed failure categories
+/// instead of forwarding driver text.
+fn connect_err(error: sqlx::Error) -> KernelError {
+    let message = match error {
+        sqlx::Error::Configuration(_) => "invalid PostgreSQL connection configuration",
+        sqlx::Error::PoolTimedOut => "PostgreSQL connection pool timed out",
+        sqlx::Error::Tls(_) => "PostgreSQL TLS connection failed",
+        sqlx::Error::Database(_) => "PostgreSQL rejected the connection",
+        sqlx::Error::Io(_) => "PostgreSQL connection I/O failed",
+        _ => "PostgreSQL connection failed",
+    };
+    KernelError::Storage(message.into())
+}
+
 /// Persisted unsigned fields are bounded by PostgreSQL's signed BIGINT.
 /// Keep the existing storage-error mapping used for token reservations.
 pub(crate) fn pg_bigint(value: impl TryInto<i64>, field: &str) -> Result<i64> {
@@ -136,7 +151,7 @@ impl PgStore {
             .max_connections(max_conns)
             .connect(database_url)
             .await
-            .map_err(storage_err)?;
+            .map_err(connect_err)?;
         sqlx::migrate!("./migrations")
             .run(&pool)
             .await
@@ -1266,3 +1281,80 @@ fn severity_from_text(s: &str) -> munarium_core::types::Severity {
 }
 
 // build.rs tracks the migrations directory for the embedded sqlx migrator.
+
+#[cfg(test)]
+mod connect_error_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn malformed_connection_urls_omit_supplied_text() {
+        const CRED: &str = "fictional-db-credential";
+        const OPT: &str = "fictional-bad-option";
+        for url in [
+            format!("postgres://user:{CRED}@127.0.0.1:1/fixture?sslmode={OPT}"),
+            format!("postgres://user:{CRED}@127.0.0.1:{OPT}/fixture"),
+            format!("missing-scheme/{CRED}/{OPT}"),
+        ] {
+            let err = match PgStore::connect_with_pool_size(&url, DEFAULT_TENANT, 2).await {
+                Ok(_) => panic!("malformed connection URL must be rejected"),
+                Err(err) => err,
+            };
+            let message = err.to_string();
+            assert!(
+                matches!(err, KernelError::Storage(_)),
+                "expected storage error for malformed connection URL"
+            );
+            assert!(
+                message.contains("PostgreSQL") && message.contains("configuration"),
+                "expected PostgreSQL configuration category"
+            );
+            assert!(
+                !message.contains(CRED) && !message.contains(OPT),
+                "connection error must omit supplied URL values"
+            );
+        }
+    }
+
+    #[test]
+    fn connect_err_uses_fixed_categories_without_driver_text() {
+        const MARKER: &str = "fictional-driver-detail";
+        let cases = [
+            (
+                sqlx::Error::Configuration(MARKER.into()),
+                "invalid PostgreSQL connection configuration",
+            ),
+            (
+                sqlx::Error::PoolTimedOut,
+                "PostgreSQL connection pool timed out",
+            ),
+            (
+                sqlx::Error::Tls(MARKER.into()),
+                "PostgreSQL TLS connection failed",
+            ),
+            (
+                sqlx::Error::Io(std::io::Error::other(MARKER)),
+                "PostgreSQL connection I/O failed",
+            ),
+            (
+                sqlx::Error::Protocol(MARKER.into()),
+                "PostgreSQL connection failed",
+            ),
+        ];
+        for (input, expected) in cases {
+            let err = connect_err(input);
+            let message = err.to_string();
+            assert!(
+                matches!(err, KernelError::Storage(_)),
+                "expected storage error from connect_err"
+            );
+            assert!(
+                message.contains(expected),
+                "connection error did not match expected fixed category"
+            );
+            assert!(
+                !message.contains(MARKER),
+                "connection error must omit driver detail"
+            );
+        }
+    }
+}

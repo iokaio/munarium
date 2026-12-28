@@ -324,9 +324,21 @@ mod tests {
             database_url: None,
             platform: None,
             auth: AuthMode::Static(vec![
-                ("rw-token".into(), "tenant-default".into(), "rw".into()),
-                ("mgmt-token".into(), "tenant-default".into(), "mgmt".into()),
-                ("other-rw".into(), "tenant-other".into(), "rw".into()),
+                (
+                    "rw-token".into(),
+                    "tenant-default".into(),
+                    crate::config::StaticRole::Rw,
+                ),
+                (
+                    "mgmt-token".into(),
+                    "tenant-default".into(),
+                    crate::config::StaticRole::Mgmt,
+                ),
+                (
+                    "other-rw".into(),
+                    "tenant-other".into(),
+                    crate::config::StaticRole::Rw,
+                ),
             ]),
             shutdown_grace_secs: 1,
             token_secret: Some(b"max-tokens-test-secret-32-bytes!!!".to_vec()),

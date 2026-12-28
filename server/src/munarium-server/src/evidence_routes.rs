@@ -330,8 +330,16 @@ mod tests {
             // unrestricted principal that dominates everything.
             platform: None,
             auth: AuthMode::Static(vec![
-                ("rw-token".into(), "tenant-default".into(), "rw".into()),
-                ("mgmt-token".into(), "tenant-default".into(), "mgmt".into()),
+                (
+                    "rw-token".into(),
+                    "tenant-default".into(),
+                    crate::config::StaticRole::Rw,
+                ),
+                (
+                    "mgmt-token".into(),
+                    "tenant-default".into(),
+                    crate::config::StaticRole::Mgmt,
+                ),
             ]),
             shutdown_grace_secs: 1,
             token_secret: Some(SECRET.to_vec()),

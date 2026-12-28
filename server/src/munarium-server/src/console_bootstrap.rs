@@ -5,7 +5,7 @@ use munarium_store_pg::DEFAULT_TENANT;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    config::{AuthMode, StoreKind},
+    config::{AuthMode, ServerRole, StaticRole, StoreKind},
     console_sessions::constant_time_eq,
     state::{AppState, TenantCtx},
 };
@@ -32,7 +32,7 @@ pub(crate) fn enabled(
 
 fn configured_management(state: &AppState, tenant: Option<&str>) -> bool {
     matches!(&state.config.auth, AuthMode::Static(tokens) if tokens.iter().any(
-        |(_, id, role)| role == "mgmt" && tenant.is_none_or(|tenant| id == tenant)
+        |(_, id, role)| *role == StaticRole::Mgmt && tenant.is_none_or(|tenant| id == tenant)
     ))
 }
 
@@ -105,7 +105,7 @@ pub(crate) async fn active_hash(state: &AppState) -> Result<Option<String>> {
 pub(crate) fn tenant() -> TenantCtx {
     TenantCtx {
         tenant_id: DEFAULT_TENANT.to_owned(),
-        role: "mgmt".to_owned(),
+        role: ServerRole::Mgmt,
         disabled_mode: false,
     }
 }

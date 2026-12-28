@@ -229,7 +229,7 @@ mod tests {
         let admin = AdminCtx {
             tenant: TenantCtx {
                 tenant_id: "tenant-a".into(),
-                role: "mgmt".into(),
+                role: crate::config::ServerRole::Mgmt,
                 disabled_mode: false,
             },
             view_only: false,

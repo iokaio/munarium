@@ -25,7 +25,11 @@ pub(crate) async fn state(tenant: &str) -> Arc<AppState> {
         store: StoreKind::Postgres,
         database_url: Some(harness::setting("MUNARIUM_TEST_DATABASE_URL")),
         platform: None,
-        auth: AuthMode::Static(vec![("p08-test-token".into(), tenant.into(), "rw".into())]),
+        auth: AuthMode::Static(vec![(
+            "p08-test-token".into(),
+            tenant.into(),
+            crate::config::StaticRole::Rw,
+        )]),
         shutdown_grace_secs: 1,
         token_secret: None,
         token_ttl_secs: 3600,

@@ -2,8 +2,8 @@
 //! AppState: tenant-scoped store resolution + the idempotency record store.
 
 use crate::config::{
-    AuthMode, BlobAuthConfig, Config, DocIntelAuthConfig, DocIntelConfig, SourceStoreConfig,
-    StoreKind,
+    AuthMode, BlobAuthConfig, Config, DocIntelAuthConfig, DocIntelConfig, ServerRole,
+    SourceStoreConfig, StoreKind,
 };
 use munarium_core::docintel::DocumentIntelligence;
 use munarium_core::sources::SourceStore;
@@ -18,7 +18,7 @@ use tokio::sync::{Mutex, RwLock};
 #[derive(Debug, Clone)]
 pub struct TenantCtx {
     pub tenant_id: String,
-    pub role: String,
+    pub role: ServerRole,
     /// True only under MUNARIUM_AUTH_MODE=disabled (dev/conformance): the
     /// pseudo-principal passes every role gate, including mgmt.
     pub disabled_mode: bool,
@@ -27,7 +27,7 @@ pub struct TenantCtx {
 impl TenantCtx {
     /// Commands require a read-write token; "ro" tokens can only query.
     pub fn require_rw(&self) -> Result<()> {
-        if self.role == "rw" {
+        if self.role == ServerRole::Rw {
             Ok(())
         } else {
             Err(KernelError::Forbidden(format!(
@@ -38,12 +38,12 @@ impl TenantCtx {
     }
 
     /// The management plane (token issuance, reports, admin) requires the
-    /// mgmt role — deliberately distinct from rw so a leaked mgmt token
-    /// cannot write the ledger and a leaked rw token cannot mint capability
+    /// mgmt role — deliberately distinct from rw so a management token
+    /// cannot write the ledger and an rw token cannot mint capability
     /// tokens. MUNARIUM_AUTH_MODE=disabled maps to rw, which also passes here
     /// (dev/conformance convenience).
     pub fn require_mgmt(&self) -> Result<()> {
-        if self.role == "mgmt" || self.disabled_mode {
+        if self.role == ServerRole::Mgmt || self.disabled_mode {
             Ok(())
         } else {
             Err(KernelError::Forbidden(format!(
@@ -95,16 +95,18 @@ impl Principal {
             Principal::Access(_) => Err(KernelError::Forbidden(
                 "asserted uid does not match the access token subject".into(),
             )),
-            Principal::Static(c) => match c.role.as_str() {
-                "rw" => Ok(munarium_access::AccessCtx::unrestricted(uid, &c.tenant_id)),
-                "ro" => {
+            Principal::Static(c) => match c.role {
+                ServerRole::Rw => Ok(munarium_access::AccessCtx::unrestricted(uid, &c.tenant_id)),
+                ServerRole::Ro => {
                     let mut ctx = munarium_access::AccessCtx::unrestricted(uid, &c.tenant_id);
                     ctx.scopes = vec![munarium_access::SCOPE_QUERY.to_string()];
                     Ok(ctx)
                 }
-                other => Err(KernelError::Forbidden(format!(
-                    "role '{other}' cannot use the data plane (query/ingest scopes ride access tokens)"
-                ))),
+                other @ (ServerRole::Mgmt | ServerRole::View) => Err(KernelError::Forbidden(
+                    format!(
+                        "role '{other}' cannot use the data plane (query/ingest scopes ride access tokens)"
+                    ),
+                )),
             },
         }
     }
@@ -1526,7 +1528,7 @@ impl AppState {
         match &self.config.auth {
             AuthMode::Disabled => Ok(Principal::Static(TenantCtx {
                 tenant_id: "tenant-default".into(),
-                role: "rw".into(),
+                role: ServerRole::Rw,
                 disabled_mode: true,
             })),
             AuthMode::Static(tokens) => {
@@ -1536,7 +1538,7 @@ impl AppState {
                     let (_, tenant, role) = hit;
                     return Ok(Principal::Static(TenantCtx {
                         tenant_id: tenant.clone(),
-                        role: role.clone(),
+                        role: ServerRole::from(*role),
                         disabled_mode: false,
                     }));
                 }

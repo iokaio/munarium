@@ -51,7 +51,11 @@ macro_rules! guard {
 async fn app_state(url: &str, tenant: &str) -> Arc<AppState> {
     crate::providers_api::usage_tests::test_state_with_auth(
         Some(url.to_string()),
-        crate::config::AuthMode::Static(vec![("admin".into(), tenant.into(), "mgmt".into())]),
+        crate::config::AuthMode::Static(vec![(
+            "admin".into(),
+            tenant.into(),
+            crate::config::StaticRole::Mgmt,
+        )]),
     )
     .await
 }

@@ -8,6 +8,8 @@
 //!          always plain HTTP (no credential, no tenant data)
 //!
 //! `munarium-server openapi` prints the OpenAPI document (CI drift check).
+//! `munarium-server settings-reference [path]` prints or writes the generated
+//! settings reference (`docs_coverage` drift check).
 //! `munarium-server tls-init` generates a certificate set (`tls_init.rs`).
 
 // Production code returns typed errors instead of panicking; tests are exempt.
@@ -107,6 +109,7 @@ mod scale_diagnostics;
 mod search_v12;
 mod service;
 mod sessions_api;
+mod settings;
 mod shadow_plane;
 mod source_retention_api;
 mod state;
@@ -158,6 +161,46 @@ fn main() {
     runtime.block_on(serve());
 }
 
+/// Omits raw key/value and line fields from SQLx PostgreSQL option warnings so
+/// connection-string parameters and pgpass lines never appear in startup logs.
+struct SqlxOptionLogFormat<F>(F);
+
+impl<S, N, F> tracing_subscriber::fmt::FormatEvent<S, N> for SqlxOptionLogFormat<F>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    N: for<'a> tracing_subscriber::fmt::FormatFields<'a> + 'static,
+    F: tracing_subscriber::fmt::FormatEvent<S, N>,
+{
+    fn format_event(
+        &self,
+        ctx: &tracing_subscriber::fmt::FmtContext<'_, S, N>,
+        writer: tracing_subscriber::fmt::format::Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> std::fmt::Result {
+        let meta = event.metadata();
+        let fields = meta.fields();
+        let fixed_message = match meta.target() {
+            "sqlx_postgres::options::parse"
+                if fields.field("key").is_some() && fields.field("value").is_some() =>
+            {
+                Some("ignoring unrecognized connect parameter")
+            }
+            "sqlx_postgres::options::pgpass" if fields.field("line").is_some() => {
+                Some("Malformed line in pgpass file")
+            }
+            _ => None,
+        };
+        if let Some((text, message_field)) = fixed_message.zip(fields.field("message")) {
+            let display = tracing::field::display(text);
+            let values = [(&message_field, Some(&display as &dyn tracing::Value))];
+            let value_set = fields.value_set(&values);
+            let sanitized = tracing::Event::new(meta, &value_set);
+            return self.0.format_event(ctx, writer, &sanitized);
+        }
+        self.0.format_event(ctx, writer, event)
+    }
+}
+
 /// Subcommands that run once against the configuration and bind no
 /// listener: they read no certificate and need no plaintext opt-out.
 const ONE_SHOT_SUBCOMMANDS: [&str; 3] = ["artifact-damage", "console-fleet", "platform-enroll"];
@@ -174,6 +217,20 @@ async fn serve() {
         return;
     }
 
+    if std::env::args().nth(1).as_deref() == Some("settings-reference") {
+        let markdown = settings::render_reference();
+        match std::env::args_os().nth(2) {
+            Some(path) => {
+                if let Err(e) = std::fs::write(&path, markdown.as_bytes()) {
+                    eprintln!("settings-reference error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            None => print!("{markdown}"),
+        }
+        return;
+    }
+
     // MUNARIUM_LOG_FORMAT=json switches to structured JSON lines (the README
     // row was documented ahead of the code until 2026-08-17); anything else
     // keeps the human-readable default. Like MUNARIUM_LOG, this is the one
@@ -183,10 +240,12 @@ async fn serve() {
             .unwrap_or_else(|_| "info".into()),
     );
     if std::env::var("MUNARIUM_LOG_FORMAT").as_deref() == Ok("json") {
-        log.json().init();
+        log.json().map_event_format(SqlxOptionLogFormat).init();
     } else {
-        log.init();
+        log.map_event_format(SqlxOptionLogFormat).init();
     }
+
+    settings::warn_unknown();
 
     // Listener TLS (1.6.0): validated first, and the certificate and key
     // opened and checked, before anything binds. TLS is the default; a missing file is a

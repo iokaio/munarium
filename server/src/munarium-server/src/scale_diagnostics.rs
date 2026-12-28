@@ -740,8 +740,16 @@ mod pg_tests {
         crate::providers_api::usage_tests::test_state_with_auth(
             Some(url),
             AuthMode::Static(vec![
-                ("admin".into(), tenant.into(), "mgmt".into()),
-                ("writer".into(), tenant.into(), "rw".into()),
+                (
+                    "admin".into(),
+                    tenant.into(),
+                    crate::config::StaticRole::Mgmt,
+                ),
+                (
+                    "writer".into(),
+                    tenant.into(),
+                    crate::config::StaticRole::Rw,
+                ),
             ]),
         )
         .await

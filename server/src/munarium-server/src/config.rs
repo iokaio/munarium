@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Env-var config surface — the contract in README.md.
 
+use crate::settings::{self, values};
 use munarium_retrieval::direct::DirectSpoolLimits;
 
 /// Queued PostgreSQL direct preparation is opt-in on builders.
@@ -254,11 +255,95 @@ pub enum BlobAuthConfig {
     Sas { token: String },
 }
 
+/// Static-token roles accepted in `MUNARIUM_STATIC_TOKENS` /
+/// `MUNARIUM_STATIC_TOKEN_FILE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StaticRole {
+    Rw,
+    Ro,
+    Mgmt,
+}
+
+impl StaticRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rw => "rw",
+            Self::Ro => "ro",
+            Self::Mgmt => "mgmt",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "rw" => Some(Self::Rw),
+            "ro" => Some(Self::Ro),
+            "mgmt" => Some(Self::Mgmt),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for StaticRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Authenticated Server principal role carried by `TenantCtx` and `grpc::Ctx`.
+///
+/// Static tokens carry `Rw`, `Ro`, or `Mgmt` ([`StaticRole`]). Proxy console
+/// sign-on may also grant `View`, which remains distinct from `Ro` and is
+/// never accepted in static-token configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ServerRole {
+    Rw,
+    Ro,
+    Mgmt,
+    View,
+}
+
+impl ServerRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rw => "rw",
+            Self::Ro => "ro",
+            Self::Mgmt => "mgmt",
+            Self::View => "view",
+        }
+    }
+
+    pub fn parse_persisted(raw: &str) -> Option<Self> {
+        match raw {
+            "rw" => Some(Self::Rw),
+            "ro" => Some(Self::Ro),
+            "mgmt" => Some(Self::Mgmt),
+            "view" => Some(Self::View),
+            _ => None,
+        }
+    }
+}
+
+impl From<StaticRole> for ServerRole {
+    fn from(role: StaticRole) -> Self {
+        match role {
+            StaticRole::Rw => Self::Rw,
+            StaticRole::Ro => Self::Ro,
+            StaticRole::Mgmt => Self::Mgmt,
+        }
+    }
+}
+
+impl std::fmt::Display for ServerRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum AuthMode {
     Disabled,
     /// token -> (tenant, role)
-    Static(Vec<(String, String, String)>),
+    Static(Vec<(String, String, StaticRole)>),
 }
 
 /// The outbound rule and the Matrix data-plane address it governs (S-22).
@@ -363,10 +448,6 @@ fn outbound_from_lookup(
     Ok((outbound, matrix_base_url))
 }
 
-fn env_or(key: &str, default: &str) -> String {
-    std::env::var(key).unwrap_or_else(|_| default.to_string())
-}
-
 impl Config {
     pub(crate) fn console_bootstrap_enabled(&self) -> Result<bool, &'static str> {
         crate::console_bootstrap::enabled(
@@ -388,7 +469,7 @@ impl Config {
     }
 
     pub fn from_env() -> Result<Self, String> {
-        let store = match env_or("MUNARIUM_STORE", "memory").as_str() {
+        let store = match settings::STORE.text().as_str() {
             "postgres" => StoreKind::Postgres,
             "memory" => StoreKind::Memory,
             other => {
@@ -401,11 +482,11 @@ impl Config {
         if store == StoreKind::Postgres && database_url.is_none() {
             return Err("MUNARIUM_STORE=postgres requires MUNARIUM_DATABASE_URL".into());
         }
-        let grpc_addr = match env_or("MUNARIUM_GRPC_ADDR", "0.0.0.0:50051") {
+        let grpc_addr = match settings::GRPC_ADDR.text() {
             s if s == "disabled" => None,
             s => Some(s),
         };
-        let auth = match env_or("MUNARIUM_AUTH_MODE", "static").as_str() {
+        let auth = match settings::AUTH_MODE.text().as_str() {
             "disabled" => AuthMode::Disabled,
             "static" => {
                 let raw = match std::env::var("MUNARIUM_STATIC_TOKENS") {
@@ -424,21 +505,26 @@ impl Config {
                     },
                 };
                 let mut tokens = Vec::new();
-                for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                for (index, entry) in raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .enumerate()
+                {
                     let parts: Vec<&str> = entry.split(':').collect();
                     if parts.len() != 3 {
-                        return Err(format!("bad static token entry '{entry}' (token:tenant:role)"));
+                        return Err(format!(
+                            "bad static token entry #{} (token:tenant:role)",
+                            index + 1
+                        ));
                     }
                     // The platform surface extends the role vocabulary: mgmt is the API-management
                     // layer's role (token issuance, reports, admin) — distinct
-                    // from rw so a leaked mgmt token cannot write the ledger.
-                    if !matches!(parts[2], "rw" | "ro" | "mgmt") {
-                        return Err(format!(
-                            "bad static token role '{}' in '{entry}' (rw|ro|mgmt)",
-                            parts[2]
-                        ));
-                    }
-                    tokens.push((parts[0].into(), parts[1].into(), parts[2].into()));
+                    // from rw so a management credential cannot write the ledger.
+                    let role = StaticRole::parse(parts[2]).ok_or_else(|| {
+                        format!("bad static token role in entry #{} (rw|ro|mgmt)", index + 1)
+                    })?;
+                    tokens.push((parts[0].into(), parts[1].into(), role));
                 }
                 AuthMode::Static(tokens)
             }
@@ -464,62 +550,30 @@ impl Config {
                 );
             }
         }
-        let require_uid = match env_or("MUNARIUM_REQUIRE_UID", "true").as_str() {
-            "true" | "1" => true,
-            "false" | "0" => false,
-            other => {
-                return Err(format!(
-                    "MUNARIUM_REQUIRE_UID must be true|false, got '{other}'"
-                ))
-            }
-        };
+        let require_uid = values::REQUIRE_UID.read()?;
         let (outbound, matrix_base_url) = outbound_from_lookup(|k| std::env::var(k).ok())?;
         let matrix_management =
             crate::matrix_mgmt::Settings::from_lookup(&outbound, |key| std::env::var(key).ok())?;
         let matrix_admin_url = std::env::var("MUNARIUM_MATRIX_ADMIN_URL")
             .ok()
             .filter(|v| !v.trim().is_empty());
-        let token_revocation_check =
-            match env_or("MUNARIUM_TOKEN_REVOCATION_CHECK", "false").as_str() {
-                "true" | "1" => true,
-                "false" | "0" => false,
-                other => {
-                    return Err(format!(
-                        "MUNARIUM_TOKEN_REVOCATION_CHECK must be true|false, got '{other}'"
-                    ))
-                }
-            };
+        let token_revocation_check = values::TOKEN_REVOCATION_CHECK.read()?;
         let source_store = source_store_from_env(store)?;
         let doc_intel = doc_intel_from_env()?;
         let config = Self {
-            http_addr: env_or("MUNARIUM_HTTP_ADDR", "0.0.0.0:8080"),
+            http_addr: settings::HTTP_ADDR.text(),
             grpc_addr,
-            ops_addr: env_or("MUNARIUM_OPS_ADDR", "0.0.0.0:9090"),
+            ops_addr: settings::OPS_ADDR.text(),
             store,
             database_url,
             auth,
             platform: crate::platform_api::PlatformConfig::from_env()?,
-            managed_provider_diagnostics: match env_or(
-                "MUNARIUM_MANAGED_PROVIDER_DIAGNOSTICS",
-                "false",
-            )
-            .as_str()
-            {
-                "true" | "1" => true,
-                "false" | "0" => false,
-                _ => return Err("MUNARIUM_MANAGED_PROVIDER_DIAGNOSTICS must be true|false".into()),
-            },
-            shutdown_grace_secs: env_or("MUNARIUM_SHUTDOWN_GRACE_SECS", "20")
-                .parse()
-                .map_err(|e| format!("MUNARIUM_SHUTDOWN_GRACE_SECS: {e}"))?,
+            managed_provider_diagnostics: values::MANAGED_PROVIDER_DIAGNOSTICS.read()?,
+            shutdown_grace_secs: values::SHUTDOWN_GRACE_SECS.read()?,
             token_secret,
-            token_ttl_secs: env_or("MUNARIUM_TOKEN_TTL_SECS", "3600")
-                .parse()
-                .map_err(|e| format!("MUNARIUM_TOKEN_TTL_SECS: {e}"))?,
+            token_ttl_secs: values::TOKEN_TTL_SECS.read()?,
             require_uid,
-            interaction_body_max: env_or("MUNARIUM_INTERACTION_BODY_MAX", "32768")
-                .parse()
-                .map_err(|e| format!("MUNARIUM_INTERACTION_BODY_MAX: {e}"))?,
+            interaction_body_max: values::INTERACTION_BODY_MAX.read()?,
             token_revocation_check,
             matrix_base_url,
             matrix_management,
@@ -527,19 +581,11 @@ impl Config {
             outbound,
             max_concurrency: parse_max_concurrency()?,
             db_max_conns: parse_db_max_conns()?,
-            idempotency_ttl_secs: env_or("MUNARIUM_IDEMPOTENCY_TTL_SECS", "86400")
-                .parse()
-                .map_err(|e| format!("MUNARIUM_IDEMPOTENCY_TTL_SECS: {e}"))?,
+            idempotency_ttl_secs: values::IDEMPOTENCY_TTL_SECS.read()?,
             replica_count: parse_replica_count()?,
-            registry_ttl_secs: env_or("MUNARIUM_REGISTRY_TTL_SECS", "15")
-                .parse()
-                .map_err(|e| format!("MUNARIUM_REGISTRY_TTL_SECS: {e}"))?,
-            evidence_purge_interval_secs: env_or("MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS", "0")
-                .parse()
-                .map_err(|e| format!("MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS: {e}"))?,
-            session_idle_ttl_secs: env_or("MUNARIUM_SESSION_IDLE_TTL_SECS", "0")
-                .parse()
-                .map_err(|e| format!("MUNARIUM_SESSION_IDLE_TTL_SECS: {e}"))?,
+            registry_ttl_secs: values::REGISTRY_TTL_SECS.read()?,
+            evidence_purge_interval_secs: values::EVIDENCE_PURGE_INTERVAL_SECS.read()?,
+            session_idle_ttl_secs: values::SESSION_IDLE_TTL_SECS.read()?,
             max_tokens: crate::max_tokens_api::from_env()?,
             instance_id: resolve_instance_id(),
             source_store,
@@ -623,7 +669,7 @@ fn source_store_from_env(store: StoreKind) -> Result<SourceStoreConfig, String> 
         StoreKind::Postgres => "az",
         StoreKind::Memory => "mem",
     };
-    match env_or("MUNARIUM_SOURCE_STORE", default).as_str() {
+    match settings::SOURCE_STORE.text_or(default).as_str() {
         "pg" => Ok(SourceStoreConfig::Pg),
         "mem" => Ok(SourceStoreConfig::Mem),
         "az" => {
@@ -638,8 +684,8 @@ fn source_store_from_env(store: StoreKind) -> Result<SourceStoreConfig, String> 
                 "source store is 'az' (the default under MUNARIUM_STORE=postgres): set                  MUNARIUM_AZURE_STORAGE_ACCOUNT, or set MUNARIUM_SOURCE_STORE=pg to keep                  document bytes in Postgres (local/CI posture)"
                     .to_string()
             })?;
-            let container = env_or("MUNARIUM_AZURE_BLOB_CONTAINER", "sources");
-            let auth = match env_or("MUNARIUM_BLOB_AUTH", "managed_identity").as_str() {
+            let container = settings::AZURE_BLOB_CONTAINER.text();
+            let auth = match settings::BLOB_AUTH.text().as_str() {
                 "managed_identity" => BlobAuthConfig::ManagedIdentity {
                     client_id: std::env::var("MUNARIUM_AZURE_CLIENT_ID").ok(),
                 },
@@ -768,7 +814,7 @@ fn source_store_from_env(store: StoreKind) -> Result<SourceStoreConfig, String> 
 /// or a data-residency problem. Environments that want it say so — dev and
 /// std both do, in their Terraform.
 fn doc_intel_from_env() -> Result<DocIntelConfig, String> {
-    match env_or("MUNARIUM_DOCINTEL", "none").as_str() {
+    match settings::DOCINTEL.text().as_str() {
         "none" | "off" | "" => Ok(DocIntelConfig::None),
         "azure" => {
             // Fail closed: enabling the escalation and silently getting
@@ -776,7 +822,7 @@ fn doc_intel_from_env() -> Result<DocIntelConfig, String> {
             let endpoint = std::env::var("MUNARIUM_DOCINTEL_ENDPOINT").map_err(|_| {
                 "MUNARIUM_DOCINTEL=azure requires MUNARIUM_DOCINTEL_ENDPOINT".to_string()
             })?;
-            let auth = match env_or("MUNARIUM_DOCINTEL_AUTH", "managed_identity").as_str() {
+            let auth = match settings::DOCINTEL_AUTH.text().as_str() {
                 "managed_identity" => DocIntelAuthConfig::ManagedIdentity {
                     client_id: std::env::var("MUNARIUM_AZURE_CLIENT_ID").ok(),
                 },
@@ -797,13 +843,9 @@ fn doc_intel_from_env() -> Result<DocIntelConfig, String> {
             Ok(DocIntelConfig::Azure {
                 endpoint,
                 auth,
-                model: env_or("MUNARIUM_DOCINTEL_MODEL", "prebuilt-read"),
-                max_bytes: env_or("MUNARIUM_DOCINTEL_MAX_BYTES", "104857600")
-                    .parse()
-                    .map_err(|e| format!("MUNARIUM_DOCINTEL_MAX_BYTES: {e}"))?,
-                timeout_secs: env_or("MUNARIUM_DOCINTEL_TIMEOUT_SECS", "180")
-                    .parse()
-                    .map_err(|e| format!("MUNARIUM_DOCINTEL_TIMEOUT_SECS: {e}"))?,
+                model: settings::DOCINTEL_MODEL.text(),
+                max_bytes: values::DOCINTEL_MAX_BYTES.read()?,
+                timeout_secs: values::DOCINTEL_TIMEOUT_SECS.read()?,
             })
         }
         other => Err(format!(
@@ -942,9 +984,7 @@ pub(crate) fn resolve_secret(reference: &str) -> Result<String, String> {
 /// while other work holds connections; a pool of 1 deadlocks writers
 /// against anything else (the store-pg lib.rs locked_head note).
 fn parse_db_max_conns() -> Result<u32, String> {
-    let n: u32 = env_or("MUNARIUM_DB_MAX_CONNS", "10")
-        .parse()
-        .map_err(|e| format!("MUNARIUM_DB_MAX_CONNS: {e}"))?;
+    let n: u32 = values::DB_MAX_CONNS.read()?;
     if n < 2 {
         return Err(
             "MUNARIUM_DB_MAX_CONNS must be >= 2 (a pool of 1 deadlocks the append path's \
@@ -959,9 +999,7 @@ fn parse_db_max_conns() -> Result<u32, String> {
 /// config error (a cluster of zero serves nobody); 1 is the default
 /// single-instance posture.
 fn parse_replica_count() -> Result<u32, String> {
-    let n: u32 = env_or("MUNARIUM_REPLICA_COUNT", "1")
-        .parse()
-        .map_err(|e| format!("MUNARIUM_REPLICA_COUNT: {e}"))?;
+    let n: u32 = values::REPLICA_COUNT.read()?;
     if n == 0 {
         return Err("MUNARIUM_REPLICA_COUNT must be >= 1".into());
     }
@@ -990,9 +1028,7 @@ fn resolve_instance_id() -> String {
 /// config error, not "unlimited" — it would refuse every request, and a
 /// server that starts only to shed everything is a half-started process.
 fn parse_max_concurrency() -> Result<usize, String> {
-    let n: usize = env_or("MUNARIUM_MAX_CONCURRENCY", "512")
-        .parse()
-        .map_err(|e| format!("MUNARIUM_MAX_CONCURRENCY: {e}"))?;
+    let n: usize = values::MAX_CONCURRENCY.read()?;
     if n == 0 {
         return Err("MUNARIUM_MAX_CONCURRENCY must be >= 1 (0 would refuse every request)".into());
     }
@@ -1748,5 +1784,337 @@ mod outbound_tests {
         let err =
             outbound_from_lookup(lookup(&[("MUNARIUM_OUTBOUND_TLS", "disabled")])).unwrap_err();
         assert!(err.contains("MUNARIUM_OUTBOUND_TLS"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod role_and_core_parsing_pin_tests {
+    use super::*;
+    use crate::state::{Principal, TenantCtx};
+
+    #[test]
+    fn role_enums_preserve_accepted_spellings_and_access_rules() {
+        assert_eq!(StaticRole::parse("rw"), Some(StaticRole::Rw));
+        assert_eq!(StaticRole::parse("ro"), Some(StaticRole::Ro));
+        assert_eq!(StaticRole::parse("mgmt"), Some(StaticRole::Mgmt));
+        for bad in ["", "RW", " rw", "rw ", "view", "admin"] {
+            assert_eq!(StaticRole::parse(bad), None, "{bad:?}");
+        }
+
+        assert_eq!(ServerRole::parse_persisted("rw"), Some(ServerRole::Rw));
+        assert_eq!(ServerRole::parse_persisted("ro"), Some(ServerRole::Ro));
+        assert_eq!(ServerRole::parse_persisted("mgmt"), Some(ServerRole::Mgmt));
+        assert_eq!(ServerRole::parse_persisted("view"), Some(ServerRole::View));
+        for bad in ["", "VIEW", "MGMT", "admin"] {
+            assert_eq!(ServerRole::parse_persisted(bad), None, "{bad:?}");
+        }
+
+        let ctx = |role, disabled_mode| TenantCtx {
+            tenant_id: "t".into(),
+            role,
+            disabled_mode,
+        };
+        assert!(ctx(ServerRole::Rw, false).require_rw().is_ok());
+        assert!(ctx(ServerRole::Rw, false).require_mgmt().is_err());
+        assert!(ctx(ServerRole::Rw, true).require_mgmt().is_ok());
+
+        assert!(ctx(ServerRole::Ro, false).require_rw().is_err());
+        assert!(ctx(ServerRole::Ro, false).require_mgmt().is_err());
+
+        assert!(ctx(ServerRole::Mgmt, false).require_rw().is_err());
+        assert!(ctx(ServerRole::Mgmt, false).require_mgmt().is_ok());
+
+        // Proxy View stays distinct from Ro and is refused on both control and data planes.
+        let view = ctx(ServerRole::View, false);
+        assert!(view.require_rw().is_err());
+        assert!(view.require_mgmt().is_err());
+        let view_err = Principal::Static(view).access_ctx("u").unwrap_err();
+        assert!(view_err.to_string().contains("role 'view'"), "{view_err}");
+
+        let ro_access = Principal::Static(ctx(ServerRole::Ro, false))
+            .access_ctx("u")
+            .unwrap();
+        assert_eq!(ro_access.scopes, vec![munarium_access::SCOPE_QUERY]);
+        assert!(Principal::Static(ctx(ServerRole::Mgmt, false))
+            .access_ctx("u")
+            .is_err());
+    }
+
+    struct EnvSnapshot(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl EnvSnapshot {
+        fn capture(keys: &[&'static str]) -> Self {
+            let saved = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
+            for &k in keys {
+                std::env::remove_var(k);
+            }
+            Self(saved)
+        }
+    }
+
+    impl Drop for EnvSnapshot {
+        fn drop(&mut self) {
+            for (k, v) in &self.0 {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    const CORE_PIN_KEYS: &[&str] = &[
+        "MUNARIUM_STORE",
+        "MUNARIUM_DATABASE_URL",
+        "MUNARIUM_HTTP_ADDR",
+        "MUNARIUM_GRPC_ADDR",
+        "MUNARIUM_OPS_ADDR",
+        "MUNARIUM_AUTH_MODE",
+        "MUNARIUM_STATIC_TOKENS",
+        "MUNARIUM_STATIC_TOKEN_FILE",
+        "MUNARIUM_CONSOLE_BOOTSTRAP",
+        "MUNARIUM_TOKEN_SECRET",
+        "MUNARIUM_TOKEN_SECRET_FILE",
+        "MUNARIUM_REQUIRE_UID",
+        "MUNARIUM_TOKEN_REVOCATION_CHECK",
+        "MUNARIUM_MANAGED_PROVIDER_DIAGNOSTICS",
+        "MUNARIUM_SHUTDOWN_GRACE_SECS",
+        "MUNARIUM_TOKEN_TTL_SECS",
+        "MUNARIUM_INTERACTION_BODY_MAX",
+        "MUNARIUM_MAX_CONCURRENCY",
+        "MUNARIUM_DB_MAX_CONNS",
+        "MUNARIUM_IDEMPOTENCY_TTL_SECS",
+        "MUNARIUM_REPLICA_COUNT",
+        "MUNARIUM_REGISTRY_TTL_SECS",
+        "MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS",
+        "MUNARIUM_SESSION_IDLE_TTL_SECS",
+        "MUNARIUM_SOURCE_STORE",
+        "MUNARIUM_DOCINTEL",
+        "MUNARIUM_OUTBOUND_TLS",
+        "MUNARIUM_CA_BUNDLE_FILE",
+        "MUNARIUM_MATRIX_BASE_URL",
+        "MUNARIUM_MATRIX_CONTROL_URL",
+        "MUNARIUM_MATRIX_CONSOLE_TOKEN_REF",
+        "MUNARIUM_CONSOLE_MATRIX_SHARED",
+        "MUNARIUM_MATRIX_ADMIN_URL",
+        "MUNARIUM_INSTANCE_ID",
+        "MUNARIUM_MAX_TOKENS_TURN_COMPLETION",
+        "MUNARIUM_MAX_TOKENS_QUERY_EXPANSION",
+        "MUNARIUM_MAX_TOKENS_COMPLETE_DEFAULT",
+        "MUNARIUM_MAX_TOKENS_HEALTHAI_PROBE",
+        "MUNARIUM_MAX_TOKENS_HIERARCHY_CLASSIFIER",
+        "MUNARIUM_MAX_TOKENS_HIERARCHY_INTENT",
+        "MUNARIUM_MAX_TOKENS_RUNBOOK_ADVISORY",
+        "MUNARIUM_MAX_TOKENS_AUTHORING_ASSIST",
+        "MUNARIUM_AUTHORITY_PROFILE",
+        "MUNARIUM_PLATFORM_CONFIG_FILE",
+    ];
+
+    /// Pin original absent, empty, and malformed parsing for core `Config::from_env`
+    /// settings before migrating them to the typed settings registry.
+    #[test]
+    fn core_config_pins_absent_empty_and_malformed_parsing() {
+        let _g = super::env_test_lock();
+        let _snap = EnvSnapshot::capture(CORE_PIN_KEYS);
+
+        // Baseline: absent MUNARIUM_STORE defaults to memory, AUTH_MODE defaults to static
+        // (and fails when static tokens are absent).
+        let err = Config::from_env().unwrap_err();
+        assert!(err.contains("MUNARIUM_AUTH_MODE=static"), "{err}");
+
+        // With auth disabled, absent settings take their documented code defaults.
+        std::env::set_var("MUNARIUM_AUTH_MODE", "disabled");
+        let cfg = Config::from_env().expect("defaults with disabled auth");
+        assert_eq!(cfg.store, StoreKind::Memory);
+        assert_eq!(cfg.http_addr, "0.0.0.0:8080");
+        assert_eq!(cfg.grpc_addr.as_deref(), Some("0.0.0.0:50051"));
+        assert_eq!(cfg.ops_addr, "0.0.0.0:9090");
+        assert_eq!(cfg.shutdown_grace_secs, 20);
+        assert_eq!(cfg.token_ttl_secs, 3600);
+        assert!(cfg.require_uid);
+        assert_eq!(cfg.interaction_body_max, 32768);
+        assert!(!cfg.token_revocation_check);
+        assert!(!cfg.managed_provider_diagnostics);
+        assert_eq!(cfg.max_concurrency, 512);
+        assert_eq!(cfg.db_max_conns, 10);
+        assert_eq!(cfg.idempotency_ttl_secs, 86400);
+        assert_eq!(cfg.replica_count, 1);
+        assert_eq!(cfg.registry_ttl_secs, 15);
+        assert_eq!(cfg.evidence_purge_interval_secs, 0);
+        assert_eq!(cfg.session_idle_ttl_secs, 0);
+        assert_eq!(cfg.matrix_base_url, None);
+        assert_eq!(cfg.matrix_admin_url, None);
+
+        // GRPC_ADDR="disabled" turns off gRPC; empty string stays Some("").
+        std::env::set_var("MUNARIUM_GRPC_ADDR", "disabled");
+        assert_eq!(Config::from_env().unwrap().grpc_addr, None);
+        std::env::set_var("MUNARIUM_GRPC_ADDR", "");
+        assert_eq!(Config::from_env().unwrap().grpc_addr.as_deref(), Some(""));
+        std::env::remove_var("MUNARIUM_GRPC_ADDR");
+
+        // MATRIX_ADMIN_URL trims empty/whitespace to None.
+        std::env::set_var("MUNARIUM_MATRIX_ADMIN_URL", "   ");
+        assert_eq!(Config::from_env().unwrap().matrix_admin_url, None);
+        std::env::remove_var("MUNARIUM_MATRIX_ADMIN_URL");
+
+        // Boolean flags accept true/1/false/0 and reject empty and malformed values.
+        for key in [
+            "MUNARIUM_REQUIRE_UID",
+            "MUNARIUM_TOKEN_REVOCATION_CHECK",
+            "MUNARIUM_MANAGED_PROVIDER_DIAGNOSTICS",
+        ] {
+            for ok in ["true", "1", "false", "0"] {
+                std::env::set_var(key, ok);
+                assert!(Config::from_env().is_ok(), "{key}={ok}");
+            }
+            for bad in ["", "yes", "TRUE"] {
+                std::env::set_var(key, bad);
+                let err = Config::from_env().unwrap_err();
+                assert!(err.contains(key), "{key}={bad:?}: {err}");
+            }
+            std::env::remove_var(key);
+        }
+
+        // Numeric settings reject empty and non-numeric strings.
+        for key in [
+            "MUNARIUM_SHUTDOWN_GRACE_SECS",
+            "MUNARIUM_TOKEN_TTL_SECS",
+            "MUNARIUM_INTERACTION_BODY_MAX",
+            "MUNARIUM_MAX_CONCURRENCY",
+            "MUNARIUM_DB_MAX_CONNS",
+            "MUNARIUM_IDEMPOTENCY_TTL_SECS",
+            "MUNARIUM_REPLICA_COUNT",
+            "MUNARIUM_REGISTRY_TTL_SECS",
+            "MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS",
+            "MUNARIUM_SESSION_IDLE_TTL_SECS",
+        ] {
+            for bad in ["", "not-a-number", "-1"] {
+                std::env::set_var(key, bad);
+                let err = Config::from_env().unwrap_err();
+                assert!(err.contains(key), "{key}={bad:?}: {err}");
+            }
+            std::env::remove_var(key);
+        }
+
+        // MUNARIUM_STORE rejects empty and unknown values; postgres requires DATABASE_URL.
+        for bad in ["", "sqlite"] {
+            std::env::set_var("MUNARIUM_STORE", bad);
+            let err = Config::from_env().unwrap_err();
+            assert!(err.contains("MUNARIUM_STORE"), "{bad:?}: {err}");
+        }
+        std::env::set_var("MUNARIUM_STORE", "postgres");
+        assert!(Config::from_env()
+            .unwrap_err()
+            .contains("MUNARIUM_DATABASE_URL"));
+        // Empty DATABASE_URL is Some("") (passes presence check in Config::from_env).
+        std::env::set_var("MUNARIUM_DATABASE_URL", "");
+        std::env::set_var("MUNARIUM_SOURCE_STORE", "pg");
+        assert_eq!(
+            Config::from_env().unwrap().database_url.as_deref(),
+            Some("")
+        );
+        std::env::remove_var("MUNARIUM_DATABASE_URL");
+        std::env::remove_var("MUNARIUM_SOURCE_STORE");
+        std::env::remove_var("MUNARIUM_STORE");
+
+        // MUNARIUM_AUTH_MODE rejects empty and unknown values.
+        for bad in ["", "oidc"] {
+            std::env::set_var("MUNARIUM_AUTH_MODE", bad);
+            let err = Config::from_env().unwrap_err();
+            assert!(err.contains("MUNARIUM_AUTH_MODE"), "{bad:?}: {err}");
+        }
+        std::env::set_var("MUNARIUM_AUTH_MODE", "disabled");
+
+        // MUNARIUM_TOKEN_SECRET empty fails the 32-byte floor.
+        std::env::set_var("MUNARIUM_TOKEN_SECRET", "");
+        assert!(Config::from_env()
+            .unwrap_err()
+            .contains("MUNARIUM_TOKEN_SECRET must be at least 32 bytes"));
+        std::env::remove_var("MUNARIUM_TOKEN_SECRET");
+
+        // MUNARIUM_DOCINTEL accepts empty string as DocIntelConfig::None.
+        std::env::set_var("MUNARIUM_DOCINTEL", "");
+        assert_eq!(Config::from_env().unwrap().doc_intel, DocIntelConfig::None);
+        std::env::remove_var("MUNARIUM_DOCINTEL");
+    }
+
+    #[test]
+    fn listener_and_adapter_inputs_keep_their_existing_parsing() {
+        let _lock = super::env_test_lock();
+        let _core = EnvSnapshot::capture(CORE_PIN_KEYS);
+        let _adapters = EnvSnapshot::capture(&[
+            "MUNARIUM_AZURE_STORAGE_ACCOUNT",
+            "MUNARIUM_AZURE_BLOB_CONTAINER",
+            "MUNARIUM_AZURE_CLIENT_ID",
+            "MUNARIUM_AZURE_BLOB_ENDPOINT",
+            "MUNARIUM_BLOB_AUTH",
+            "MUNARIUM_DOCINTEL_ENDPOINT",
+            "MUNARIUM_DOCINTEL_AUTH",
+            "MUNARIUM_DOCINTEL_MODEL",
+            "MUNARIUM_DOCINTEL_MAX_BYTES",
+            "MUNARIUM_DOCINTEL_TIMEOUT_SECS",
+        ]);
+
+        std::env::set_var("MUNARIUM_AUTH_MODE", "disabled");
+        for value in ["", " invalid input "] {
+            std::env::set_var("MUNARIUM_HTTP_ADDR", value);
+            std::env::set_var("MUNARIUM_GRPC_ADDR", value);
+            std::env::set_var("MUNARIUM_OPS_ADDR", value);
+            let config = Config::from_env().unwrap();
+            assert_eq!(config.http_addr, value);
+            assert_eq!(config.grpc_addr.as_deref(), Some(value));
+            assert_eq!(config.ops_addr, value);
+        }
+
+        assert_eq!(
+            source_store_from_env(StoreKind::Memory).unwrap(),
+            SourceStoreConfig::Mem
+        );
+        for value in ["", "unknown"] {
+            std::env::set_var("MUNARIUM_SOURCE_STORE", value);
+            assert!(source_store_from_env(StoreKind::Memory).is_err());
+        }
+        std::env::set_var("MUNARIUM_SOURCE_STORE", "az");
+        std::env::set_var("MUNARIUM_AZURE_STORAGE_ACCOUNT", "example");
+        let container = || match source_store_from_env(StoreKind::Memory).unwrap() {
+            SourceStoreConfig::Azure { container, .. } => container,
+            other => panic!("expected Azure sources: {other:?}"),
+        };
+        assert_eq!(container(), "sources");
+        for value in ["", " invalid input "] {
+            std::env::set_var("MUNARIUM_AZURE_BLOB_CONTAINER", value);
+            assert_eq!(container(), value);
+            std::env::set_var("MUNARIUM_BLOB_AUTH", value);
+            let err = source_store_from_env(StoreKind::Memory).unwrap_err();
+            assert!(err.contains("MUNARIUM_BLOB_AUTH"));
+            std::env::remove_var("MUNARIUM_BLOB_AUTH");
+        }
+
+        std::env::set_var("MUNARIUM_DOCINTEL", "azure");
+        std::env::set_var("MUNARIUM_DOCINTEL_ENDPOINT", "https://docs.example.invalid");
+        let options = || match doc_intel_from_env().unwrap() {
+            DocIntelConfig::Azure {
+                model,
+                max_bytes,
+                timeout_secs,
+                ..
+            } => (model, max_bytes, timeout_secs),
+            other => panic!("expected Azure document intelligence: {other:?}"),
+        };
+        assert_eq!(options(), ("prebuilt-read".to_owned(), 104857600, 180));
+        for value in ["", " invalid input "] {
+            std::env::set_var("MUNARIUM_DOCINTEL_MODEL", value);
+            assert_eq!(options().0, value);
+            for key in [
+                "MUNARIUM_DOCINTEL_AUTH",
+                "MUNARIUM_DOCINTEL_MAX_BYTES",
+                "MUNARIUM_DOCINTEL_TIMEOUT_SECS",
+            ] {
+                std::env::set_var(key, value);
+                let err = doc_intel_from_env().unwrap_err();
+                assert!(err.contains(key));
+                std::env::remove_var(key);
+            }
+        }
     }
 }

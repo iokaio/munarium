@@ -2444,7 +2444,7 @@ pub async fn probe_provider(
 ) -> ApiResult<Json<dto::InferenceProbeResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let caller = caller_of(uid, &ctx.role);
+    let caller = caller_of(uid, ctx.role.as_str());
     Ok(Json(
         op_probe(&state, &ctx.tenant_id, &caller, &name).await?,
     ))
@@ -2484,7 +2484,7 @@ pub async fn put_inference(
 ) -> ApiResult<Json<dto::CollectionInferenceDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let actor = caller_of(uid, &ctx.role);
+    let actor = caller_of(uid, ctx.role.as_str());
     Ok(Json(
         op_bind(&state, &ctx.tenant_id, &actor, &id, req).await?,
     ))
@@ -2508,7 +2508,7 @@ pub async fn enroll_inference(
 ) -> ApiResult<Json<dto::CollectionInferenceDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let actor = caller_of(uid, &ctx.role);
+    let actor = caller_of(uid, ctx.role.as_str());
     Ok(Json(
         op_enroll(&state, &ctx.tenant_id, &actor, &id, req.expected_revision).await?,
     ))
@@ -2532,7 +2532,7 @@ pub async fn rollback_inference(
 ) -> ApiResult<Json<dto::CollectionInferenceDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let actor = caller_of(uid, &ctx.role);
+    let actor = caller_of(uid, ctx.role.as_str());
     Ok(Json(
         op_rollback(&state, &ctx.tenant_id, &actor, &id, req.expected_revision).await?,
     ))
@@ -2848,9 +2848,17 @@ mod tests {
         let tenant = format!("s13-{}", uuid::Uuid::new_v4());
         let other = format!("{tenant}-other");
         let auth = AuthMode::Static(vec![
-            ("s13-management".into(), tenant.clone(), "mgmt".into()),
-            ("s13-writer".into(), tenant.clone(), "rw".into()),
-            ("s13-other".into(), other, "mgmt".into()),
+            (
+                "s13-management".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Mgmt,
+            ),
+            (
+                "s13-writer".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Rw,
+            ),
+            ("s13-other".into(), other, crate::config::StaticRole::Mgmt),
         ]);
         let dir = tempfile::Builder::new().prefix("s13-").tempdir().unwrap();
         status_certificates(dir.path(), chrono::Utc::now().date_naive());

@@ -188,6 +188,8 @@ instructions and available versions.
 
 ## Configuration (env vars)
 
+The [generated settings reference](docs/reference/settings.md) lists each Server setting and its runtime default.
+
 See [transport security](docs/guides/transport-security.md) for
 TLS deployment and [the 1.6 upgrade guide](docs/guides/server-1.6.md)
 for settings changes and migration order.

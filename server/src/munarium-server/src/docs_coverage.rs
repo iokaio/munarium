@@ -535,4 +535,15 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn settings_reference_matches_registry() {
+        let on_disk = read("reference/settings.md").replace("\r\n", "\n");
+        let generated = crate::settings::render_reference();
+        assert_eq!(
+            on_disk, generated,
+            "docs/reference/settings.md is stale: regenerate from server/ with \
+             `cargo run --locked -q -p munarium-server -- settings-reference docs/reference/settings.md`"
+        );
+    }
 }

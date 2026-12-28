@@ -2,288 +2,18 @@
 //! Restart-bound values and file readability captured as the Server starts.
 
 use super::{opt_out, row, Rows, NOT_SET};
-use crate::config::{AuthMode, Config, DocIntelConfig, SourceStoreConfig, StoreKind};
+use crate::config::{AuthMode, Config, DocIntelConfig, SourceStoreConfig, StaticRole, StoreKind};
 use crate::console_sessions::{ConsoleSessionSettings, ProxySignIn};
 use crate::inference::InferenceSettings;
 use crate::listener_tls::{ListenerTls, Transport};
+use crate::settings::{console_groups, Display, CONSOLE_EXCLUSIONS};
 use std::collections::BTreeMap;
 use std::path::Path;
+use Display::{Directory, File, Reference, Secret, Url, Value};
 
 pub(crate) struct StartupSettings {
     groups: BTreeMap<&'static str, Rows>,
 }
-
-#[derive(Clone, Copy)]
-enum Display {
-    Value,
-    Url,
-    File,
-    Directory,
-    Secret,
-    Reference,
-}
-
-use Display::{Directory, File, Reference, Secret, Url, Value};
-
-type Inventory = &'static [(
-    &'static str,
-    &'static [(&'static str, &'static str, Display)],
-)];
-
-// The literal names are an allowlist. Never enumerate or display raw environment variables.
-const INVENTORY: Inventory = &[
-    (
-        "Store",
-        &[
-            ("STORE", "memory", Value),
-            ("DATABASE_URL", NOT_SET, Secret),
-            ("DB_MAX_CONNS", "10", Value),
-            ("PG_INDEX_BUILD_METRICS", "false", Value),
-        ],
-    ),
-    (
-        "Listeners",
-        &[
-            ("HTTP_ADDR", "0.0.0.0:8080", Value),
-            ("GRPC_ADDR", "0.0.0.0:50051", Value),
-            ("OPS_ADDR", "0.0.0.0:9090 (HTTP only)", Value),
-            ("SHUTDOWN_GRACE_SECS", "20", Value),
-        ],
-    ),
-    (
-        "Transport",
-        &[
-            ("TLS", "enabled", Value),
-            ("TLS_CERT_FILE", NOT_SET, File),
-            ("TLS_KEY_FILE", NOT_SET, File),
-            ("OUTBOUND_TLS", "required", Value),
-            ("CA_BUNDLE_FILE", NOT_SET, File),
-        ],
-    ),
-    (
-        "Authentication",
-        &[
-            ("AUTH_MODE", "static", Value),
-            ("REQUIRE_UID", "true", Value),
-            ("TOKEN_TTL_SECS", "3600", Value),
-            ("TOKEN_REVOCATION_CHECK", "false", Value),
-            ("STATIC_TOKENS", NOT_SET, Secret),
-            ("STATIC_TOKEN_FILE", NOT_SET, File),
-            ("TOKEN_SECRET", NOT_SET, Secret),
-            ("TOKEN_SECRET_FILE", NOT_SET, File),
-        ],
-    ),
-    (
-        "Console",
-        &[
-            ("CONSOLE_SESSIONS", "legacy", Value),
-            ("CONSOLE_SESSION_IDLE_SECS", "1800", Value),
-            ("CONSOLE_SESSION_MAX_SECS", "28800", Value),
-            ("CONSOLE_COOKIE_SECURE", "true", Value),
-            ("CONSOLE_PUBLIC_URL", NOT_SET, Url),
-            ("CONSOLE_AUTH", "token", Value),
-            ("CONSOLE_OIDC_ISSUER", NOT_SET, Url),
-            ("CONSOLE_OIDC_AUDIENCE", NOT_SET, Value),
-            ("CONSOLE_OIDC_JWKS_URL", "OIDC discovery in proxy mode", Url),
-            ("CONSOLE_PROXY_TOKEN_HEADER", "authorization", Value),
-            ("CONSOLE_PROXY_SIGN_OUT_URL", NOT_SET, Url),
-            ("CONSOLE_IDENTITY_MAP_FILE", NOT_SET, File),
-            (
-                "CONSOLE_TOKEN_SIGN_IN",
-                "enabled in token mode; disabled in proxy mode",
-                Value,
-            ),
-            ("CONSOLE_MATRIX_SHARED", "enabled", Value),
-        ],
-    ),
-    (
-        "Matrix connection",
-        &[
-            ("MATRIX_BASE_URL", NOT_SET, Url),
-            ("MATRIX_CONTROL_URL", "uses the base URL", Url),
-            ("MATRIX_TOKEN", NOT_SET, Secret),
-            ("MATRIX_CONSOLE_TOKEN_REF", NOT_SET, Secret),
-        ],
-    ),
-    (
-        "Limits",
-        &[
-            ("MAX_CONCURRENCY", "512", Value),
-            ("CONTROL_RESERVE", "0", Value),
-            ("HEAVY_CONCURRENCY", "0", Value),
-            ("INTERACTION_BODY_MAX", "32768", Value),
-            ("IDEMPOTENCY_TTL_SECS", "86400", Value),
-            ("REGISTRY_TTL_SECS", "15", Value),
-            ("SESSION_IDLE_TTL_SECS", "0", Value),
-            ("EVIDENCE_PURGE_INTERVAL_SECS", "0", Value),
-        ],
-    ),
-    (
-        "Token budgets",
-        &[
-            ("MAX_TOKENS_TURN_COMPLETION", "2048", Value),
-            ("MAX_TOKENS_QUERY_EXPANSION", "256", Value),
-            ("MAX_TOKENS_COMPLETE_DEFAULT", "1024", Value),
-            ("MAX_TOKENS_HEALTHAI_PROBE", "512", Value),
-            ("MAX_TOKENS_HIERARCHY_CLASSIFIER", "32", Value),
-            ("MAX_TOKENS_HIERARCHY_INTENT", "480", Value),
-            ("MAX_TOKENS_RUNBOOK_ADVISORY", "2048", Value),
-            ("MAX_TOKENS_AUTHORING_ASSIST", "8192", Value),
-        ],
-    ),
-    (
-        "Fleet",
-        &[
-            ("INSTANCE_ID", "host name or generated ID", Value),
-            ("REPLICA_COUNT", "1", Value),
-            ("DEPLOYMENT_PLANE", "rest", Value),
-            ("DEPLOYMENT_REVISION", "local", Value),
-            ("DEPLOYMENT_ENVIRONMENT_ID", "local", Value),
-        ],
-    ),
-    (
-        "Source store",
-        &[
-            ("SOURCE_STORE", "mem on memory; az on PostgreSQL", Value),
-            ("AZURE_STORAGE_ACCOUNT", NOT_SET, Value),
-            ("AZURE_BLOB_CONTAINER", "sources", Value),
-            ("BLOB_AUTH", "managed_identity", Value),
-            ("BLOB_SAS_REF", NOT_SET, Reference),
-            ("AZURE_CLIENT_ID", NOT_SET, Value),
-            ("AZURE_BLOB_ENDPOINT", NOT_SET, Url),
-            ("S3_BUCKET", NOT_SET, Value),
-            (
-                "S3_REGION",
-                "AWS environment or us-east-1 with a custom endpoint",
-                Value,
-            ),
-            ("S3_ENDPOINT", NOT_SET, Url),
-            ("S3_FORCE_PATH_STYLE", "true with a custom endpoint", Value),
-            ("S3_ACCESS_KEY_ID", NOT_SET, Secret),
-            ("S3_SECRET_KEY_REF", NOT_SET, Reference),
-            ("GCS_BUCKET", NOT_SET, Value),
-            ("GCS_CREDENTIALS_REF", NOT_SET, Reference),
-            ("FILE_ROOT", NOT_SET, Directory),
-        ],
-    ),
-    (
-        "Document intelligence",
-        &[
-            ("DOCINTEL", "none", Value),
-            ("DOCINTEL_ENDPOINT", NOT_SET, Url),
-            ("DOCINTEL_AUTH", "managed_identity", Value),
-            ("DOCINTEL_KEY_REF", NOT_SET, Reference),
-            ("DOCINTEL_MODEL", "prebuilt-read", Value),
-            ("DOCINTEL_MAX_BYTES", "104857600", Value),
-            ("DOCINTEL_TIMEOUT_SECS", "180", Value),
-        ],
-    ),
-    (
-        "PDF extraction",
-        &[
-            ("PDF_EXTRACTION", "inline", Value),
-            ("PDF_EXTRACTION_MEMORY_MIB", "512", Value),
-            ("PDF_EXTRACTION_CPU_SECS", "30", Value),
-            ("PDF_EXTRACTION_TIMEOUT_SECS", "60", Value),
-            ("PDF_EXTRACTION_MAX_OUTPUT_MIB", "64", Value),
-            ("PDF_EXTRACTION_CONCURRENCY", "2", Value),
-            ("PDF_EXTRACTION_QUEUE_SECS", "120", Value),
-            ("PDF_EXTRACTION_ESCALATE_OVER_BUDGET", "false", Value),
-            ("PDF_EXTRACTION_DEFERRED", "skip", Value),
-        ],
-    ),
-    (
-        "Indexing and datastore",
-        &[
-            ("INDEX_RECIPE", "legacy", Value),
-            ("RETRIEVAL_MODE", "postgres", Value),
-            ("DATASTORE_DIRECT_SPOOL", "off", Value),
-            ("DATASTORE_DIRECT_SPOOL_SOURCES", "2", Value),
-            ("DATASTORE_DIRECT_PREPARATION_BYTES", "268435456", Value),
-            ("DATASTORE_DIRECT_SPOOL_BYTES", "8589934592", Value),
-            ("DATASTORE_DIRECT_SEAL_BYTES", NOT_SET, Value),
-            ("DATASTORE_BUILDER", "disabled", Value),
-            ("DATASTORE_BUILDER_POLL_MS", "5000", Value),
-            ("DATASTORE_JOB_SCHEDULING", "fifo", Value),
-            (
-                "DATASTORE_JOB_EVENTS_PER_TENANT",
-                "database retention policy",
-                Value,
-            ),
-            ("DATASTORE_JOB_LEASE_SECS", "600", Value),
-            ("DATASTORE_ARTIFACT_STORE", "file", Value),
-            ("DATASTORE_ARTIFACT_ROOT", NOT_SET, Directory),
-            ("DATASTORE_ARTIFACT_CONTAINER", "indexes", Value),
-            ("DATASTORE_ARTIFACT_PREFIX", "v1", Value),
-            ("DATASTORE_LOCAL_ROOT", NOT_SET, Directory),
-            ("DATASTORE_STAGING_ROOT", NOT_SET, Directory),
-            ("DATASTORE_QUERY_TIMEOUT_MS", "5000", Value),
-            ("DATASTORE_PIN_HORIZON", NOT_SET, Value),
-            ("DATASTORE_ALLOW_SHORT_PIN_HORIZON", "false", Value),
-            ("DATASTORE_RETIRED_RETENTION", NOT_SET, Value),
-            ("DATASTORE_RECONCILE_INTERVAL_SECS", "60", Value),
-            ("DATASTORE_L1_HIGH_WATERMARK", "8589934592", Value),
-            ("DATASTORE_L1_LOW_WATERMARK", "6442450944", Value),
-            ("DATASTORE_SHADOW_SAMPLE_RATE", "0", Value),
-            ("DATASTORE_SHADOW_MAX_CONCURRENT", "2", Value),
-            ("DATASTORE_L0_OPEN_SHARDS", "8", Value),
-            ("DATASTORE_ROLLOUT_REFRESH_MS", "15000", Value),
-            ("DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS", "120000", Value),
-            ("DATASTORE_VECTOR_APPROX_THRESHOLD", NOT_SET, Value),
-            ("ARTIFACT_DAMAGE_MODE", NOT_SET, Value),
-            ("ARTIFACT_DAMAGE_REPLICAS", NOT_SET, Value),
-            ("ARTIFACT_DAMAGE_SINGLE_INTERVAL_SECS", NOT_SET, Value),
-            ("ARTIFACT_VERIFIER_KEY_FILE", NOT_SET, File),
-        ],
-    ),
-    (
-        "Inference and providers",
-        &[
-            ("INFERENCE", "disabled", Value),
-            ("INFERENCE_CONCURRENCY", "8", Value),
-            ("MANAGED_PROVIDER_DIAGNOSTICS", "false", Value),
-            ("SECRET_ANTHROPIC", NOT_SET, Secret),
-            ("SECRET_OPENAI", NOT_SET, Secret),
-            ("SECRET_OPENROUTER", NOT_SET, Secret),
-        ],
-    ),
-    (
-        "MCP",
-        &[
-            ("MCP", "disabled", Value),
-            ("MCP_ALLOWED_ORIGINS", NOT_SET, Value),
-            ("MCP_MAX_CONCURRENCY", "0", Value),
-            ("MCP_PAID_TOOLS", "disabled", Value),
-            ("MCP_EXECUTION", "enabled", Value),
-            ("MCP_RESULT_MAX_BYTES", "262144", Value),
-            ("MCP_INPUT_MAX_BYTES", "1048576", Value),
-            ("MCP_AUDIT_DEADLINE_MS", "2000", Value),
-            ("MCP_CALL_DEADLINE_SECS", "300", Value),
-            ("MCP_KEY_MAX_VALIDITY_SECS", "86400", Value),
-            ("MCP_GENERATION_POLICY", NOT_SET, File),
-        ],
-    ),
-    (
-        "Platform and logging",
-        &[
-            ("AUTHORITY_PROFILE", "legacy", Value),
-            ("PLATFORM_CONFIG_FILE", NOT_SET, File),
-            ("LOG", "info", Value),
-            ("LOG_FORMAT", "pretty", Value),
-        ],
-    ),
-];
-
-const EXCLUDED: &[(&str, &str)] = &[
-    (
-        "MATRIX_ADMIN_URL",
-        "Legacy Matrix console link; removed with the standalone console.",
-    ),
-    (
-        "CONSOLE_BOOTSTRAP",
-        "Bootstrap sign-in is delivered by S-07.",
-    ),
-];
 
 impl StartupSettings {
     pub(crate) fn capture(
@@ -294,7 +24,6 @@ impl StartupSettings {
         index_build_metrics: bool,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Self {
-        let get = |key: &str| lookup(&format!("MUNARIUM_{key}"));
         let mut effective: BTreeMap<&str, String> = BTreeMap::new();
         macro_rules! config_values {
             ($($name:literal => $value:expr),+ $(,)?) => {
@@ -405,10 +134,13 @@ impl StartupSettings {
         }
 
         let mut groups = BTreeMap::new();
-        for (group, entries) in INVENTORY {
+        for (group, entries) in console_groups() {
             let mut rows = Vec::new();
-            for &(name, default, class) in *entries {
-                let input = get(name);
+            for spec in entries {
+                let name = spec.key;
+                let default = spec.console_default;
+                let class = spec.display;
+                let input = lookup(spec.name);
                 let raw = input.as_deref().map(str::trim).filter(|v| !v.is_empty());
                 let from_profile =
                     platform.is_some() && matches!(name, "TLS" | "TLS_CERT_FILE" | "TLS_KEY_FILE");
@@ -466,17 +198,24 @@ impl StartupSettings {
                         }
                     }
                 }
-                rows.push(row(&format!("MUNARIUM_{name}"), value, default, source));
+                rows.push(row(
+                    spec.name,
+                    value,
+                    default,
+                    source,
+                    spec.restart_required,
+                ));
             }
-            if let ("Transport", Some(profile)) = (*group, platform) {
+            if let ("Transport", Some(profile)) = (group, platform) {
                 rows.push(row(
                     "Platform client CA file",
                     file_value(Some(&profile.client_ca_file), false),
                     NOT_SET,
                     "set by the platform profile",
+                    true,
                 ));
             }
-            groups.insert(*group, rows);
+            groups.insert(group, rows);
         }
         Self { groups }
     }
@@ -484,19 +223,20 @@ impl StartupSettings {
     pub(super) fn html(&self, cfg: &Config, tenant: &str, proxy: Option<&ProxySignIn>) -> String {
         let mut html = String::new();
         let jwks = proxy.and_then(|proxy| proxy.verifier.jwks_url());
-        for (group, entries) in INVENTORY {
+        for (group, entries) in console_groups() {
             let mut rows = std::borrow::Cow::Borrowed(self.groups[group].as_slice());
             if let Some((url, source)) = &jwks {
                 if let Some(index) = entries
                     .iter()
-                    .position(|(name, _, _)| *name == "CONSOLE_OIDC_JWKS_URL")
+                    .position(|spec| spec.key == "CONSOLE_OIDC_JWKS_URL")
                 {
-                    let (name, default, _) = entries[index];
+                    let spec = entries[index];
                     rows.to_mut()[index] = row(
-                        &format!("MUNARIUM_{name}"),
+                        spec.name,
                         super::esc(&public_address(url.as_str(), true)),
-                        default,
+                        spec.console_default,
                         source,
+                        spec.restart_required,
                     );
                 }
             }
@@ -505,28 +245,28 @@ impl StartupSettings {
                 super::esc(group),
                 super::table(&rows)
             ));
-            if *group == "Authentication" {
+            if group == "Authentication" {
                 if let AuthMode::Static(tokens) = &cfg.auth {
-                    let count = |role| {
+                    let count = |role: StaticRole| {
                         tokens
                             .iter()
-                            .filter(|(_, id, r)| id == tenant && r == role)
+                            .filter(|(_, id, r)| id == tenant && *r == role)
                             .count()
                     };
                     html.push_str(&format!(
                         "<p>Static tokens for this tenant by role: {} mgmt, {} rw, {} ro.</p>",
-                        count("mgmt"),
-                        count("rw"),
-                        count("ro")
+                        count(StaticRole::Mgmt),
+                        count(StaticRole::Rw),
+                        count(StaticRole::Ro)
                     ));
                 }
             }
         }
         html.push_str("<h2>Settings outside this page</h2><dl>");
-        for (name, why) in EXCLUDED {
+        for (spec, why) in CONSOLE_EXCLUSIONS {
             html.push_str(&format!(
-                "<dt><code>MUNARIUM_{}</code></dt><dd>{}</dd>",
-                super::esc(name),
+                "<dt><code>{}</code></dt><dd>{}</dd>",
+                super::esc(spec.name),
                 super::esc(why),
             ));
         }
@@ -641,8 +381,10 @@ mod tests {
         const MARKER: &str = "s16marker-credential-DO-NOT-RENDER";
         let directory = tempfile::tempdir().unwrap();
         let mut input = BTreeMap::new();
-        for (_, entries) in INVENTORY {
-            for &(name, _, display) in *entries {
+        for (_, entries) in console_groups() {
+            for spec in entries {
+                let name = spec.key;
+                let display = spec.display;
                 match display {
                     Secret | Reference => {
                         input.insert(format!("MUNARIUM_{name}"), MARKER.to_owned());
@@ -667,8 +409,8 @@ mod tests {
         config.database_url = Some(format!("postgres://user:{MARKER}@database.invalid/db"));
         config.token_secret = Some(MARKER.as_bytes().into());
         config.auth = AuthMode::Static(vec![
-            (MARKER.into(), "tenant-a".into(), "mgmt".into()),
-            (MARKER.into(), "tenant-b".into(), "rw".into()),
+            (MARKER.into(), "tenant-a".into(), StaticRole::Mgmt),
+            (MARKER.into(), "tenant-b".into(), StaticRole::Rw),
         ]);
         let snapshot = capture(&config, |name| input.get(name).cloned());
         drop(directory);

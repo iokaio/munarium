@@ -770,7 +770,7 @@ mod tests {
         AdminCtx {
             tenant: TenantCtx {
                 tenant_id: "t".into(),
-                role: "mgmt".into(),
+                role: crate::config::ServerRole::Mgmt,
                 disabled_mode: false,
             },
             view_only: false,

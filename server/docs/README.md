@@ -29,6 +29,7 @@ and API references when applying them to a new deployment.
 | [Compliance readiness](security/compliance-readiness.md) | Candidate control topics, repository evidence and operating receipts to collect |
 | [model-evidence.md](concepts/model-evidence.md) | Model-only evidence envelopes, citation validation and adversarial boundary fixtures |
 | [Citation locators](reference/citation-locators.md) | Precision and gaps for document hits, answer references, session citations and sealed evidence |
+| [Settings reference](reference/settings.md) | Generated Server environment settings with types, defaults, secret handling and restart requirements |
 | [wire-compatibility.md](reference/wire-compatibility.md) | Integer carriers and store limits, unknown-field/presence policy, SDK boundaries and P11 compatibility evidence |
 | [panic-boundaries.md](panic-boundaries.md) | The production panic policy: the enforced lints and their two exemptions, lock-poisoning decisions, and the P15 inventory of fixed sites and silent defaults |
 | [embedded-support.md](embedded-support.md) | Which crates are supported Rust libraries (D5): the embedded datastore's declared surface, feature sets, minimum compiler and how its isolated consumer qualifies them; every other crate is internal |

@@ -1354,7 +1354,11 @@ mod tests {
         let pki = RunPki::generate();
         let stub = stubs::matrix(&pki, Transport::Tls, Condition::Unavailable).await;
         let tenant = format!("s09-{}", uuid::Uuid::new_v4().simple());
-        let auth = AuthMode::Static(vec![(MGMT_TOKEN.into(), tenant, "mgmt".into())]);
+        let auth = AuthMode::Static(vec![(
+            MGMT_TOKEN.into(),
+            tenant,
+            crate::config::StaticRole::Mgmt,
+        )]);
         let mut config =
             crate::providers_api::usage_tests::test_config(Some(database_url), auth, false);
         let _token_file = configure(&mut config, &pki, &stub).unwrap();

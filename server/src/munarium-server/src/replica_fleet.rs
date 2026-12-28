@@ -889,7 +889,11 @@ mod pg_tests {
     async fn replica(url: &str, env: &str, count: u32, sessions: bool) -> Arc<AppState> {
         let base = crate::providers_api::usage_tests::test_state_with_auth(
             Some(url.to_string()),
-            AuthMode::Static(vec![("admin".into(), "fleet".into(), "mgmt".into())]),
+            AuthMode::Static(vec![(
+                "admin".into(),
+                "fleet".into(),
+                crate::config::StaticRole::Mgmt,
+            )]),
         )
         .await;
         let mut config = base.config.clone();

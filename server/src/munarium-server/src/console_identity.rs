@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The shared Server/Matrix operator mapping format and Server's reload policy.
 
+use crate::config::{ServerRole, StaticRole};
 use crate::console_oidc::Claims;
 use crate::dashboard::{ConsoleRole, Operator, SignInKind};
 use crate::state::TenantCtx;
@@ -87,10 +88,7 @@ impl Mapping {
             rule.tenant = rule.tenant.trim().to_owned();
             if rule.tenant.is_empty()
                 || rule.selector.parts().1.trim().is_empty()
-                || rule
-                    .matrix
-                    .iter()
-                    .any(|r| !matches!(r.as_str(), "rw" | "ro" | "mgmt"))
+                || rule.matrix.iter().any(|r| StaticRole::parse(r).is_none())
             {
                 return None;
             }
@@ -125,7 +123,10 @@ impl Mapping {
         })?;
         let ctx = TenantCtx {
             tenant_id: tenant.to_owned(),
-            role: role.as_str().to_owned(),
+            role: match role {
+                ConsoleRole::Mgmt => ServerRole::Mgmt,
+                ConsoleRole::View => ServerRole::View,
+            },
             disabled_mode: false,
         };
         let display = claims.display();

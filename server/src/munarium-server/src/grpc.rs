@@ -3,6 +3,7 @@
 //! convert proto <-> DTO at the boundary and call the SAME service layer as
 //! REST — conformance diffs the two planes.
 
+use crate::config::ServerRole;
 use crate::error::to_status;
 use crate::service;
 use crate::state::{request_hash, AppState};
@@ -18,7 +19,7 @@ use tonic::{Request, Response, Status};
 
 pub struct Ctx {
     pub tenant_id: String,
-    pub role: String,
+    pub role: ServerRole,
     pub store: Arc<dyn StorageBackend>,
 }
 
@@ -28,7 +29,7 @@ impl Ctx {
     }
 
     fn require_rw(&self) -> Result<(), Status> {
-        if self.role == "rw" {
+        if self.role == ServerRole::Rw {
             Ok(())
         } else {
             Err(to_status(&KernelError::Forbidden(format!(

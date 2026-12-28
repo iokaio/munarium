@@ -201,6 +201,32 @@ enum MethodKind {
     Post,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MatrixPlaneRole {
+    Control,
+    Query,
+    All,
+}
+
+impl MatrixPlaneRole {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "control" => Some(Self::Control),
+            "query" => Some(Self::Query),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    fn serves(self, plane: Plane) -> bool {
+        match plane {
+            Plane::Any => true,
+            Plane::Control => matches!(self, Self::Control | Self::All),
+            Plane::Query => matches!(self, Self::Query | Self::All),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum ActionRole {
     Rw,
@@ -213,6 +239,16 @@ impl ActionRole {
             Self::Rw => "rw",
             Self::Mgmt => "mgmt",
         }
+    }
+
+    pub(crate) fn granted_in(self, roles: &[String]) -> bool {
+        let required = match self {
+            Self::Rw => crate::config::StaticRole::Rw,
+            Self::Mgmt => crate::config::StaticRole::Mgmt,
+        };
+        roles
+            .iter()
+            .any(|granted| crate::config::StaticRole::parse(granted) == Some(required))
     }
 }
 
@@ -253,8 +289,7 @@ impl Operation {
             .ok_or_else(|| missing("unified console"))?;
         let serves_plane = match self.plane {
             Plane::Any => true,
-            Plane::Control => matches!(version.role.as_str(), "control" | "all"),
-            Plane::Query => matches!(version.role.as_str(), "query" | "all"),
+            plane => MatrixPlaneRole::parse(&version.role).is_some_and(|role| role.serves(plane)),
         };
         if !serves_plane {
             return Err(missing(match self.plane {
@@ -700,14 +735,14 @@ impl Client {
             return Ok((response, None));
         }
         let identity = self.identity(endpoint, admin, &creds, id, true).await?;
-        if let Some(role) = role
-            .map(ActionRole::as_str)
-            .filter(|role| !identity.roles.iter().any(|granted| granted == role))
-        {
+        if let Some(role) = role.filter(|role| !role.granted_in(&identity.roles)) {
             return Err(refused(
                 id,
                 "forbidden",
-                &format!("This Matrix credential does not grant the {role} role."),
+                &format!(
+                    "This Matrix credential does not grant the {} role.",
+                    role.as_str()
+                ),
             ));
         }
         let response = self.send(endpoint, call, id, Some(&creds), write).await?;

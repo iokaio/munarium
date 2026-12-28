@@ -58,9 +58,21 @@ async fn post_denial_rebuild_has_rest_and_grpc_parity() {
     let state = crate::providers_api::usage_tests::test_state_with_auth(
         Some(url),
         crate::config::AuthMode::Static(vec![
-            ("admin".into(), tenant.clone(), "mgmt".into()),
-            ("reader".into(), tenant.clone(), "ro".into()),
-            ("writer".into(), tenant.clone(), "rw".into()),
+            (
+                "admin".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Mgmt,
+            ),
+            (
+                "reader".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Ro,
+            ),
+            (
+                "writer".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Rw,
+            ),
         ]),
     )
     .await;
@@ -356,10 +368,26 @@ async fn retention_authority_sessions_and_provider_effect_denial() {
     let state = crate::providers_api::usage_tests::test_state_with_auth(
         Some(url),
         crate::config::AuthMode::Static(vec![
-            ("admin".into(), tenant.clone(), "mgmt".into()),
-            ("reader".into(), tenant.clone(), "ro".into()),
-            ("writer".into(), tenant.clone(), "rw".into()),
-            ("other".into(), format!("other-{tenant}"), "mgmt".into()),
+            (
+                "admin".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Mgmt,
+            ),
+            (
+                "reader".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Ro,
+            ),
+            (
+                "writer".into(),
+                tenant.clone(),
+                crate::config::StaticRole::Rw,
+            ),
+            (
+                "other".into(),
+                format!("other-{tenant}"),
+                crate::config::StaticRole::Mgmt,
+            ),
         ]),
     )
     .await;

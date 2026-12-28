@@ -547,7 +547,11 @@ mod tests {
     async fn admin_requires_mgmt_and_login_page_is_public() {
         // Static auth: without a cookie or bearer, /admin redirects to login.
         let mut cfg = test_config();
-        cfg.auth = AuthMode::Static(vec![("m".into(), "t".into(), "mgmt".into())]);
+        cfg.auth = AuthMode::Static(vec![(
+            "m".into(),
+            "t".into(),
+            crate::config::StaticRole::Mgmt,
+        )]);
         let state = AppState::new(cfg).await.expect("state");
         let resp = crate::rest::router(state.clone())
             .oneshot(

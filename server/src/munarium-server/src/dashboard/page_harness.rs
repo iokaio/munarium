@@ -602,8 +602,16 @@ fn listener_transport(listener: Listener) -> crate::listener_tls::Transport {
 
 fn auth() -> AuthMode {
     AuthMode::Static(vec![
-        (MGMT_TOKEN.into(), TENANT.into(), "mgmt".into()),
-        (RW_TOKEN.into(), TENANT.into(), "rw".into()),
+        (
+            MGMT_TOKEN.into(),
+            TENANT.into(),
+            crate::config::StaticRole::Mgmt,
+        ),
+        (
+            RW_TOKEN.into(),
+            TENANT.into(),
+            crate::config::StaticRole::Rw,
+        ),
     ])
 }
 
@@ -1351,7 +1359,11 @@ mod tests {
         let other_tenant = format!("{tenant}-other");
         let config = crate::providers_api::usage_tests::test_config(
             Some(database_url),
-            AuthMode::Static(vec![(MGMT_TOKEN.into(), tenant.clone(), "mgmt".into())]),
+            AuthMode::Static(vec![(
+                MGMT_TOKEN.into(),
+                tenant.clone(),
+                crate::config::StaticRole::Mgmt,
+            )]),
             false,
         );
         let state = AppState::new(config).await.unwrap();
@@ -1575,10 +1587,26 @@ mod tests {
         let config = crate::providers_api::usage_tests::test_config(
             Some(url),
             AuthMode::Static(vec![
-                (MGMT_TOKEN.into(), tenant.clone(), "mgmt".into()),
-                (RW_TOKEN.into(), tenant.clone(), "rw".into()),
-                ("s15-other-rw".into(), other.clone(), "rw".into()),
-                ("s15-other-mgmt".into(), other.clone(), "mgmt".into()),
+                (
+                    MGMT_TOKEN.into(),
+                    tenant.clone(),
+                    crate::config::StaticRole::Mgmt,
+                ),
+                (
+                    RW_TOKEN.into(),
+                    tenant.clone(),
+                    crate::config::StaticRole::Rw,
+                ),
+                (
+                    "s15-other-rw".into(),
+                    other.clone(),
+                    crate::config::StaticRole::Rw,
+                ),
+                (
+                    "s15-other-mgmt".into(),
+                    other.clone(),
+                    crate::config::StaticRole::Mgmt,
+                ),
             ]),
             false,
         );

@@ -332,18 +332,20 @@ async fn admin_auth_as(
             }
         }
         return match auth {
-            Ok(ctx) if ctx.role == "mgmt" || ctx.disabled_mode => Ok(AdminCtx {
-                csrf: csrf_token(state, headers),
-                binding: state.boot_secret.clone(),
-                session: None,
-                bootstrap,
-                view_only: view_only_requested(headers),
-                tenant: ctx,
-                instance: state.config.instance_id.clone(),
-                store,
-                operator: None,
-                operator_token: None,
-            }),
+            Ok(ctx) if ctx.role == crate::config::ServerRole::Mgmt || ctx.disabled_mode => {
+                Ok(AdminCtx {
+                    csrf: csrf_token(state, headers),
+                    binding: state.boot_secret.clone(),
+                    session: None,
+                    bootstrap,
+                    view_only: view_only_requested(headers),
+                    tenant: ctx,
+                    instance: state.config.instance_id.clone(),
+                    store,
+                    operator: None,
+                    operator_token: None,
+                })
+            }
             _ => Err(Redirect::to("/admin/login").into_response()),
         };
     }
@@ -981,7 +983,7 @@ async fn authenticate_console_request(
         if proxy.token_sign_in {
             if let Some(bearer) = bearer {
                 if let Ok(tenant) = state.authenticate(Some(bearer)) {
-                    if tenant.role == "mgmt" && !tenant.disabled_mode {
+                    if tenant.role == crate::config::ServerRole::Mgmt && !tenant.disabled_mode {
                         let admin = AdminCtx {
                             csrf: csrf_token(state, headers),
                             binding: state.boot_secret.clone(),
@@ -2109,7 +2111,7 @@ async fn login_submit(
         Ok(ctx) if ctx.disabled_mode && !proxy_mode => {
             return token_signin(&state, &headers, ctx, token, None).await;
         }
-        Ok(ctx) if !ctx.disabled_mode && ctx.role == "mgmt" => ctx,
+        Ok(ctx) if !ctx.disabled_mode && ctx.role == crate::config::ServerRole::Mgmt => ctx,
         Ok(ctx) if !ctx.disabled_mode => {
             let response = if proxy_mode {
                 invalid_proxy_token()
@@ -2480,9 +2482,9 @@ mod tests {
     /// tenant ("w2") — the cross-tenant refusal needs it.
     fn static_auth() -> AuthMode {
         AuthMode::Static(vec![
-            ("m".into(), "t".into(), "mgmt".into()),
-            ("w".into(), "t".into(), "rw".into()),
-            ("w2".into(), "t2".into(), "rw".into()),
+            ("m".into(), "t".into(), crate::config::StaticRole::Mgmt),
+            ("w".into(), "t".into(), crate::config::StaticRole::Rw),
+            ("w2".into(), "t2".into(), crate::config::StaticRole::Rw),
         ])
     }
 
@@ -2563,7 +2565,11 @@ mod tests {
         let AuthMode::Static(mut tokens) = static_auth() else {
             unreachable!()
         };
-        tokens.push(("other-mgmt".into(), "t2".into(), "mgmt".into()));
+        tokens.push((
+            "other-mgmt".into(),
+            "t2".into(),
+            crate::config::StaticRole::Mgmt,
+        ));
         let state = state(AuthMode::Static(tokens)).await;
         let path = "/admin/runs/run-secret-marker/steps/3/approve/confirm";
         let form = "_csrf=csrf-secret-marker&plan=plan-secret-marker&confirm=confirm-secret-marker&rw_token=credential-secret-marker";
@@ -2664,7 +2670,7 @@ mod tests {
         use crate::console_audit::{self as audit, Completion, ReportQuery, ServerAction};
         let tenant = TenantCtx {
             tenant_id: format!("s05-audit-{}", uuid::Uuid::new_v4().simple()),
-            role: "mgmt".into(),
+            role: crate::config::ServerRole::Mgmt,
             disabled_mode: false,
         };
         let other = TenantCtx {
@@ -2835,7 +2841,7 @@ mod tests {
         let mut config = test_config(AuthMode::Static(vec![(
             "m".into(),
             tenant.clone(),
-            "mgmt".into(),
+            crate::config::StaticRole::Mgmt,
         )]));
         config.store = StoreKind::Postgres;
         config.database_url = Some(url);
@@ -3632,10 +3638,10 @@ mod tests {
         let tenant = format!("console-u4-{}", uuid::Uuid::new_v4().simple());
         let other = format!("{tenant}-other");
         let mut cfg = test_config(AuthMode::Static(vec![
-            ("m".into(), tenant.clone(), "mgmt".into()),
-            ("m2".into(), tenant.clone(), "mgmt".into()),
-            ("w".into(), tenant.clone(), "rw".into()),
-            ("mo".into(), other.clone(), "mgmt".into()),
+            ("m".into(), tenant.clone(), crate::config::StaticRole::Mgmt),
+            ("m2".into(), tenant.clone(), crate::config::StaticRole::Mgmt),
+            ("w".into(), tenant.clone(), crate::config::StaticRole::Rw),
+            ("mo".into(), other.clone(), crate::config::StaticRole::Mgmt),
         ]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
@@ -3866,11 +3872,11 @@ mod tests {
         let tenant = format!("console-approve-{}", uuid::Uuid::new_v4().simple());
         let other = format!("{tenant}-other");
         let mut cfg = test_config(AuthMode::Static(vec![
-            ("m".into(), tenant.clone(), "mgmt".into()),
-            ("m2".into(), tenant.clone(), "mgmt".into()),
-            ("w".into(), tenant.clone(), "rw".into()),
-            ("mo".into(), other.clone(), "mgmt".into()),
-            ("wo".into(), other.clone(), "rw".into()),
+            ("m".into(), tenant.clone(), crate::config::StaticRole::Mgmt),
+            ("m2".into(), tenant.clone(), crate::config::StaticRole::Mgmt),
+            ("w".into(), tenant.clone(), crate::config::StaticRole::Rw),
+            ("mo".into(), other.clone(), crate::config::StaticRole::Mgmt),
+            ("wo".into(), other.clone(), crate::config::StaticRole::Rw),
         ]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
@@ -4200,7 +4206,7 @@ mod tests {
         let mut cfg = test_config(AuthMode::Static(vec![(
             "m".into(),
             tenant.clone(),
-            "mgmt".into(),
+            crate::config::StaticRole::Mgmt,
         )]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
@@ -4419,8 +4425,8 @@ mod tests {
         let tenant = format!("console-u3-{}", uuid::Uuid::new_v4().simple());
         let quiet = format!("{tenant}-quiet");
         let mut cfg = test_config(AuthMode::Static(vec![
-            ("m".into(), tenant.clone(), "mgmt".into()),
-            ("mq".into(), quiet.clone(), "mgmt".into()),
+            ("m".into(), tenant.clone(), crate::config::StaticRole::Mgmt),
+            ("mq".into(), quiet.clone(), crate::config::StaticRole::Mgmt),
         ]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
@@ -4523,7 +4529,7 @@ mod tests {
         let mut cfg = test_config(AuthMode::Static(vec![(
             "m".into(),
             tenant.clone(),
-            "mgmt".into(),
+            crate::config::StaticRole::Mgmt,
         )]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
@@ -4697,8 +4703,12 @@ spec:
         };
         let tenant = format!("console-{prefix}-{}", uuid::Uuid::new_v4().simple());
         let mut cfg = test_config(AuthMode::Static(vec![
-            ("m".into(), tenant.clone(), "mgmt".into()),
-            ("mx".into(), format!("{tenant}-other"), "mgmt".into()),
+            ("m".into(), tenant.clone(), crate::config::StaticRole::Mgmt),
+            (
+                "mx".into(),
+                format!("{tenant}-other"),
+                crate::config::StaticRole::Mgmt,
+            ),
         ]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
@@ -5095,7 +5105,7 @@ spec:
         let mut cfg = test_config(AuthMode::Static(vec![(
             "m".into(),
             tenant.clone(),
-            "mgmt".into(),
+            crate::config::StaticRole::Mgmt,
         )]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
@@ -5318,7 +5328,7 @@ spec:
         let mut cfg = test_config(AuthMode::Static(vec![(
             "m".into(),
             tenant.clone(),
-            "mgmt".into(),
+            crate::config::StaticRole::Mgmt,
         )]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
@@ -5448,7 +5458,7 @@ spec:
         let mut cfg = test_config(AuthMode::Static(vec![(
             "m".into(),
             tenant.clone(),
-            "mgmt".into(),
+            crate::config::StaticRole::Mgmt,
         )]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
@@ -7232,7 +7242,7 @@ operators:
         let other = AppState::new(config(AuthMode::Static(vec![(
             "other".into(),
             "other-tenant".into(),
-            "mgmt".into(),
+            crate::config::StaticRole::Mgmt,
         )])))
         .await
         .unwrap();
@@ -7391,7 +7401,7 @@ operators:
         let recovered = AppState::new(config(AuthMode::Static(vec![(
             "replacement".into(),
             tenant.clone(),
-            "mgmt".into(),
+            crate::config::StaticRole::Mgmt,
         )])))
         .await
         .unwrap();
@@ -7429,7 +7439,7 @@ operators:
         let sessions_config = config(AuthMode::Static(vec![(
             "replacement".into(),
             tenant,
-            "mgmt".into(),
+            crate::config::StaticRole::Mgmt,
         )]));
         let state = AppState::new_with_console(sessions_config, ConsoleSessionSettings::enabled())
             .await
@@ -7777,9 +7787,9 @@ operators:
     #[tokio::test]
     async fn session_revocation_is_reviewed_then_confirmed() {
         let auth = AuthMode::Static(vec![
-            ("m".into(), "t".into(), "mgmt".into()),
-            ("m2".into(), "t".into(), "mgmt".into()),
-            ("mo".into(), "t2".into(), "mgmt".into()),
+            ("m".into(), "t".into(), crate::config::StaticRole::Mgmt),
+            ("m2".into(), "t".into(), crate::config::StaticRole::Mgmt),
+            ("mo".into(), "t2".into(), crate::config::StaticRole::Mgmt),
         ]);
         let state = sessions_state(auth, ConsoleSessionSettings::enabled()).await;
         let mine = sign_in(&state, "m").await;
@@ -7918,7 +7928,7 @@ operators:
     async fn pg_replica_in(
         url: &str,
         fleet: &str,
-        tokens: Vec<(String, String, String)>,
+        tokens: Vec<(String, String, crate::config::StaticRole)>,
         settings: ConsoleSessionSettings,
     ) -> Arc<AppState> {
         let mut cfg = test_config(AuthMode::Static(tokens));
@@ -7937,7 +7947,7 @@ operators:
     async fn pg_replica(
         url: &str,
         fleet: &str,
-        tokens: Vec<(String, String, String)>,
+        tokens: Vec<(String, String, crate::config::StaticRole)>,
         settings: ConsoleSessionSettings,
     ) -> Arc<AppState> {
         let state = pg_replica_in(url, fleet, tokens, settings).await;
@@ -7988,14 +7998,15 @@ operators:
         let fleet = test_fleet();
         let tenant = format!("console-u10-{}", uuid::Uuid::new_v4().simple());
         let other = format!("{tenant}-other");
-        let tok = |t: &str, ten: &str, r: &str| (t.to_string(), ten.to_string(), r.to_string());
+        let tok =
+            |t: &str, ten: &str, r: crate::config::StaticRole| (t.to_string(), ten.to_string(), r);
         let m = format!("m-{tenant}");
         let m2 = format!("m2-{tenant}");
         let mo = format!("mo-{tenant}");
         let tokens = vec![
-            tok(&m, &tenant, "mgmt"),
-            tok(&m2, &tenant, "mgmt"),
-            tok(&mo, &other, "mgmt"),
+            tok(&m, &tenant, crate::config::StaticRole::Mgmt),
+            tok(&m2, &tenant, crate::config::StaticRole::Mgmt),
+            tok(&mo, &other, crate::config::StaticRole::Mgmt),
         ];
         let enabled = ConsoleSessionSettings::enabled();
         let a = pg_replica(&url, &fleet, tokens.clone(), enabled).await;
@@ -8140,11 +8151,29 @@ operators:
         // Bound to the credential: a replica whose configuration no longer
         // has the token refuses its sessions; one that moved it to another
         // tenant or role does too.
-        let rotated = pg_replica(&url, &fleet, vec![tok(&m2, &tenant, "mgmt")], enabled).await;
+        let rotated = pg_replica(
+            &url,
+            &fleet,
+            vec![tok(&m2, &tenant, crate::config::StaticRole::Mgmt)],
+            enabled,
+        )
+        .await;
         assert!(!admitted(&rotated, &s1).await);
-        let moved = pg_replica(&url, &fleet, vec![tok(&m, &other, "mgmt")], enabled).await;
+        let moved = pg_replica(
+            &url,
+            &fleet,
+            vec![tok(&m, &other, crate::config::StaticRole::Mgmt)],
+            enabled,
+        )
+        .await;
         assert!(!admitted(&moved, &s1).await);
-        let demoted = pg_replica(&url, &fleet, vec![tok(&m, &tenant, "rw")], enabled).await;
+        let demoted = pg_replica(
+            &url,
+            &fleet,
+            vec![tok(&m, &tenant, crate::config::StaticRole::Rw)],
+            enabled,
+        )
+        .await;
         assert!(!admitted(&demoted, &s1).await);
         assert!(admitted(&a, &s1).await);
 
@@ -8184,7 +8213,7 @@ operators:
         let fleet = test_fleet();
         let tenant = format!("console-login1-{}", uuid::Uuid::new_v4().simple());
         let m = format!("m-{tenant}");
-        let tokens = vec![(m.clone(), tenant.clone(), "mgmt".to_string())];
+        let tokens = vec![(m.clone(), tenant.clone(), crate::config::StaticRole::Mgmt)];
         let enabled = pg_replica(
             &url,
             &fleet,
@@ -8316,7 +8345,7 @@ operators:
         let fleet = test_fleet();
         let tenant = format!("console-legacy-live-{}", uuid::Uuid::new_v4().simple());
         let m = format!("m-{tenant}");
-        let tokens = vec![(m.clone(), tenant.clone(), "mgmt".to_string())];
+        let tokens = vec![(m.clone(), tenant.clone(), crate::config::StaticRole::Mgmt)];
         let long = ConsoleSessionSettings {
             idle_secs: 7_200,
             max_secs: 86_400,
@@ -8374,7 +8403,7 @@ operators:
     async fn fleet_replica(
         url: &str,
         fleet: &str,
-        tokens: Vec<(String, String, String)>,
+        tokens: Vec<(String, String, crate::config::StaticRole)>,
         settings: ConsoleSessionSettings,
         count: u32,
     ) -> Arc<AppState> {
@@ -8407,7 +8436,7 @@ operators:
         let fleet = test_fleet();
         let tenant = format!("console-fleet-{}", uuid::Uuid::new_v4().simple());
         let m = format!("m-{tenant}");
-        let tokens = vec![(m.clone(), tenant.clone(), "mgmt".to_string())];
+        let tokens = vec![(m.clone(), tenant.clone(), crate::config::StaticRole::Mgmt)];
         let enabled = ConsoleSessionSettings::enabled();
         let a = fleet_replica(&url, &fleet, tokens.clone(), enabled, 2).await;
         let b = fleet_replica(&url, &fleet, tokens.clone(), enabled, 2).await;
@@ -8565,8 +8594,8 @@ operators:
         let tenant = format!("console-u12-{}", uuid::Uuid::new_v4().simple());
         let other = format!("{tenant}-other");
         let mut cfg = test_config(AuthMode::Static(vec![
-            ("m".into(), tenant.clone(), "mgmt".into()),
-            ("mo".into(), other.clone(), "mgmt".into()),
+            ("m".into(), tenant.clone(), crate::config::StaticRole::Mgmt),
+            ("mo".into(), other.clone(), crate::config::StaticRole::Mgmt),
         ]));
         cfg.store = StoreKind::Postgres;
         cfg.database_url = Some(url);
@@ -8776,7 +8805,7 @@ operators:
         AdminCtx {
             tenant: TenantCtx {
                 tenant_id: "t".into(),
-                role: "mgmt".into(),
+                role: crate::config::ServerRole::Mgmt,
                 disabled_mode: false,
             },
             view_only: false,

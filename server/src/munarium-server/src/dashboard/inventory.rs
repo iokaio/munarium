@@ -1464,7 +1464,7 @@ pub(super) fn issue_form_for_test() -> String {
     let admin = super::AdminCtx {
         tenant: crate::state::TenantCtx {
             tenant_id: "t".into(),
-            role: "mgmt".into(),
+            role: crate::config::ServerRole::Mgmt,
             disabled_mode: false,
         },
         view_only: false,
