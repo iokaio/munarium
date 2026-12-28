@@ -41,6 +41,7 @@ and API references when applying them to a new deployment.
 | [1.6 console browser captures](design/server-ui-1.6/README.md) | Desktop and phone screenshots from the local browser tier |
 | [Unified console 1.6.0 plan](design/unified-console-1.6.0/README.md) | Proposed plan to make the Server console the single operator UI for Server, Matrix and Lens: navigation, [page specifications](design/unified-console-1.6.0/pages.md), [settings](design/unified-console-1.6.0/settings.md), [Matrix and Lens integration, sign-in and security](design/unified-console-1.6.0/integration.md), and the [work breakdown, tests and release plan](design/unified-console-1.6.0/work-breakdown.md) |
 | [Console proxy sign-on](design/console-proxy-sign-on.md) | 1.6.0 sign-on for the unified console through an authenticating OIDC proxy, with verified tokens, explicit identity mapping, operator identity passed to Matrix, and break-glass token sign-in |
+| [Code Mode decision record](design/code-mode-decision.md) | Proposed 1.7.0 decision record (CM1): the exception for agent-written code in `compute_evidence`, scope, five controls, `evidence` tool set, `derived` result contract, open decisions and withdrawal conditions |
 | [history/](history/README.md) | Dated pull-request history, editable diagrams, and separately labeled open follow-up work |
 
 ## API reference

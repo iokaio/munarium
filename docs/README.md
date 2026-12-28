@@ -210,6 +210,7 @@ disagrees with the code or the reference pages, the code is right.
 | [1.5.3 console review (input to the 1.6.0 plan)](../server/docs/design/console-ui-1.5.4/README.md) | Screenshots of every console page in 1.5.3, defects, gaps and the candidates that feed the 1.6.0 plan |
 | [Unified console 1.6.0 plan](../server/docs/design/unified-console-1.6.0/README.md) | Proposed plan for one operator console for Server, Matrix and Lens: pages, settings, identity, work units and release |
 | [Console proxy sign-on](../server/docs/design/console-proxy-sign-on.md) | 1.6.0 sign-on for the unified console through an authenticating proxy, with operator identity passed to Matrix |
+| [Code Mode decision record](../server/docs/design/code-mode-decision.md) | Proposed 1.7.0 decision record (CM1): the exception for agent-written code, scope, `evidence` tool set, result contract and open decisions |
 | [Artifact damage](../server/docs/design/artifact-damage.md) | Verifier identities, damage findings and repair clearance |
 | [PDF isolation measurements](../server/docs/design/pdf-isolation-measurements.md) | Isolated PDF extraction measurements and the frozen defaults |
 | [Repository handoffs](../server/docs/design/repository-handoffs.md) | Matrix reconciliation and Lens delivery |
