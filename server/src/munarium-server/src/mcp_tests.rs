@@ -907,7 +907,7 @@ async fn consolidated_tool_arguments_are_validated_before_admission() {
         ("list", json!({})),
         (
             "get_evidence",
-            json!({"evidence_id": "ev", "rows": {"limit": 201}}),
+            json!({"evidence_id": "ev", "rows": {"limit": 10_001}}),
         ),
         (
             "get_evidence",

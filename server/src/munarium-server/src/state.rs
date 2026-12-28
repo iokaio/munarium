@@ -150,6 +150,7 @@ pub struct AppState {
     /// the tenant is a column on every row and a parameter on every trait
     /// method, exactly as the source store treats it.
     evidence: Arc<dyn munarium_core::evidence::EvidenceStore>,
+    pub(crate) evidence_rows: crate::evidence_api::EvidenceRowCache,
     /// Daily token budget ledger (spending caps). Follows the ledger store
     /// like evidence does: a memory-ledger deployment gets the memory ledger
     /// (single replica by validation, so its mutex is the whole story), a
@@ -863,6 +864,7 @@ impl AppState {
             interactions_tx,
             sources,
             evidence,
+            evidence_rows: Default::default(),
             budgets,
             doc_intel,
             extractors,

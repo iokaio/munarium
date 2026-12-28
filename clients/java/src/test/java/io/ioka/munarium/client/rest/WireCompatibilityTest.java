@@ -10,9 +10,11 @@ import io.ioka.munarium.client.MunariumClientOptions;
 import io.ioka.munarium.client.ServerApiTransport;
 import io.ioka.munarium.client.errors.UnexpectedServerException;
 import io.ioka.munarium.client.grpc.GrpcTransport;
+import io.ioka.munarium.client.model.Evidence;
 import io.ioka.munarium.client.model.Json;
 import io.ioka.munarium.client.model.Ledger;
 import io.ioka.munarium.client.model.Providers;
+import io.ioka.munarium.client.planes.Params;
 import java.lang.reflect.InvocationTargetException;
 import java.net.InetSocketAddress;
 import java.math.BigInteger;
@@ -163,6 +165,47 @@ class WireCompatibilityTest {
         var events = Json.MAPPER.readValue("{\"claims\":[" + claim + "],\"findings\":[],\"head_seq\":1}",
                 Ledger.EventsOutcome.class);
         assertEquals(!status.equals("\"accepted\""), events.isDisputed());
+    }
+
+    @Test
+    void evidenceRowsPreserveNullAndEmptyStringInBothDirections() throws Exception {
+        var raw = "{\"evidence_id\":\"ev-wire-1\",\"from\":0,\"rows\":["
+                + "{\"region\":\"EMEA\",\"amount\":\"2770001.00\",\"note\":null},"
+                + "{\"region\":\"AMER\",\"amount\":null,\"note\":\"\"},"
+                + "{\"region\":\"APAC\",\"amount\":\"0.00\",\"note\":\"line 1\\n\\\"quoted\\\"\"}"
+                + "],\"total\":3,\"has_more\":false}";
+        var decoded = Json.MAPPER.readValue(raw, Evidence.EvidenceRows.class);
+        assertEquals("ev-wire-1", decoded.evidenceId());
+        assertEquals(0, decoded.from());
+        assertEquals(3, decoded.total());
+        assertFalse(decoded.hasMore());
+        assertTrue(decoded.rows().get(0).get("note").isNull());
+        assertTrue(decoded.rows().get(1).get("note").isTextual());
+        assertEquals("", decoded.rows().get(1).get("note").asText());
+        assertTrue(decoded.rows().get(1).get("amount").isNull());
+        assertEquals("line 1\n\"quoted\"", decoded.rows().get(2).get("note").asText());
+
+        var encoded = Json.MAPPER.writeValueAsBytes(decoded);
+        var roundTrip = Json.MAPPER.readValue(encoded, Evidence.EvidenceRows.class);
+        assertEquals(decoded, roundTrip);
+        var bridge = new ServerApiTransport.ApiResponse(200, "application/json", encoded).json();
+        assertTrue(bridge.get("rows").get(0).get("note").isNull());
+        assertEquals("", bridge.get("rows").get(1).get("note").asText());
+
+        withHead(raw, transport -> {
+            var overHttp = transport.evidenceRows("ev-wire-1", Params.EvidenceRowsQuery.all());
+            assertTrue(overHttp.rows().get(0).get("note").isNull());
+            assertEquals("", overHttp.rows().get(1).get("note").asText());
+        });
+
+        var oneColRaw = "{\"evidence_id\":\"ev-wire-one-col\",\"from\":0,"
+                + "\"rows\":[{\"text\":null},{\"text\":\"\"}],\"total\":2,\"has_more\":false}";
+        var oneCol = Json.MAPPER.readValue(oneColRaw, Evidence.EvidenceRows.class);
+        assertTrue(oneCol.rows().get(0).get("text").isNull());
+        assertEquals("", oneCol.rows().get(1).get("text").asText());
+        var oneColBack = Json.MAPPER.readValue(
+                Json.MAPPER.writeValueAsBytes(oneCol), Evidence.EvidenceRows.class);
+        assertEquals(oneCol, oneColBack);
     }
 
     private static void withHead(String body, java.util.function.Consumer<RestTransport> check)

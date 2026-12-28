@@ -2436,7 +2436,7 @@
           "evidence"
         ],
         "summary": "`GET /v1/evidence/{id}/rows?from=&limit=` — a bounded, audited window.",
-        "description": "Range-capped at 1000 rows and audited per call. Served for the canonical\nCSV form only: Parquet artifacts are sealed and replayed byte-for-byte but\nnot decoded here, because pulling a Parquet reader into the image to\npaginate rows is a large dependency for a convenience, and G1 — replay — is\nabout the bytes, which are intact either way.",
+        "description": "Range-capped at 10,000 rows and audited per call. Served for the canonical\nCSV form only: Parquet artifacts are sealed and replayed byte-for-byte but\nnot decoded here, because pulling a Parquet reader into the image to\npaginate rows is a large dependency for a convenience, and G1 — replay — is\nabout the bytes, which are intact either way.",
         "operationId": "get_rows",
         "parameters": [
           {
@@ -2452,7 +2452,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "default 100, capped at 1000",
+            "description": "default 100, capped at 10000",
             "required": false,
             "schema": {
               "type": "integer",
@@ -2470,7 +2470,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "CSV records keyed by manifest column name. From Server 1.7.0, a sealed NULL is JSON null and every other cell is a string, including the empty string.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2489,8 +2489,28 @@
               }
             }
           },
+          "409": {
+            "description": "manifest registered without committed bytes, or stored bytes fail hash or length verification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "410": {
             "description": "purged under its retention policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "evidence-malformed: sealed CSV is malformed or manifest has duplicate column names",
             "content": {
               "application/json": {
                 "schema": {

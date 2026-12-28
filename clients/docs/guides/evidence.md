@@ -25,7 +25,10 @@ capability token **dominates** the authorization class the manifest declares.
 | Operation | Route | Returns |
 |---|---|---|
 | get the manifest | `GET /v1/evidence/{id}` | the contract's `EvidenceManifest`, unwrapped — kind, source, contract or semantic-provider version, snapshot marker, completeness, the two hashes, retention |
-| read rows | `GET /v1/evidence/{id}/rows?from=&limit=` | canonical CSV rows, capped at 1000 per page, in the sealed order |
+| read rows | `GET /v1/evidence/{id}/rows?from=&limit=` | CSV rows in sealed order. Server 1.7.0 defaults to 100 rows and caps pages at 10,000 |
+
+Server 1.7.0 returns JSON `null` for sealed NULL and `""` for an empty string.
+All four SDKs represent both values. [Server row reference](../../../server/docs/api/rest.md#evidence-row-pages)
 
 A `200` on the manifest already means *committed*: a pending artifact answers
 `409`, a purged one `410` (`evidence-expired`) — the metadata survives a purge

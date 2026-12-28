@@ -44,13 +44,14 @@ use std::sync::Arc;
 use base64::Engine;
 use munarium_core::evidence::{
     EvidenceAccess, EvidenceArtifact, EvidenceGrant, EvidenceManifest, EvidenceState, SealOutcome,
-    DEFAULT_ROW_LIMIT, EVIDENCE_PATH_PREFIX, GRANT_TTL_SECS, INLINE_SEAL_MAX_BYTES, MAX_ROW_LIMIT,
-    MEDIA_TYPE_CSV,
+    DEFAULT_ROW_LIMIT, EVIDENCE_PATH_PREFIX, GRANT_TTL_SECS, INLINE_SEAL_MAX_BYTES,
+    MAX_ARTIFACT_BYTES, MAX_ROW_LIMIT, MEDIA_TYPE_CSV,
 };
 use munarium_core::sources::SourceKey;
 use munarium_core::KernelError;
 
 use crate::error::{ApiError, CustomError};
+use crate::evidence_csv::VerifiedCsvTable;
 
 /// Local alias, matching every other api module in this crate.
 pub type ApiResult<T> = std::result::Result<T, ApiError>;
@@ -488,16 +489,6 @@ pub async fn op_get_rows(
         ))));
     }
 
-    let key = SourceKey::new(
-        &access.tenant_id,
-        &artifact.blob_path,
-        trim_hash(&artifact.manifest.artifact_hash),
-    )
-    .map_err(ApiError::Mesh)?;
-    let bytes = state.source_store().get(&key).await?;
-    let text = String::from_utf8(bytes)
-        .map_err(|e| ApiError::Mesh(KernelError::Storage(format!("artifact is not UTF-8: {e}"))))?;
-
     let columns: Vec<&str> = artifact
         .manifest
         .schema
@@ -505,81 +496,134 @@ pub async fn op_get_rows(
         .iter()
         .map(|c| c.name.as_str())
         .collect();
+    validate_unique_column_names(&columns)?;
 
-    // The canonical CSV form: a header row, then data. The header is dropped
-    // and the manifest's column NAMES are used instead — the schema is the
-    // contract, and a header that disagreed with it would be the schema
-    // drifting silently.
-    let mut lines = text.lines();
-    let _header = lines.next();
-    // One pass: count every data row for `total` and keep only the page's
-    // lines. Collecting every line first made each page O(rows) in
-    // allocation on top of the whole-artifact read, on a route any
-    // evidence-scoped token can page through.
-    let mut total = 0usize;
-    let mut page_lines: Vec<&str> = Vec::with_capacity(limit.min(1000));
-    for line in lines.filter(|l| !l.is_empty()) {
-        if total >= from && page_lines.len() < limit {
-            page_lines.push(line);
-        }
-        total += 1;
-    }
-
-    let page: Vec<serde_json::Value> = page_lines
-        .into_iter()
-        .map(|line| {
-            let cells = split_csv_row(line);
-            let mut obj = serde_json::Map::new();
-            for (i, name) in columns.iter().enumerate() {
-                obj.insert(
-                    (*name).to_string(),
-                    cells
-                        .get(i)
-                        .map(|c| serde_json::Value::String(c.clone()))
-                        .unwrap_or(serde_json::Value::Null),
-                );
-            }
-            serde_json::Value::Object(obj)
-        })
-        .collect();
+    let key = SourceKey::new(
+        &access.tenant_id,
+        &artifact.blob_path,
+        trim_hash(&artifact.manifest.artifact_hash),
+    )
+    .map_err(ApiError::Mesh)?;
+    let table = state
+        .evidence_rows
+        .read(state, key, &artifact.manifest, columns.len())
+        .await?;
+    let page = table
+        .page(from, limit, &columns)
+        .map_err(|detail| ApiError::Custom(CustomError::evidence_malformed(detail)))?;
 
     Ok(munarium_api_types::EvidenceRowsResponse {
         evidence_id: artifact.evidence_id,
         from,
-        has_more: from + page.len() < total,
+        has_more: from + page.len() < table.total,
         rows: page,
-        total: Some(total),
+        total: Some(table.total),
     })
 }
 
-/// Split one canonical-CSV row: comma-separated, `"` quoting, `""` escaping.
-///
-/// Deliberately small rather than a CSV crate. canon@1 fixes the serialization
-/// this server has to read, so the general problem (embedded newlines, ragged
-/// dialects, BOMs) is not in scope — and a dependency that solved the general
-/// problem would also accept inputs canon@1 forbids.
-fn split_csv_row(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' if in_quotes => {
-                if chars.peek() == Some(&'"') {
-                    cur.push('"');
-                    chars.next();
-                } else {
-                    in_quotes = false;
-                }
+#[derive(Default)]
+pub(crate) struct EvidenceRowCache {
+    tables: std::sync::Mutex<CachedTables>,
+    // Only one cold read and verification at a time, while cache hits take
+    // the shorter tables lock and proceed independently of a cold read.
+    cold_read: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct CachedTables {
+    // Least recently used first. The index is intentionally small.
+    tables: std::collections::VecDeque<(SourceKey, Arc<VerifiedCsvTable>)>,
+    purge_generation: u64,
+}
+
+const CSV_CACHE_ENTRIES: usize = 16;
+const CSV_CACHE_BYTES: usize = MAX_ARTIFACT_BYTES + 32 * 1024 * 1024;
+
+impl CachedTables {
+    fn get(&mut self, key: &SourceKey) -> Option<Arc<VerifiedCsvTable>> {
+        let index = self.tables.iter().position(|(stored, _)| stored == key)?;
+        let entry = self.tables.remove(index)?;
+        let table = Arc::clone(&entry.1);
+        self.tables.push_back(entry);
+        Some(table)
+    }
+
+    fn insert(&mut self, key: SourceKey, table: Arc<VerifiedCsvTable>, generation: u64) {
+        let size = table.resident_bytes();
+        if generation != self.purge_generation || size > CSV_CACHE_BYTES {
+            return;
+        }
+        let mut used = size
+            + self
+                .tables
+                .iter()
+                .map(|(_, entry)| entry.resident_bytes())
+                .sum::<usize>();
+        while self.tables.len() == CSV_CACHE_ENTRIES || used > CSV_CACHE_BYTES {
+            let Some((_, removed)) = self.tables.pop_front() else {
+                return;
+            };
+            used -= removed.resident_bytes();
+        }
+        self.tables.push_back((key, table));
+    }
+}
+
+impl EvidenceRowCache {
+    fn tables(&self) -> std::sync::MutexGuard<'_, CachedTables> {
+        self.tables
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    async fn read(
+        &self,
+        state: &AppState,
+        key: SourceKey,
+        manifest: &EvidenceManifest,
+        width: usize,
+    ) -> ApiResult<Arc<VerifiedCsvTable>> {
+        if let Some(table) = self.tables().get(&key) {
+            return Ok(table);
+        }
+        let _cold_read = self.cold_read.lock().await;
+        let generation = {
+            let mut tables = self.tables();
+            if let Some(table) = tables.get(&key) {
+                return Ok(table);
             }
-            '"' => in_quotes = true,
-            ',' if !in_quotes => out.push(std::mem::take(&mut cur)),
-            other => cur.push(other),
+            tables.purge_generation
+        };
+
+        let bytes = state.source_store().get(&key).await?;
+        verify_bytes(manifest, &bytes)?;
+        let table = Arc::new(
+            VerifiedCsvTable::parse(bytes, width)
+                .map_err(|detail| ApiError::Custom(CustomError::evidence_malformed(detail)))?,
+        );
+        self.tables().insert(key, Arc::clone(&table), generation);
+        Ok(table)
+    }
+
+    fn discard(&self, key: &SourceKey) {
+        let mut tables = self.tables();
+        // A read already loading bytes when a purge occurs may finish, but
+        // it cannot put its table back into the cache after invalidation.
+        tables.purge_generation = tables.purge_generation.wrapping_add(1);
+        tables.tables.retain(|(stored, _)| stored != key);
+    }
+}
+
+fn validate_unique_column_names(columns: &[&str]) -> ApiResult<()> {
+    let mut seen = std::collections::HashSet::with_capacity(columns.len());
+    for name in columns {
+        if !seen.insert(*name) {
+            return Err(ApiError::Custom(CustomError::evidence_malformed(format!(
+                "manifest schema contains duplicate column name '{name}'"
+            ))));
         }
     }
-    out.push(cur);
-    out
+    Ok(())
 }
 
 /// Default row window when the caller does not ask.
@@ -647,6 +691,7 @@ pub async fn purge_once(state: &AppState, limit: usize) -> ApiResult<usize> {
             );
             continue;
         }
+        state.evidence_rows.discard(&key);
         match state
             .evidence()
             .mark_purged(&artifact.tenant, &artifact.evidence_id, &now)
@@ -704,6 +749,7 @@ pub async fn op_purge(state: &AppState, tenant: &str, evidence_id: &str) -> ApiR
     )
     .map_err(ApiError::Mesh)?;
     state.source_store().delete(&key).await?;
+    state.evidence_rows.discard(&key);
     Ok(state
         .evidence()
         .mark_purged(tenant, evidence_id, &now_rfc3339())
@@ -770,23 +816,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn csv_rows_split_on_the_canonical_form() {
-        assert_eq!(split_csv_row("a,b,c"), vec!["a", "b", "c"]);
-        assert_eq!(split_csv_row("a,,c"), vec!["a", "", "c"]);
-        // A quoted comma is one cell, not two — the difference between
-        // "Acme, Inc" being one counterparty and two.
-        assert_eq!(
-            split_csv_row(r#"a,"b,still b",c"#),
-            vec!["a", "b,still b", "c"]
-        );
-        // Doubled quotes are one literal quote.
-        assert_eq!(split_csv_row(r#""say ""hi""",z"#), vec![r#"say "hi""#, "z"]);
-        // Trailing empty cell survives; NULL vs empty is a distinction the
-        // whole structured-evidence plane exists to preserve.
-        assert_eq!(split_csv_row("a,"), vec!["a", ""]);
-    }
-
-    #[test]
     fn blob_paths_live_under_the_reserved_prefix() {
         let p = blob_path("ev-123");
         assert!(p.starts_with(EVIDENCE_PATH_PREFIX));
@@ -797,5 +826,31 @@ mod tests {
     fn the_stored_hash_drops_the_algorithm_prefix() {
         assert_eq!(trim_hash("sha256:abc"), "abc");
         assert_eq!(trim_hash("abc"), "abc");
+    }
+
+    #[test]
+    fn evidence_cache_evicts_least_recently_used_at_entry_bound() {
+        let mut cache = CachedTables::default();
+        let make_key = |i: usize| {
+            SourceKey::new(
+                "tenant-default",
+                &format!("evidence/ev-{i}"),
+                &format!("{i:064x}"),
+            )
+            .unwrap()
+        };
+        let make_table = || Arc::new(VerifiedCsvTable::parse(b"a\n1\n".to_vec(), 1).unwrap());
+
+        for i in 0..CSV_CACHE_ENTRIES {
+            cache.insert(make_key(i), make_table(), 0);
+        }
+        assert_eq!(cache.tables.len(), CSV_CACHE_ENTRIES);
+        // Touch entry 0 so entry 1 becomes least recently used.
+        assert!(cache.get(&make_key(0)).is_some());
+        cache.insert(make_key(CSV_CACHE_ENTRIES), make_table(), 0);
+        assert_eq!(cache.tables.len(), CSV_CACHE_ENTRIES);
+        assert!(cache.get(&make_key(0)).is_some());
+        assert!(cache.get(&make_key(1)).is_none());
+        assert!(cache.get(&make_key(CSV_CACHE_ENTRIES)).is_some());
     }
 }

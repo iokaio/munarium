@@ -44,6 +44,15 @@ the v1.4 behavior:
 - Every `ErrorInfo` may carry `retryable` and `retry_action` metadata (R11), as
   described in [errors.md](errors.md#retry-guidance).
 
+## Evidence row pages
+
+`ServerApiService/GetRows` forwards `evidence_id` as a path parameter and
+`from` and `limit` as query parameters. Its response body contains the same
+JSON bytes as the [REST page](rest.md#evidence-row-pages), including JSON
+`null` for a sealed NULL from Server 1.7.0. `evidence-malformed` is carried
+in `ErrorInfo.reason` with `INVALID_ARGUMENT`. The row operation is available
+through the full API bridge.
+
 ## The two gRPC planes
 
 Both serve the identical services — the conformance suite diffs their answers.

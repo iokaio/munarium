@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/// A validated CSV artifact with a byte offset every 64 data records. Sparse
+/// offsets keep even a table of single-byte NULL records cheap to index.
+pub(crate) struct VerifiedCsvTable {
+    text: String,
+    offsets: Vec<u32>,
+    pub(crate) total: usize,
+}
+
+const INDEX_STRIDE: usize = 64;
+
+impl VerifiedCsvTable {
+    pub(crate) fn parse(bytes: Vec<u8>, width: usize) -> Result<Self, String> {
+        let text =
+            String::from_utf8(bytes).map_err(|e| format!("sealed CSV is not valid UTF-8: {e}"))?;
+        if text.is_empty() {
+            return Err("sealed CSV is empty; expected a header record".into());
+        }
+        let mut pos = parse_record(&text, 0, width, None)
+            .map_err(|detail| format!("malformed CSV header: {detail}"))?;
+        let mut total = 0usize;
+        let mut offsets = Vec::new();
+        while pos < text.len() {
+            if total.is_multiple_of(INDEX_STRIDE) {
+                offsets.push(u32::try_from(pos).map_err(|_| "sealed CSV offset is too large")?);
+            }
+            pos = parse_record(&text, pos, width, None)
+                .map_err(|detail| format!("malformed CSV row {}: {detail}", total + 1))?;
+            total += 1;
+        }
+        Ok(Self {
+            text,
+            offsets,
+            total,
+        })
+    }
+
+    pub(crate) fn resident_bytes(&self) -> usize {
+        self.text.capacity() + self.offsets.capacity() * size_of::<u32>()
+    }
+
+    pub(crate) fn page(
+        &self,
+        from: usize,
+        limit: usize,
+        columns: &[&str],
+    ) -> Result<Vec<serde_json::Value>, String> {
+        if from >= self.total {
+            return Ok(Vec::new());
+        }
+        let mut pos = self.offsets[from / INDEX_STRIDE] as usize;
+        for _ in 0..from % INDEX_STRIDE {
+            pos = parse_record(&self.text, pos, columns.len(), None)?;
+        }
+        let count = limit.min(self.total - from);
+        let mut rows = Vec::with_capacity(count);
+        let mut cells = Vec::with_capacity(columns.len());
+        for _ in 0..count {
+            pos = parse_record(&self.text, pos, columns.len(), Some(&mut cells))?;
+            let row: serde_json::Map<_, _> = columns
+                .iter()
+                .zip(cells.drain(..))
+                .map(|(name, cell)| {
+                    let value = cell.map_or(serde_json::Value::Null, serde_json::Value::String);
+                    ((*name).to_string(), value)
+                })
+                .collect();
+            rows.push(serde_json::Value::Object(row));
+        }
+        Ok(rows)
+    }
+}
+
+/// Parse one record. Field boundaries are ASCII, so positions into the
+/// already validated UTF-8 text are character boundaries. An empty unquoted
+/// field is NULL, independent of how any other field is written.
+fn parse_record(
+    text: &str,
+    mut pos: usize,
+    width: usize,
+    mut out: Option<&mut Vec<Option<String>>>,
+) -> Result<usize, String> {
+    let bytes = text.as_bytes();
+    let mut fields = 0;
+    loop {
+        let quoted = bytes.get(pos) == Some(&b'"');
+        let (start, end) = if quoted {
+            pos += 1;
+            let start = pos;
+            let end = loop {
+                match bytes.get(pos) {
+                    Some(b'"') if bytes.get(pos + 1) == Some(&b'"') => pos += 2,
+                    Some(b'"') => break pos,
+                    Some(_) => pos += 1,
+                    None => return Err("unterminated quoted field".into()),
+                }
+            };
+            pos += 1;
+            (start, end)
+        } else {
+            let start = pos;
+            while let Some(byte) = bytes.get(pos) {
+                match byte {
+                    b',' | b'\n' | b'\r' => break,
+                    b'"' => return Err("quote inside unquoted field".into()),
+                    _ => pos += 1,
+                }
+            }
+            (start, pos)
+        };
+        if let Some(cells) = out.as_deref_mut() {
+            let field = &text[start..end];
+            let value = if quoted {
+                Some(field.replace("\"\"", "\""))
+            } else {
+                (!field.is_empty()).then(|| field.to_string())
+            };
+            cells.push(value);
+        }
+        fields += 1;
+        match bytes.get(pos) {
+            Some(b',') => pos += 1,
+            Some(b'\n') => {
+                pos += 1;
+                break;
+            }
+            Some(b'\r') if bytes.get(pos + 1) == Some(&b'\n') => {
+                pos += 2;
+                break;
+            }
+            None => break,
+            Some(b'\r') => return Err("bare carriage return outside quoted field".into()),
+            Some(_) => return Err("unexpected character after closing quote".into()),
+        }
+    }
+    if fields != width {
+        return Err(format!("expected {width} columns, found {fields}"));
+    }
+    Ok(pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evidence_csv_page_seeks_across_sparse_offsets() {
+        let csv = format!(
+            "text\n{}\"marker\"\n\n\"\"\n",
+            "\n".repeat(2 * INDEX_STRIDE)
+        );
+        let table = VerifiedCsvTable::parse(csv.into_bytes(), 1).unwrap();
+        assert_eq!(table.offsets.len(), 3);
+        assert_eq!(table.total, 2 * INDEX_STRIDE + 3);
+        let rows = table.page(2 * INDEX_STRIDE - 1, 4, &["text"]).unwrap();
+        assert_eq!(
+            rows,
+            [
+                serde_json::json!({"text": null}),
+                serde_json::json!({"text": "marker"}),
+                serde_json::json!({"text": null}),
+                serde_json::json!({"text": ""}),
+            ]
+        );
+        assert!(table.page(usize::MAX, 1, &["text"]).unwrap().is_empty());
+    }
+
+    fn parse_row(line: &str, cols: usize) -> Result<Vec<Option<String>>, String> {
+        let mut out = Vec::new();
+        let next = parse_record(line, 0, cols, Some(&mut out))?;
+        assert_eq!(next, line.len());
+        Ok(out)
+    }
+
+    #[test]
+    fn csv_rows_split_on_the_canonical_form() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(parse_row("a,b,c", 3).unwrap(), vec![s("a"), s("b"), s("c")]);
+        assert_eq!(parse_row("a,,c", 3).unwrap(), vec![s("a"), None, s("c")]);
+        assert_eq!(
+            parse_row(r#"a,"",c"#, 3).unwrap(),
+            vec![s("a"), s(""), s("c")]
+        );
+        // A quoted comma is one cell, not two — the difference between
+        // "Acme, Inc" being one counterparty and two.
+        assert_eq!(
+            parse_row(r#"a,"b,still b",c"#, 3).unwrap(),
+            vec![s("a"), s("b,still b"), s("c")]
+        );
+        // Doubled quotes are one literal quote.
+        assert_eq!(
+            parse_row(r#""say ""hi""",z"#, 2).unwrap(),
+            vec![s(r#"say "hi""#), s("z")]
+        );
+        // Trailing unquoted empty cell is NULL; trailing quoted empty cell is "".
+        assert_eq!(parse_row("a,", 2).unwrap(), vec![s("a"), None]);
+        assert_eq!(parse_row(r#"a,"""#, 2).unwrap(), vec![s("a"), s("")]);
+        // CRLF record terminator is accepted; malformed syntax is refused.
+        assert_eq!(
+            parse_row("\"a\r\nb\",\"\"\r\n", 2).unwrap(),
+            vec![s("a\r\nb"), s("")]
+        );
+        assert!(parse_row(r#"a"b,c"#, 2).is_err());
+        assert!(parse_row(r#""a"b,c"#, 2).is_err());
+        assert!(parse_row("a\rb,c", 2).is_err());
+    }
+}

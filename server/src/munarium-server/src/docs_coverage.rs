@@ -111,6 +111,19 @@ mod tests {
     }
 
     #[test]
+    fn evidence_rows_openapi_matches_committed_spec() {
+        let generated = serde_json::to_value(crate::openapi::doc()).expect("serialize openapi");
+        let committed: serde_json::Value =
+            serde_json::from_str(&read("api/openapi.json")).expect("parse docs/api/openapi.json");
+        assert_eq!(
+            generated["paths"]["/v1/evidence/{evidence_id}/rows"],
+            committed["paths"]["/v1/evidence/{evidence_id}/rows"],
+            "docs/api/openapi.json is out of date for /v1/evidence/{{evidence_id}}/rows; \
+             regenerate it with `cargo run -p munarium-server -- openapi`"
+        );
+    }
+
+    #[test]
     fn every_openapi_path_is_in_the_guides_route_index() {
         let guide = read("guides/dev-guide.md");
         let idx = guide

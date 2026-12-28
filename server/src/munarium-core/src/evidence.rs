@@ -75,7 +75,12 @@ pub const MAX_ARTIFACT_BYTES: usize = 256 * 1024 * 1024;
 /// Default rows returned by a range read when the caller does not ask.
 pub const DEFAULT_ROW_LIMIT: usize = 100;
 /// Ceiling on a single range read. A caller wanting more pages.
-pub const MAX_ROW_LIMIT: usize = 1000;
+pub const MAX_ROW_LIMIT: usize = 10_000;
+
+/// Default entries returned by `GET /v1/evidence/{id}/accesses`.
+pub const DEFAULT_ACCESSES_LIMIT: usize = 100;
+/// Ceiling on `GET /v1/evidence/{id}/accesses`, kept independent of row paging.
+pub const MAX_ACCESSES_LIMIT: usize = 1000;
 
 /// How long an upload grant stays usable. Short on purpose: a grant is a
 /// single-use capability to write bytes under an id the server has already

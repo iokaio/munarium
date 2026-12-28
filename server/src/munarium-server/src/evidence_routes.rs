@@ -150,17 +150,19 @@ pub struct RowParams {
 
 /// `GET /v1/evidence/{id}/rows?from=&limit=` — a bounded, audited window.
 ///
-/// Range-capped at 1000 rows and audited per call. Served for the canonical
+/// Range-capped at 10,000 rows and audited per call. Served for the canonical
 /// CSV form only: Parquet artifacts are sealed and replayed byte-for-byte but
 /// not decoded here, because pulling a Parquet reader into the image to
 /// paginate rows is a large dependency for a convenience, and G1 — replay — is
 /// about the bytes, which are intact either way.
 #[utoipa::path(get, path = "/v1/evidence/{evidence_id}/rows",
     params(("from" = Option<usize>, Query, description = "zero-based first row, default 0"),
-           ("limit" = Option<usize>, Query, description = "default 100, capped at 1000")),
-    responses((status = 200, body = dto::EvidenceRowsResponse),
+           ("limit" = Option<usize>, Query, description = "default 100, capped at 10000")),
+    responses((status = 200, body = dto::EvidenceRowsResponse, description = "CSV records keyed by manifest column name. From Server 1.7.0, a sealed NULL is JSON null and every other cell is a string, including the empty string."),
               (status = 403, body = dto::Problem, description = "the session does not dominate the artifact's class"),
-              (status = 410, body = dto::Problem, description = "purged under its retention policy")),
+              (status = 409, body = dto::Problem, description = "manifest registered without committed bytes, or stored bytes fail hash or length verification"),
+              (status = 410, body = dto::Problem, description = "purged under its retention policy"),
+              (status = 422, body = dto::Problem, description = "evidence-malformed: sealed CSV is malformed or manifest has duplicate column names")),
     tag = "evidence")]
 pub async fn get_rows(
     State(state): State<Arc<AppState>>,
@@ -213,8 +215,8 @@ pub async fn get_accesses(
     ctx.require_mgmt()?;
     let limit = q
         .limit
-        .unwrap_or_else(evidence_api::default_row_limit)
-        .clamp(1, munarium_core::evidence::MAX_ROW_LIMIT);
+        .unwrap_or(munarium_core::evidence::DEFAULT_ACCESSES_LIMIT)
+        .clamp(1, munarium_core::evidence::MAX_ACCESSES_LIMIT);
     let rows = evidence_api::op_accesses(&state, &ctx.tenant_id, &evidence_id, limit).await?;
     Ok(Json(dto::EvidenceAccessesResponse {
         evidence_id,
@@ -950,6 +952,610 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn evidence_rows_distinguish_null_from_empty_text() {
+        let files: [&[u8]; 2] = [
+            b"\"region\",\"note\",\"label\"\n\"EMEA\",,\"\"\n",
+            b"region,note,label\nEMEA,,\"\"\n",
+        ];
+        for csv in files {
+            let router = crate::rest::router(state().await);
+            let tok = evidence_token(5, &["fin"]);
+            let mut m = manifest(2, &["fin"]);
+            m["bytes_len"] = serde_json::json!(csv.len());
+            m["artifact_hash"] = serde_json::json!(sha(csv));
+            m["schema"]["columns"] = serde_json::json!([
+                {"id": "c1", "name": "region", "type": "string", "nullable": false, "key": true},
+                {"id": "c2", "name": "note", "type": "string", "nullable": true},
+                {"id": "c3", "name": "label", "type": "string", "nullable": false}
+            ]);
+            m["identity"]["rows"] = serde_json::json!(1);
+            let seal = router
+                .clone()
+                .oneshot(post_seal(&tok, seal_body(m, Some(csv))))
+                .await
+                .unwrap();
+            assert_eq!(seal.status(), axum::http::StatusCode::OK);
+            let sealed = body_json(seal).await;
+            let id = sealed["evidence_id"].as_str().unwrap();
+
+            let page = router
+                .oneshot(get(&format!("/v1/evidence/{id}/rows"), &tok))
+                .await
+                .unwrap();
+            assert_eq!(page.status(), axum::http::StatusCode::OK);
+            assert_eq!(
+                body_json(page).await["rows"],
+                serde_json::json!([{"region": "EMEA", "note": null, "label": ""}])
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn evidence_rows_preserve_one_column_null_and_multiline_quoted_values() {
+        let st = state().await;
+        let router = crate::rest::router(st.clone());
+        let tok = evidence_token(5, &["fin"]);
+        let csv = b"\"text\"\n\n\"\"\n\"line 1\nline \"\"2\"\"\"\nplain";
+        let mut m = manifest(2, &["fin"]);
+        m["bytes_len"] = serde_json::json!(csv.len());
+        m["artifact_hash"] = serde_json::json!(sha(csv));
+        m["schema"]["columns"] = serde_json::json!([
+            {"id": "c1", "name": "text", "type": "string", "nullable": true}
+        ]);
+        m["identity"] = serde_json::json!({
+            "row_id_rule": "position",
+            "order_by": ["c1"],
+            "rows": 4
+        });
+        let seal = router
+            .clone()
+            .oneshot(post_seal(&tok, seal_body(m, Some(csv))))
+            .await
+            .unwrap();
+        assert_eq!(seal.status(), axum::http::StatusCode::OK);
+        let sealed = body_json(seal).await;
+        let id = sealed["evidence_id"].as_str().unwrap();
+
+        let page = router
+            .clone()
+            .oneshot(get(&format!("/v1/evidence/{id}/rows"), &tok))
+            .await
+            .unwrap();
+        assert_eq!(page.status(), axum::http::StatusCode::OK);
+        let body = body_json(page).await;
+        assert_eq!(body["total"], 4);
+        assert_eq!(body["has_more"], false);
+        assert_eq!(
+            body["rows"],
+            serde_json::json!([
+                {"text": null},
+                {"text": ""},
+                {"text": "line 1\nline \"2\""},
+                {"text": "plain"}
+            ])
+        );
+
+        let first = router
+            .clone()
+            .oneshot(get(&format!("/v1/evidence/{id}/rows?from=0&limit=2"), &tok))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), axum::http::StatusCode::OK);
+        let first_body = body_json(first).await;
+        assert_eq!(first_body["total"], 4);
+        assert_eq!(first_body["has_more"], true);
+        assert_eq!(
+            first_body["rows"],
+            serde_json::json!([{"text": null}, {"text": ""}])
+        );
+
+        let second = router
+            .oneshot(get(&format!("/v1/evidence/{id}/rows?from=2&limit=2"), &tok))
+            .await
+            .unwrap();
+        assert_eq!(second.status(), axum::http::StatusCode::OK);
+        let second_body = body_json(second).await;
+        assert_eq!(second_body["total"], 4);
+        assert_eq!(second_body["has_more"], false);
+        assert_eq!(
+            second_body["rows"],
+            serde_json::json!([{"text": "line 1\nline \"2\""}, {"text": "plain"}])
+        );
+
+        let reader = token(5, &["fin"], &["mcp", "evidence_read"]);
+        let req = get(&format!("/v1/evidence/{id}/rows"), &reader);
+        let first_projection =
+            crate::mcp_tools::evidence_projection_for_test(st.clone(), req.headers(), id, 0).await;
+        let mut expected = first_body;
+        expected["next_cursor"] = serde_json::json!(2);
+        assert_eq!(first_projection, expected);
+        let second_projection =
+            crate::mcp_tools::evidence_projection_for_test(st.clone(), req.headers(), id, 2).await;
+        let mut expected = second_body;
+        expected["next_cursor"] = serde_json::Value::Null;
+        assert_eq!(second_projection, expected);
+
+        // The bridge returns the same JSON page from this exact sealed table.
+        let bridge = crate::grpc_api::ServerApiSvc::new(st);
+        let mut request = tonic::Request::new(munarium_proto::mmp::v1::ServerApiRequest {
+            path_parameters: [("evidence_id".into(), id.into())].into_iter().collect(),
+            ..Default::default()
+        });
+        request
+            .metadata_mut()
+            .insert("authorization", format!("Bearer {reader}").parse().unwrap());
+        request
+            .metadata_mut()
+            .insert("munarium-uid", "matrix".parse().unwrap());
+        use munarium_proto::mmp::v1::server_api_service_server::ServerApiService;
+        let response = bridge.get_rows(request).await.unwrap().into_inner();
+        assert_eq!(response.status, 200);
+        let bridge_page: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(bridge_page, body);
+    }
+
+    #[tokio::test]
+    async fn evidence_rows_refuse_malformed_sealed_csv() {
+        let fixtures: [(&str, &[u8]); 6] = [
+            ("short row", b"region,amount\nAMER,2\nEMEA\n"),
+            ("long row", b"region,amount\nEMEA,1,extra\n"),
+            ("wrong header width", b"region\nEMEA,1\n"),
+            ("open quote", b"region,amount\n\"EMEA,1\n"),
+            ("invalid UTF-8", b"region,amount\n\xff,1\n"),
+            ("duplicate names", b"region,amount\nEMEA,1\n"),
+        ];
+        let mut observed = Vec::new();
+        for (case, csv) in fixtures {
+            let router = crate::rest::router(state().await);
+            let tok = evidence_token(5, &["fin"]);
+            let mut m = manifest(2, &["fin"]);
+            m["bytes_len"] = serde_json::json!(csv.len());
+            m["artifact_hash"] = serde_json::json!(sha(csv));
+            m["identity"]["rows"] = serde_json::json!(1);
+            if case == "duplicate names" {
+                m["schema"]["columns"][1]["name"] = serde_json::json!("region");
+            }
+
+            let seal = router
+                .clone()
+                .oneshot(post_seal(&tok, seal_body(m, Some(csv))))
+                .await
+                .unwrap();
+            assert_eq!(seal.status(), axum::http::StatusCode::OK, "{case}");
+            let sealed = body_json(seal).await;
+            let id = sealed["evidence_id"].as_str().unwrap();
+            let page = router
+                .oneshot(get(&format!("/v1/evidence/{id}/rows?limit=1"), &tok))
+                .await
+                .unwrap();
+            let status = page.status().as_u16();
+            let problem = body_json(page).await;
+            let slug = problem["type"]
+                .as_str()
+                .and_then(|url| url.rsplit('/').next())
+                .unwrap_or_default()
+                .to_string();
+            observed.push((case, status, slug));
+        }
+
+        let expected = fixtures.map(|(case, _)| (case, 422_u16, "evidence-malformed".to_string()));
+        assert_eq!(observed, expected);
+    }
+
+    #[tokio::test]
+    async fn evidence_rows_verify_bytes_reuse_cache_and_recheck_access() {
+        let st = state().await;
+        let tok = evidence_token(5, &["fin"]);
+
+        // 1. Read-time byte verification fails closed with 409 evidence-hash-mismatch
+        // when stored bytes no longer match the sealed manifest hash and length.
+        let id_bad = seal_inline(&st, 2, &["fin"]).await;
+        let digest = sha(CSV.as_bytes());
+        let bare_hash = digest.strip_prefix("sha256:").unwrap();
+        let bad_key = munarium_core::sources::SourceKey::new(
+            "tenant-default",
+            &format!("evidence/{id_bad}"),
+            bare_hash,
+        )
+        .unwrap();
+        st.source_store()
+            .put(
+                &bad_key,
+                munarium_core::evidence::MEDIA_TYPE_CSV,
+                b"region,amount\nALTERED,9.99\n",
+            )
+            .await
+            .unwrap();
+        let bad_resp = crate::rest::router(st.clone())
+            .oneshot(get(&format!("/v1/evidence/{id_bad}/rows"), &tok))
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), axum::http::StatusCode::CONFLICT);
+        let bad_body = body_json(bad_resp).await;
+        assert!(
+            bad_body["type"]
+                .as_str()
+                .unwrap_or_default()
+                .ends_with("/evidence-hash-mismatch"),
+            "expected evidence-hash-mismatch, got {bad_body}"
+        );
+
+        // 2. Second page reuses the verified table cache without re-reading the blob.
+        let mut cached_manifest = manifest(2, &["fin"]);
+        cached_manifest["logical_result_hash"] =
+            serde_json::Value::String(format!("sha256:{}", "2".repeat(64)));
+        let seal_cached = crate::rest::router(st.clone())
+            .oneshot(post_seal(
+                &evidence_token(9, &["fin", "hr"]),
+                seal_body(cached_manifest, Some(CSV.as_bytes())),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(seal_cached.status(), axum::http::StatusCode::OK);
+        let id_cached = body_json(seal_cached).await["evidence_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(id_cached, id_bad);
+        let first = crate::rest::router(st.clone())
+            .oneshot(get(
+                &format!("/v1/evidence/{id_cached}/rows?from=0&limit=1"),
+                &tok,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), axum::http::StatusCode::OK);
+        let first_body = body_json(first).await;
+        assert_eq!(first_body["total"], 2);
+        assert_eq!(first_body["has_more"], true);
+        assert_eq!(first_body["rows"][0]["region"], "EMEA");
+
+        let cached_key = munarium_core::sources::SourceKey::new(
+            "tenant-default",
+            &format!("evidence/{id_cached}"),
+            bare_hash,
+        )
+        .unwrap();
+        st.source_store().delete(&cached_key).await.unwrap();
+
+        let second = crate::rest::router(st.clone())
+            .oneshot(get(
+                &format!("/v1/evidence/{id_cached}/rows?from=1&limit=1"),
+                &tok,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(second.status(), axum::http::StatusCode::OK);
+        let second_body = body_json(second).await;
+        assert_eq!(second_body["total"], 2);
+        assert_eq!(second_body["has_more"], false);
+        assert_eq!(second_body["rows"][0]["region"], "AMER");
+
+        // 3. Access is still checked on every page when cached: lower clearance,
+        // expired credential, and purged artifact are all refused, and accesses are audited.
+        let lower = crate::rest::router(st.clone())
+            .oneshot(get(
+                &format!("/v1/evidence/{id_cached}/rows?from=1&limit=1"),
+                &evidence_token(1, &["fin"]),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(lower.status(), axum::http::StatusCode::FORBIDDEN);
+
+        let now = chrono::Utc::now().timestamp();
+        let expired_tok = munarium_access::mint(
+            SECRET,
+            &munarium_access::AccessClaims {
+                sub: "matrix".into(),
+                ten: "tenant-default".into(),
+                lvl: 5,
+                cmp: vec!["fin".into()],
+                scopes: vec!["evidence".into()],
+                rb: None,
+                jti: "tok-expired-page".into(),
+                iat: now - 7200,
+                exp: now - 60,
+            },
+        )
+        .unwrap();
+        let expired_resp = crate::rest::router(st.clone())
+            .oneshot(get(
+                &format!("/v1/evidence/{id_cached}/rows?from=1&limit=1"),
+                &expired_tok,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(expired_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+
+        let purge_resp = crate::rest::router(st.clone())
+            .oneshot(
+                mgmt(&format!("/v1/evidence/{id_cached}"), "DELETE")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(purge_resp.status(), axum::http::StatusCode::OK);
+
+        let after_purge = crate::rest::router(st.clone())
+            .oneshot(get(
+                &format!("/v1/evidence/{id_cached}/rows?from=1&limit=1"),
+                &tok,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(after_purge.status(), axum::http::StatusCode::GONE);
+
+        let audit_resp = crate::rest::router(st)
+            .oneshot(
+                mgmt(&format!("/v1/evidence/{id_cached}/accesses"), "GET")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(audit_resp.status(), axum::http::StatusCode::OK);
+        let audit_body = body_json(audit_resp).await;
+        let outcomes: Vec<&str> = audit_body["accesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["outcome"].as_str().unwrap())
+            .collect();
+        // Newest first: purged read ("expired"), lower-clearance read ("denied"),
+        // cached page 2 ("ok"), initial page 1 ("ok").
+        assert_eq!(outcomes, vec!["expired", "denied", "ok", "ok"]);
+    }
+
+    #[tokio::test]
+    async fn evidence_rows_serve_up_to_ten_thousand_on_request() {
+        let router = crate::rest::router(state().await);
+        let tok = evidence_token(5, &["fin"]);
+        let csv = format!("region,amount\n{}", "EMEA,1.00\n".repeat(10_001));
+        let mut m = manifest(2, &["fin"]);
+        m["bytes_len"] = serde_json::json!(csv.len());
+        m["artifact_hash"] = serde_json::json!(sha(csv.as_bytes()));
+        m["identity"]["rows"] = serde_json::json!(10_001);
+
+        let seal = router
+            .clone()
+            .oneshot(post_seal(&tok, seal_body(m, Some(csv.as_bytes()))))
+            .await
+            .unwrap();
+        assert_eq!(seal.status(), axum::http::StatusCode::OK);
+        let sealed = body_json(seal).await;
+        let id = sealed["evidence_id"].as_str().unwrap();
+
+        let mut lengths = Vec::new();
+        for query in ["", "?limit=10000", "?limit=10001"] {
+            let page = router
+                .clone()
+                .oneshot(get(&format!("/v1/evidence/{id}/rows{query}"), &tok))
+                .await
+                .unwrap();
+            assert_eq!(page.status(), axum::http::StatusCode::OK);
+            let body = body_json(page).await;
+            assert_eq!(body["total"], 10_001);
+            assert_eq!(body["has_more"], true);
+            lengths.push(body["rows"].as_array().unwrap().len());
+        }
+        assert_eq!(lengths, [100, 10_000, 10_000]);
+    }
+
+    #[tokio::test]
+    async fn evidence_rows_match_across_rest_and_grpc_bridge_with_reordered_header() {
+        use munarium_proto::mmp::v1 as pb;
+        use pb::server_api_service_server::ServerApiService;
+        use tonic_types::StatusExt;
+
+        let st = state().await;
+        let tok = evidence_token(5, &["fin"]);
+        // Header names are reordered relative to the manifest
+        // schema, with the same width (3). Cells mix quoted canonical rows,
+        // unquoted rows, NULL (unquoted empty), empty string (""), multiline
+        // quoted text with doubled quotes, and a decimal string.
+        let csv = concat!(
+            "\"note\",\"region\",\"amount\"\r\n",
+            "\"EMEA\",\"2770001.00\",\"line 1\n\"\"quoted\"\"\"\r\n",
+            "AMER,,\"\"\n",
+            "APAC,0.00,\n",
+        )
+        .as_bytes();
+        let mut m = manifest(2, &["fin"]);
+        m["bytes_len"] = serde_json::json!(csv.len());
+        m["artifact_hash"] = serde_json::json!(sha(csv));
+        m["schema"]["columns"] = serde_json::json!([
+            {"id": "c1", "name": "region", "type": "string", "nullable": false, "key": true},
+            {"id": "c2", "name": "amount", "type": "decimal", "nullable": true, "scale": 2},
+            {"id": "c3", "name": "note", "type": "string", "nullable": true}
+        ]);
+        m["identity"]["rows"] = serde_json::json!(3);
+
+        let seal = crate::rest::router(st.clone())
+            .oneshot(post_seal(&tok, seal_body(m, Some(csv))))
+            .await
+            .unwrap();
+        assert_eq!(seal.status(), axum::http::StatusCode::OK);
+        let id = body_json(seal).await["evidence_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let expected_rows = serde_json::json!([
+            {"region": "EMEA", "amount": "2770001.00", "note": "line 1\n\"quoted\""},
+            {"region": "AMER", "amount": null, "note": ""},
+            {"region": "APAC", "amount": "0.00", "note": null}
+        ]);
+
+        let rest_resp = crate::rest::router(st.clone())
+            .oneshot(get(
+                &format!("/v1/evidence/{id}/rows?from=0&limit=10"),
+                &tok,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(rest_resp.status(), axum::http::StatusCode::OK);
+        let rest_body = body_json(rest_resp).await;
+        assert_eq!(rest_body["total"], 3);
+        assert_eq!(rest_body["has_more"], false);
+        assert_eq!(rest_body["rows"], expected_rows);
+
+        // gRPC full-API bridge returns identical JSON bytes and cell values.
+        let bridge = crate::grpc_api::ServerApiSvc::new(st.clone());
+        let mut grpc_req = tonic::Request::new(pb::ServerApiRequest {
+            path_parameters: [("evidence_id".into(), id.clone())].into_iter().collect(),
+            query_parameters: vec![
+                pb::ServerApiParameter {
+                    name: "from".into(),
+                    value: "0".into(),
+                },
+                pb::ServerApiParameter {
+                    name: "limit".into(),
+                    value: "10".into(),
+                },
+            ],
+            ..Default::default()
+        });
+        grpc_req
+            .metadata_mut()
+            .insert("authorization", format!("Bearer {tok}").parse().unwrap());
+        grpc_req
+            .metadata_mut()
+            .insert("munarium-uid", "matrix".parse().unwrap());
+        let grpc_resp = bridge.get_rows(grpc_req).await.unwrap().into_inner();
+        assert_eq!(grpc_resp.status, 200);
+        let grpc_body: serde_json::Value = serde_json::from_slice(&grpc_resp.body).unwrap();
+        assert_eq!(grpc_body, rest_body);
+
+        // Bridge error mapping: 422 evidence-malformed -> InvalidArgument.
+        let bad_csv = b"region,amount\nEMEA\n";
+        let mut bad_m = manifest(2, &["fin"]);
+        bad_m["logical_result_hash"] =
+            serde_json::Value::String(format!("sha256:{}", "3".repeat(64)));
+        bad_m["bytes_len"] = serde_json::json!(bad_csv.len());
+        bad_m["artifact_hash"] = serde_json::json!(sha(bad_csv));
+        bad_m["identity"]["rows"] = serde_json::json!(1);
+        let bad_seal = crate::rest::router(st.clone())
+            .oneshot(post_seal(&tok, seal_body(bad_m, Some(bad_csv))))
+            .await
+            .unwrap();
+        assert_eq!(bad_seal.status(), axum::http::StatusCode::OK);
+        let bad_id = body_json(bad_seal).await["evidence_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let mut bad_grpc_req = tonic::Request::new(pb::ServerApiRequest {
+            path_parameters: [("evidence_id".into(), bad_id)].into_iter().collect(),
+            ..Default::default()
+        });
+        bad_grpc_req
+            .metadata_mut()
+            .insert("authorization", format!("Bearer {tok}").parse().unwrap());
+        bad_grpc_req
+            .metadata_mut()
+            .insert("munarium-uid", "matrix".parse().unwrap());
+        let err = bridge.get_rows(bad_grpc_req).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        let info = err
+            .get_error_details()
+            .error_info()
+            .expect("ErrorInfo detail")
+            .clone();
+        assert_eq!(info.reason, "evidence-malformed");
+
+        // Bridge error mapping: 409 evidence-hash-mismatch preserves Aborted.
+        let mut hash_m = manifest(2, &["fin"]);
+        hash_m["logical_result_hash"] =
+            serde_json::Value::String(format!("sha256:{}", "4".repeat(64)));
+        let hash_seal = crate::rest::router(st.clone())
+            .oneshot(post_seal(&tok, seal_body(hash_m, Some(CSV.as_bytes()))))
+            .await
+            .unwrap();
+        assert_eq!(hash_seal.status(), axum::http::StatusCode::OK);
+        let hash_id = body_json(hash_seal).await["evidence_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let digest = sha(CSV.as_bytes());
+        let key = munarium_core::sources::SourceKey::new(
+            "tenant-default",
+            &format!("evidence/{hash_id}"),
+            digest.strip_prefix("sha256:").unwrap(),
+        )
+        .unwrap();
+        st.source_store()
+            .put(
+                &key,
+                munarium_core::evidence::MEDIA_TYPE_CSV,
+                b"region,amount\nOTHER,1.00\n",
+            )
+            .await
+            .unwrap();
+        let mut hash_grpc_req = tonic::Request::new(pb::ServerApiRequest {
+            path_parameters: [("evidence_id".into(), hash_id)].into_iter().collect(),
+            ..Default::default()
+        });
+        hash_grpc_req
+            .metadata_mut()
+            .insert("authorization", format!("Bearer {tok}").parse().unwrap());
+        hash_grpc_req
+            .metadata_mut()
+            .insert("munarium-uid", "matrix".parse().unwrap());
+        let hash_err = bridge.get_rows(hash_grpc_req).await.unwrap_err();
+        assert_eq!(hash_err.code(), tonic::Code::Aborted);
+        let hash_info = hash_err
+            .get_error_details()
+            .error_info()
+            .expect("ErrorInfo detail")
+            .clone();
+        assert_eq!(hash_info.reason, "evidence-hash-mismatch");
+
+        // Access-audit route keeps its independent 100 default / 1000 cap.
+        assert_eq!(munarium_core::evidence::DEFAULT_ACCESSES_LIMIT, 100);
+        assert_eq!(munarium_core::evidence::MAX_ACCESSES_LIMIT, 1000);
+        for _ in 0..1005 {
+            st.evidence()
+                .record_access(&munarium_core::evidence::EvidenceAccess {
+                    evidence_id: id.clone(),
+                    tenant: "tenant-default".into(),
+                    uid: "matrix".into(),
+                    kind: "rows".into(),
+                    row_from: Some(0),
+                    row_limit: Some(1),
+                    outcome: "ok".into(),
+                    at: "2026-12-27T00:00:00Z".into(),
+                })
+                .await
+                .unwrap();
+        }
+        let default_accesses = body_json(
+            crate::rest::router(st.clone())
+                .oneshot(
+                    mgmt(&format!("/v1/evidence/{id}/accesses"), "GET")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(default_accesses["accesses"].as_array().unwrap().len(), 100);
+        let capped_accesses = body_json(
+            crate::rest::router(st)
+                .oneshot(
+                    mgmt(&format!("/v1/evidence/{id}/accesses?limit=5000"), "GET")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(capped_accesses["accesses"].as_array().unwrap().len(), 1000);
     }
 
     #[tokio::test]

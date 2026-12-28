@@ -153,4 +153,53 @@ public class WireCompatibilityTests
             MunariumJsonContext.Default.EventsOutcome)!;
         Assert.Equal(disputed, events.IsDisputed);
     }
+
+    [Fact]
+    public void EvidenceRowsPreserveNullAndEmptyStringInBothDirections()
+    {
+        const string raw = """
+            {
+              "evidence_id": "ev-wire-1",
+              "from": 0,
+              "rows": [
+                {"region": "EMEA", "amount": "2770001.00", "note": null},
+                {"region": "AMER", "amount": null, "note": ""},
+                {"region": "APAC", "amount": "0.00", "note": "line 1\n\"quoted\""}
+              ],
+              "total": 3,
+              "has_more": false
+            }
+            """;
+        var decoded = JsonSerializer.Deserialize(raw, MunariumJsonContext.Default.EvidenceRows)!;
+        Assert.Equal("ev-wire-1", decoded.EvidenceId);
+        Assert.Equal(0, decoded.From);
+        Assert.Equal(3, decoded.Total);
+        Assert.False(decoded.HasMore);
+        Assert.Equal(JsonValueKind.Null, decoded.Rows[0].GetProperty("note").ValueKind);
+        Assert.Equal(JsonValueKind.String, decoded.Rows[1].GetProperty("note").ValueKind);
+        Assert.Equal("", decoded.Rows[1].GetProperty("note").GetString());
+        Assert.Equal(JsonValueKind.Null, decoded.Rows[1].GetProperty("amount").ValueKind);
+        Assert.Equal("line 1\n\"quoted\"", decoded.Rows[2].GetProperty("note").GetString());
+
+        var encoded = JsonSerializer.Serialize(decoded, MunariumJsonContext.Default.EvidenceRows);
+        var roundTrip = JsonSerializer.Deserialize(encoded, MunariumJsonContext.Default.EvidenceRows)!;
+        Assert.Equal(JsonValueKind.Null, roundTrip.Rows[0].GetProperty("note").ValueKind);
+        Assert.Equal("", roundTrip.Rows[1].GetProperty("note").GetString());
+        Assert.Equal("line 1\n\"quoted\"", roundTrip.Rows[2].GetProperty("note").GetString());
+
+        var bridge = new ApiResponse(200, "application/json", Encoding.UTF8.GetBytes(encoded)).Json();
+        Assert.Equal(JsonValueKind.Null, bridge.GetProperty("rows")[0].GetProperty("note").ValueKind);
+        Assert.Equal("", bridge.GetProperty("rows")[1].GetProperty("note").GetString());
+
+        const string oneColRaw = """
+            {"evidence_id":"ev-wire-one-col","from":0,"rows":[{"text":null},{"text":""}],"total":2,"has_more":false}
+            """;
+        var oneCol = JsonSerializer.Deserialize(oneColRaw, MunariumJsonContext.Default.EvidenceRows)!;
+        Assert.Equal(JsonValueKind.Null, oneCol.Rows[0].GetProperty("text").ValueKind);
+        Assert.Equal("", oneCol.Rows[1].GetProperty("text").GetString());
+        var oneColEncoded = JsonSerializer.Serialize(oneCol, MunariumJsonContext.Default.EvidenceRows);
+        var oneColBack = JsonSerializer.Deserialize(oneColEncoded, MunariumJsonContext.Default.EvidenceRows)!;
+        Assert.Equal(JsonValueKind.Null, oneColBack.Rows[0].GetProperty("text").ValueKind);
+        Assert.Equal("", oneColBack.Rows[1].GetProperty("text").GetString());
+    }
 }
