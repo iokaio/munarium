@@ -1241,12 +1241,13 @@ pub async fn op_list_tokens(
         Vec<String>,
         Vec<String>,
         Option<Vec<String>>,
+        Option<Vec<String>>,
         String,
         String,
         String,
         Option<String>,
     )> = sqlx::query_as(
-        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs,
+        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs, mcp_sets,
                 issued_by, issued_at::text, expires_at::text, revoked_at::text
            FROM access_tokens
           WHERE tenant_id = $1
@@ -1263,7 +1264,19 @@ pub async fn op_list_tokens(
     Ok(rows
         .into_iter()
         .map(
-            |(jti, uid, lvl, cmp, scopes, rb, issued_by, issued_at, expires_at, revoked_at)| {
+            |(
+                jti,
+                uid,
+                lvl,
+                cmp,
+                scopes,
+                rb,
+                mcp_sets,
+                issued_by,
+                issued_at,
+                expires_at,
+                revoked_at,
+            )| {
                 dto::TokenInfoDto {
                     jti,
                     uid,
@@ -1271,6 +1284,7 @@ pub async fn op_list_tokens(
                     compartments: cmp,
                     scopes,
                     runbook_refs: rb,
+                    mcp_sets,
                     issued_by,
                     issued_at,
                     expires_at,
@@ -1340,12 +1354,13 @@ pub async fn op_get_token(
         Vec<String>,
         Vec<String>,
         Option<Vec<String>>,
+        Option<Vec<String>>,
         String,
         String,
         String,
         Option<String>,
     )> = sqlx::query_as(
-        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs,
+        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs, mcp_sets,
                 issued_by, issued_at::text, expires_at::text, revoked_at::text
            FROM access_tokens
           WHERE tenant_id = $1 AND jti = $2",
@@ -1355,8 +1370,8 @@ pub async fn op_get_token(
     .fetch_optional(pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (jti, uid, lvl, cmp, scopes, rb, issued_by, issued_at, expires_at, revoked_at) = row
-        .ok_or_else(|| KernelError::NotFound {
+    let (jti, uid, lvl, cmp, scopes, rb, mcp_sets, issued_by, issued_at, expires_at, revoked_at) =
+        row.ok_or_else(|| KernelError::NotFound {
             kind: "token",
             id: jti.to_string(),
         })?;
@@ -1367,6 +1382,7 @@ pub async fn op_get_token(
         compartments: cmp,
         scopes,
         runbook_refs: rb,
+        mcp_sets,
         issued_by,
         issued_at,
         expires_at,
@@ -1489,13 +1505,14 @@ pub async fn op_tokens_page(
         Vec<String>,
         Vec<String>,
         Option<Vec<String>>,
+        Option<Vec<String>>,
         String,
         String,
         String,
         Option<String>,
         String,
     )> = sqlx::query_as(&format!(
-        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs,
+        "SELECT jti, uid, access_level, compartments, scopes, runbook_refs, mcp_sets,
                 issued_by, issued_at::text, expires_at::text, revoked_at::text,
                 to_char(issued_at AT TIME ZONE 'UTC', {CURSOR_TS_SQL})
            FROM access_tokens
@@ -1529,7 +1546,20 @@ pub async fn op_tokens_page(
     let rows = rows
         .into_iter()
         .map(
-            |(jti, uid, lvl, cmp, scopes, rb, issued_by, issued_at, expires_at, revoked_at, ts)| {
+            |(
+                jti,
+                uid,
+                lvl,
+                cmp,
+                scopes,
+                rb,
+                mcp_sets,
+                issued_by,
+                issued_at,
+                expires_at,
+                revoked_at,
+                ts,
+            )| {
                 let key = jti.clone();
                 (
                     dto::TokenInfoDto {
@@ -1539,6 +1569,7 @@ pub async fn op_tokens_page(
                         compartments: cmp,
                         scopes,
                         runbook_refs: rb,
+                        mcp_sets,
                         issued_by,
                         issued_at,
                         expires_at,

@@ -192,6 +192,8 @@ settings! {
     }
     "MCP" => {
         MCP: Choice, "disabled", Value, "Enables the optional MCP route.";
+        MCP_TOOL_SETS: Choice, "disabled", Value, "Enables named MCP tool sets and tenant enablement settings.";
+        MCP_TOOL_SETS_FILE: File, UNSET, File, "Path to the exclusive MCP tool sets configuration file.";
         MCP_ALLOWED_ORIGINS: List, UNSET, Value, "Browser origins permitted to send MCP requests with an Origin header.";
         MCP_MAX_CONCURRENCY: UnsignedInteger, "0", Value, "Maximum concurrent MCP requests within the REST request ceiling.";
         MCP_PAID_TOOLS: Choice, "disabled", Value, "Controls whether the MCP endpoint offers new paid generation calls.";

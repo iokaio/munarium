@@ -67,6 +67,11 @@ pub const SCOPE_MCP: &str = "mcp";
 /// permissions; this scope is the additive grant for readers that must not
 /// seal (the MCP evidence tools require it, see docs/security-posture.md).
 pub const SCOPE_EVIDENCE_READ: &str = "evidence_read";
+/// Additive Code Mode execution capability (1.7.0-A2 / D9): accepted at token
+/// issuance so the wire vocabulary changes once. By itself it grants nothing
+/// on MCP or native routes, and neither static credentials nor any other scope
+/// implies it.
+pub const SCOPE_EVIDENCE_CODE: &str = "evidence_code";
 /// Every scope `issue` accepts, in the order error messages list them.
 pub const KNOWN_SCOPES: &[&str] = &[
     SCOPE_QUERY,
@@ -76,7 +81,91 @@ pub const KNOWN_SCOPES: &[&str] = &[
     SCOPE_VOCABULARY,
     SCOPE_MCP,
     SCOPE_EVIDENCE_READ,
+    SCOPE_EVIDENCE_CODE,
 ];
+/// The built-in MCP tool set served at `POST /mcp` and granted when `mcp_sets`
+/// is absent, null, or empty.
+pub const DEFAULT_MCP_SET: &str = "research";
+/// Maximum number of set names accepted when issuing a capability token.
+pub const MAX_MCP_SETS: usize = 16;
+/// Maximum byte length of a single MCP tool set name.
+pub const MCP_SET_NAME_MAX_LEN: usize = 32;
+/// Reserved prefix for future built-in MCP tool sets.
+pub const RESERVED_MCP_SET_PREFIX: &str = "munarium-";
+/// Reserved built-in MCP tool set names that operators cannot define.
+pub const RESERVED_MCP_SET_NAMES: &[&str] = &[
+    DEFAULT_MCP_SET,
+    "memory",
+    "analyst",
+    "curation",
+    "audit",
+    "operator",
+    "evidence",
+];
+
+/// Returns `true` when `name` matches `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` with 1 to 32 ASCII bytes.
+pub fn is_valid_mcp_set_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > MCP_SET_NAME_MAX_LEN {
+        return false;
+    }
+    if !bytes[0].is_ascii_lowercase() {
+        return false;
+    }
+    let mut prev_hyphen = false;
+    for &b in &bytes[1..] {
+        if b == b'-' {
+            if prev_hyphen {
+                return false;
+            }
+            prev_hyphen = true;
+        } else if b.is_ascii_lowercase() || b.is_ascii_digit() {
+            prev_hyphen = false;
+        } else {
+            return false;
+        }
+    }
+    !prev_hyphen
+}
+
+/// Returns `true` when `name` is reserved for built-in MCP tool sets.
+pub fn is_reserved_mcp_set_name(name: &str) -> bool {
+    RESERVED_MCP_SET_NAMES.contains(&name) || name.starts_with(RESERVED_MCP_SET_PREFIX)
+}
+
+/// Validate and normalize the `mcp_sets` claim for token issuance.
+/// Absent and empty lists normalize to `None` so Server writes no claim.
+/// Reserved built-in names are accepted so tokens can request built-in sets.
+pub fn validate_mcp_sets_claim(
+    mcp_sets: Option<Vec<String>>,
+) -> Result<Option<Vec<String>>, AccessError> {
+    let Some(list) = mcp_sets else {
+        return Ok(None);
+    };
+    if list.is_empty() {
+        return Ok(None);
+    }
+    if list.len() > MAX_MCP_SETS {
+        return Err(AccessError::Invalid(format!(
+            "mcp_sets may contain at most {MAX_MCP_SETS} entries, got {}",
+            list.len()
+        )));
+    }
+    for (idx, name) in list.iter().enumerate() {
+        if !is_valid_mcp_set_name(name) {
+            return Err(AccessError::Invalid(format!(
+                "invalid mcp_sets entry '{name}': must be 1 to {MCP_SET_NAME_MAX_LEN} ASCII \
+                 characters matching ^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+            )));
+        }
+        if list[..idx].iter().any(|seen| seen == name) {
+            return Err(AccessError::Invalid(format!(
+                "duplicate mcp_sets entry '{name}'"
+            )));
+        }
+    }
+    Ok(Some(list))
+}
 /// Hard ceiling on token lifetime; issuance clamps to this.
 pub const MAX_TTL_SECS: u64 = 86_400;
 /// Default token lifetime when the deployment does not configure one.
@@ -110,6 +199,9 @@ pub struct AccessClaims {
     /// Optional runbook NAME allowlist; absent = any runbook the level permits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rb: Option<Vec<String>>,
+    /// Complete MCP set list. An absent or empty list means research only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_sets: Option<Vec<String>>,
     /// Token id ("tok-…") — the issuance-audit / revocation key.
     pub jti: String,
     pub iat: i64,
@@ -132,6 +224,7 @@ pub struct AccessCtx {
     pub all_compartments: bool,
     pub scopes: Vec<String>,
     pub runbooks: Option<Vec<String>>,
+    pub mcp_sets: Option<Vec<String>>,
     pub jti: String,
 }
 
@@ -145,6 +238,7 @@ impl From<AccessClaims> for AccessCtx {
             all_compartments: false,
             scopes: c.scopes,
             runbooks: c.rb,
+            mcp_sets: c.mcp_sets,
             jti: c.jti,
         }
     }
@@ -177,6 +271,15 @@ impl AccessCtx {
         }
     }
 
+    /// Whether this principal's `mcp_sets` claim permits entering `set`.
+    /// Absent or empty means `research` only; a non-empty list is complete.
+    pub fn permits_mcp_set(&self, set: &str) -> bool {
+        match self.mcp_sets.as_deref() {
+            None | Some([]) => set == DEFAULT_MCP_SET,
+            Some(list) => list.iter().any(|s| s == set),
+        }
+    }
+
     /// An AccessCtx that permits everything — the control-plane static
     /// rw token and MUNARIUM_AUTH_MODE=disabled map here. `all_compartments`
     /// clears the compartment gate, so this truly sees every collection.
@@ -195,6 +298,7 @@ impl AccessCtx {
                 SCOPE_EVIDENCE.to_string(),
             ],
             runbooks: None,
+            mcp_sets: None,
             jti: String::new(),
         }
     }
@@ -238,6 +342,35 @@ pub fn issue(
     ttl_secs: u64,
     jti: String,
 ) -> Result<(String, AccessClaims), AccessError> {
+    issue_with_mcp_sets(
+        secret,
+        uid,
+        tenant_id,
+        level,
+        compartments,
+        scopes,
+        runbooks,
+        None,
+        ttl_secs,
+        jti,
+    )
+}
+
+/// Mint a token with an optional `mcp_sets` claim. Absent and empty lists
+/// normalize to `None` so Server writes no `mcp_sets` claim.
+#[allow(clippy::too_many_arguments)]
+pub fn issue_with_mcp_sets(
+    secret: &[u8],
+    uid: &str,
+    tenant_id: &str,
+    level: i32,
+    compartments: Vec<String>,
+    scopes: Vec<String>,
+    runbooks: Option<Vec<String>>,
+    mcp_sets: Option<Vec<String>>,
+    ttl_secs: u64,
+    jti: String,
+) -> Result<(String, AccessClaims), AccessError> {
     if uid.trim().is_empty() {
         return Err(AccessError::Invalid("uid is required".into()));
     }
@@ -255,6 +388,7 @@ pub fn issue(
             )));
         }
     }
+    let mcp_sets = validate_mcp_sets_claim(mcp_sets)?;
     let ttl = ttl_secs.clamp(1, MAX_TTL_SECS);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -267,6 +401,7 @@ pub fn issue(
         cmp: compartments,
         scopes,
         rb: runbooks,
+        mcp_sets,
         jti,
         iat: now,
         exp: now + ttl as i64,
@@ -293,6 +428,7 @@ mod tests {
             cmp: vec!["eng".into()],
             scopes: vec![SCOPE_QUERY.into()],
             rb: None,
+            mcp_sets: None,
             jti: "tok-1".into(),
             iat: now,
             exp: now + exp_offset,
@@ -386,6 +522,7 @@ mod tests {
             all_compartments: false,
             scopes: vec![SCOPE_QUERY.into()],
             runbooks: None,
+            mcp_sets: None,
             jti: "tok-1".into(),
         };
         // level dominance
@@ -418,6 +555,7 @@ mod tests {
             cmp: vec![],
             scopes: vec![SCOPE_QUERY.into()],
             rb: None,
+            mcp_sets: None,
             jti: "tok".into(),
             iat: 0,
             exp: 0,
@@ -477,6 +615,330 @@ mod tests {
             "j".into()
         )
         .is_err());
+    }
+
+    #[test]
+    fn evidence_code_scope_can_be_issued_without_other_scopes() {
+        let (token, _) = issue(
+            SECRET,
+            "reader",
+            "north-library",
+            0,
+            vec![],
+            vec!["evidence_code".into()],
+            None,
+            60,
+            "fictional-issuance".into(),
+        )
+        .unwrap();
+        let principal: AccessCtx = verify(SECRET, &token).unwrap().into();
+        assert_eq!(principal.scopes, ["evidence_code"]);
+        assert!(!AccessCtx::unrestricted("operator", "north-library").has_scope("evidence_code"));
+    }
+
+    #[test]
+    fn later_tool_set_scopes_remain_refused_at_issue() {
+        for deferred in ["memory_read", "memory_write", "audit_read", "ops_read"] {
+            assert!(
+                issue(
+                    SECRET,
+                    "reader",
+                    "north-library",
+                    0,
+                    vec![],
+                    vec![deferred.into()],
+                    None,
+                    60,
+                    "fictional-deferred".into(),
+                )
+                .is_err(),
+                "expected {deferred} to be refused"
+            );
+        }
+    }
+
+    fn sign_raw_claims(value: &serde_json::Value) -> String {
+        encode(
+            &Header::new(Algorithm::HS256),
+            value,
+            &EncodingKey::from_secret(SECRET),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn mcp_sets_claim_representation_and_verification() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let exp = now + 600;
+        let base_json = |extra: Option<serde_json::Value>| {
+            let mut obj = serde_json::json!({
+                "sub": "reader",
+                "ten": "north-library",
+                "lvl": 1,
+                "cmp": ["catalog"],
+                "scopes": [SCOPE_MCP, SCOPE_QUERY],
+                "jti": "tok-sets-1",
+                "iat": now,
+                "exp": exp,
+            });
+            if let Some(v) = extra {
+                obj.as_object_mut().unwrap().insert("mcp_sets".into(), v);
+            }
+            obj
+        };
+
+        // Absent, null, and empty array all verify cleanly; absent and null
+        // serialize without an mcp_sets member (matching Server 1.6 bytes).
+        let absent_claims = verify(SECRET, &sign_raw_claims(&base_json(None))).unwrap();
+        let absent_bytes = serde_json::to_vec(&absent_claims).unwrap();
+        let absent_val: serde_json::Value = serde_json::from_slice(&absent_bytes).unwrap();
+        assert!(absent_val.get("mcp_sets").is_none());
+
+        let null_claims = verify(
+            SECRET,
+            &sign_raw_claims(&base_json(Some(serde_json::Value::Null))),
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_vec(&null_claims).unwrap(), absent_bytes);
+
+        let empty_claims = verify(
+            SECRET,
+            &sign_raw_claims(&base_json(Some(serde_json::json!([])))),
+        )
+        .unwrap();
+        let empty_val = serde_json::to_value(&empty_claims).unwrap();
+        assert!(
+            empty_val.get("mcp_sets").is_none() || empty_val["mcp_sets"] == serde_json::json!([])
+        );
+
+        let mut unmet = Vec::new();
+
+        // Non-empty complete list must survive verification and serialization.
+        let listed_tok = sign_raw_claims(&base_json(Some(serde_json::json!(["support-desk"]))));
+        let listed_claims = verify(SECRET, &listed_tok).unwrap();
+        let listed_val = serde_json::to_value(&listed_claims).unwrap();
+        if listed_val.get("mcp_sets") != Some(&serde_json::json!(["support-desk"])) {
+            unmet.push(format!(
+                "expected mcp_sets [\"support-desk\"] after verify, got {:?}",
+                listed_val.get("mcp_sets")
+            ));
+        }
+
+        // Verification does not repeat issue-time count, duplicate, or form checks,
+        // so a signed token with 17 entries (including a duplicate) still verifies
+        // and retains its entries.
+        let seventeen: Vec<String> = (1..=16)
+            .map(|i| format!("set-{i:02}"))
+            .chain(std::iter::once("set-01".into()))
+            .collect();
+        let over_cap_tok = sign_raw_claims(&base_json(Some(serde_json::json!(seventeen))));
+        let over_cap_claims = verify(SECRET, &over_cap_tok).unwrap();
+        let over_cap_val = serde_json::to_value(&over_cap_claims).unwrap();
+        if over_cap_val.get("mcp_sets") != Some(&serde_json::json!(seventeen)) {
+            unmet.push(format!(
+                "expected 17-entry mcp_sets preserved after verify, got {:?}",
+                over_cap_val.get("mcp_sets")
+            ));
+        }
+
+        // Any JSON type other than absent, null, or string array is an invalid token.
+        for (label, bad_value) in [
+            ("string", serde_json::json!("evidence")),
+            ("number", serde_json::json!(42)),
+            ("object", serde_json::json!({"name": "evidence"})),
+            ("non-string-array", serde_json::json!([123])),
+        ] {
+            let bad_tok = sign_raw_claims(&base_json(Some(bad_value)));
+            if !matches!(verify(SECRET, &bad_tok), Err(AccessError::Invalid(_))) {
+                unmet.push(format!(
+                    "expected AccessError::Invalid for mcp_sets {label}, got Ok"
+                ));
+            }
+        }
+
+        // Point 13: a copy of the Server 1.6 claim struct decodes a token carrying
+        // mcp_sets without error and drops the unknown member, while current verify
+        // retains it.
+        #[derive(Debug, Deserialize)]
+        struct LegacyClaims16 {
+            sub: String,
+            ten: String,
+            #[allow(dead_code)]
+            lvl: i32,
+            #[serde(default)]
+            #[allow(dead_code)]
+            cmp: Vec<String>,
+            #[allow(dead_code)]
+            scopes: Vec<String>,
+            #[serde(default)]
+            #[allow(dead_code)]
+            rb: Option<Vec<String>>,
+            #[allow(dead_code)]
+            jti: String,
+            #[allow(dead_code)]
+            iat: i64,
+            #[allow(dead_code)]
+            exp: i64,
+        }
+        let mut legacy_validation = Validation::new(Algorithm::HS256);
+        legacy_validation.leeway = LEEWAY_SECS;
+        legacy_validation.set_required_spec_claims(&["exp"]);
+        let legacy_decoded = decode::<LegacyClaims16>(
+            &listed_tok,
+            &DecodingKey::from_secret(SECRET),
+            &legacy_validation,
+        )
+        .unwrap()
+        .claims;
+        assert_eq!(legacy_decoded.sub, "reader");
+        assert_eq!(legacy_decoded.ten, "north-library");
+
+        assert!(
+            unmet.is_empty(),
+            "claim representation and verification checks failed:\n{}",
+            unmet.join("\n")
+        );
+    }
+
+    #[test]
+    fn issue_with_mcp_sets_validates_normalizes_and_checks_permits() {
+        // Absent and empty normalize to None, matching legacy issue bytes.
+        let (_, legacy_c) = issue(
+            SECRET,
+            "reader",
+            "north-library",
+            0,
+            vec![],
+            vec![SCOPE_QUERY.into()],
+            None,
+            60,
+            "tok-same".into(),
+        )
+        .unwrap();
+        let (tok_empty, mut empty_c) = issue_with_mcp_sets(
+            SECRET,
+            "reader",
+            "north-library",
+            0,
+            vec![],
+            vec![SCOPE_QUERY.into()],
+            None,
+            Some(vec![]),
+            60,
+            "tok-same".into(),
+        )
+        .unwrap();
+        assert_eq!(empty_c.mcp_sets, None);
+        empty_c.iat = legacy_c.iat;
+        empty_c.exp = legacy_c.exp;
+        assert_eq!(
+            serde_json::to_vec(&empty_c).unwrap(),
+            serde_json::to_vec(&legacy_c).unwrap()
+        );
+        let ctx_empty: AccessCtx = verify(SECRET, &tok_empty).unwrap().into();
+        assert!(ctx_empty.permits_mcp_set("research"));
+        assert!(!ctx_empty.permits_mcp_set("support-desk"));
+
+        // Reserved names are accepted at issue; naming sets without `mcp` scope is allowed.
+        let (tok_res, c_res) = issue_with_mcp_sets(
+            SECRET,
+            "reader",
+            "north-library",
+            0,
+            vec![],
+            vec![SCOPE_QUERY.into()],
+            None,
+            Some(vec!["evidence".into(), "munarium-future".into()]),
+            60,
+            "tok-res".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            c_res.mcp_sets.as_deref(),
+            Some(&["evidence".to_string(), "munarium-future".to_string()][..])
+        );
+        let ctx_res: AccessCtx = verify(SECRET, &tok_res).unwrap().into();
+        assert!(ctx_res.permits_mcp_set("evidence"));
+        assert!(ctx_res.permits_mcp_set("munarium-future"));
+        assert!(!ctx_res.permits_mcp_set("research"));
+
+        // Reserved name classifier covers all seven fixed names and the munarium- prefix.
+        for name in [
+            "research",
+            "memory",
+            "analyst",
+            "curation",
+            "audit",
+            "operator",
+            "evidence",
+            "munarium-next",
+        ] {
+            assert!(is_valid_mcp_set_name(name), "{name}");
+            assert!(is_reserved_mcp_set_name(name), "{name}");
+        }
+        assert!(is_valid_mcp_set_name("support-desk"));
+        assert!(!is_reserved_mcp_set_name("support-desk"));
+        assert!(!is_reserved_mcp_set_name("munarium"));
+
+        // 16 entries pass; 17 and duplicate and malformed names fail.
+        let sixteen: Vec<String> = (1..=16).map(|i| format!("set-{i}")).collect();
+        assert!(issue_with_mcp_sets(
+            SECRET,
+            "reader",
+            "north-library",
+            0,
+            vec![],
+            vec![SCOPE_MCP.into()],
+            None,
+            Some(sixteen.clone()),
+            60,
+            "tok-16".into(),
+        )
+        .is_ok());
+        let mut seventeen = sixteen;
+        seventeen.push("set-17".into());
+        assert!(issue_with_mcp_sets(
+            SECRET,
+            "reader",
+            "north-library",
+            0,
+            vec![],
+            vec![SCOPE_MCP.into()],
+            None,
+            Some(seventeen),
+            60,
+            "tok-17".into(),
+        )
+        .is_err());
+        assert!(issue_with_mcp_sets(
+            SECRET,
+            "reader",
+            "north-library",
+            0,
+            vec![],
+            vec![SCOPE_MCP.into()],
+            None,
+            Some(vec!["a".into(), "a".into()]),
+            60,
+            "tok-dup".into(),
+        )
+        .is_err());
+        for bad in [
+            "",
+            "A",
+            "1a",
+            "-a",
+            "a-",
+            "a--b",
+            "a_b",
+            "a/b",
+            "a".repeat(33).as_str(),
+        ] {
+            assert!(!is_valid_mcp_set_name(bad), "expected invalid: {bad}");
+        }
     }
 
     /// ClearView A1/A4: the two additive scopes issue and verify like any

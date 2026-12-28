@@ -99,6 +99,7 @@ fn expired(tenant: &str, uid: &str) -> String {
             cmp: vec![],
             scopes: vec!["mcp".into(), "query".into()],
             rb: None,
+            mcp_sets: None,
             jti: "tok-expired".into(),
             iat: now - 7200,
             exp: now - 3600,
@@ -123,6 +124,7 @@ fn modern(method: &str, params: Value) -> Value {
 }
 
 struct Reply {
+    bytes: axum::body::Bytes,
     status: u16,
     headers: axum::http::HeaderMap,
     body: Value,
@@ -135,7 +137,18 @@ async fn send_raw(
     headers: &[(&str, &str)],
     body: Vec<u8>,
 ) -> Reply {
-    let mut b = axum::http::Request::builder().method(method).uri("/mcp");
+    send_at(router, "/mcp", method, token, headers, body).await
+}
+
+async fn send_at(
+    router: &axum::Router,
+    path: &str,
+    method: &str,
+    token: Option<&str>,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> Reply {
+    let mut b = axum::http::Request::builder().method(method).uri(path);
     if let Some(t) = token {
         b = b.header("authorization", format!("Bearer {t}"));
     }
@@ -154,6 +167,7 @@ async fn send_raw(
         status,
         headers,
         body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        bytes,
     }
 }
 
@@ -327,6 +341,656 @@ fn settings_default_off_and_validate() {
     c.auth = AuthMode::Disabled;
     assert!(on.check_compatible(&c).is_err());
     assert!(McpSettings::default().check_compatible(&c).is_ok());
+}
+
+#[test]
+fn tool_sets_settings_and_file_validate_even_when_mcp_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let write_file = |name: &str, body: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+
+    // Valid switch values and valid files parse cleanly.
+    for val in ["disabled", "enabled"] {
+        assert!(McpSettings::from_lookup(|k| {
+            (k == "MUNARIUM_MCP_TOOL_SETS").then(|| val.to_string())
+        })
+        .is_ok());
+    }
+    let valid_empty = write_file("empty.json", r#"{"version":1}"#);
+    assert!(McpSettings::from_lookup(|k| {
+        (k == "MUNARIUM_MCP_TOOL_SETS_FILE").then(|| valid_empty.clone())
+    })
+    .is_ok());
+    let valid_sets = write_file(
+        "valid.json",
+        r#"{
+            "version": 1,
+            "sets": [
+                {"tenant": "north-library", "name": "research", "enabled": false},
+                {"tenant": "north-library", "name": "support-desk", "version": 3, "enabled": true,
+                 "tools": ["search", "ask", "get_evidence"]},
+                {"tenant": "south-archive", "name": "support-desk", "version": 1, "enabled": true,
+                 "tools": ["list"]}
+            ]
+        }"#,
+    );
+    let settings = McpSettings::from_lookup(|k| {
+        (k == "MUNARIUM_MCP_TOOL_SETS_FILE").then(|| valid_sets.clone())
+    })
+    .unwrap();
+    assert!(!settings.enabled && !settings.tool_sets_enabled);
+    let file = settings.tool_sets_file.unwrap();
+    use crate::mcp_tool_sets::FileSet;
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(&valid_sets).unwrap();
+    assert_eq!(file.digest(), hex::encode(Sha256::digest(bytes)));
+    assert!(matches!(
+        file.get("north-library", "research"),
+        Some(FileSet::Builtin { enabled: false })
+    ));
+    assert!(matches!(
+        file.get("north-library", "support-desk"),
+        Some(FileSet::Operator { enabled: true, version: 3, tools })
+            if tools == &["search", "ask", "get_evidence"]
+    ));
+    assert!(matches!(
+        file.get("south-archive", "support-desk"),
+        Some(FileSet::Operator { enabled: true, version: 1, tools })
+            if tools == &["list"]
+    ));
+    assert!(file.get("unknown-tenant", "support-desk").is_none());
+
+    let mut unmet = Vec::new();
+    for bad_switch in ["on", "true"] {
+        if McpSettings::from_lookup(|k| {
+            (k == "MUNARIUM_MCP_TOOL_SETS").then(|| bad_switch.to_string())
+        })
+        .is_ok()
+        {
+            unmet.push(format!("switch '{bad_switch}': expected Err, got Ok"));
+        }
+    }
+
+    let missing_path = dir
+        .path()
+        .join("absent.json")
+        .to_string_lossy()
+        .into_owned();
+    if McpSettings::from_lookup(|k| {
+        (k == "MUNARIUM_MCP_TOOL_SETS_FILE").then(|| missing_path.clone())
+    })
+    .is_ok()
+    {
+        unmet.push("missing file: expected Err, got Ok".into());
+    }
+
+    let invalid_files: &[(&str, &str)] = &[
+        ("format version 2", r#"{"version":2,"sets":[]}"#),
+        (
+            "unknown top-level member",
+            r#"{"version":1,"extra":true,"sets":[]}"#,
+        ),
+        (
+            "unknown entry member",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"research","enabled":false,"extra":1}]}"#,
+        ),
+        (
+            "unshipped built-in evidence",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"evidence","enabled":true}]}"#,
+        ),
+        (
+            "built-in research with tools and version",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"research","version":1,"enabled":true,"tools":["search"]}]}"#,
+        ),
+        (
+            "operator set missing tools and version",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"support-desk","enabled":true}]}"#,
+        ),
+        (
+            "operator set version 0",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"support-desk","version":0,"enabled":true,"tools":["search"]}]}"#,
+        ),
+        (
+            "reserved munarium- prefix",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"munarium-custom","version":1,"enabled":true,"tools":["search"]}]}"#,
+        ),
+        (
+            "malformed set name",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"Support_Desk","version":1,"enabled":true,"tools":["search"]}]}"#,
+        ),
+        (
+            "empty tools list",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"support-desk","version":1,"enabled":true,"tools":[]}]}"#,
+        ),
+        (
+            "eight tools",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"support-desk","version":1,"enabled":true,"tools":["list","search","ask","get_session","close_session","get_evidence","extra_one","extra_two"]}]}"#,
+        ),
+        (
+            "duplicate tool",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"support-desk","version":1,"enabled":true,"tools":["search","search"]}]}"#,
+        ),
+        (
+            "unknown tool",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"support-desk","version":1,"enabled":true,"tools":["invented_tool"]}]}"#,
+        ),
+        (
+            "duplicate tenant and name",
+            r#"{"version":1,"sets":[{"tenant":"north-library","name":"support-desk","version":1,"enabled":true,"tools":["search"]},{"tenant":"north-library","name":"support-desk","version":2,"enabled":true,"tools":["list"]}]}"#,
+        ),
+    ];
+
+    for (idx, (label, body)) in invalid_files.iter().enumerate() {
+        let path = write_file(&format!("bad-{idx}.json"), body);
+        if McpSettings::from_lookup(|k| (k == "MUNARIUM_MCP_TOOL_SETS_FILE").then(|| path.clone()))
+            .is_ok()
+        {
+            unmet.push(format!("{label}: expected Err, got Ok"));
+        }
+    }
+
+    assert!(unmet.is_empty(), "{}", unmet.join("\n"));
+}
+
+#[tokio::test]
+async fn tool_sets_routes_check_the_grant_before_availability_and_body() {
+    let tenant = "tenant-m";
+    let implicit = token(tenant, "reader", 0, &["mcp", "query"], None);
+    let granted = munarium_access::issue_with_mcp_sets(
+        SECRET,
+        "reader",
+        tenant,
+        0,
+        vec![],
+        vec!["mcp".into(), "query".into()],
+        None,
+        Some(vec![
+            "support-desk".into(),
+            "closed-desk".into(),
+            "missing-desk".into(),
+        ]),
+        3600,
+        "fictional-named-sets".into(),
+    )
+    .unwrap()
+    .0;
+    let mut invalid_claim = munarium_access::verify(SECRET, &granted).unwrap();
+    invalid_claim.mcp_sets = Some(vec!["Support-desk".into()]);
+    let invalid_name_token = munarium_access::mint(SECRET, &invalid_claim).unwrap();
+    let no_scope = token(tenant, "reader", 0, &["query"], None);
+
+    let off = crate::rest::router(mem_state(enabled()).await);
+    async fn request(router: &axum::Router, path: &str, bearer: &str) -> Reply {
+        send_at(router, path, "POST", Some(bearer), &[], Vec::new()).await
+    }
+    let off_named = request(&off, "/mcp/support-desk", &granted).await;
+    let off_unknown = request(&off, "/other-unknown-path", &granted).await;
+    assert_eq!(off_named.status, 404);
+    assert_eq!(off_named.bytes, off_unknown.bytes);
+
+    let settings = McpSettings {
+        tool_sets_enabled: true,
+        tool_sets_file: Some(std::sync::Arc::new(
+            crate::mcp_tool_sets::ToolSetsFile::parse(
+                br#"{"version":1,"sets":[
+                    {"tenant":"tenant-m","name":"research","enabled":false},
+                    {"tenant":"tenant-m","name":"support-desk","enabled":true,"version":1,"tools":["search"]},
+                    {"tenant":"tenant-m","name":"closed-desk","enabled":false,"version":1,"tools":["search"]}
+                ]}"#,
+            )
+            .unwrap(),
+        )),
+        ..enabled()
+    };
+    let on = crate::rest::router(mem_state(settings).await);
+
+    let mut unmet = Vec::new();
+    for (router, path, bearer, status, slug) in [
+        (
+            &off,
+            "/mcp",
+            granted.as_str(),
+            403,
+            Some("mcp-set-not-granted"),
+        ),
+        (
+            &on,
+            "/mcp/support-desk",
+            no_scope.as_str(),
+            403,
+            Some("scope-missing"),
+        ),
+        (&on, "/mcp/support-desk", "invalid-token", 401, None),
+        (
+            &on,
+            "/mcp/support-desk",
+            implicit.as_str(),
+            403,
+            Some("mcp-set-not-granted"),
+        ),
+        (
+            &on,
+            "/mcp/closed-desk",
+            implicit.as_str(),
+            403,
+            Some("mcp-set-not-granted"),
+        ),
+        (
+            &on,
+            "/mcp/missing-desk",
+            implicit.as_str(),
+            403,
+            Some("mcp-set-not-granted"),
+        ),
+        (
+            &on,
+            "/mcp/Support-desk",
+            invalid_name_token.as_str(),
+            403,
+            Some("mcp-set-not-granted"),
+        ),
+        (
+            &on,
+            "/mcp/support%2Fdesk",
+            granted.as_str(),
+            403,
+            Some("mcp-set-not-granted"),
+        ),
+        (
+            &on,
+            "/mcp/%FF",
+            granted.as_str(),
+            403,
+            Some("mcp-set-not-granted"),
+        ),
+        (
+            &on,
+            "/mcp/closed-desk",
+            granted.as_str(),
+            404,
+            Some("mcp-set-unavailable"),
+        ),
+        (
+            &on,
+            "/mcp/missing-desk",
+            granted.as_str(),
+            404,
+            Some("mcp-set-unavailable"),
+        ),
+        (
+            &on,
+            "/mcp",
+            implicit.as_str(),
+            404,
+            Some("mcp-set-unavailable"),
+        ),
+        (
+            &on,
+            "/mcp/research",
+            implicit.as_str(),
+            404,
+            Some("mcp-set-unavailable"),
+        ),
+        (
+            &on,
+            "/mcp/research",
+            granted.as_str(),
+            403,
+            Some("mcp-set-not-granted"),
+        ),
+        (&on, "/mcp/support-desk", granted.as_str(), 415, None),
+        (&on, "/mcp/%73upport-desk", granted.as_str(), 415, None),
+    ] {
+        let reply = request(router, path, bearer).await;
+        let actual_slug = reply.body["type"]
+            .as_str()
+            .and_then(|problem| problem.rsplit('/').next());
+        if reply.status != status || slug.is_some_and(|expected| actual_slug != Some(expected)) {
+            unmet.push(format!(
+                "{path}: expected {status} {slug:?}, got {} {actual_slug:?}",
+                reply.status
+            ));
+        }
+    }
+
+    for (bearer, first_path, second_path) in [
+        (implicit.as_str(), "/mcp/support-desk", "/mcp/missing-desk"),
+        (implicit.as_str(), "/mcp/support-desk", "/mcp/closed-desk"),
+        (granted.as_str(), "/mcp/missing-desk", "/mcp/closed-desk"),
+    ] {
+        let first = request(&on, first_path, bearer).await;
+        let second = request(&on, second_path, bearer).await;
+        if first.bytes != second.bytes {
+            unmet.push(format!(
+                "{first_path} and {second_path}: expected the same problem body"
+            ));
+        }
+    }
+    assert!(unmet.is_empty(), "{}", unmet.join("\n"));
+}
+
+#[test]
+fn tool_sets_require_each_scope_in_declared_order() {
+    use munarium_access::{AccessCtx, SCOPE_EVIDENCE_READ, SCOPE_QUERY};
+    let spec = crate::mcp_tools::ToolSpec {
+        scopes: &[SCOPE_EVIDENCE_READ, SCOPE_QUERY],
+        ..*crate::mcp_tools::find("search").unwrap()
+    };
+    let mut caller = AccessCtx::unrestricted("reader", "tenant-m");
+    caller.scopes.clear();
+    assert_eq!(spec.missing_scope(&caller), Some(SCOPE_EVIDENCE_READ));
+    caller.scopes.push(SCOPE_EVIDENCE_READ.into());
+    assert_eq!(spec.missing_scope(&caller), Some(SCOPE_QUERY));
+    caller.scopes.push(SCOPE_QUERY.into());
+    assert_eq!(spec.missing_scope(&caller), None);
+}
+
+#[test]
+fn tool_sets_count_raw_tools_before_dropping_unknown_catalog_names() {
+    use crate::mcp_tool_sets::{resolve_tool_list, UnavailableReason};
+    let mut raw = vec!["search".into()];
+    raw.extend((1..7).map(|i| format!("future-tool-{i}")));
+    assert_eq!(resolve_tool_list(&raw), Ok(vec!["search"]));
+    raw.push("future-tool-7".into());
+    assert_eq!(
+        resolve_tool_list(&raw),
+        Err(UnavailableReason::TooManyTools)
+    );
+    assert_eq!(resolve_tool_list(&[]), Err(UnavailableReason::Empty));
+}
+
+#[tokio::test]
+async fn tool_sets_project_catalog_in_order_and_reject_tools_outside_the_set() {
+    let tenant = "tenant-m";
+    let settings = McpSettings {
+        tool_sets_enabled: true,
+        tool_sets_file: Some(std::sync::Arc::new(
+            crate::mcp_tool_sets::ToolSetsFile::parse(
+                br#"{"version":1,"sets":[
+                    {"tenant":"tenant-m","name":"support-desk","enabled":true,"version":3,
+                     "tools":["get_evidence","ask","search"]},
+                    {"tenant":"tenant-m","name":"evidence-only","enabled":true,"version":1,
+                     "tools":["get_evidence"]}
+                ]}"#,
+            )
+            .unwrap(),
+        )),
+        ..enabled()
+    };
+    let router = crate::rest::router(mem_state(settings).await);
+    let mint = |scopes: &[&str], sets: &[&str]| {
+        munarium_access::issue_with_mcp_sets(
+            SECRET,
+            "reader",
+            tenant,
+            0,
+            vec![],
+            scopes.iter().map(|s| (*s).into()).collect(),
+            None,
+            Some(sets.iter().map(|s| (*s).into()).collect()),
+            3600,
+            "fictional-proj".into(),
+        )
+        .unwrap()
+        .0
+    };
+    async fn rpc_at(
+        router: &axum::Router,
+        path: &str,
+        bearer: &str,
+        method: &str,
+        params: Value,
+    ) -> Reply {
+        let name = params
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let mut headers: Vec<(&str, &str)> = JSON_HEADERS.to_vec();
+        headers.push(("mcp-protocol-version", MODERN));
+        headers.push(("mcp-method", method));
+        if method == "tools/call" {
+            headers.push(("mcp-name", &name));
+        }
+        send_at(
+            router,
+            path,
+            "POST",
+            Some(bearer),
+            &headers,
+            serde_json::to_vec(&modern(method, params)).unwrap(),
+        )
+        .await
+    }
+    async fn legacy_at(
+        router: &axum::Router,
+        path: &str,
+        bearer: &str,
+        method: &str,
+        params: Value,
+    ) -> Reply {
+        let mut headers = JSON_HEADERS.to_vec();
+        headers.push(("mcp-protocol-version", LEGACY));
+        send_at(
+            router,
+            path,
+            "POST",
+            Some(bearer),
+            &headers,
+            serde_json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "id": "l-2",
+                "method": method,
+                "params": params,
+            }))
+            .unwrap(),
+        )
+        .await
+    }
+
+    let both = mint(
+        &["mcp", "query", "evidence_read"],
+        &["research", "support-desk", "evidence-only"],
+    );
+    let query_only = mint(&["mcp", "query"], &["support-desk"]);
+    let mcp_only = mint(&["mcp"], &["support-desk"]);
+    let evidence_code_only = mint(&["mcp", "evidence_code"], &["support-desk"]);
+
+    // Point 15: evidence_code alone lists no tools and is refused on native evidence routes.
+    let code_list = rpc_at(
+        &router,
+        "/mcp/support-desk",
+        &evidence_code_only,
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(code_list.status, 200);
+    assert!(tool_names(&code_list).is_empty());
+    for native_path in [
+        "/v1/evidence/ev-fictional",
+        "/v1/evidence/ev-fictional/rows",
+    ] {
+        let native = send_at(
+            &router,
+            native_path,
+            "GET",
+            Some(&evidence_code_only),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(native.status, 403, "{native_path}");
+        assert!(native.body["type"]
+            .as_str()
+            .is_some_and(|slug| slug.ends_with("/scope-missing")));
+    }
+
+    // Point 10: get_evidence entry is identical across /mcp and /mcp/evidence-only.
+    let research_ev = rpc_at(
+        &router,
+        "/mcp",
+        &mint(&["mcp", "evidence_read"], &["research"]),
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    let dedicated_ev = rpc_at(
+        &router,
+        "/mcp/evidence-only",
+        &mint(&["mcp", "evidence_read"], &["evidence-only"]),
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(research_ev.status, 200);
+    assert_eq!(dedicated_ev.status, 200);
+    assert_eq!(
+        research_ev.body["result"]["tools"],
+        dedicated_ev.body["result"]["tools"]
+    );
+
+    let mut unmet = Vec::new();
+
+    // Point 7 & 10: tools/list projects the set in catalog order, not saved order.
+    let full_list = rpc_at(&router, "/mcp/support-desk", &both, "tools/list", json!({})).await;
+    let full_names = tool_names(&full_list);
+    if full_names != ["search", "ask", "get_evidence"] {
+        unmet.push(format!(
+            "support-desk full list: expected [search, ask, get_evidence], got {full_names:?}"
+        ));
+    }
+
+    let q_list = rpc_at(
+        &router,
+        "/mcp/support-desk",
+        &query_only,
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    let q_names = tool_names(&q_list);
+    if q_names != ["search", "ask"] {
+        unmet.push(format!(
+            "support-desk query list: expected [search, ask], got {q_names:?}"
+        ));
+    }
+
+    // Point 6 step 6 & Point 9: calling a catalog tool outside the set returns
+    // JSON-RPC -32602 Unknown tool BEFORE checking arguments is an object or scope.
+    let invented = rpc_at(
+        &router,
+        "/mcp/support-desk",
+        &both,
+        "tools/call",
+        json!({"name": "no_such_tool", "arguments": "not-an-object"}),
+    )
+    .await;
+    assert_eq!(invented.status, 400);
+    assert_eq!(invented.body["error"]["code"], INVALID_PARAMS);
+    assert_eq!(
+        invented.body["error"]["message"],
+        "Unknown tool: no_such_tool"
+    );
+
+    for (label, bearer) in [
+        ("query caller", &query_only),
+        ("mcp-only caller", &mcp_only),
+    ] {
+        let outside = rpc_at(
+            &router,
+            "/mcp/support-desk",
+            bearer,
+            "tools/call",
+            json!({"name": "list", "arguments": "not-an-object"}),
+        )
+        .await;
+        if outside.status != 400
+            || outside.body["error"]["code"] != INVALID_PARAMS
+            || outside.body["error"]["message"] != "Unknown tool: list"
+        {
+            unmet.push(format!(
+                "modern outside-set call ({label}): expected 400 -32602 Unknown tool: list, got {} {}",
+                outside.status, outside.body
+            ));
+        }
+    }
+
+    let legacy_outside = legacy_at(
+        &router,
+        "/mcp/support-desk",
+        &query_only,
+        "tools/call",
+        json!({"name": "list", "arguments": {"kind": "collections"}}),
+    )
+    .await;
+    if legacy_outside.status != 200
+        || legacy_outside.body["error"]["code"] != INVALID_PARAMS
+        || legacy_outside.body["error"]["message"] != "Unknown tool: list"
+    {
+        unmet.push(format!(
+            "legacy outside-set call: expected 200 -32602 Unknown tool: list, got {} {}",
+            legacy_outside.status, legacy_outside.body
+        ));
+    }
+
+    assert!(unmet.is_empty(), "{}", unmet.join("\n"));
+}
+
+#[tokio::test]
+async fn tool_sets_scale_report_exposes_file_sha256_and_mismatch_flag() {
+    let raw_file = br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"support-desk","enabled":true,"version":2,"tools":["search"]}]}"#;
+    let parsed = std::sync::Arc::new(crate::mcp_tool_sets::ToolSetsFile::parse(raw_file).unwrap());
+    let expected_digest = parsed.digest().to_string();
+
+    let with_file = mem_state(McpSettings {
+        tool_sets_enabled: true,
+        tool_sets_file: Some(parsed),
+        ..enabled()
+    })
+    .await;
+    let report_with = serde_json::to_value(
+        crate::scale_diagnostics::op_scale_report(&with_file, "tenant-m").await,
+    )
+    .unwrap();
+
+    let without_file = mem_state(enabled()).await;
+    let report_without = serde_json::to_value(
+        crate::scale_diagnostics::op_scale_report(&without_file, "tenant-m").await,
+    )
+    .unwrap();
+
+    let mut unmet = Vec::new();
+    let replica_digest = report_with["replica_membership"]["replicas"][0]
+        .get("mcp_tool_sets_file_sha256")
+        .and_then(Value::as_str);
+    if replica_digest != Some(expected_digest.as_str()) {
+        unmet.push(format!(
+            "with file: expected replica mcp_tool_sets_file_sha256={expected_digest}, got {replica_digest:?}"
+        ));
+    }
+    if report_with["replica_membership"].get("mcp_tool_sets_file_mismatch") != Some(&json!(false)) {
+        unmet.push(format!(
+            "with file: expected mcp_tool_sets_file_mismatch=false, got {:?}",
+            report_with["replica_membership"].get("mcp_tool_sets_file_mismatch")
+        ));
+    }
+    if report_without["replica_membership"]["replicas"][0]
+        .get("mcp_tool_sets_file_sha256")
+        .is_some()
+    {
+        unmet.push("without a configured file: expected the replica digest to be omitted".into());
+    }
+    if report_without["replica_membership"]
+        .get("mcp_tool_sets_file_mismatch")
+        .is_some()
+    {
+        unmet.push("without a configured file: expected the mismatch flag to be omitted".into());
+    }
+    assert!(unmet.is_empty(), "{}", unmet.join("\n"));
 }
 
 #[tokio::test]
@@ -1003,12 +1667,27 @@ async fn a6_a_memory_only_deployment_refuses_every_tool() {
 #[test]
 fn the_compiled_table_is_closed() {
     use crate::mcp_tools::{CATALOG, ROUTE_ALLOWLIST};
-    assert_eq!(CATALOG.len(), 6);
+    assert_eq!(
+        crate::mcp_tool_sets::RESEARCH_TOOLS,
+        [
+            "list",
+            "search",
+            "ask",
+            "get_session",
+            "close_session",
+            "get_evidence"
+        ]
+    );
+    for name in crate::mcp_tool_sets::RESEARCH_TOOLS {
+        assert!(crate::mcp_tools::find(name).is_some(), "{name}");
+    }
     let contract = crate::openapi::doc();
     for t in CATALOG {
         assert!(
-            t.scope == munarium_access::SCOPE_QUERY
-                || t.scope == munarium_access::SCOPE_EVIDENCE_READ,
+            !t.scopes.is_empty()
+                && t.scopes
+                    .iter()
+                    .all(|scope| munarium_access::KNOWN_SCOPES.contains(scope)),
             "{}",
             t.name
         );
@@ -3597,6 +4276,211 @@ async fn issue_ok(
     (token, claims)
 }
 
+#[tokio::test]
+async fn research_tool_sets_preserve_1_6_listing_except_for_evidence_row_limit() {
+    use sha2::{Digest, Sha256};
+
+    // The evidence page change raised only this maximum from 200 to 10,000.
+    // Check the new value before comparing the original bytes with the 1.6 fixtures.
+    fn baseline_listing(reply: &Reply, scopes: &[&str]) -> String {
+        let bytes = std::str::from_utf8(&reply.bytes).unwrap();
+        if !scopes.contains(&"evidence_read") {
+            return bytes.to_owned();
+        }
+        let evidence = reply.body["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "get_evidence")
+            .expect("get_evidence in the research listing");
+        let limit = &evidence["inputSchema"]["properties"]["rows"]["properties"]["limit"];
+        assert_eq!(limit["maximum"], 10_000);
+        let current = r#""maximum":10000"#;
+        assert_eq!(bytes.matches(current).count(), 1);
+        bytes.replacen(current, r#""maximum":200"#, 1)
+    }
+
+    let router = crate::rest::router(mem_state(enabled()).await);
+    let advertised = format!(
+        "\"name\":\"munarium-server\",\"version\":\"{}\"",
+        env!("CARGO_PKG_VERSION")
+    );
+    // Keep the compatibility fixture valid when the Server version changes.
+    let baseline = "\"name\":\"munarium-server\",\"version\":\"1.6.0\"";
+    for (scopes, modern_digest, legacy_digest) in [
+        (
+            &["mcp", "query"][..],
+            "acfa429e3ef0ae1d1057f9d0b091f76624cbc6a725dda1b6e6f2a6630ad3c0ec",
+            "71f9d3b92beab201836cf8f8ca1194fa843d4100bae258bf585277c6c3423f07",
+        ),
+        (
+            &["mcp", "evidence_read"][..],
+            "ab5fb0ae06a644a4485f506a4498ed0e8113b9a3f97c1af554b6553f44594cb1",
+            "ecc316a054fec79055ee71d1b4f0c2bbe876ccd095e1765cfc854898acfa501e",
+        ),
+        (
+            &["mcp", "query", "evidence_read"][..],
+            "547accf5eab8809355beb9b3c082fceff83180e01c819af7c8a2485db83554dd",
+            "0924115e692ff475c98e2651f3ea47039f7551b7c3edb547fab520e7af9f4305",
+        ),
+    ] {
+        let bearer = token("tenant-m", "reader", 0, scopes, None);
+        let modern = rpc(&router, &bearer, "tools/list", json!({})).await;
+        assert_eq!(modern.status, 200);
+        let body = baseline_listing(&modern, scopes);
+        assert!(body.contains(&advertised));
+        let body = body.replacen(&advertised, baseline, 1);
+        assert_eq!(
+            hex::encode(Sha256::digest(body)),
+            modern_digest,
+            "{scopes:?}"
+        );
+
+        let legacy = legacy(&router, &bearer, "tools/list", json!({})).await;
+        assert_eq!(legacy.status, 200);
+        assert_eq!(
+            hex::encode(Sha256::digest(baseline_listing(&legacy, scopes))),
+            legacy_digest,
+            "{scopes:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn research_tool_sets_issue_validates_and_records_the_claim() {
+    let state = AppState::new_with_mcp(
+        broker_config(None, "tenant-issue", "sets-issue", 3600),
+        enabled(),
+    )
+    .await
+    .unwrap();
+    let router = crate::rest::router(state);
+    let sixteen: Vec<_> = (0..16).map(|i| format!("desk-{i}")).collect();
+    let mut seventeen = sixteen.clone();
+    seventeen.push("desk-16".into());
+    let max_name = "a".repeat(32);
+    let long_name = "a".repeat(33);
+    let mut unmet = Vec::new();
+    for (label, requested, expected) in [
+        ("omitted", None, Some(None)),
+        ("null", Some(Value::Null), Some(None)),
+        ("empty", Some(json!([])), Some(None)),
+        (
+            "future set",
+            Some(json!(["evidence"])),
+            Some(Some(json!(["evidence"]))),
+        ),
+        (
+            "length 32",
+            Some(json!([max_name])),
+            Some(Some(json!([max_name]))),
+        ),
+        ("sixteen", Some(json!(sixteen)), Some(Some(json!(sixteen)))),
+        ("seventeen", Some(json!(seventeen)), None),
+        (
+            "duplicate",
+            Some(json!(["support-desk", "support-desk"])),
+            None,
+        ),
+        ("empty name", Some(json!([""])), None),
+        ("length 33", Some(json!([long_name])), None),
+        ("uppercase", Some(json!(["Support"])), None),
+        ("initial digit", Some(json!(["1desk"])), None),
+        ("initial hyphen", Some(json!(["-desk"])), None),
+        ("double hyphen", Some(json!(["help--desk"])), None),
+        ("final hyphen", Some(json!(["desk-"])), None),
+        ("underscore", Some(json!(["help_desk"])), None),
+        ("non-ASCII letter", Some(json!(["équipe"])), None),
+        ("string", Some(json!("support-desk")), None),
+    ] {
+        let mut body = json!({
+            "uid": "reader",
+            "access_level": 0,
+            "scopes": ["query"],
+        });
+        if let Some(sets) = requested {
+            body["mcp_sets"] = sets;
+        }
+        let (status, response) = issue_raw(&router, MGMT, body.to_string()).await;
+        if let Some(expected_claim) = expected {
+            if status != 200 {
+                unmet.push(format!("{label}: expected 200, got {status}"));
+                continue;
+            }
+            let token = response["token"].as_str().unwrap();
+            let claim = munarium_access::verify(SECRET, token).unwrap();
+            let claim = serde_json::to_value(claim).unwrap();
+            if claim.get("mcp_sets") != expected_claim.as_ref() {
+                unmet.push(format!("{label}: unexpected verified mcp_sets"));
+            }
+        } else if status != 400
+            || !response["type"]
+                .as_str()
+                .is_some_and(|slug| slug.ends_with("/invalid-input"))
+        {
+            unmet.push(format!("{label}: expected invalid-input, got {status}"));
+        }
+    }
+    assert!(unmet.is_empty(), "{}", unmet.join("\n"));
+}
+
+#[tokio::test]
+async fn research_tool_sets_grpc_issue_matches_rest() {
+    use munarium_proto::mmp::v1 as pb;
+    use munarium_proto::mmp::v1::admin_service_server::AdminService as _;
+
+    let state = AppState::new_with_mcp(
+        broker_config(None, "tenant-issue", "sets-grpc", 3600),
+        enabled(),
+    )
+    .await
+    .unwrap();
+    let svc = crate::grpc_platform::AdminSvc {
+        state: state.clone(),
+    };
+    let req_with = |mcp_sets: Vec<String>| {
+        let mut req = tonic::Request::new(pb::IssueAccessTokenRequest {
+            uid: "reader".into(),
+            access_level: 0,
+            compartments: vec![],
+            scopes: vec!["query".into()],
+            runbook_refs: vec![],
+            ttl_secs: 60,
+            mcp_sets,
+        });
+        req.metadata_mut()
+            .insert("authorization", format!("Bearer {MGMT}").parse().unwrap());
+        req
+    };
+
+    let empty_resp = svc
+        .issue_access_token(req_with(vec![]))
+        .await
+        .unwrap()
+        .into_inner();
+    let empty_claims = munarium_access::verify(SECRET, &empty_resp.token).unwrap();
+    assert_eq!(empty_claims.mcp_sets, None);
+
+    let filled = vec!["evidence".to_string(), "support-desk".to_string()];
+    let filled_resp = svc
+        .issue_access_token(req_with(filled.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    let filled_claims = munarium_access::verify(SECRET, &filled_resp.token).unwrap();
+    assert_eq!(filled_claims.mcp_sets, Some(filled));
+
+    let seventeen: Vec<String> = (0..17).map(|i| format!("desk-{i}")).collect();
+    for bad in [
+        seventeen,
+        vec!["support-desk".into(), "support-desk".into()],
+        vec!["BadName".into()],
+    ] {
+        let err = svc.issue_access_token(req_with(bad)).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    }
+}
+
 fn lifetime(c: &munarium_access::AccessClaims) -> i64 {
     c.exp - c.iat
 }
@@ -3613,6 +4497,7 @@ fn grpc_issue_request(
         scopes: vec!["mcp".into(), "query".into()],
         runbook_refs: vec![],
         ttl_secs,
+        mcp_sets: vec![],
     });
     req.metadata_mut().insert(
         "authorization",
@@ -4054,4 +4939,1100 @@ async fn a7_t1_renewal_and_reconnection_across_instances() {
         dispatches_b,
         "zero ask dispatches on reconnection"
     );
+}
+
+#[tokio::test]
+async fn tool_sets_store_refuses_writes_in_file_mode_and_on_memory_store() {
+    let mem = mem_state(McpSettings {
+        tool_sets_enabled: true,
+        ..enabled()
+    })
+    .await;
+    assert!(crate::mcp_tool_sets::save_operator_set(
+        &mem,
+        "north-library",
+        "support-desk",
+        &["search".into()],
+        true,
+        "operator-1",
+        None,
+    )
+    .await
+    .is_err());
+
+    let parsed = std::sync::Arc::new(
+        crate::mcp_tool_sets::ToolSetsFile::parse(
+            br#"{"version":1,"sets":[{"tenant":"north-library","name":"support-desk","enabled":true,"version":1,"tools":["search"]}]}"#,
+        )
+        .unwrap(),
+    );
+    let file_state = mem_state(McpSettings {
+        tool_sets_enabled: true,
+        tool_sets_file: Some(parsed),
+        ..enabled()
+    })
+    .await;
+    let err = crate::mcp_tool_sets::save_operator_set(
+        &file_state,
+        "north-library",
+        "support-desk",
+        &["search".into()],
+        true,
+        "operator-1",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, munarium_core::KernelError::InvalidInput(_)));
+    assert!(crate::mcp_tool_sets::set_builtin_enabled(
+        &file_state,
+        "north-library",
+        "research",
+        false,
+        "operator-1",
+        None,
+    )
+    .await
+    .is_err());
+}
+
+async fn rpc_on(
+    router: &axum::Router,
+    path: &str,
+    bearer: &str,
+    method: &str,
+    params: Value,
+) -> Reply {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let mut headers: Vec<(&str, &str)> = JSON_HEADERS.to_vec();
+    headers.push(("mcp-protocol-version", MODERN));
+    headers.push(("mcp-method", method));
+    if method == "tools/call" {
+        headers.push(("mcp-name", &name));
+    }
+    send_at(
+        router,
+        path,
+        "POST",
+        Some(bearer),
+        &headers,
+        serde_json::to_vec(&modern(method, params)).unwrap(),
+    )
+    .await
+}
+
+fn token_with_sets(tenant: &str, uid: &str, scopes: &[&str], sets: Option<&[&str]>) -> String {
+    munarium_access::issue_with_mcp_sets(
+        SECRET,
+        uid,
+        tenant,
+        0,
+        vec![],
+        scopes.iter().map(|s| (*s).into()).collect(),
+        None,
+        sets.map(|list| list.iter().map(|s| (*s).into()).collect()),
+        3600,
+        format!("tok-{}", uuid::Uuid::new_v4().simple()),
+    )
+    .unwrap()
+    .0
+}
+
+// PostgreSQL qualification needs lexical search and in-process HTTP only.
+async fn tool_sets_pg_app(
+    url: &str,
+    tenant: &str,
+    instance: &str,
+    settings: McpSettings,
+) -> (Arc<AppState>, axum::Router) {
+    let state = AppState::new_with_mcp(config(Some(url.into()), tenant, instance), settings)
+        .await
+        .unwrap();
+    state.fleet.set_environment(tenant);
+    crate::replica_fleet::beat(&state).await.unwrap();
+    let router = crate::rest::router(state.clone());
+    (state, router)
+}
+
+#[tokio::test]
+async fn tool_sets_pg_versioned_store_constraints_actions_and_tenant_isolation() {
+    let Some(url) = database() else { return };
+    let settings = McpSettings {
+        tool_sets_enabled: true,
+        ..enabled()
+    };
+    let tenant_a = format!("mcp-set-test-{}", uuid::Uuid::new_v4().simple());
+    let (state, router) = tool_sets_pg_app(&url, &tenant_a, "mcp-sets", settings).await;
+    let tenant_b = format!("mcp-iso-{}", uuid::Uuid::new_v4().simple());
+    let pool = state.pg_pool().unwrap();
+
+    // Point 4: saving, redefining, or retiring `research` (or unshipped built-ins) is refused.
+    for reserved in ["research", "evidence", "munarium-future"] {
+        assert!(crate::mcp_tool_sets::save_operator_set(
+            &state,
+            &tenant_a,
+            reserved,
+            &["search".into()],
+            true,
+            "op-a",
+            Some("dec-1"),
+        )
+        .await
+        .is_err());
+        assert!(crate::mcp_tool_sets::retire_operator_set(
+            &state,
+            &tenant_a,
+            reserved,
+            "op-a",
+            Some("dec-1"),
+        )
+        .await
+        .is_err());
+    }
+
+    // Point 7: saving 0, 8, duplicate, or unknown tools is refused.
+    assert!(crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant_a,
+        "bad-zero",
+        &[],
+        true,
+        "op-a",
+        None
+    )
+    .await
+    .is_err());
+    assert!(crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant_a,
+        "bad-dup",
+        &["search".into(), "search".into()],
+        true,
+        "op-a",
+        None
+    )
+    .await
+    .is_err());
+    assert!(crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant_a,
+        "bad-unk",
+        &["not_in_catalog".into()],
+        true,
+        "op-a",
+        None
+    )
+    .await
+    .is_err());
+
+    // Point 8: two saves give versions 1 and 2, and version 1 still reads back unchanged.
+    let v1 = crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant_a,
+        "support-desk",
+        &["search".into()],
+        true,
+        "op-a",
+        Some("dec-create"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(v1.current_version, 1);
+    assert!(v1.enabled && !v1.retired);
+
+    let v2 = crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant_a,
+        "support-desk",
+        &["get_evidence".into(), "search".into()],
+        true,
+        "op-a",
+        Some("dec-update"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(v2.current_version, 2);
+    let same = crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant_a,
+        "support-desk",
+        &["get_evidence".into(), "search".into()],
+        false,
+        "op-repeat",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(same.current_version, 2);
+    assert!(same.enabled);
+    assert_eq!(same.updated_by, "op-a");
+    let snap1 = crate::mcp_tool_sets::get_operator_version(pool, &tenant_a, "support-desk", 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snap1.tools, vec!["search"]);
+    let snap2 = crate::mcp_tool_sets::get_operator_version(pool, &tenant_a, "support-desk", 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snap2.tools, vec!["get_evidence", "search"]);
+
+    // Point 7: inserting 8 tools directly in the database is refused by the CHECK constraint.
+    let eight = vec![
+        "list",
+        "search",
+        "ask",
+        "get_session",
+        "close_session",
+        "get_evidence",
+        "extra_7",
+        "extra_8",
+    ];
+    let db_err = sqlx::query(
+        "INSERT INTO mcp_tool_set_versions (tenant_id, name, version, tools, created_by)
+         VALUES ($1, 'support-desk', 99, $2, 'direct-sql')",
+    )
+    .bind(&tenant_a)
+    .bind(&eight)
+    .execute(pool)
+    .await;
+    assert!(db_err.is_err(), "database constraint must refuse 8 tools");
+
+    // Enabling and disabling do not change version and record audited actions.
+    let disabled = crate::mcp_tool_sets::set_operator_enabled(
+        &state,
+        &tenant_a,
+        "support-desk",
+        false,
+        "op-a",
+        Some("dec-disable"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(disabled.current_version, 2);
+    assert!(!disabled.enabled);
+
+    let reenabled = crate::mcp_tool_sets::set_operator_enabled(
+        &state,
+        &tenant_a,
+        "support-desk",
+        true,
+        "op-a",
+        Some("dec-enable"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reenabled.current_version, 2);
+    assert!(reenabled.enabled);
+
+    // Point 4: disabling `research` closes `/mcp` while `/mcp/support-desk` still serves.
+    crate::mcp_tool_sets::set_builtin_enabled(
+        &state,
+        &tenant_a,
+        "research",
+        false,
+        "op-a",
+        Some("dec-off-research"),
+    )
+    .await
+    .unwrap();
+    let tok_a = token_with_sets(
+        &tenant_a,
+        "reader-a",
+        &["mcp", "query", "evidence_read"],
+        Some(&["research", "support-desk"]),
+    );
+    let r_research = rpc_on(&router, "/mcp", &tok_a, "tools/list", json!({})).await;
+    assert_eq!(r_research.status, 404);
+    assert!(r_research.body["type"]
+        .as_str()
+        .unwrap()
+        .ends_with("/mcp-set-unavailable"));
+    let r_desk = rpc_on(
+        &router,
+        "/mcp/support-desk",
+        &tok_a,
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(r_desk.status, 200);
+    assert_eq!(tool_names(&r_desk), ["search", "get_evidence"]);
+
+    // Point 8: tenant isolation — tenant B still has `research` on and does not see tenant A's set.
+    let tok_b_research = token_with_sets(&tenant_b, "reader-b", &["mcp", "query"], None);
+    let b_res = rpc_on(&router, "/mcp", &tok_b_research, "tools/list", json!({})).await;
+    assert_eq!(b_res.status, 200);
+    let tok_b_desk = token_with_sets(
+        &tenant_b,
+        "reader-b",
+        &["mcp", "query"],
+        Some(&["support-desk"]),
+    );
+    let b_desk = rpc_on(
+        &router,
+        "/mcp/support-desk",
+        &tok_b_desk,
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(b_desk.status, 404);
+
+    // Point 8: retiring is final, keeps version unchanged, and blocks reuse in tenant A only.
+    let retired = crate::mcp_tool_sets::retire_operator_set(
+        &state,
+        &tenant_a,
+        "support-desk",
+        "op-a",
+        Some("dec-retire"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retired.current_version, 2);
+    assert!(retired.retired && !retired.enabled);
+    assert!(crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant_a,
+        "support-desk",
+        &["list".into()],
+        true,
+        "op-a",
+        None
+    )
+    .await
+    .is_err());
+    assert!(crate::mcp_tool_sets::set_operator_enabled(
+        &state,
+        &tenant_a,
+        "support-desk",
+        true,
+        "op-a",
+        None
+    )
+    .await
+    .is_err());
+    let retired_reply = rpc_on(
+        &router,
+        "/mcp/support-desk",
+        &tok_a,
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(retired_reply.status, 404);
+    assert!(retired_reply.body["type"]
+        .as_str()
+        .unwrap()
+        .ends_with("/mcp-set-unavailable"));
+    // Tenant B can still create its own `support-desk`.
+    let b_v1 = crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant_b,
+        "support-desk",
+        &["list".into()],
+        true,
+        "op-b",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(b_v1.current_version, 1);
+
+    // Verify audited actions recorded in mcp_tool_set_actions.
+    let actions: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT action, set_version, actor_uid
+           FROM mcp_tool_set_actions
+          WHERE tenant_id = $1 AND name = 'support-desk'
+          ORDER BY recorded_at ASC, action_id ASC",
+    )
+    .bind(&tenant_a)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let action_names: Vec<&str> = actions.iter().map(|a| a.0.as_str()).collect();
+    assert_eq!(
+        action_names,
+        ["create", "update", "disable", "enable", "retire"]
+    );
+    assert_eq!(actions[0].1, 1);
+    assert_eq!(actions[1].1, 2);
+    assert_eq!(actions[2].1, 2);
+    assert_eq!(actions[3].1, 2);
+    assert_eq!(actions[4].1, 2);
+
+    // Point 14: with both a file and saved DB sets, only the file's sets serve and DB writes refuse.
+    let file_settings = McpSettings {
+        tool_sets_enabled: true,
+        tool_sets_file: Some(std::sync::Arc::new(
+            crate::mcp_tool_sets::ToolSetsFile::parse(
+                format!(
+                    r#"{{"version":1,"sets":[{{"tenant":"{tenant_b}","name":"file-only","enabled":true,"version":4,"tools":["search"]}}]}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap(),
+        )),
+        ..enabled()
+    };
+    let (file_state, file_router) =
+        tool_sets_pg_app(&url, &tenant_a, "mcp-file", file_settings).await;
+    let observed = crate::scale_diagnostics::op_scale_report(&file_state, &tenant_a).await;
+    assert_eq!(
+        observed.replica_membership.mcp_tool_sets_file_mismatch,
+        Some(true)
+    );
+    assert!(observed
+        .replica_membership
+        .replicas
+        .iter()
+        .any(|r| r.instance_id == "mcp-file" && r.mcp_tool_sets_file_sha256.is_some()));
+    assert!(crate::mcp_tool_sets::save_operator_set(
+        &file_state,
+        &tenant_b,
+        "another-set",
+        &["list".into()],
+        true,
+        "op-b",
+        None
+    )
+    .await
+    .is_err());
+    let tok_b_both = token_with_sets(
+        &tenant_b,
+        "reader-b",
+        &["mcp", "query"],
+        Some(&["support-desk", "file-only"]),
+    );
+    let db_set_under_file = rpc_on(
+        &file_router,
+        "/mcp/support-desk",
+        &tok_b_both,
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(db_set_under_file.status, 404);
+    let file_set = rpc_on(
+        &file_router,
+        "/mcp/file-only",
+        &tok_b_both,
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(file_set.status, 200);
+    assert_eq!(tool_names(&file_set), ["search"]);
+}
+
+#[tokio::test]
+async fn tool_sets_pg_admission_audit_in_flight_pin_and_cross_set_recovery() {
+    let Some(url) = database() else { return };
+    let settings = McpSettings {
+        tool_sets_enabled: true,
+        ..enabled()
+    };
+    let tenant = format!("mcp-invocations-test-{}", uuid::Uuid::new_v4().simple());
+    let (state, router) = tool_sets_pg_app(&url, &tenant, "mcp-audit", settings).await;
+    indexed(
+        &state,
+        &tenant,
+        "alpha",
+        0,
+        b"Fictional orchid archive evidence from alpha.",
+    )
+    .await;
+    let pool = state.pg_pool().unwrap();
+
+    // Default-off upgrade replica still records ('research', 1, 'builtin') on `/mcp`.
+    let (off_state, off_router) = tool_sets_pg_app(&url, &tenant, "mcp-off", enabled()).await;
+    let tok_default = token_with_sets(&tenant, "reader-1", &["mcp", "query"], None);
+    let r_off = rpc_on(
+        &off_router,
+        "/mcp",
+        &tok_default,
+        "tools/call",
+        json!({"name": "list", "arguments": {"kind": "collections"}}),
+    )
+    .await;
+    assert_eq!(r_off.status, 200);
+    let off_row: (Option<String>, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT tool_set, tool_set_version, tool_set_source
+           FROM mcp_invocations
+          WHERE tenant_id = $1 AND instance_id = $2
+          ORDER BY admitted_at DESC LIMIT 1",
+    )
+    .bind(&tenant)
+    .bind(&off_state.config.instance_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        off_row,
+        (Some("research".into()), Some(1), Some("builtin".into()))
+    );
+
+    // Create operator set v1 with `search`, then run keyed `search` through `/mcp/support-desk`.
+    crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant,
+        "support-desk",
+        &["search".into()],
+        true,
+        "op-a",
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Point 8: resolve v1 once for an in-flight call, save v2 before execution, verify row keeps v1.
+    let pinned = crate::mcp_tool_sets::resolve_for_request(&state, &tenant, "support-desk", true)
+        .await
+        .unwrap();
+    assert_eq!(pinned.version, 1);
+    crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant,
+        "support-desk",
+        &["search".into(), "list".into()],
+        true,
+        "op-a",
+        None,
+    )
+    .await
+    .unwrap();
+    let svc = std::sync::Arc::new(crate::mcp::McpService {
+        inner: crate::rest::router_without_mcp(state.clone()),
+        state: state.clone(),
+    });
+    let key_pin = fresh_key();
+    let tok_both = token_with_sets(
+        &tenant,
+        "reader-1",
+        &["mcp", "query"],
+        Some(&["support-desk", "research"]),
+    );
+    let access: munarium_access::AccessCtx =
+        munarium_access::verify(SECRET, &tok_both).unwrap().into();
+    let caller = crate::mcp::Caller {
+        access,
+        bearer: tok_both.clone(),
+    };
+    let pin_res = crate::mcp_tools::call(
+        &svc,
+        &caller,
+        &pinned,
+        crate::mcp::Revision::Modern,
+        "req-pin-v1",
+        &json!({
+            "name": "search",
+            "arguments": {
+                "operation_key": key_pin,
+                "query": "orchid",
+                "collection": "alpha"
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_ne!(pin_res["isError"], json!(true), "{pin_res}");
+    let pin_row: (Option<String>, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT tool_set, tool_set_version, tool_set_source
+           FROM mcp_invocations
+          WHERE tenant_id = $1 AND request_id = 'req-pin-v1'",
+    )
+    .bind(&tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        pin_row,
+        (Some("support-desk".into()), Some(1), Some("console".into()))
+    );
+
+    // Point 11: keyed `search` through `/mcp/support-desk` (now v2), then recover and repeat through `/mcp`.
+    let shared_key = fresh_key();
+    let exec_reply = rpc_on(
+        &router,
+        "/mcp/support-desk",
+        &tok_both,
+        "tools/call",
+        json!({
+            "name": "search",
+            "arguments": {
+                "operation_key": shared_key,
+                "query": "orchid",
+                "collection": "alpha"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(exec_reply.status, 200);
+    assert_ne!(exec_reply.body["result"]["isError"], json!(true));
+
+    let recover_reply = rpc_on(
+        &router,
+        "/mcp",
+        &tok_both,
+        "tools/call",
+        json!({
+            "name": "search",
+            "arguments": { "operation_key": shared_key }
+        }),
+    )
+    .await;
+    assert_eq!(recover_reply.status, 200);
+    assert_eq!(
+        recover_reply.body["result"]["structuredContent"]["kind"],
+        "operation_receipt"
+    );
+    assert_eq!(
+        recover_reply.body["result"]["structuredContent"]["status"],
+        "completed"
+    );
+
+    let repeat_reply = rpc_on(
+        &router,
+        "/mcp",
+        &tok_both,
+        "tools/call",
+        json!({
+            "name": "search",
+            "arguments": {
+                "operation_key": shared_key,
+                "query": "orchid",
+                "collection": "alpha"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(repeat_reply.status, 200);
+    assert_eq!(
+        repeat_reply.body["result"]["structuredContent"]["kind"],
+        "operation_receipt"
+    );
+    assert_eq!(
+        repeat_reply.body["result"]["structuredContent"]["status"],
+        "completed"
+    );
+
+    let op_id: String = sqlx::query_scalar(
+        "SELECT invocation_id FROM mcp_operations
+          WHERE tenant_id = $1 AND uid = 'reader-1' AND tool = 'search' AND key_id = $2",
+    )
+    .bind(&tenant)
+    .bind(shared_key["id"].as_str().unwrap())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    type LinkedAdmission = (
+        String,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    );
+    let linked: Vec<LinkedAdmission> = sqlx::query_as(
+        "SELECT form, tool_set, tool_set_version, tool_set_source, original_invocation_id
+               FROM mcp_invocations
+              WHERE tenant_id = $1
+                AND (invocation_id = $2 OR original_invocation_id = $2)
+              ORDER BY admitted_at ASC, invocation_id ASC",
+    )
+    .bind(&tenant)
+    .bind(&op_id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(linked.len(), 3);
+    assert_eq!(
+        linked[0],
+        (
+            "execute".into(),
+            Some("support-desk".into()),
+            Some(2),
+            Some("console".into()),
+            None
+        )
+    );
+    assert_eq!(
+        linked[1],
+        (
+            "recover".into(),
+            Some("research".into()),
+            Some(1),
+            Some("builtin".into()),
+            Some(op_id.clone())
+        )
+    );
+    assert_eq!(
+        linked[2],
+        (
+            "execute".into(),
+            Some("research".into()),
+            Some(1),
+            Some("builtin".into()),
+            Some(op_id)
+        )
+    );
+}
+
+#[tokio::test]
+async fn tool_sets_pg_token_issuance_audit_and_rest_grpc_listing_parity() {
+    use munarium_proto::mmp::v1 as pb;
+    use munarium_proto::mmp::v1::admin_service_server::AdminService as _;
+
+    let Some(url) = database() else { return };
+    let tenant = format!("tok-sets-{}", uuid::Uuid::new_v4().simple());
+    let state = AppState::new_with_mcp(
+        broker_config(Some(url), &tenant, "tok-sets", 3600),
+        enabled(),
+    )
+    .await
+    .unwrap();
+    let router = crate::rest::router(state.clone());
+    let svc = crate::grpc_platform::AdminSvc {
+        state: state.clone(),
+    };
+
+    // Issue via REST: omitted and filled.
+    let (st_omitted, resp_omitted) = issue_raw(
+        &router,
+        MGMT,
+        json!({"uid": "alice", "access_level": 0, "scopes": ["mcp", "query"]}).to_string(),
+    )
+    .await;
+    assert_eq!(st_omitted, 200);
+    let jti_rest_omitted = resp_omitted["jti"].as_str().unwrap().to_string();
+
+    let (st_filled, resp_filled) = issue_raw(
+        &router,
+        MGMT,
+        json!({
+            "uid": "alice",
+            "access_level": 0,
+            "scopes": ["mcp", "query"],
+            "mcp_sets": ["support-desk", "evidence"]
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(st_filled, 200);
+    let jti_rest_filled = resp_filled["jti"].as_str().unwrap().to_string();
+
+    // Issue via gRPC: empty and filled.
+    let mut g_empty = tonic::Request::new(pb::IssueAccessTokenRequest {
+        uid: "alice".into(),
+        access_level: 0,
+        compartments: vec![],
+        scopes: vec!["mcp".into(), "query".into()],
+        runbook_refs: vec![],
+        ttl_secs: 60,
+        mcp_sets: vec![],
+    });
+    g_empty
+        .metadata_mut()
+        .insert("authorization", format!("Bearer {MGMT}").parse().unwrap());
+    let jti_grpc_empty = svc
+        .issue_access_token(g_empty)
+        .await
+        .unwrap()
+        .into_inner()
+        .jti;
+
+    let mut g_filled = tonic::Request::new(pb::IssueAccessTokenRequest {
+        uid: "alice".into(),
+        access_level: 0,
+        compartments: vec![],
+        scopes: vec!["mcp".into(), "query".into()],
+        runbook_refs: vec![],
+        ttl_secs: 60,
+        mcp_sets: vec!["support-desk".into(), "evidence".into()],
+    });
+    g_filled
+        .metadata_mut()
+        .insert("authorization", format!("Bearer {MGMT}").parse().unwrap());
+    let jti_grpc_filled = svc
+        .issue_access_token(g_filled)
+        .await
+        .unwrap()
+        .into_inner()
+        .jti;
+
+    // REST listing and single-token read.
+    let rest_list = crate::reports_api::op_list_tokens(&state, &tenant, Some("alice"), false)
+        .await
+        .unwrap();
+    let find_rest = |jti: &str| rest_list.iter().find(|t| t.jti == jti).unwrap().clone();
+    assert_eq!(find_rest(&jti_rest_omitted).mcp_sets, None);
+    assert_eq!(find_rest(&jti_grpc_empty).mcp_sets, None);
+    assert_eq!(
+        find_rest(&jti_rest_filled).mcp_sets,
+        Some(vec!["support-desk".into(), "evidence".into()])
+    );
+    assert_eq!(
+        find_rest(&jti_grpc_filled).mcp_sets,
+        Some(vec!["support-desk".into(), "evidence".into()])
+    );
+    assert_eq!(
+        crate::reports_api::op_get_token(&state, &tenant, &jti_rest_filled)
+            .await
+            .unwrap()
+            .mcp_sets,
+        Some(vec!["support-desk".into(), "evidence".into()])
+    );
+    let page = crate::reports_api::op_tokens_page(&state, &tenant, Some("alice"), false, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.rows
+            .iter()
+            .find(|t| t.jti == jti_grpc_filled)
+            .unwrap()
+            .mcp_sets,
+        Some(vec!["support-desk".into(), "evidence".into()])
+    );
+
+    // gRPC listing parity.
+    let mut g_list = tonic::Request::new(pb::ListAccessTokensRequest {
+        uid: "alice".into(),
+        active: false,
+    });
+    g_list
+        .metadata_mut()
+        .insert("authorization", format!("Bearer {MGMT}").parse().unwrap());
+    let grpc_tokens = svc
+        .list_access_tokens(g_list)
+        .await
+        .unwrap()
+        .into_inner()
+        .tokens;
+    let find_grpc = |jti: &str| grpc_tokens.iter().find(|t| t.jti == jti).unwrap().clone();
+    assert!(find_grpc(&jti_rest_omitted).mcp_sets.is_empty());
+    assert!(find_grpc(&jti_grpc_empty).mcp_sets.is_empty());
+    assert_eq!(
+        find_grpc(&jti_rest_filled).mcp_sets,
+        vec!["support-desk", "evidence"]
+    );
+    assert_eq!(
+        find_grpc(&jti_grpc_filled).mcp_sets,
+        vec!["support-desk", "evidence"]
+    );
+}
+
+#[tokio::test]
+async fn tool_sets_pg_upgrade_preserves_pre_0104_null_rows() {
+    let Some(url) = database() else { return };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("pre_0104_{}", uuid::Uuid::new_v4().simple());
+    let mut conn = pool.acquire().await.unwrap();
+
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query(&format!("SET search_path TO {schema}"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+    // Apply pre-0104 table definitions touched by 0104_mcp_tool_sets.sql.
+    for ddl in [
+        include_str!("../../munarium-store-pg/migrations/0010_identity_interactions.sql"),
+        include_str!("../../munarium-store-pg/migrations/0050_console_sessions.sql"),
+        include_str!("../../munarium-store-pg/migrations/0070_mcp_endpoint.sql"),
+        include_str!(
+            "../../munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql"
+        ),
+        include_str!("../../munarium-store-pg/migrations/0088_mcp_generation_policy_digest.sql"),
+    ] {
+        sqlx::raw_sql(ddl).execute(&mut *conn).await.unwrap();
+    }
+
+    // Seed fictional pre-upgrade rows before 0104 runs.
+    sqlx::query(
+        "INSERT INTO access_tokens
+            (tenant_id, jti, uid, access_level, compartments, scopes, runbook_refs, issued_by, expires_at)
+         VALUES ('north-library', 'tok-pre-0104', 'reader-old', 1, '{}', ARRAY['mcp','query'], NULL, 'op-old', now() + interval '1 hour')",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO mcp_invocations
+            (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version, form, instance_id)
+         VALUES ('mci-pre-0104', 'north-library', 'reader-old', 'tok-pre-0104', 'req-old', 'list', '2026-07-28', 'read', 'inst-old')",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+
+    // Apply candidate migration 0104 on top of existing pre-upgrade rows.
+    sqlx::raw_sql(include_str!(
+        "../../munarium-store-pg/migrations/0104_mcp_tool_sets.sql"
+    ))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+
+    // Verify existing pre-0104 rows remain readable with NULL in every new column.
+    let old_token_sets: Option<Vec<String>> = sqlx::query_scalar(
+        "SELECT mcp_sets FROM access_tokens WHERE tenant_id = 'north-library' AND jti = 'tok-pre-0104'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(old_token_sets, None);
+
+    let old_inv: (Option<String>, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT tool_set, tool_set_version, tool_set_source
+           FROM mcp_invocations
+          WHERE invocation_id = 'mci-pre-0104'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(old_inv, (None, None, None));
+
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn tool_sets_pg_unreadable_store_refuses_before_body_validation() {
+    let Some(url) = database() else { return };
+    let tenant = format!("mcp-store-read-{}", uuid::Uuid::new_v4().simple());
+    let mut config = config(Some(url), &tenant, "mcp-store-read");
+    // Isolate the set lookup from the independent database revocation check.
+    config.token_revocation_check = false;
+    let with_sets = AppState::new_with_mcp(
+        config.clone(),
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await
+    .unwrap();
+    let without_sets = AppState::new_with_mcp(config, enabled()).await.unwrap();
+    let on = crate::rest::router(with_sets.clone());
+    let off = crate::rest::router(without_sets.clone());
+    with_sets.pg_pool().unwrap().close().await;
+    without_sets.pg_pool().unwrap().close().await;
+
+    let implicit = token_with_sets(&tenant, "reader", &["mcp", "query"], None);
+    let explicit = token_with_sets(
+        &tenant,
+        "reader",
+        &["mcp", "query"],
+        Some(&["support-desk"]),
+    );
+    for (bearer, status, slug) in [
+        (implicit.as_str(), 403, "mcp-set-not-granted"),
+        (explicit.as_str(), 500, "storage-error"),
+    ] {
+        let result = send_at(
+            &on,
+            "/mcp/support-desk",
+            "POST",
+            Some(bearer),
+            &[],
+            b"not JSON".to_vec(),
+        )
+        .await;
+        assert_eq!(result.status, status);
+        assert_eq!(
+            result.body["type"]
+                .as_str()
+                .and_then(|value| value.rsplit('/').next()),
+            Some(slug)
+        );
+    }
+    let research = rpc(&off, &implicit, "tools/list", json!({})).await;
+    assert_eq!(research.status, 200);
+    assert!(tool_names(&research).iter().any(|name| name == "search"));
+}
+
+#[tokio::test]
+async fn tool_sets_pg_removed_tool_matches_unknown_tool_and_writes_no_admission() {
+    let Some(url) = database() else { return };
+    let tenant = format!("mcp-removed-tool-{}", uuid::Uuid::new_v4().simple());
+    let settings = McpSettings {
+        tool_sets_enabled: true,
+        ..enabled()
+    };
+    let (state, router) = tool_sets_pg_app(&url, &tenant, "mcp-removed", settings).await;
+    crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant,
+        "support-desk",
+        &["list".into(), "search".into()],
+        true,
+        "operator",
+        None,
+    )
+    .await
+    .unwrap();
+    let bearer = token_with_sets(
+        &tenant,
+        "reader",
+        &["mcp", "query"],
+        Some(&["support-desk"]),
+    );
+    let available = rpc_on(
+        &router,
+        "/mcp/support-desk",
+        &bearer,
+        "tools/list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(tool_names(&available), ["list", "search"]);
+
+    crate::mcp_tool_sets::save_operator_set(
+        &state,
+        &tenant,
+        "support-desk",
+        &["list".into()],
+        true,
+        "operator",
+        None,
+    )
+    .await
+    .unwrap();
+    let mut errors = Vec::new();
+    for name in ["search", "unlisted-tool"] {
+        let reply = rpc_on(
+            &router,
+            "/mcp/support-desk",
+            &bearer,
+            "tools/call",
+            json!({"name": name, "arguments": 123}),
+        )
+        .await;
+        assert_eq!(reply.status, 400);
+        assert_eq!(reply.body["error"]["code"], -32602);
+        assert_eq!(
+            reply.body["error"]["message"],
+            format!("Unknown tool: {name}")
+        );
+        let mut body = reply.body;
+        body["error"]["message"] = Value::Null;
+        errors.push(body);
+    }
+    assert_eq!(errors[0], errors[1]);
+    let admissions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mcp_invocations WHERE tenant_id = $1")
+            .bind(&tenant)
+            .fetch_one(state.pg_pool().unwrap())
+            .await
+            .unwrap();
+    assert_eq!(admissions, 0);
 }

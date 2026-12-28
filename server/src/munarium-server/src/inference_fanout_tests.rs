@@ -353,6 +353,7 @@ impl Fan {
             all_compartments: false,
             scopes: vec![munarium_access::SCOPE_QUERY.into()],
             runbooks: None,
+            mcp_sets: None,
             jti: String::new(),
         };
         crate::sessions_api::op_create_session(&self.state, &access, runbook)

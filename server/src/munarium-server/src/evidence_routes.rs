@@ -1255,6 +1255,7 @@ mod tests {
                 cmp: vec!["fin".into()],
                 scopes: vec!["evidence".into()],
                 rb: None,
+                mcp_sets: None,
                 jti: "tok-expired-page".into(),
                 iat: now - 7200,
                 exp: now - 60,

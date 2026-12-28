@@ -1901,6 +1901,42 @@ fn skipped_opt(s: &str) -> Option<Vec<dto::SkippedCollectionDto>> {
 // access tokens (mgmt) — AdminService's served trio
 // ---------------------------------------------------------------------------
 
+fn issue_access_token_proto(req: dto::IssueTokenRequest) -> pb::IssueAccessTokenRequest {
+    pb::IssueAccessTokenRequest {
+        uid: req.uid,
+        access_level: req.access_level,
+        compartments: req.compartments,
+        scopes: req.scopes,
+        runbook_refs: req.runbook_refs.unwrap_or_default(),
+        ttl_secs: req.ttl_secs.unwrap_or(0),
+        mcp_sets: req.mcp_sets.unwrap_or_default(),
+    }
+}
+
+fn access_token_info_dto(t: pb::AccessTokenInfo) -> dto::TokenInfoDto {
+    dto::TokenInfoDto {
+        jti: t.jti,
+        uid: t.uid,
+        access_level: t.access_level,
+        compartments: t.compartments,
+        scopes: t.scopes,
+        runbook_refs: if t.runbook_refs.is_empty() {
+            None
+        } else {
+            Some(t.runbook_refs)
+        },
+        mcp_sets: if t.mcp_sets.is_empty() {
+            None
+        } else {
+            Some(t.mcp_sets)
+        },
+        issued_by: t.issued_by,
+        issued_at: t.issued_at,
+        expires_at: t.expires_at,
+        revoked_at: opt(t.revoked_at),
+    }
+}
+
 #[async_trait]
 impl TokensPlane for GrpcTransport {
     async fn mint(&self, req: dto::IssueTokenRequest) -> Result<dto::IssueTokenResponse> {
@@ -1913,14 +1949,7 @@ impl TokensPlane for GrpcTransport {
                     .into(),
             });
         }
-        let msg = pb::IssueAccessTokenRequest {
-            uid: req.uid,
-            access_level: req.access_level,
-            compartments: req.compartments,
-            scopes: req.scopes,
-            runbook_refs: req.runbook_refs.unwrap_or_default(),
-            ttl_secs: req.ttl_secs.unwrap_or(0),
-        };
+        let msg = issue_access_token_proto(req);
         // Minting twice issues two live tokens — send once.
         let resp = self
             .admin_svc()
@@ -1951,26 +1980,7 @@ impl TokensPlane for GrpcTransport {
             .await?
             .into_inner();
         Ok(dto::TokensResponse {
-            tokens: resp
-                .tokens
-                .into_iter()
-                .map(|t| dto::TokenInfoDto {
-                    jti: t.jti,
-                    uid: t.uid,
-                    access_level: t.access_level,
-                    compartments: t.compartments,
-                    scopes: t.scopes,
-                    runbook_refs: if t.runbook_refs.is_empty() {
-                        None
-                    } else {
-                        Some(t.runbook_refs)
-                    },
-                    issued_by: t.issued_by,
-                    issued_at: t.issued_at,
-                    expires_at: t.expires_at,
-                    revoked_at: opt(t.revoked_at),
-                })
-                .collect(),
+            tokens: resp.tokens.into_iter().map(access_token_info_dto).collect(),
         })
     }
 
@@ -2431,5 +2441,73 @@ mod clearview_mapping_tests {
             .expect("maps")
             .execution
             .is_none());
+    }
+
+    #[test]
+    fn issue_access_token_proto_preserves_mcp_sets_and_matches_rest() {
+        let base = |mcp_sets| dto::IssueTokenRequest {
+            uid: "reader".into(),
+            access_level: 1,
+            compartments: vec!["catalog".into()],
+            scopes: vec!["mcp".into(), "query".into()],
+            runbook_refs: None,
+            mcp_sets,
+            ttl_secs: Some(300),
+        };
+
+        let absent = base(None);
+        let absent_json = serde_json::to_value(&absent).unwrap();
+        assert!(absent_json.get("mcp_sets").is_none());
+        let absent_pb = issue_access_token_proto(absent);
+        assert!(absent_pb.mcp_sets.is_empty());
+
+        let empty = base(Some(vec![]));
+        let empty_json = serde_json::to_value(&empty).unwrap();
+        assert_eq!(empty_json["mcp_sets"], serde_json::json!([]));
+        let empty_pb = issue_access_token_proto(empty);
+        assert!(empty_pb.mcp_sets.is_empty());
+
+        let listed = base(Some(vec!["support-desk".into(), "evidence".into()]));
+        let listed_json = serde_json::to_value(&listed).unwrap();
+        assert_eq!(
+            listed_json["mcp_sets"],
+            serde_json::json!(["support-desk", "evidence"])
+        );
+        let listed_pb = issue_access_token_proto(listed);
+        assert_eq!(listed_pb.mcp_sets, vec!["support-desk", "evidence"]);
+    }
+
+    #[test]
+    fn access_token_info_dto_preserves_mcp_sets_and_matches_rest() {
+        let base = |mcp_sets: Vec<String>| pb::AccessTokenInfo {
+            jti: "tok-example".into(),
+            uid: "reader".into(),
+            access_level: 1,
+            compartments: vec!["catalog".into()],
+            scopes: vec!["mcp".into(), "query".into()],
+            runbook_refs: vec![],
+            issued_by: "operator".into(),
+            issued_at: "2026-12-27T00:00:00Z".into(),
+            expires_at: "2026-12-27T01:00:00Z".into(),
+            revoked_at: String::new(),
+            mcp_sets,
+        };
+
+        let empty_dto = access_token_info_dto(base(vec![]));
+        assert_eq!(empty_dto.mcp_sets, None);
+        let empty_json = serde_json::to_value(&empty_dto).unwrap();
+        assert!(empty_json.get("mcp_sets").is_none());
+
+        let restricted_dto =
+            access_token_info_dto(base(vec!["support-desk".into(), "research".into()]));
+        assert_eq!(
+            restricted_dto.mcp_sets,
+            Some(vec!["support-desk".into(), "research".into()])
+        );
+        let restricted_json = serde_json::to_value(&restricted_dto).unwrap();
+        assert_eq!(
+            restricted_json["mcp_sets"],
+            serde_json::json!(["support-desk", "research"])
+        );
     }
 }

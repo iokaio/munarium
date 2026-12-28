@@ -2,7 +2,7 @@
 
 **ClearView (Server 1.5).** Server can serve an opt-in
 [Model Context Protocol](https://modelcontextprotocol.io/) endpoint, `POST /mcp`,
-for agents acting on behalf of one user. It is **off by default**: with
+for agents acting on behalf of one user. Server 1.7 can also serve [named tool sets](#tool-sets). MCP is **off by default**: with
 `MUNARIUM_MCP` unset there is no `/mcp` route, no background task, no outbound
 call and no read or write of the MCP tables. This guide covers enabling it,
 its authority model, the generation policy, interrupted-call recovery, the
@@ -83,6 +83,8 @@ audit store (A6).
 | Setting | Default | Meaning |
 |---|---|---|
 | `MUNARIUM_MCP` | `disabled` | `enabled` registers `POST /mcp`. |
+| `MUNARIUM_MCP_TOOL_SETS` | `disabled` | `enabled` activates named routes and tenant set configuration when MCP is enabled. |
+| `MUNARIUM_MCP_TOOL_SETS_FILE` | unset | Path to the exclusive tool sets configuration file. |
 | `MUNARIUM_MCP_ALLOWED_ORIGINS` | empty | Comma-separated exact origins (`https://agent.example.com`). A request carrying any other `Origin` gets 403. Every `Origin` header is checked, and one whose value is not visible ASCII counts as present and refused, never as absent. Server-side agents send no `Origin` and are unaffected. With the list empty, every request that carries an `Origin` is refused. |
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | `0` = half the REST ordinary pool, at least 1 | MCP requests in flight per replica. Each MCP request also takes one ordinary REST slot (R7) before its body is read, so MCP can never exceed the REST ceiling or touch the control reserve. **Provisional**: measure against your workload before relying on it. |
 | `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions. Generation still needs the policy below (A2). |
@@ -96,6 +98,100 @@ audit store (A6).
 | `MUNARIUM_TOKEN_TTL_SECS` (existing) | `3600` | Default lifetime of newly issued capability tokens (A7). Unchanged. |
 
 Every value is validated at startup whether or not the endpoint is enabled.
+
+## Tool sets
+
+In Server 1.7, `/mcp` serves the built-in `research` set. It starts enabled
+and contains the six existing tools. A tenant can disable it when tool sets
+are enabled. Its membership and version are compiled into Server.
+
+Set `MUNARIUM_MCP_TOOL_SETS=enabled` to register named routes at
+`POST /mcp/{set}` when `MUNARIUM_MCP=enabled`. Use `/mcp` for `research`.
+The path `/mcp/research` has no set. With the tool sets switch off, `/mcp`
+still checks the token grant, and named paths take the ordinary 404.
+
+A capability token needs the `mcp` scope and a grant for the selected set.
+An omitted, `null` or empty `mcp_sets` grants entry to `research`. A nonempty
+list is the complete grant. The broker can issue up to 16 distinct names.
+Names are 1 to 32 ASCII characters and match
+`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`. Server compares decoded path names exactly.
+Issuance accepts well-formed names before sets are deployed. Naming a set
+alone grants no operation. A listing includes only the set's tools for
+which the caller holds every required operation scope. Native permission and
+access checks still apply to each call.
+
+Server checks method, load and origin, then verifies the token, user, tenant,
+revocation and `mcp` scope. It checks the set grant and set availability before
+reading the body. An ungranted set returns 403 `mcp-set-not-granted`. A
+granted set that is unavailable returns 404 `mcp-set-unavailable`. If Server
+cannot read the configured state, it returns 500 `storage-error`. A call for
+a tool outside the set returns the same JSON-RPC `-32602` as an unknown tool.
+
+### Configure sets from a file
+
+`MUNARIUM_MCP_TOOL_SETS_FILE` names a UTF-8 JSON file. Server reads and
+validates it at startup, even when either switch is off. A configured file
+is the only source for set configuration and takes effect when both switches
+are on. Every replica reports the file's SHA-256 with its heartbeat. Check the
+scale report for mismatched files before routing agents to named sets.
+
+```json
+{
+  "version": 1,
+  "sets": [
+    {"tenant": "north-library", "name": "research", "enabled": true},
+    {"tenant": "north-library", "name": "support-desk", "version": 3,
+     "enabled": true, "tools": ["search", "get_evidence"]}
+  ]
+}
+```
+
+Unknown fields and repeated names within a tenant are refused. A built-in
+entry carries only `tenant`, `name` and `enabled`. A missing `research` entry
+keeps it enabled. An operator set carries a positive integer `version` and one
+to seven distinct catalog tools. Increase the version whenever you change the
+list. Listings use catalog order. The names `research`, `memory`, `analyst`,
+`curation`, `audit`, `operator` and `evidence`, and the `munarium-` prefix,
+are reserved for built-ins.
+
+On PostgreSQL, Server can resolve saved tenant set versions when no tool sets
+file is configured. A saved tool list is immutable. A new list gets the next
+version, while enabling, disabling and retiring leave the list version intact.
+Retirement permanently closes that name for the tenant. The memory store
+resolves compiled and file-based sets. Tool calls still require durable
+admission.
+
+Every admitted call records the resolved set's name, version and source,
+including a recovery through another set. The operation key still belongs to
+the tenant, user and tool, so a retry through another eligible set recovers the
+same work. The admission keeps the set version selected at entry throughout the
+call.
+
+### Roll out and roll back tool sets
+
+Deploy Server 1.7 or later on every replica that receives MCP traffic before
+enabling tool sets or issuing capability tokens with `mcp_sets` or
+`evidence_code`. Older replicas ignore the new claim.
+
+Follow this order during rollback to keep callers on compatible replicas.
+
+1. Stop issuing tokens with the new claim or scope. Keep affected callers
+   away from older replicas, including on the default `/mcp` route.
+2. Revoke the outstanding tokens and verify that every replica that will
+   receive those callers checks the revocations, or wait 24 hours and
+   30 seconds after the last issuance. If a restore would lose revocations,
+   use the waiting period.
+3. Unset `MUNARIUM_MCP_TOOL_SETS` and restart the current replicas. Named
+   routes now return 404. The default route still checks set grants.
+   Remove the named routes from the gateway. Neither action revokes tokens.
+4. Before starting an older binary that cannot read the applied migration
+   inventory, restore a compatible backup. Account for writes since the
+   backup. Confirm the token conditions in step 2 still hold before the
+   gateway sends affected callers to older replicas.
+
+[Tool sets decision](../design/mcp-tool-sets-decision.md) ·
+[Error registry](../api/errors.md) ·
+[Rust source compatibility](../reference/wire-compatibility.md#server-17-mcp-tool-sets)
 
 ## Authority and tokens
 
@@ -403,6 +499,7 @@ pages accept the `mcp` plane.
 |---|---|
 | `munarium_mcp_requests_total` | `method` (bounded), `outcome` |
 | `munarium_mcp_tool_calls_total` | `tool`, `outcome` |
+| `munarium_mcp_set_refusals_total` | `reason` takes `invalid-path`, `invalid-name`, `not-granted`, `research-alias`, `unknown`, `disabled`, `retired`, `empty` or `too-many-tools` |
 | `munarium_mcp_admissions_total` | `tool`, `form` |
 | `munarium_mcp_audit_refusals_total` | `reason`: `no-durable-store`, `store-error`, `deadline`, `lost-ack` |
 | `munarium_mcp_dispatches_total` | `tool` |

@@ -135,6 +135,9 @@ twins, every one calling the SAME op function as its REST handler:
   RevokeAccessToken (mgmt role). The tenant-lifecycle RPCs remain declared
   and answer `UNIMPLEMENTED` honestly (tenancy is provisioned out of band). The issued JWT is never stored — the gRPC capture
   layer records no bodies by construction.
+  Server 1.7 adds repeated `mcp_sets` at tag 7 on `IssueAccessTokenRequest`
+  and tag 11 on `AccessTokenInfo`. An empty issue list has the same meaning
+  as omitting it in REST. See [MCP tool sets](../ops/mcp.md#tool-sets).
 - `RunbookService` — ListRunbooks / GetRunbookInfo / ValidateRunbook /
   RequestRemoval / ConfirmRemoval (additive).
 - `IngestService.IngestFiles` — the batch ingest plane (ingest scope);

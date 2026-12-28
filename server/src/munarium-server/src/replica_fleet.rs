@@ -111,6 +111,9 @@ pub struct LiveReplica {
     pub capabilities: Vec<String>,
     /// SHA-256 of the trusted MCP generation policy bytes loaded at startup.
     pub mcp_generation_policy_sha256: Option<String>,
+    /// SHA-256 of the loaded MCP tool sets file, when configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_tool_sets_file_sha256: Option<String>,
     /// Seconds since its last heartbeat, by the database clock.
     pub seconds_since_heartbeat: f64,
 }
@@ -147,6 +150,12 @@ fn this_replica(state: &AppState) -> LiveReplica {
         replica_count: state.config.replica_count,
         capabilities: capabilities(state),
         mcp_generation_policy_sha256: state.mcp.settings.generation.digest().map(String::from),
+        mcp_tool_sets_file_sha256: state
+            .mcp
+            .settings
+            .tool_sets_file
+            .as_ref()
+            .map(|file| file.digest().to_owned()),
         seconds_since_heartbeat: 0.0,
     }
 }
@@ -174,9 +183,10 @@ pub async fn beat(state: &AppState) -> Result<()> {
         sqlx::query(
             "INSERT INTO server_replica_heartbeats
                  (environment_id, replica_id, instance_id, version, plane, replica_count,
-                  capabilities, mcp_generation_policy_sha256, started_at, last_seen_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now(),
-                     now() + make_interval(secs => $9::double precision))
+                  capabilities, mcp_generation_policy_sha256, mcp_tool_sets_file_sha256,
+                  started_at, last_seen_at, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now(),
+                     now() + make_interval(secs => $10::double precision))
              ON CONFLICT (environment_id, replica_id) DO UPDATE SET
                  instance_id = EXCLUDED.instance_id,
                  version = EXCLUDED.version,
@@ -184,6 +194,7 @@ pub async fn beat(state: &AppState) -> Result<()> {
                  replica_count = EXCLUDED.replica_count,
                  capabilities = EXCLUDED.capabilities,
                  mcp_generation_policy_sha256 = EXCLUDED.mcp_generation_policy_sha256,
+                 mcp_tool_sets_file_sha256 = EXCLUDED.mcp_tool_sets_file_sha256,
                  last_seen_at = now(),
                  expires_at = EXCLUDED.expires_at",
         )
@@ -195,6 +206,7 @@ pub async fn beat(state: &AppState) -> Result<()> {
         .bind(i32::try_from(me.replica_count).unwrap_or(i32::MAX))
         .bind(&me.capabilities)
         .bind(&me.mcp_generation_policy_sha256)
+        .bind(&me.mcp_tool_sets_file_sha256)
         .bind(HEARTBEAT_TTL_SECS as f64)
         .execute(pool),
     )
@@ -242,6 +254,7 @@ type HeartbeatRow = (
     Vec<String>,
     f64,
     Option<String>,
+    Option<String>,
 );
 
 /// The live replicas of `environment`: rows whose expiry is still ahead by
@@ -255,7 +268,7 @@ pub async fn read_live<'e, E: sqlx::PgExecutor<'e>>(
         sqlx::query_as(
             "SELECT replica_id, instance_id, version, plane, replica_count, capabilities,
                     GREATEST(EXTRACT(EPOCH FROM now() - last_seen_at), 0)::float8,
-                    mcp_generation_policy_sha256
+                    mcp_generation_policy_sha256, mcp_tool_sets_file_sha256
                FROM server_replica_heartbeats
               WHERE environment_id = $1 AND expires_at > now()
               ORDER BY instance_id, replica_id",
@@ -275,6 +288,7 @@ pub async fn read_live<'e, E: sqlx::PgExecutor<'e>>(
             capabilities: r.5,
             seconds_since_heartbeat: r.6,
             mcp_generation_policy_sha256: r.7,
+            mcp_tool_sets_file_sha256: r.8,
         })
         .collect())
 }
@@ -809,6 +823,7 @@ mod tests {
                 Vec::new()
             },
             mcp_generation_policy_sha256: None,
+            mcp_tool_sets_file_sha256: None,
             seconds_since_heartbeat: 1.0,
         }
     }
@@ -1073,7 +1088,7 @@ mod pg_tests {
             .unwrap();
         let read = read_live(&pool, "env").await;
         assert!(read.is_err());
-        let m = crate::scale_diagnostics::membership_report("env".into(), 2, None, read);
+        let m = crate::scale_diagnostics::membership_report("env".into(), 2, None, None, read);
         assert_eq!(m.status, "unavailable");
         assert_eq!(m.exceeds_configured, None);
         assert!(m.replicas.is_empty());

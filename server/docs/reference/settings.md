@@ -223,6 +223,8 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | Setting | Type | Default | Secret | Restart | Description |
 |---|---|---|---|---|---|
 | `MUNARIUM_MCP` | choice | disabled | no | yes | Enables the optional MCP route. |
+| `MUNARIUM_MCP_TOOL_SETS` | choice | disabled | no | yes | Enables named MCP tool sets and tenant enablement settings. |
+| `MUNARIUM_MCP_TOOL_SETS_FILE` | file path | unset | no | yes | Path to the exclusive MCP tool sets configuration file. |
 | `MUNARIUM_MCP_ALLOWED_ORIGINS` | list | unset | no | yes | Browser origins permitted to send MCP requests with an Origin header. |
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | unsigned integer | 0 | no | yes | Maximum concurrent MCP requests within the REST request ceiling. |
 | `MUNARIUM_MCP_PAID_TOOLS` | choice | disabled | no | yes | Controls whether the MCP endpoint offers new paid generation calls. |

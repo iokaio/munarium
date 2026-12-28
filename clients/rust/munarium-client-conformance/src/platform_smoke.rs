@@ -122,6 +122,7 @@ impl Env {
                 compartments: compartments.iter().map(|s| s.to_string()).collect(),
                 scopes: scopes.iter().map(|s| s.to_string()).collect(),
                 runbook_refs: None,
+                mcp_sets: None,
                 ttl_secs: None,
             })
             .await
@@ -209,6 +210,7 @@ async fn role_partition(env: &Env) -> R {
             compartments: vec![],
             scopes: vec!["query".into()],
             runbook_refs: None,
+            mcp_sets: None,
             ttl_secs: None,
         })
         .await
@@ -1399,6 +1401,7 @@ async fn grpc_platform(env: &Env) -> R {
             compartments: vec!["eng".into()],
             scopes: vec!["query".into()],
             runbook_refs: None,
+            mcp_sets: None,
             ttl_secs: None,
         })
         .await

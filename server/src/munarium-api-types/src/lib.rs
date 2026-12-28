@@ -1740,6 +1740,12 @@ pub struct TokenInfoDto {
     pub scopes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runbook_refs: Option<Vec<String>>,
+    /// Complete list of MCP tool set names carried by the token, omitted when
+    /// the token has no `mcp_sets` claim (absent or empty means `research` only;
+    /// names are 1 to 32 ASCII chars matching `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`,
+    /// at most 16 entries with no duplicates).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_sets: Option<Vec<String>>,
     pub issued_by: String,
     pub issued_at: String,
     pub expires_at: String,
@@ -2552,6 +2558,11 @@ pub struct IssueTokenRequest {
     /// Optional runbook NAME allowlist; absent = any runbook the level permits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runbook_refs: Option<Vec<String>>,
+    /// Optional complete list of MCP tool set names the token may enter.
+    /// Each name has 1 to 32 ASCII characters matching `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`.
+    /// At most 16 entries with no duplicates. Absent, null, or empty means `research` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_sets: Option<Vec<String>>,
     /// Optional TTL override; clamped to the server's 24 h ceiling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_secs: Option<u64>,
