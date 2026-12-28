@@ -1452,6 +1452,7 @@ fn issue_form(admin: &super::AdminCtx) -> String {
 {scopes}
 </fieldset>
 <label>runbooks <input type="text" name="runbook_refs" placeholder="name allowlist, comma-separated"></label>
+<label>MCP tool sets <input type="text" name="mcp_sets" placeholder="optional set names, comma-separated (blank = research only)"></label>
 <label>ttl (seconds) <input type="number" name="ttl_secs" min="1" placeholder="default"></label>
 <button type="submit">review claims</button></form>"#,
         ),
@@ -1478,6 +1479,54 @@ pub(super) fn issue_form_for_test() -> String {
         operator_token: None,
     };
     issue_form(&admin)
+}
+
+pub(super) fn render_token_list(admin: &super::AdminCtx, tokens: &[dto::TokenInfoDto]) -> String {
+    let rows = tokens.iter().map(|t| {
+        let revoke = if t.revoked_at.is_none() {
+            action(
+                admin,
+                format!(
+                    r#"<form class="action" method="get" action="{}/revoke"><button type="submit" class="danger" aria-label="review revoking token {}">revoke…</button></form>"#,
+                    esc(&token_path(&t.jti)),
+                    esc(&t.jti),
+                ),
+            )
+        } else {
+            "—".into()
+        };
+        vec![
+            format!("<code>{}</code>", esc(&t.jti)),
+            esc(&t.uid),
+            t.access_level.to_string(),
+            list_or_dash(&t.compartments),
+            list_or_dash(&t.scopes),
+            t.runbook_refs.as_ref().map(|refs| list_or_dash(refs)).unwrap_or_else(|| "any".into()),
+            super::mcp_tool_sets::format_token_mcp_sets(t.mcp_sets.as_deref()),
+            esc(&t.issued_by),
+            esc(&t.issued_at),
+            esc(&t.expires_at),
+            opt(&t.revoked_at),
+            revoke,
+        ]
+    }).collect::<Vec<_>>();
+    html_table(
+        &[
+            "jti",
+            "uid",
+            "level",
+            "compartments",
+            "scopes",
+            "runbooks",
+            "MCP tool sets",
+            "issued by",
+            "issued",
+            "expires",
+            "revoked",
+            "action",
+        ],
+        &rows,
+    )
 }
 
 pub(super) async fn tokens(
@@ -1516,57 +1565,7 @@ pub(super) async fn tokens(
     .await
     {
         Ok(page) => {
-            let table = html_table(
-            &[
-                "jti",
-                "uid",
-                "level",
-                "compartments",
-                "scopes",
-                "runbooks",
-                "issued by",
-                "issued",
-                "expires",
-                "revoked",
-                "action",
-            ],
-            &page
-                .rows
-                .iter()
-                .map(|t| {
-                    let revoke = if t.revoked_at.is_none() {
-                        action(
-                            &admin,
-                            // A read: the review page states what would
-                            // change; only its typed confirmation acts (U4).
-                            format!(
-                                r#"<form class="action" method="get" action="{}/revoke"><button type="submit" class="danger" aria-label="review revoking token {}">revoke…</button></form>"#,
-                                esc(&token_path(&t.jti)),
-                                esc(&t.jti),
-                            ),
-                        )
-                    } else {
-                        "—".into()
-                    };
-                    vec![
-                        format!("<code>{}</code>", esc(&t.jti)),
-                        esc(&t.uid),
-                        t.access_level.to_string(),
-                        list_or_dash(&t.compartments),
-                        list_or_dash(&t.scopes),
-                        t.runbook_refs
-                            .as_ref()
-                            .map(|r| list_or_dash(r))
-                            .unwrap_or_else(|| "any".into()),
-                        esc(&t.issued_by),
-                        esc(&t.issued_at),
-                        esc(&t.expires_at),
-                        opt(&t.revoked_at),
-                        revoke,
-                    ]
-                })
-                .collect::<Vec<_>>(),
-            );
+            let table = render_token_list(&admin, &page.rows);
             let newest = q.before.as_ref().map(|_| href(None));
             let older = page.next_before.as_deref().map(|nb| href(Some(nb)));
             format!(
@@ -1634,7 +1633,7 @@ pub(super) async fn token_issue_page(
                     "tokens",
                     "Review capability token",
                     &format!(
-                        r#"<div class="card"><p>Tenant <code>{}</code>. The runbook allowlist is unrestricted when omitted. The lifetime starts at issuance.</p>{}</div>{review}"#,
+                        r#"<div class="card"><p>Tenant <code>{}</code>. The runbook allowlist is unrestricted when omitted. Omitted MCP tool sets default to <code>research</code> only; a non-empty list is the complete set grant. The lifetime starts at issuance.</p>{}</div>{review}"#,
                         esc(&admin.tenant.tenant_id),
                         json_block(&claims),
                     ),
@@ -1648,7 +1647,7 @@ pub(super) async fn token_issue_page(
                     "Issue a capability token",
                     &format!(
                         r#"<div class="notice">{}</div><div class="card">{}</div>"#,
-                        esc(message),
+                        esc(&message),
                         issue_form(&admin),
                     ),
                 ),
@@ -1697,23 +1696,23 @@ pub struct IssueForm {
 fn token_review_request(
     state: &AppState,
     query: &HashMap<String, String>,
-) -> Result<dto::IssueTokenRequest, &'static str> {
+) -> Result<dto::IssueTokenRequest, String> {
     let field = |key| query.get(key).map_or("", |value| value.trim());
     let uid = field("uid");
     if uid.is_empty() {
-        return Err("Enter the token recipient's uid.");
+        return Err("Enter the token recipient's uid.".into());
     }
     let access_level = match field("access_level") {
         "" => 0,
         value => value
             .parse()
-            .map_err(|_| "Enter a valid integer access level.")?,
+            .map_err(|_| "Enter a valid integer access level.".to_string())?,
     };
     let ttl_secs = match field("ttl_secs") {
         "" => state.config.token_ttl_secs,
         value => value
             .parse()
-            .map_err(|_| "Enter a valid token lifetime in seconds.")?,
+            .map_err(|_| "Enter a valid token lifetime in seconds.".to_string())?,
     }
     .clamp(1, munarium_access::MAX_TTL_SECS);
     let scopes = munarium_access::KNOWN_SCOPES
@@ -1727,16 +1726,18 @@ fn token_review_request(
                 .is_some_and(|scope| !munarium_access::KNOWN_SCOPES.contains(&scope))
         })
     {
-        return Err("Select at least one supported scope.");
+        return Err("Select at least one supported scope.".into());
     }
     let runbook_refs = csv(field("runbook_refs"));
+    let mcp_sets = munarium_access::validate_mcp_sets_claim(Some(csv(field("mcp_sets"))))
+        .map_err(|err| err.to_string())?;
     Ok(dto::IssueTokenRequest {
         uid: uid.into(),
         access_level,
         compartments: csv(field("compartments")),
         scopes,
         runbook_refs: (!runbook_refs.is_empty()).then_some(runbook_refs),
-        mcp_sets: None,
+        mcp_sets,
         ttl_secs: Some(ttl_secs),
     })
 }
@@ -1941,6 +1942,10 @@ fn revoke_review(
                 .as_ref()
                 .map(|r| list_or_dash(r))
                 .unwrap_or_else(|| "any".into()),
+        ),
+        (
+            "MCP tool sets",
+            super::mcp_tool_sets::format_token_mcp_sets(t.mcp_sets.as_deref()),
         ),
         ("issued by", esc(&t.issued_by)),
         ("issued", esc(&t.issued_at)),

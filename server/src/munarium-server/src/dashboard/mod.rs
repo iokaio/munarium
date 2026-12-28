@@ -56,6 +56,7 @@ mod inventory;
 mod jobs;
 mod matrix;
 mod mcp;
+mod mcp_tool_sets;
 mod monitoring;
 mod operators;
 #[cfg(test)]
@@ -1431,6 +1432,10 @@ pub(crate) const NAV: &[NavGroup] = &[
                 "mcp",
                 "This tenant's MCP activity by tool, its unknown outcomes, and the tokens that can enter MCP.", &["ops/mcp.md", "security-posture.md"]),
             nav_page(
+                "/admin/mcp/tool-sets",
+                "tool sets",
+                "Compiled MCP tool catalog, tenant tool sets, credential preview and file-mode status.", &["ops/mcp.md", "guides/console.md"]),
+            nav_page(
                 "/admin/console-sessions",
                 "console sessions",
                 "Signed-in console sessions for this tenant: when each started and was last used, and revoking them.", &["design/console-sessions.md", "security-posture.md"]),
@@ -2404,6 +2409,7 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         // ClearView §9.3: MCP activity, read-only; revocation is the token
         // review above.
         .route("/admin/mcp", get(mcp::page))
+        .merge(mcp_tool_sets::routes())
         .route(
             "/admin/console-sessions/{session_id}/revoke",
             get(console_sessions::revoke_review_page),
@@ -2994,6 +3000,7 @@ mod tests {
         "/admin/console-sessions",
         "/admin/build-jobs",
         "/admin/mcp",
+        "/admin/mcp/tool-sets",
         "/admin/console-actions",
         "/admin/matrix/journal",
         "/admin/matrix/verification",
@@ -3014,6 +3021,1371 @@ mod tests {
         "/admin/operators",
         "/admin/settings",
     ];
+
+    #[tokio::test]
+    async fn tool_sets_console_lists_catalog_metadata() {
+        let state = state(static_auth()).await;
+        let path = "/admin/mcp/tool-sets";
+        let response = get(&state, path, Some("m"), false).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let body = body_string(response).await;
+        assert!(body.contains("<h1>Tool sets</h1>"));
+        assert!(body.contains(r#"href="/admin/mcp/tool-sets" class="active" aria-current="page""#));
+        for tool in crate::mcp_tools::CATALOG {
+            let description = charts::esc(tool.description);
+            let row = body
+                .split("</tr>")
+                .find(|row| row.contains(&description))
+                .unwrap_or_else(|| panic!("missing catalog row for {}", tool.name));
+            assert!(row.contains(tool.name), "{row}");
+            let operation = if tool.read_only { "read" } else { "write" };
+            assert!(
+                row.to_ascii_lowercase().contains(&format!(">{operation}<")),
+                "{row}"
+            );
+            for scope in tool.scopes {
+                assert!(row.contains(scope), "{row}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_sets_console_reads_file_mode_per_tenant_and_is_read_only() {
+        let auth = AuthMode::Static(vec![
+            ("m".into(), "t".into(), crate::config::StaticRole::Mgmt),
+            ("m2".into(), "t2".into(), crate::config::StaticRole::Mgmt),
+        ]);
+        let file = std::sync::Arc::new(
+            crate::mcp_tool_sets::ToolSetsFile::parse(
+                br#"{
+                    "version": 1,
+                    "sets": [
+                        {"tenant": "t", "name": "research", "enabled": false},
+                        {"tenant": "t", "name": "support-desk", "version": 3, "enabled": true, "tools": ["get_evidence", "search"]},
+                        {"tenant": "t", "name": "archive-ops", "version": 2, "enabled": false, "tools": ["list"]},
+                        {"tenant": "t2", "name": "other-desk", "version": 4, "enabled": true, "tools": ["ask"]}
+                    ]
+                }"#,
+            )
+            .expect("valid tool sets file"),
+        );
+        let digest = file.digest().to_string();
+        let settings = crate::mcp::McpSettings {
+            enabled: true,
+            tool_sets_enabled: true,
+            tool_sets_file: Some(file),
+            ..Default::default()
+        };
+        let state = AppState::new_with_mcp(test_config(auth), settings)
+            .await
+            .expect("state with tool sets file");
+
+        let path = "/admin/mcp/tool-sets";
+        let resp_t = get(&state, path, Some("m"), false).await;
+        assert_eq!(resp_t.status(), StatusCode::OK, "{path} for tenant t");
+        let body_t = body_string(resp_t).await;
+        html_checks::assert_operable(path, &body_t);
+        assert!(
+            body_t.contains("MUNARIUM_MCP_TOOL_SETS_FILE"),
+            "missing file-mode notice: {body_t}"
+        );
+        assert!(
+            body_t.contains(&digest),
+            "missing file SHA-256 digest {digest}: {body_t}"
+        );
+
+        let research_t = body_t
+            .split("</tr>")
+            .find(|row| row.contains("<code>research</code>"))
+            .unwrap_or_else(|| panic!("missing research row for tenant t: {body_t}"));
+        assert!(research_t.contains("/mcp"), "{research_t}");
+        assert!(
+            research_t.to_ascii_lowercase().contains("disabled"),
+            "{research_t}"
+        );
+        assert!(
+            research_t.to_ascii_lowercase().contains("builtin"),
+            "{research_t}"
+        );
+
+        let support_row = body_t
+            .split("</tr>")
+            .find(|row| row.contains("<code>support-desk</code>"))
+            .unwrap_or_else(|| panic!("missing support-desk row for tenant t: {body_t}"));
+        assert!(support_row.contains("/mcp/support-desk"), "{support_row}");
+        assert!(support_row.contains("3"), "{support_row}");
+        assert!(
+            support_row.to_ascii_lowercase().contains("enabled"),
+            "{support_row}"
+        );
+        assert!(
+            support_row.to_ascii_lowercase().contains("file"),
+            "{support_row}"
+        );
+        let search_pos = support_row
+            .find("search")
+            .expect("support-desk lists search");
+        let evidence_pos = support_row
+            .find("get_evidence")
+            .expect("support-desk lists get_evidence");
+        assert!(
+            search_pos < evidence_pos,
+            "tools must be displayed in catalog order: {support_row}"
+        );
+
+        let archive_row = body_t
+            .split("</tr>")
+            .find(|row| row.contains("<code>archive-ops</code>"))
+            .unwrap_or_else(|| panic!("missing archive-ops row for tenant t: {body_t}"));
+        assert!(archive_row.contains("/mcp/archive-ops"), "{archive_row}");
+        assert!(archive_row.contains("2"), "{archive_row}");
+        assert!(
+            archive_row.to_ascii_lowercase().contains("disabled"),
+            "{archive_row}"
+        );
+        assert!(archive_row.contains("list"), "{archive_row}");
+
+        assert!(
+            !body_t.contains("other-desk"),
+            "tenant t must not see tenant t2 sets: {body_t}"
+        );
+        for tag in html_checks::tags(&body_t) {
+            if !tag.closing && tag.name == "form" {
+                let action = tag.attr("action").unwrap_or_default();
+                assert!(
+                    action == "/admin/mcp/tool-sets/preview" || action == "/admin/logout",
+                    "unexpected write form in file mode: action={action}"
+                );
+            }
+        }
+
+        let resp_t2 = get(&state, path, Some("m2"), false).await;
+        assert_eq!(resp_t2.status(), StatusCode::OK, "{path} for tenant t2");
+        let body_t2 = body_string(resp_t2).await;
+        html_checks::assert_operable(path, &body_t2);
+        let research_t2 = body_t2
+            .split("</tr>")
+            .find(|row| row.contains("<code>research</code>"))
+            .unwrap_or_else(|| panic!("missing research row for tenant t2: {body_t2}"));
+        assert!(
+            research_t2.to_ascii_lowercase().contains("enabled"),
+            "{research_t2}"
+        );
+        let other_row = body_t2
+            .split("</tr>")
+            .find(|row| row.contains("<code>other-desk</code>"))
+            .unwrap_or_else(|| panic!("missing other-desk row for tenant t2: {body_t2}"));
+        assert!(other_row.contains("/mcp/other-desk"), "{other_row}");
+        assert!(other_row.contains("4"), "{other_row}");
+        assert!(other_row.contains("ask"), "{other_row}");
+        assert!(
+            !body_t2.contains("support-desk") && !body_t2.contains("archive-ops"),
+            "tenant t2 must not see tenant t sets: {body_t2}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a3_preview_matches_complete_listing_for_each_revision_and_result_limit() {
+        let file = Arc::new(
+            crate::mcp_tool_sets::ToolSetsFile::parse(
+                br#"{"version":1,"sets":[{"tenant":"t","name":"support-desk","version":1,"enabled":true,"tools":["search"]}]}"#,
+            )
+            .unwrap(),
+        );
+        let mut differences = Vec::new();
+        for limit in [crate::mcp::McpSettings::default().result_max_bytes, 128] {
+            let settings = crate::mcp::McpSettings {
+                enabled: true,
+                tool_sets_enabled: true,
+                tool_sets_file: Some(file.clone()),
+                result_max_bytes: limit,
+                ..Default::default()
+            };
+            let state = AppState::new_with_mcp(test_config(static_auth()), settings)
+                .await
+                .unwrap();
+            let bearer = munarium_access::issue_with_mcp_sets(
+                state.config.token_secret.as_ref().unwrap(),
+                "library-reader",
+                "t",
+                1,
+                Vec::new(),
+                vec!["mcp".into(), "query".into()],
+                None,
+                Some(vec!["research".into(), "support-desk".into()]),
+                3600,
+                "tok-library-reader".into(),
+            )
+            .unwrap()
+            .0;
+            let csrf = csrf_for(&state, "m");
+
+            for path in ["/mcp", "/mcp/support-desk"] {
+                for revision in [crate::mcp::MODERN, crate::mcp::LEGACY] {
+                    let modern = revision == crate::mcp::MODERN;
+                    let params = if modern {
+                        serde_json::json!({
+                            "_meta": {
+                                "io.modelcontextprotocol/protocolVersion": revision,
+                                "io.modelcontextprotocol/clientCapabilities": {}
+                            }
+                        })
+                    } else {
+                        serde_json::json!({})
+                    };
+                    let body = serde_json::json!({
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": params,
+                    });
+                    let mut request = axum::http::Request::post(path)
+                        .header("authorization", format!("Bearer {bearer}"))
+                        .header("accept", "application/json")
+                        .header("content-type", "application/json")
+                        .header("mcp-protocol-version", revision);
+                    if modern {
+                        request = request.header("mcp-method", "tools/list");
+                    }
+                    let direct = crate::rest::router(state.clone())
+                        .oneshot(
+                            request
+                                .body(axum::body::Body::from(body.to_string()))
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(direct.status(), StatusCode::OK);
+                    let expected: serde_json::Value =
+                        serde_json::from_str(&body_string(direct).await).unwrap();
+                    if limit == 128 {
+                        assert_eq!(expected["error"]["code"], -32600);
+                    } else {
+                        assert!(expected["result"]["tools"].is_array());
+                        assert_eq!(expected["result"]["_meta"].is_object(), modern);
+                    }
+
+                    let form = format!(
+                        "_csrf={csrf}&credential={}&protocol_version={revision}",
+                        inventory::urlencode(&bearer)
+                    );
+                    let preview =
+                        post_form(&state, "/admin/mcp/tool-sets/preview", "m", &form).await;
+                    assert_eq!(preview.status(), StatusCode::OK);
+                    let preview = body_string(preview).await;
+                    let row = preview
+                        .split("</tr>")
+                        .find(|row| row.contains(&format!("<code>{path}</code>")))
+                        .expect("preview has the requested URL");
+                    if !row.contains(&json_block(&expected)) {
+                        differences.push(format!("{path}, {revision} at {limit} bytes"));
+                    }
+                    assert!(!preview.contains(&bearer));
+                }
+            }
+        }
+        assert!(
+            differences.is_empty(),
+            "Preview differs from MCP for {}",
+            differences.join(", ")
+        );
+    }
+
+    #[tokio::test]
+    async fn a3_preview_preserves_credential_and_grant_decisions_when_inventory_fails() {
+        let settings = crate::mcp::McpSettings {
+            enabled: true,
+            tool_sets_enabled: true,
+            ..Default::default()
+        };
+        let state = AppState::new_with_mcp(test_config(static_auth()), settings)
+            .await
+            .unwrap();
+        let backend = state
+            .mcp
+            .tool_sets_test_backend
+            .get_or_init(Default::default);
+        // Seed one enabled operator set so case C can verify independent URL resolution
+        // even when tenant inventory listing fails.
+        crate::mcp_tool_sets::apply_reviewed_change(
+            &state,
+            "t",
+            &crate::mcp_tool_sets::ReviewedToolSetChange {
+                action: crate::mcp_tool_sets::ReviewedToolSetAction::Create,
+                name: "support-desk".into(),
+                tools: vec!["search".into()],
+                expected: crate::mcp_tool_sets::ExpectedToolSetState::Absent,
+            },
+            "admin-console",
+            "DEC-R2-1",
+        )
+        .await
+        .unwrap();
+        crate::mcp_tool_sets::apply_reviewed_change(
+            &state,
+            "t",
+            &crate::mcp_tool_sets::ReviewedToolSetChange {
+                action: crate::mcp_tool_sets::ReviewedToolSetAction::Enable,
+                name: "support-desk".into(),
+                tools: Vec::new(),
+                expected: crate::mcp_tool_sets::ExpectedToolSetState::Operator {
+                    version: 1,
+                    enabled: false,
+                    retired: false,
+                },
+            },
+            "admin-console",
+            "DEC-R2-2",
+        )
+        .await
+        .unwrap();
+
+        let secret = state.config.token_secret.as_ref().unwrap();
+        let csrf = csrf_for(&state, "m");
+        let no_mcp_tok = munarium_access::issue_with_mcp_sets(
+            secret,
+            "no-mcp-reader",
+            "t",
+            1,
+            Vec::new(),
+            vec!["query".into()],
+            None,
+            Some(vec!["support-desk".into()]),
+            3600,
+            "tok-r2-no-mcp".into(),
+        )
+        .unwrap()
+        .0;
+        let named_tok = munarium_access::issue_with_mcp_sets(
+            secret,
+            "desk-reader",
+            "t",
+            1,
+            Vec::new(),
+            vec!["mcp".into(), "query".into()],
+            None,
+            Some(vec!["support-desk".into()]),
+            3600,
+            "tok-r2-named".into(),
+        )
+        .unwrap()
+        .0;
+
+        // Simulate tenant inventory failure alongside per-set store failure.
+        backend.set_fail_snapshot(true);
+        backend.set_fail_resolve(true);
+
+        // Case A: credential lacking `mcp` scope still gets its 403 scope-missing row
+        // and a separate inventory notice instead of a page-level 500.
+        let form_a = format!(
+            "_csrf={csrf}&credential={}",
+            inventory::urlencode(&no_mcp_tok)
+        );
+        let resp_a = post_form(&state, "/admin/mcp/tool-sets/preview", "m", &form_a).await;
+        assert_eq!(
+            resp_a.status(),
+            StatusCode::OK,
+            "credential refusal preview must not fail with page-level 500 when inventory fails"
+        );
+        let body_a = body_string(resp_a).await;
+        assert!(!body_a.contains(&no_mcp_tok));
+        let row_a = body_a
+            .split("</tr>")
+            .find(|row| row.contains("<code>/mcp</code>"))
+            .unwrap_or_else(|| panic!("missing /mcp row on credential refusal: {body_a}"));
+        assert!(
+            row_a.contains("403") && row_a.contains("scope-missing"),
+            "expected 403 scope-missing on /mcp: {row_a}"
+        );
+        assert!(
+            body_a.contains("Tenant tool set inventory unavailable"),
+            "expected separate inventory notice in preview page: {body_a}"
+        );
+        let row_a_named = body_a
+            .split("</tr>")
+            .find(|row| row.contains("<code>/mcp/support-desk</code>"))
+            .expect("claimed named URL appears even when the credential lacks MCP scope");
+        assert!(row_a_named.contains("403") && row_a_named.contains("scope-missing"));
+
+        // Case B: valid token granted only `support-desk` still gets 403 mcp-set-not-granted
+        // on `/mcp` and 500 storage-error on `/mcp/support-desk`, with separate inventory notice.
+        let form_b = format!(
+            "_csrf={csrf}&credential={}",
+            inventory::urlencode(&named_tok)
+        );
+        let resp_b = post_form(&state, "/admin/mcp/tool-sets/preview", "m", &form_b).await;
+        assert_eq!(
+            resp_b.status(),
+            StatusCode::OK,
+            "grant refusal and known named URLs must still render when inventory fails"
+        );
+        let body_b = body_string(resp_b).await;
+        assert!(!body_b.contains(&named_tok));
+        let row_b_default = body_b
+            .split("</tr>")
+            .find(|row| row.contains("<code>/mcp</code>"))
+            .unwrap_or_else(|| panic!("missing /mcp row: {body_b}"));
+        assert!(
+            row_b_default.contains("403") && row_b_default.contains("mcp-set-not-granted"),
+            "expected 403 mcp-set-not-granted on /mcp: {row_b_default}"
+        );
+        let row_b_named = body_b
+            .split("</tr>")
+            .find(|row| row.contains("<code>/mcp/support-desk</code>"))
+            .unwrap_or_else(|| panic!("missing /mcp/support-desk row: {body_b}"));
+        assert!(
+            row_b_named.contains("500") && row_b_named.contains("storage-error"),
+            "expected 500 storage-error on /mcp/support-desk: {row_b_named}"
+        );
+        assert!(
+            body_b.contains("Tenant tool set inventory unavailable"),
+            "expected separate inventory notice in preview page: {body_b}"
+        );
+
+        // Case C: when only inventory listing fails while per-set resolution succeeds,
+        // `/mcp/support-desk` resolves its complete listing while `/mcp` stays 403.
+        backend.set_fail_resolve(false);
+        let resp_c = post_form(&state, "/admin/mcp/tool-sets/preview", "m", &form_b).await;
+        assert_eq!(resp_c.status(), StatusCode::OK);
+        let body_c = body_string(resp_c).await;
+        let row_c_named = body_c
+            .split("</tr>")
+            .find(|row| row.contains("<code>/mcp/support-desk</code>"))
+            .unwrap_or_else(|| panic!("missing /mcp/support-desk row: {body_c}"));
+        assert!(
+            row_c_named.contains("200") && row_c_named.contains("<code>search</code>"),
+            "expected resolved listing for /mcp/support-desk when only inventory fails: {row_c_named}"
+        );
+        assert!(
+            body_c.contains("Tenant tool set inventory unavailable"),
+            "expected separate inventory notice when inventory fails: {body_c}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a3_absent_tool_removal_preserves_old_version_and_saves_new_version() {
+        let settings = crate::mcp::McpSettings {
+            enabled: true,
+            tool_sets_enabled: true,
+            ..Default::default()
+        };
+        let state = AppState::new_with_mcp(test_config(static_auth()), settings)
+            .await
+            .unwrap();
+        let backend = state
+            .mcp
+            .tool_sets_test_backend
+            .get_or_init(Default::default);
+        backend.seed_raw_operator_set(
+            "t",
+            "legacy-desk",
+            3,
+            false,
+            vec!["search".into(), "older-catalog-choice".into()],
+        );
+
+        let review = get(
+            &state,
+            "/admin/mcp/tool-sets/review?action=edit&name=legacy-desk&tool_search=on",
+            Some("m"),
+            false,
+        )
+        .await;
+        assert_eq!(review.status(), StatusCode::OK);
+        let review_body = body_string(review).await;
+        assert!(
+            review_body.contains("older-catalog-choice"),
+            "{review_body}"
+        );
+        assert!(review_body.contains("3 -> 4"), "{review_body}");
+
+        let csrf = csrf_for(&state, "m");
+        let plan = plan_in(&review_body).expect("review provides a plan");
+        let (_, field) = review_body
+            .split_once(r#"name="change" value=""#)
+            .expect("review provides a change field");
+        let (change, _) = field.split_once('"').expect("closing quote");
+        let confirm = format!(
+            "_csrf={}&plan={}&change={}&confirm=legacy-desk&decision_id=DEC-R3-4&reason=remove+absent+tool",
+            inventory::urlencode(&csrf),
+            inventory::urlencode(&plan),
+            inventory::urlencode(change),
+        );
+        let saved = post_form(&state, "/admin/mcp/tool-sets/confirm", "m", &confirm).await;
+        assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+
+        let history = crate::mcp_tool_sets::load_set_history(&state, "t", "legacy-desk", 10)
+            .await
+            .unwrap();
+        let v3 = history
+            .versions
+            .iter()
+            .find(|v| v.version == 3)
+            .expect("immutable v3 preserved");
+        let v4 = history
+            .versions
+            .iter()
+            .find(|v| v.version == 4)
+            .expect("new v4 saved");
+        assert_eq!(v3.tools, vec!["search", "older-catalog-choice"]);
+        assert_eq!(v4.tools, vec!["search"]);
+    }
+
+    #[tokio::test]
+    async fn a3_confirm_refuses_nul_in_confirmation_fields_before_audit_insert() {
+        let settings = crate::mcp::McpSettings {
+            enabled: true,
+            tool_sets_enabled: true,
+            ..Default::default()
+        };
+        let state = AppState::new_with_mcp(test_config(static_auth()), settings)
+            .await
+            .unwrap();
+        state
+            .mcp
+            .tool_sets_test_backend
+            .get_or_init(Default::default);
+
+        let review = get(
+            &state,
+            "/admin/mcp/tool-sets/review?action=create&name=support-desk&tool_search=on",
+            Some("m"),
+            false,
+        )
+        .await;
+        assert_eq!(review.status(), StatusCode::OK);
+        let review_body = body_string(review).await;
+        let csrf = csrf_for(&state, "m");
+        let plan = plan_in(&review_body).expect("review provides a plan");
+        let (_, field) = review_body
+            .split_once(r#"name="change" value=""#)
+            .expect("review provides a change field");
+        let (change, _) = field.split_once('"').expect("closing quote");
+
+        let base = format!(
+            "_csrf={}&plan={}&change={}&confirm=support-desk",
+            inventory::urlencode(&csrf),
+            inventory::urlencode(&plan),
+            inventory::urlencode(change),
+        );
+
+        let bad_decision = format!("{base}&decision_id=DEC-1%00bad&reason=clean-note");
+        let resp_decision =
+            post_form(&state, "/admin/mcp/tool-sets/confirm", "m", &bad_decision).await;
+        assert_eq!(
+            resp_decision.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "decision_id containing NUL must receive a 422 form refusal"
+        );
+
+        let bad_reason = format!("{base}&decision_id=DEC-CLEAN-1&reason=note%00bad");
+        let resp_reason = post_form(&state, "/admin/mcp/tool-sets/confirm", "m", &bad_reason).await;
+        assert_eq!(
+            resp_reason.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "reason containing NUL must receive a 422 form refusal"
+        );
+
+        let snapshot = crate::mcp_tool_sets::load_tenant_snapshot(&state, "t")
+            .await
+            .unwrap();
+        assert!(
+            snapshot.operator_sets.is_empty(),
+            "NUL confirmation refusals must not save the tool set"
+        );
+
+        let rows =
+            crate::console_audit::list(&state, "t", &crate::console_audit::ReportQuery::default())
+                .await
+                .unwrap()
+                .rows;
+        assert_eq!(rows.len(), 2, "both refused confirmations must be audited");
+        for row in &rows {
+            assert_eq!(row.outcome, "refused");
+            assert!(
+                !row.target.as_deref().unwrap_or("").contains('\0'),
+                "audit target must never contain NUL: {:?}",
+                row.target
+            );
+            assert!(
+                !row.decision_id.as_deref().unwrap_or("").contains('\0'),
+                "audit decision_id must never contain NUL: {:?}",
+                row.decision_id
+            );
+            assert!(
+                !row.reason.as_deref().unwrap_or("").contains('\0'),
+                "audit reason must never contain NUL: {:?}",
+                row.reason
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a3_confirm_refusal_audits_gate_unverified_form_metadata() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        let auth = AuthMode::Static(vec![
+            ("m".into(), "t".into(), crate::config::StaticRole::Mgmt),
+            ("q".into(), "t".into(), crate::config::StaticRole::Ro),
+        ]);
+        let settings = crate::mcp::McpSettings {
+            enabled: true,
+            tool_sets_enabled: true,
+            ..Default::default()
+        };
+        let state = AppState::new_with_mcp(test_config(auth), settings)
+            .await
+            .unwrap();
+        state
+            .mcp
+            .tool_sets_test_backend
+            .get_or_init(Default::default);
+
+        let crafted = crate::mcp_tool_sets::ReviewedToolSetChange {
+            action: crate::mcp_tool_sets::ReviewedToolSetAction::Retire,
+            name: "support-desk".into(),
+            tools: Vec::new(),
+            expected: crate::mcp_tool_sets::ExpectedToolSetState::Operator {
+                version: 1,
+                enabled: false,
+                retired: false,
+            },
+        };
+        let encoded_crafted = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&crafted).unwrap());
+        let csrf = csrf_for(&state, "m");
+        let body_with = |csrf_val: &str, plan_val: &str| {
+            format!(
+                "_csrf={}&plan={}&change={}&confirm=support-desk&decision_id=DEC-UNVERIFIED&reason=unverified-note",
+                inventory::urlencode(csrf_val),
+                inventory::urlencode(plan_val),
+                inventory::urlencode(&encoded_crafted),
+            )
+        };
+
+        // 1. Wrong-role static credential (action_auth refusal).
+        let resp_role = post_form(
+            &state,
+            "/admin/mcp/tool-sets/confirm",
+            "q",
+            &body_with(&csrf, "unverified-plan"),
+        )
+        .await;
+        assert_eq!(resp_role.status(), StatusCode::SEE_OTHER);
+
+        // 2. View-only header refusal.
+        let req_view = axum::http::Request::post("/admin/mcp/tool-sets/confirm")
+            .header("authorization", "Bearer m")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(VIEW_ONLY_HEADER, "1")
+            .body(axum::body::Body::from(body_with(&csrf, "unverified-plan")))
+            .unwrap();
+        let resp_view = crate::rest::router(state.clone())
+            .oneshot(req_view)
+            .await
+            .unwrap();
+        assert_eq!(resp_view.status(), StatusCode::OK);
+
+        // 3. Invalid CSRF refusal.
+        let resp_csrf = post_form(
+            &state,
+            "/admin/mcp/tool-sets/confirm",
+            "m",
+            &body_with("bad-csrf-token", "unverified-plan"),
+        )
+        .await;
+        assert_eq!(resp_csrf.status(), StatusCode::FORBIDDEN);
+
+        // 4. Invalid / stale plan refusal (valid mgmt + valid CSRF).
+        let resp_plan = post_form(
+            &state,
+            "/admin/mcp/tool-sets/confirm",
+            "m",
+            &body_with(&csrf, "not-a-signed-plan"),
+        )
+        .await;
+        assert_eq!(resp_plan.status(), StatusCode::CONFLICT);
+
+        let refusals =
+            crate::console_audit::list(&state, "t", &crate::console_audit::ReportQuery::default())
+                .await
+                .unwrap()
+                .rows;
+        let expected_codes = ["forbidden", "view-only", "csrf", "stale-plan"];
+        for code in expected_codes {
+            let row = refusals
+                .iter()
+                .find(|r| r.outcome == "refused" && r.refusal_code.as_deref() == Some(code))
+                .unwrap_or_else(|| {
+                    panic!("missing refusal audit row for code={code}: {refusals:?}")
+                });
+            assert!(
+                row.action.starts_with("mcp.tool-set.") && row.action != "mcp.tool-set.retire",
+                "refusal {code} must record a safe attempt identifier, not caller-supplied action: {}",
+                row.action
+            );
+            assert_eq!(
+                row.target, None,
+                "refusal {code} must not record unverified target: {:?}",
+                row.target
+            );
+            assert_eq!(
+                row.decision_id, None,
+                "refusal {code} must not record unverified decision_id: {:?}",
+                row.decision_id
+            );
+            assert_eq!(
+                row.reason, None,
+                "refusal {code} must not record unverified reason: {:?}",
+                row.reason
+            );
+        }
+
+        // 5. Verified review + confirmation still records full reviewed metadata.
+        let review = get(
+            &state,
+            "/admin/mcp/tool-sets/review?action=create&name=support-desk&tool_search=on",
+            Some("m"),
+            false,
+        )
+        .await;
+        assert_eq!(review.status(), StatusCode::OK);
+        let review_body = body_string(review).await;
+        let plan = plan_in(&review_body).expect("review provides a plan");
+        let (_, field) = review_body
+            .split_once(r#"name="change" value=""#)
+            .expect("review provides a change field");
+        let (change, _) = field.split_once('"').expect("closing quote");
+        let valid = format!(
+            "_csrf={}&plan={}&change={}&confirm=support-desk&decision_id=DEC-VERIFIED-1&reason=approved",
+            inventory::urlencode(&csrf),
+            inventory::urlencode(&plan),
+            inventory::urlencode(change),
+        );
+        let resp_ok = post_form(&state, "/admin/mcp/tool-sets/confirm", "m", &valid).await;
+        assert_eq!(resp_ok.status(), StatusCode::SEE_OTHER);
+
+        let created = audit_rows(&state, "t", "mcp.tool-set.create").await;
+        assert!(
+            created.iter().any(|r| {
+                r.outcome == "ok"
+                    && r.target.as_deref() == Some("support-desk")
+                    && r.decision_id.as_deref() == Some("DEC-VERIFIED-1")
+                    && r.reason.as_deref() == Some("approved")
+            }),
+            "verified save must record reviewed action, target, decision_id and reason: {created:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_sets_console_preview_matches_live_mcp_listings_and_isolates_tenants() {
+        let auth = AuthMode::Static(vec![
+            ("m".into(), "t".into(), crate::config::StaticRole::Mgmt),
+            ("m2".into(), "t2".into(), crate::config::StaticRole::Mgmt),
+        ]);
+        let file = std::sync::Arc::new(
+            crate::mcp_tool_sets::ToolSetsFile::parse(
+                br#"{
+                    "version": 1,
+                    "sets": [
+                        {"tenant": "t", "name": "support-desk", "version": 2, "enabled": true, "tools": ["get_evidence", "search", "ask"]},
+                        {"tenant": "t", "name": "closed-desk", "version": 1, "enabled": false, "tools": ["list"]},
+                        {"tenant": "t2", "name": "other-desk", "version": 1, "enabled": true, "tools": ["list"]}
+                    ]
+                }"#,
+            )
+            .expect("valid tool sets file"),
+        );
+        let settings = crate::mcp::McpSettings {
+            enabled: true,
+            tool_sets_enabled: true,
+            paid_tools: false,
+            tool_sets_file: Some(file),
+            ..Default::default()
+        };
+        let state = AppState::new_with_mcp(test_config(auth), settings)
+            .await
+            .expect("state with mcp tool sets");
+        let secret = state.config.token_secret.as_ref().unwrap();
+        let csrf = csrf_for(&state, "m");
+
+        // GET /admin/mcp/tool-sets offers the CSRF-protected POST preview form
+        // with a password input to mgmt, and omits it in view-only mode.
+        let page = body_string(get(&state, "/admin/mcp/tool-sets", Some("m"), false).await).await;
+        html_checks::assert_operable("/admin/mcp/tool-sets", &page);
+        let page_tags = html_checks::tags(&page);
+        let preview_form_start = page_tags
+            .iter()
+            .position(|t| {
+                !t.closing
+                    && t.name == "form"
+                    && t.attr("method").map(str::to_ascii_lowercase).as_deref() == Some("post")
+                    && t.attr("action") == Some("/admin/mcp/tool-sets/preview")
+            })
+            .unwrap_or_else(|| panic!("missing POST /admin/mcp/tool-sets/preview form: {page}"));
+        let preview_form_end = page_tags[preview_form_start..]
+            .iter()
+            .position(|t| t.closing && t.name == "form")
+            .map(|rel| preview_form_start + rel)
+            .expect("closing preview form tag");
+        let field_name = page_tags[preview_form_start..preview_form_end]
+            .iter()
+            .find(|t| !t.closing && t.name == "input" && t.attr("type") == Some("password"))
+            .and_then(|t| t.attr("name"))
+            .unwrap_or_else(|| panic!("preview form lacks a password input: {page}"))
+            .to_string();
+
+        let view_page =
+            body_string(get(&state, "/admin/mcp/tool-sets", Some("m"), true).await).await;
+        assert!(
+            !view_page.contains(r#"action="/admin/mcp/tool-sets/preview""#),
+            "view-only page must not render the preview POST form: {view_page}"
+        );
+
+        let mint = |tenant: &str, scopes: &[&str], sets: Option<&[&str]>| {
+            munarium_access::issue_with_mcp_sets(
+                secret,
+                "preview-reader",
+                tenant,
+                1,
+                Vec::new(),
+                scopes.iter().map(|s| (*s).to_string()).collect(),
+                None,
+                sets.map(|list| list.iter().map(|s| (*s).to_string()).collect()),
+                3600,
+                format!("tok-{}", uuid::Uuid::new_v4().simple()),
+            )
+            .unwrap()
+            .0
+        };
+
+        // Helper calling live in-process POST /mcp or /mcp/{set} tools/list
+        // under both supported protocol revisions.
+        let live_list = |path: String, bearer: String| {
+            let state = state.clone();
+            async move {
+                let mut results = Vec::new();
+                for (rev, body) in [
+                    (
+                        crate::mcp::MODERN,
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/list",
+                            "params": {
+                                "_meta": {
+                                    "io.modelcontextprotocol/protocolVersion": crate::mcp::MODERN,
+                                    "io.modelcontextprotocol/clientCapabilities": {},
+                                }
+                            }
+                        }),
+                    ),
+                    (
+                        crate::mcp::LEGACY,
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/list",
+                            "params": {}
+                        }),
+                    ),
+                ] {
+                    let mut req = axum::http::Request::post(&path)
+                        .header("authorization", format!("Bearer {bearer}"))
+                        .header("content-type", "application/json")
+                        .header("accept", "application/json")
+                        .header("mcp-protocol-version", rev);
+                    if rev == crate::mcp::MODERN {
+                        req = req.header("mcp-method", "tools/list");
+                    }
+                    let resp = crate::rest::router(state.clone())
+                        .oneshot(req.body(axum::body::Body::from(body.to_string())).unwrap())
+                        .await
+                        .unwrap();
+                    let status = resp.status().as_u16();
+                    let json: serde_json::Value =
+                        serde_json::from_str(&body_string(resp).await).unwrap();
+                    if status == 200 {
+                        let tools: Vec<String> = json["result"]["tools"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|t| t["name"].as_str().unwrap().to_string())
+                            .collect();
+                        results.push((status, None, tools));
+                    } else {
+                        let slug = json["type"]
+                            .as_str()
+                            .and_then(|uri| uri.rsplit('/').next())
+                            .map(String::from);
+                        results.push((status, slug, Vec::new()));
+                    }
+                }
+                assert_eq!(results[0], results[1], "modern/legacy parity on {path}");
+                results.remove(0)
+            }
+        };
+
+        let run_preview = |bearer: &str| {
+            let state = state.clone();
+            let form = format!(
+                "_csrf={}&{}={}",
+                inventory::urlencode(&csrf),
+                inventory::urlencode(&field_name),
+                inventory::urlencode(bearer)
+            );
+            async move { post_form(&state, "/admin/mcp/tool-sets/preview", "m", &form).await }
+        };
+
+        // Case 1: legacy token with no mcp_sets claim -> /mcp allowed (5 query tools),
+        // named sets refused with 403 mcp-set-not-granted.
+        let legacy_tok = mint("t", &["mcp", "query"], None);
+        let resp = run_preview(&legacy_tok).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("referrer-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+        let body = body_string(resp).await;
+        html_checks::assert_operable("/admin/mcp/tool-sets/preview", &body);
+        assert!(
+            !body.contains(&legacy_tok),
+            "preview must never echo submitted bearer"
+        );
+        assert!(!body.contains("other-desk"), "cross-tenant set visible");
+        for url in ["/mcp", "/mcp/support-desk", "/mcp/closed-desk"] {
+            let (status, slug, tools) = live_list(url.into(), legacy_tok.clone()).await;
+            let row = body
+                .split("</tr>")
+                .find(|r| r.contains(&format!("<code>{url}</code>")))
+                .unwrap_or_else(|| panic!("missing preview row for {url}: {body}"));
+            assert!(row.contains(&status.to_string()), "{url}: {row}");
+            if let Some(slug) = slug {
+                assert!(row.contains(&slug), "{url}: expected {slug} in {row}");
+            } else {
+                let mut prev = 0;
+                for name in &tools {
+                    let needle = format!("<code>{name}</code>");
+                    let pos = row[prev..]
+                        .find(&needle)
+                        .unwrap_or_else(|| panic!("{url}: missing {name} in {row}"));
+                    prev += pos + needle.len();
+                }
+                for spec in crate::mcp_tools::CATALOG {
+                    if !tools.iter().any(|n| n == spec.name) {
+                        assert!(
+                            !row.contains(&format!("<code>{}</code>", spec.name)),
+                            "{url}: unexpected tool {} in {row}",
+                            spec.name
+                        );
+                    }
+                }
+            }
+        }
+
+        // Case 2: explicit mcp_sets list with evidence_read only -> /mcp refused (403),
+        // /mcp/support-desk returns only get_evidence, disabled and unknown sets return 404.
+        let scoped_tok = mint(
+            "t",
+            &["mcp", "evidence_read"],
+            Some(&["support-desk", "closed-desk", "missing-set"]),
+        );
+        let resp = run_preview(&scoped_tok).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_string(resp).await;
+        assert!(
+            !body.contains(&scoped_tok),
+            "preview must never echo submitted bearer"
+        );
+        for url in [
+            "/mcp",
+            "/mcp/support-desk",
+            "/mcp/closed-desk",
+            "/mcp/missing-set",
+        ] {
+            let (status, slug, tools) = live_list(url.into(), scoped_tok.clone()).await;
+            let row = body
+                .split("</tr>")
+                .find(|r| r.contains(&format!("<code>{url}</code>")))
+                .unwrap_or_else(|| panic!("missing preview row for {url}: {body}"));
+            assert!(row.contains(&status.to_string()), "{url}: {row}");
+            if let Some(slug) = slug {
+                assert!(row.contains(&slug), "{url}: expected {slug} in {row}");
+            } else {
+                assert_eq!(tools, vec!["get_evidence".to_string()]);
+                assert!(row.contains("<code>get_evidence</code>"), "{row}");
+                assert!(!row.contains("<code>search</code>"), "{row}");
+                assert!(!row.contains("<code>ask</code>"), "{row}");
+            }
+        }
+
+        // Case 3: token lacking mcp scope -> 403 scope-missing.
+        let no_mcp_tok = mint("t", &["query"], None);
+        let (status, slug, _) = live_list("/mcp".into(), no_mcp_tok.clone()).await;
+        assert_eq!(status, 403);
+        assert_eq!(slug.as_deref(), Some("scope-missing"));
+        let resp = run_preview(&no_mcp_tok).await;
+        let body = body_string(resp).await;
+        assert!(!body.contains(&no_mcp_tok));
+        assert!(
+            body.contains("403") && body.contains("scope-missing"),
+            "{body}"
+        );
+
+        // Case 4: cross-tenant token (tenant t2 submitted to tenant t admin) -> refused,
+        // no tenant t2 data and no bearer echoed.
+        let other_tok = mint("t2", &["mcp", "query"], Some(&["other-desk"]));
+        let resp = run_preview(&other_tok).await;
+        assert!(
+            matches!(
+                resp.status(),
+                StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY
+            ),
+            "cross-tenant preview must be refused, got {}",
+            resp.status()
+        );
+        let body = body_string(resp).await;
+        assert!(!body.contains(&other_tok));
+        assert!(!body.contains("other-desk"));
+    }
+
+    #[tokio::test]
+    async fn tool_sets_console_reviews_saves_and_refuses_stale_or_read_only_changes() {
+        const ROOT: &str = "/admin/mcp/tool-sets";
+        const REVIEW: &str = "/admin/mcp/tool-sets/review";
+        const CONFIRM: &str = "/admin/mcp/tool-sets/confirm";
+
+        let auth = AuthMode::Static(vec![
+            ("m".into(), "t".into(), crate::config::StaticRole::Mgmt),
+            (
+                "other-m".into(),
+                "other".into(),
+                crate::config::StaticRole::Mgmt,
+            ),
+        ]);
+        let settings = crate::mcp::McpSettings {
+            enabled: true,
+            tool_sets_enabled: true,
+            ..Default::default()
+        };
+        let state = AppState::new_with_mcp(test_config(auth.clone()), settings.clone())
+            .await
+            .unwrap();
+        state
+            .mcp
+            .tool_sets_test_backend
+            .get_or_init(Default::default);
+        let csrf = csrf_for(&state, "m");
+        let review = |query: &'static str| {
+            let state = state.clone();
+            async move {
+                let resp = get(&state, &format!("{REVIEW}?{query}"), Some("m"), false).await;
+                let status = resp.status();
+                (status, body_string(resp).await)
+            }
+        };
+        let reviewed_fields = |body: &str| {
+            let plan = plan_in(body).expect("the review provides a plan");
+            let (_, field) = body
+                .split_once(r#"name="change" value=""#)
+                .expect("reviewed change");
+            let (change, _) = field.split_once('"').expect("closed change value");
+            format!(
+                "_csrf={csrf}&plan={plan}&change={}",
+                inventory::urlencode(change)
+            )
+        };
+        let confirm = |fields: String, typed: &'static str, decision: &'static str| {
+            let state = state.clone();
+            async move {
+                post_form(
+                    &state,
+                    CONFIRM,
+                    "m",
+                    &format!("{fields}&confirm={typed}&decision_id={decision}"),
+                )
+                .await
+                .status()
+            }
+        };
+        let saved = |status| matches!(status, StatusCode::OK | StatusCode::SEE_OTHER);
+
+        let (status, create) = review("action=create&name=support-desk&tools=search,list").await;
+        assert_eq!(status, StatusCode::OK, "valid new set should be reviewable");
+        html_checks::assert_operable(REVIEW, &create);
+        assert!(create.contains("support-desk") && create.contains("search"));
+        let fields = reviewed_fields(&create);
+        assert_eq!(
+            confirm(fields.clone(), "support-desk", "").await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a decision ID is required"
+        );
+        assert_eq!(
+            confirm(fields.clone(), "wrong-desk", "decision-create").await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "confirmation must name the reviewed set"
+        );
+        assert!(saved(
+            confirm(fields, "support-desk", "decision-create").await
+        ));
+
+        let rows = audit_rows(&state, "t", "mcp.tool-set.create").await;
+        assert!(
+            rows.iter().any(|row| {
+                row.decision_id.as_deref() == Some("decision-create") && row.outcome == "ok"
+            }),
+            "successful console action records its decision ID"
+        );
+
+        let (status, older_edit) = review("action=edit&name=support-desk&tools=ask").await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, edit) = review("action=edit&name=support-desk&tools=get_evidence").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(saved(
+            confirm(reviewed_fields(&edit), "support-desk", "decision-edit").await
+        ));
+        assert_eq!(
+            confirm(reviewed_fields(&older_edit), "support-desk", "decision-old").await,
+            StatusCode::CONFLICT,
+            "a change reviewed against the earlier version requires another review"
+        );
+        let body = body_string(get(&state, ROOT, Some("m"), false).await).await;
+        let current = body
+            .split("</tr>")
+            .find(|row| row.contains("<code>support-desk</code>"))
+            .expect("saved set appears on the tenant page");
+        assert!(current.contains("get_evidence"));
+        assert!(current.contains(r#"data-label="version">2</td>"#));
+        let other = body_string(get(&state, ROOT, Some("other-m"), false).await).await;
+        assert!(
+            !other.contains("support-desk"),
+            "other tenant cannot see the set"
+        );
+
+        for (query, typed, decision) in [
+            (
+                "action=enable&name=support-desk",
+                "support-desk",
+                "decision-enable",
+            ),
+            (
+                "action=copy&name=research-copy&source=research",
+                "research-copy",
+                "decision-copy",
+            ),
+            (
+                "action=disable&name=support-desk",
+                "support-desk",
+                "decision-disable",
+            ),
+            (
+                "action=retire&name=support-desk",
+                "support-desk",
+                "decision-retire",
+            ),
+        ] {
+            let (status, result) = review(query).await;
+            assert_eq!(status, StatusCode::OK, "{query}");
+            assert!(
+                saved(confirm(reviewed_fields(&result), typed, decision).await),
+                "{query}"
+            );
+        }
+        for query in [
+            "action=edit&name=research&tools=search",
+            "action=retire&name=research",
+            "action=create&name=support-desk&tools=search",
+        ] {
+            let (status, refused) = review(query).await;
+            assert!(status.is_client_error(), "{query} should be refused");
+            assert!(
+                plan_in(&refused).is_none(),
+                "{query} produced a confirmation plan"
+            );
+        }
+
+        let file = crate::mcp_tool_sets::ToolSetsFile::parse(br#"{"version":1}"#).unwrap();
+        let file_state = AppState::new_with_mcp(
+            test_config(auth),
+            crate::mcp::McpSettings {
+                tool_sets_file: Some(Arc::new(file)),
+                ..settings
+            },
+        )
+        .await
+        .unwrap();
+        let submitted_form = format!(
+            "_csrf={}&plan=other-plan&change=other-change&confirm=research&decision_id=decision-file",
+            csrf_for(&file_state, "m")
+        );
+        let resp = post_form(&file_state, CONFIRM, "m", &submitted_form).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "file mode refuses a direct save"
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_sets_console_shows_immutable_history_and_research_disable_parity() {
+        const REVIEW: &str = "/admin/mcp/tool-sets/review";
+        const CONFIRM: &str = "/admin/mcp/tool-sets/confirm";
+        const HISTORY_SUPPORT: &str = "/admin/mcp/tool-sets/history/support-desk";
+        const HISTORY_RESEARCH: &str = "/admin/mcp/tool-sets/history/research";
+
+        let auth = AuthMode::Static(vec![
+            ("m".into(), "t".into(), crate::config::StaticRole::Mgmt),
+            (
+                "other-m".into(),
+                "other".into(),
+                crate::config::StaticRole::Mgmt,
+            ),
+        ]);
+        let settings = crate::mcp::McpSettings {
+            enabled: true,
+            tool_sets_enabled: true,
+            ..Default::default()
+        };
+        let state = AppState::new_with_mcp(test_config(auth), settings)
+            .await
+            .unwrap();
+        state
+            .mcp
+            .tool_sets_test_backend
+            .get_or_init(Default::default);
+        let secret = state.config.token_secret.as_ref().unwrap();
+        let csrf = csrf_for(&state, "m");
+
+        let apply = |query: &'static str, typed: &'static str, decision: &'static str| {
+            let state = state.clone();
+            let csrf = csrf.clone();
+            async move {
+                let rev = get(&state, &format!("{REVIEW}?{query}"), Some("m"), false).await;
+                assert_eq!(rev.status(), StatusCode::OK, "review {query}");
+                let body = body_string(rev).await;
+                let plan = plan_in(&body).expect("plan");
+                let (_, rest) = body.split_once(r#"name="change" value=""#).expect("change");
+                let (change, _) = rest.split_once('"').expect("change end");
+                let form = format!(
+                    "_csrf={csrf}&plan={plan}&change={}&confirm={typed}&decision_id={decision}",
+                    inventory::urlencode(change)
+                );
+                let resp = post_form(&state, CONFIRM, "m", &form).await;
+                assert!(
+                    matches!(resp.status(), StatusCode::OK | StatusCode::SEE_OTHER),
+                    "confirm {query}: {}",
+                    resp.status()
+                );
+            }
+        };
+
+        apply(
+            "action=create&name=support-desk&tools=search,list",
+            "support-desk",
+            "dec-hist-v1",
+        )
+        .await;
+        apply(
+            "action=edit&name=support-desk&tools=get_evidence",
+            "support-desk",
+            "dec-hist-v2",
+        )
+        .await;
+        apply(
+            "action=enable&name=support-desk",
+            "support-desk",
+            "dec-hist-en",
+        )
+        .await;
+        apply("action=disable&name=research", "research", "dec-res-off").await;
+
+        // Immutable version history for support-desk shows both v1 and v2 and decision IDs.
+        let hist = get(&state, HISTORY_SUPPORT, Some("m"), false).await;
+        assert_eq!(hist.status(), StatusCode::OK, "{HISTORY_SUPPORT}");
+        let hist_body = body_string(hist).await;
+        html_checks::assert_operable(HISTORY_SUPPORT, &hist_body);
+        assert!(hist_body.contains("support-desk"), "{hist_body}");
+        assert!(
+            hist_body.contains("list") && hist_body.contains("search"),
+            "{hist_body}"
+        );
+        assert!(hist_body.contains("get_evidence"), "{hist_body}");
+        for decision in ["dec-hist-v1", "dec-hist-v2", "dec-hist-en"] {
+            assert!(
+                hist_body.contains(decision),
+                "missing {decision}: {hist_body}"
+            );
+        }
+
+        // Tenant isolation on history view.
+        let other_hist = get(&state, HISTORY_SUPPORT, Some("other-m"), false).await;
+        assert_eq!(other_hist.status(), StatusCode::NOT_FOUND);
+        let other_body = body_string(other_hist).await;
+        assert!(!other_body.contains("dec-hist-v1"));
+
+        // Disabling research returns 404 mcp-set-unavailable at /mcp while
+        // enabled support-desk continues serving at /mcp/support-desk, and
+        // research history records the decision at version 1.
+        let res_hist = get(&state, HISTORY_RESEARCH, Some("m"), false).await;
+        assert_eq!(res_hist.status(), StatusCode::OK, "{HISTORY_RESEARCH}");
+        let res_hist_body = body_string(res_hist).await;
+        html_checks::assert_operable(HISTORY_RESEARCH, &res_hist_body);
+        assert!(res_hist_body.contains("dec-res-off"), "{res_hist_body}");
+
+        let tok = munarium_access::issue_with_mcp_sets(
+            secret,
+            "reader",
+            "t",
+            1,
+            Vec::new(),
+            vec!["mcp".into(), "query".into(), "evidence_read".into()],
+            None,
+            Some(vec!["research".into(), "support-desk".into()]),
+            3600,
+            format!("tok-{}", uuid::Uuid::new_v4().simple()),
+        )
+        .unwrap()
+        .0;
+        let mcp_call = |path: &'static str| {
+            let state = state.clone();
+            let tok = tok.clone();
+            async move {
+                crate::rest::router(state)
+                    .oneshot(
+                        axum::http::Request::post(path)
+                            .header("authorization", format!("Bearer {tok}"))
+                            .header("content-type", "application/json")
+                            .header("accept", "application/json")
+                            .header("mcp-protocol-version", crate::mcp::LEGACY)
+                            .body(axum::body::Body::from(
+                                serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})
+                                    .to_string(),
+                            ))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+        assert_eq!(mcp_call("/mcp").await, StatusCode::NOT_FOUND);
+        assert_eq!(mcp_call("/mcp/support-desk").await, StatusCode::OK);
+
+        // /admin/mcp links to Tool sets and states the tool-sets switch state.
+        let mcp_page = body_string(get(&state, "/admin/mcp", Some("m"), false).await).await;
+        assert!(
+            mcp_page.contains(r#"href="/admin/mcp/tool-sets""#),
+            "MCP page should link to Tool sets: {mcp_page}"
+        );
+        assert!(
+            mcp_page.contains("MUNARIUM_MCP_TOOL_SETS"),
+            "MCP page should report tool-sets switch state: {mcp_page}"
+        );
+    }
 
     /// U2: every page has one `h1`, its purpose line, and the read context
     /// (tenant, instance, store mode, read time).
@@ -3203,6 +4575,145 @@ mod tests {
         assert!(body.contains("token minted"), "{body}");
         assert!(body.contains("tok-"), "{body}");
         assert!(body.contains(r#"class="secret""#), "{body}");
+    }
+
+    #[tokio::test]
+    async fn token_issue_review_preserves_optional_mcp_set_names() {
+        let state = state(static_auth()).await;
+        let secret = state.config.token_secret.as_ref().unwrap();
+        let csrf = csrf_for(&state, "m");
+        const REVIEW: &str = "/admin/tokens/issue?review=1&uid=reader&scope_mcp=1&scope_query=1";
+        let mut unmet = Vec::new();
+
+        for (label, query, expected) in [
+            ("omitted", "", None),
+            ("blank", "&mcp_sets=", None),
+            (
+                "names",
+                "&mcp_sets=support-desk%2Cresearch",
+                Some(vec!["support-desk".to_string(), "research".to_string()]),
+            ),
+        ] {
+            let response = get(&state, &format!("{REVIEW}{query}"), Some("m"), false).await;
+            assert_eq!(response.status(), StatusCode::OK, "{label} review");
+            let review = body_string(response).await;
+            if review.contains("&quot;mcp_sets&quot;") != expected.is_some() {
+                unmet.push(format!(
+                    "{label}: the review shows the wrong optional set field"
+                ));
+            }
+
+            let form = token_confirmation(&review, &csrf);
+            let response = post_form(&state, "/admin/tokens/issue", "m", &form).await;
+            assert_eq!(response.status(), StatusCode::OK, "{label} issue");
+            let body = body_string(response).await;
+            let (_, secret_element) = body.split_once(r#"<div class="secret">"#).unwrap();
+            let (issued, _) = secret_element.split_once("</div>").unwrap();
+            let claims = munarium_access::verify(secret, issued).unwrap();
+            if claims.mcp_sets != expected {
+                unmet.push(format!("{label}: the issued token carries the wrong sets"));
+            }
+        }
+
+        let too_many = (0..17)
+            .map(|i| format!("set-{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        for (label, names) in [
+            ("malformed", "Support-desk"),
+            ("duplicate", "research,research"),
+            ("too many", &too_many),
+        ] {
+            let response = get(
+                &state,
+                &format!("{REVIEW}&mcp_sets={names}"),
+                Some("m"),
+                false,
+            )
+            .await;
+            let status = response.status();
+            if status != StatusCode::UNPROCESSABLE_ENTITY
+                || plan_in(&body_string(response).await).is_some()
+            {
+                unmet.push(format!("{label}: review accepts invalid set names"));
+            }
+        }
+
+        assert!(unmet.is_empty(), "{}", unmet.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn token_lists_show_named_mcp_sets_and_the_ordinary_default() {
+        let state = state(static_auth()).await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            axum::http::HeaderValue::from_static("Bearer m"),
+        );
+        let admin = admin_auth(&state, &headers).await.unwrap();
+        let mut unmet = Vec::new();
+
+        for (label, names, expected) in [
+            (
+                "named",
+                Some(vec!["support-desk".to_string(), "review-desk".to_string()]),
+                vec!["support-desk", "review-desk"],
+            ),
+            ("absent", None, vec!["research"]),
+            ("empty", Some(Vec::new()), vec!["research"]),
+        ] {
+            let now = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
+            let row = munarium_api_types::TokenInfoDto {
+                jti: "tok-fictional".into(),
+                uid: "library-reader".into(),
+                access_level: 1,
+                compartments: vec![],
+                scopes: vec!["mcp".into()],
+                runbook_refs: None,
+                mcp_sets: names.clone(),
+                issued_by: "fixture-operator".into(),
+                issued_at: now.to_rfc3339(),
+                expires_at: now.to_rfc3339(),
+                revoked_at: None,
+            };
+            let activity_row = mcp::McpTokenRow {
+                jti: row.jti.clone(),
+                uid: row.uid.clone(),
+                scopes: row.scopes.clone(),
+                runbook_refs: None,
+                mcp_sets: names,
+                expires_at: now,
+            };
+            for (path, html) in [
+                (
+                    "/admin/tokens",
+                    inventory::render_token_list(&admin, &[row]),
+                ),
+                (
+                    "/admin/mcp",
+                    mcp::render_mcp_tokens(&admin, &[activity_row]),
+                ),
+            ] {
+                if !html.contains(">MCP tool sets</th>") {
+                    unmet.push(format!("{path}: missing the MCP tool sets column"));
+                }
+                for name in expected.iter().copied() {
+                    if !html.contains(name) {
+                        unmet.push(format!("{path}: {label} claim should show {name}"));
+                    }
+                }
+                if label == "named" && html.contains("research") {
+                    unmet.push(format!(
+                        "{path}: a named claim should show only its listed sets"
+                    ));
+                }
+                assert!(
+                    html.contains("library-reader"),
+                    "{path}: ordinary token row"
+                );
+            }
+        }
+        assert!(unmet.is_empty(), "{}", unmet.join("\n"));
     }
 
     const APPROVE_CONFIRM: &str = "/admin/runs/run-x/steps/0/approve/confirm";

@@ -55,7 +55,20 @@ fn mode_note(state: &AppState) -> String {
     } else {
         "This replica does not serve MCP (MUNARIUM_MCP is unset or disabled): /mcp does not exist here. Rows below were written by replicas that had it enabled.".to_string()
     };
-    format!(r#"<div class="notice">{}</div>"#, esc(&text))
+    let named = if s.enabled && s.tool_sets_enabled {
+        "Named routes are enabled on this replica."
+    } else {
+        "Named routes are off on this replica."
+    };
+    let switch = if s.tool_sets_enabled {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    format!(
+        r#"<div class="notice">{} <code>MUNARIUM_MCP_TOOL_SETS={switch}</code>. {named} <a href="/admin/mcp/tool-sets">Tool sets</a></div>"#,
+        esc(&text)
+    )
 }
 
 fn revocation_note(state: &AppState) -> String {
@@ -148,32 +161,7 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
         Err(e) => store_note(&e),
     };
     let tokens = match mcp_tokens(&state, &tenant).await {
-        Ok(rows) => html_table(
-            &["jti", "uid", "scopes", "runbooks", "expires", "action"],
-            &rows
-                .iter()
-                .map(|(jti, uid, scopes, runbooks, expires)| {
-                    vec![
-                        format!("<code>{}</code>", esc(jti)),
-                        esc(uid),
-                        esc(&scopes.join(", ")),
-                        runbooks
-                            .as_ref()
-                            .map(|r| esc(&r.join(", ")))
-                            .unwrap_or_else(|| "any".into()),
-                        when(expires),
-                        action(
-                            &admin,
-                            format!(
-                                r#"<form class="action" method="get" action="/admin/tokens/{}/revoke"><button type="submit" class="danger" aria-label="review revoking token {}">revoke…</button></form>"#,
-                                esc(&super::path_segment(jti)),
-                                esc(jti),
-                            ),
-                        ),
-                    ]
-                })
-                .collect::<Vec<_>>(),
-        ),
+        Ok(rows) => render_mcp_tokens(&admin, &rows),
         Err(e) => store_note(&e),
     };
     let body = format!(
@@ -187,22 +175,53 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
     render(&admin, ACTIVE, "MCP", &body)
 }
 
-#[allow(clippy::type_complexity)]
-async fn mcp_tokens(
-    state: &AppState,
-    tenant: &str,
-) -> munarium_core::Result<
-    Vec<(
-        String,
-        String,
-        Vec<String>,
-        Option<Vec<String>>,
-        chrono::DateTime<chrono::Utc>,
-    )>,
-> {
+#[derive(sqlx::FromRow)]
+pub(super) struct McpTokenRow {
+    pub(super) jti: String,
+    pub(super) uid: String,
+    pub(super) scopes: Vec<String>,
+    pub(super) runbook_refs: Option<Vec<String>>,
+    pub(super) mcp_sets: Option<Vec<String>>,
+    pub(super) expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub(super) fn render_mcp_tokens(admin: &super::AdminCtx, tokens: &[McpTokenRow]) -> String {
+    let rows: Vec<Vec<String>> = tokens.iter().map(|row| {
+        vec![
+            format!("<code>{}</code>", esc(&row.jti)),
+            esc(&row.uid),
+            esc(&row.scopes.join(", ")),
+            row.runbook_refs.as_ref().map(|refs| esc(&refs.join(", "))).unwrap_or_else(|| "any".into()),
+            super::mcp_tool_sets::format_token_mcp_sets(row.mcp_sets.as_deref()),
+            when(&row.expires_at),
+            action(
+                admin,
+                format!(
+                    r#"<form class="action" method="get" action="/admin/tokens/{}/revoke"><button type="submit" class="danger" aria-label="review revoking token {}">revoke…</button></form>"#,
+                    esc(&super::path_segment(&row.jti)),
+                    esc(&row.jti),
+                ),
+            ),
+        ]
+    }).collect();
+    html_table(
+        &[
+            "jti",
+            "uid",
+            "scopes",
+            "runbooks",
+            "MCP tool sets",
+            "expires",
+            "action",
+        ],
+        &rows,
+    )
+}
+
+async fn mcp_tokens(state: &AppState, tenant: &str) -> munarium_core::Result<Vec<McpTokenRow>> {
     let pool = crate::runbooks_api::pool(state)?;
     sqlx::query_as(
-        "SELECT jti, uid, scopes, runbook_refs, expires_at FROM access_tokens
+        "SELECT jti, uid, scopes, runbook_refs, mcp_sets, expires_at FROM access_tokens
           WHERE tenant_id = $1 AND 'mcp' = ANY(scopes) AND revoked_at IS NULL
             AND expires_at > now()
           ORDER BY issued_at DESC LIMIT $2",

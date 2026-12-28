@@ -48,6 +48,33 @@ pub(crate) enum ServerAction<'a> {
         target: Option<&'a str>,
         decision: Option<(&'a str, Option<&'a str>)>,
     },
+    McpToolSetAttempt,
+    McpToolSet {
+        action: McpToolSetAuditAction,
+        target: Option<&'a str>,
+        decision: Option<(&'a str, Option<&'a str>)>,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum McpToolSetAuditAction {
+    Create,
+    Update,
+    Enable,
+    Disable,
+    Retire,
+}
+
+impl McpToolSetAuditAction {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Create => "mcp.tool-set.create",
+            Self::Update => "mcp.tool-set.update",
+            Self::Enable => "mcp.tool-set.enable",
+            Self::Disable => "mcp.tool-set.disable",
+            Self::Retire => "mcp.tool-set.retire",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -91,6 +118,13 @@ impl ServerAction<'_> {
             Self::SignOut => ("sign-out", None),
             Self::SignInRefused => ("sign-in.refused", None),
             Self::MatrixAuthor { action, target, .. } => (action.key(), target.map(str::to_owned)),
+            Self::McpToolSetAttempt => ("mcp.tool-set.change", None),
+            Self::McpToolSet { action, target, .. } => (
+                action.key(),
+                target
+                    .filter(|name| munarium_access::is_valid_mcp_set_name(name))
+                    .map(str::to_owned),
+            ),
         }
     }
 }
@@ -221,9 +255,9 @@ pub(crate) async fn begin(
     let now = Utc::now();
     let (action_key, target) = action.fields();
     let decision = match action {
-        ServerAction::Matrix { decision, .. } | ServerAction::MatrixAuthor { decision, .. } => {
-            decision
-        }
+        ServerAction::Matrix { decision, .. }
+        | ServerAction::MatrixAuthor { decision, .. }
+        | ServerAction::McpToolSet { decision, .. } => decision,
         _ => None,
     };
     let row = ConsoleAction {

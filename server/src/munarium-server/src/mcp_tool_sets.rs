@@ -6,6 +6,72 @@ use serde::{Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestToolSetBackend {
+    inner: std::sync::Mutex<TestToolSetData>,
+}
+
+#[cfg(test)]
+impl TestToolSetBackend {
+    pub(crate) fn set_fail_snapshot(&self, fail: bool) {
+        self.inner.lock().unwrap().fail_snapshot = fail;
+    }
+
+    pub(crate) fn set_fail_resolve(&self, fail: bool) {
+        self.inner.lock().unwrap().fail_resolve = fail;
+    }
+
+    pub(crate) fn seed_raw_operator_set(
+        &self,
+        tenant: &str,
+        name: &str,
+        version: i64,
+        enabled: bool,
+        tools: Vec<String>,
+    ) {
+        let mut data = self.inner.lock().unwrap();
+        data.sets.insert(
+            (tenant.to_string(), name.to_string()),
+            TestOperatorSet {
+                current_version: version,
+                enabled,
+                retired: false,
+                updated_by: "seed-operator".into(),
+                versions: vec![ToolSetVersionRow {
+                    tenant_id: tenant.to_string(),
+                    name: name.to_string(),
+                    version,
+                    tools,
+                    created_by: "seed-operator".into(),
+                }],
+                actions: Vec::new(),
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct TestToolSetData {
+    builtin_research: BTreeMap<String, bool>,
+    sets: BTreeMap<(String, String), TestOperatorSet>,
+    builtin_actions: BTreeMap<String, Vec<ToolSetActionRow>>,
+    fail_snapshot: bool,
+    fail_resolve: bool,
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+struct TestOperatorSet {
+    current_version: i64,
+    enabled: bool,
+    retired: bool,
+    updated_by: String,
+    versions: Vec<ToolSetVersionRow>,
+    actions: Vec<ToolSetActionRow>,
+}
+
 pub(crate) const MAX_TOOLS: usize = 7;
 pub(crate) const RESEARCH_VERSION: i64 = 1;
 pub(crate) const RESEARCH_TOOLS: &[&str] = &[
@@ -245,6 +311,14 @@ impl ToolSetsFile {
         self.entries.get(tenant)?.get(name)
     }
 
+    pub(crate) fn tenant_entries(&self, tenant: &str) -> impl Iterator<Item = (&str, &FileSet)> {
+        self.entries
+            .get(tenant)
+            .into_iter()
+            .flatten()
+            .map(|(name, entry)| (name.as_str(), entry))
+    }
+
     pub(crate) fn digest(&self) -> &str {
         &self.digest
     }
@@ -389,25 +463,55 @@ pub(crate) async fn save_operator_set(
     decision_id: Option<&str>,
 ) -> munarium_core::Result<ToolSetHead> {
     let pool = ensure_writable(state)?;
+    save_operator_set_pg(
+        pool,
+        tenant,
+        name,
+        tools,
+        enabled_on_create,
+        actor_uid,
+        decision_id,
+        None,
+    )
+    .await
+    .map_err(ApplyToolSetError::into_kernel)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn save_operator_set_pg(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    name: &str,
+    tools: &[String],
+    enabled_on_create: bool,
+    actor_uid: &str,
+    decision_id: Option<&str>,
+    expected: Option<&ExpectedToolSetState>,
+) -> Result<ToolSetHead, ApplyToolSetError> {
     if tenant.trim().is_empty() || actor_uid.trim().is_empty() {
-        return Err(munarium_core::KernelError::InvalidInput(
+        return Err(ApplyToolSetError::Invalid(
             "tenant and actor_uid are required".into(),
         ));
     }
     if !is_valid_mcp_set_name(name) {
-        return Err(munarium_core::KernelError::InvalidInput(format!(
+        return Err(ApplyToolSetError::Invalid(format!(
             "invalid tool set name '{name}'"
         )));
     }
     if is_reserved_mcp_set_name(name) {
-        return Err(munarium_core::KernelError::InvalidInput(format!(
+        return Err(ApplyToolSetError::Invalid(format!(
             "tool set name '{name}' is reserved for built-in sets and cannot be created or edited"
         )));
     }
-    validate_tools(tools).map_err(munarium_core::KernelError::InvalidInput)?;
+    validate_tools(tools).map_err(ApplyToolSetError::Invalid)?;
 
-    let mut tx = pool.begin().await.map_err(storage_err)?;
-    lock_set(&mut tx, tenant, name).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
+    lock_set(&mut tx, tenant, name)
+        .await
+        .map_err(ApplyToolSetError::Storage)?;
 
     type SavedSet = (i64, bool, bool, String, Option<Vec<String>>);
     let existing: Option<SavedSet> = sqlx::query_as(
@@ -421,7 +525,36 @@ pub(crate) async fn save_operator_set(
     .bind(name)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(storage_err)?;
+    .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
+
+    if let Some(expected) = expected {
+        match (expected, &existing) {
+            (ExpectedToolSetState::Absent, None) => {}
+            (ExpectedToolSetState::Absent, Some(_)) => {
+                return Err(ApplyToolSetError::Stale(format!(
+                    "tool set '{name}' already exists; review again"
+                )));
+            }
+            (
+                ExpectedToolSetState::Operator {
+                    version,
+                    enabled,
+                    retired: false,
+                },
+                Some((cur_version, cur_enabled, false, _, _)),
+            ) if cur_version == version && cur_enabled == enabled => {}
+            (ExpectedToolSetState::Operator { .. }, _) => {
+                return Err(ApplyToolSetError::Stale(format!(
+                    "tool set '{name}' changed since review"
+                )));
+            }
+            (ExpectedToolSetState::Builtin { .. }, _) => {
+                return Err(ApplyToolSetError::Invalid(
+                    "built-in review state cannot save an operator set".into(),
+                ));
+            }
+        }
+    }
 
     let (next_version, enabled, action) = match existing {
         None => {
@@ -436,18 +569,20 @@ pub(crate) async fn save_operator_set(
             .bind(actor_uid)
             .execute(&mut *tx)
             .await
-            .map_err(storage_err)?;
+            .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
             (1_i64, enabled_on_create, "create")
         }
         Some((_, _, true, _, _)) => {
-            return Err(munarium_core::KernelError::InvalidInput(format!(
+            return Err(ApplyToolSetError::Invalid(format!(
                 "tool set '{name}' is retired and its name cannot be reused"
             )));
         }
         Some((current_version, enabled, false, updated_by, Some(current_tools)))
-            if current_tools == tools =>
+            if expected.is_none() && current_tools == tools =>
         {
-            tx.commit().await.map_err(storage_err)?;
+            tx.commit()
+                .await
+                .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
             return Ok(ToolSetHead {
                 tenant_id: tenant.to_string(),
                 name: name.to_string(),
@@ -457,15 +592,25 @@ pub(crate) async fn save_operator_set(
                 updated_by,
             });
         }
+        Some((_, _, false, _, Some(current_tools)))
+            if expected.is_some()
+                && canonical_tools(&current_tools).ok() == canonical_tools(tools).ok() =>
+        {
+            return Err(ApplyToolSetError::Invalid(
+                "the proposed tool list matches the current version".into(),
+            ));
+        }
         Some((_, _, false, _, None)) => {
-            return Err(munarium_core::KernelError::Storage(
-                "MCP tool set is missing its current version".into(),
+            return Err(ApplyToolSetError::Storage(
+                munarium_core::KernelError::Storage(
+                    "MCP tool set is missing its current version".into(),
+                ),
             ));
         }
         Some((current_version, enabled, false, _, Some(_))) => {
-            let next_version = current_version.checked_add(1).ok_or_else(|| {
-                munarium_core::KernelError::InvalidInput("tool set version overflow".into())
-            })?;
+            let next_version = current_version
+                .checked_add(1)
+                .ok_or_else(|| ApplyToolSetError::Invalid("tool set version overflow".into()))?;
             sqlx::query(
                 "UPDATE mcp_tool_sets
                     SET current_version = $3, updated_at = now(), updated_by = $4
@@ -477,7 +622,7 @@ pub(crate) async fn save_operator_set(
             .bind(actor_uid)
             .execute(&mut *tx)
             .await
-            .map_err(storage_err)?;
+            .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
             (next_version, enabled, "update")
         }
     };
@@ -493,7 +638,7 @@ pub(crate) async fn save_operator_set(
     .bind(actor_uid)
     .execute(&mut *tx)
     .await
-    .map_err(storage_err)?;
+    .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
 
     insert_action(
         &mut tx,
@@ -505,9 +650,12 @@ pub(crate) async fn save_operator_set(
         actor_uid,
         decision_id,
     )
-    .await?;
+    .await
+    .map_err(ApplyToolSetError::Storage)?;
 
-    tx.commit().await.map_err(storage_err)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
     Ok(ToolSetHead {
         tenant_id: tenant.to_string(),
         name: name.to_string(),
@@ -530,21 +678,40 @@ pub(crate) async fn set_operator_enabled(
     decision_id: Option<&str>,
 ) -> munarium_core::Result<ToolSetHead> {
     let pool = ensure_writable(state)?;
+    set_operator_enabled_pg(pool, tenant, name, enabled, actor_uid, decision_id, None)
+        .await
+        .map_err(ApplyToolSetError::into_kernel)
+}
+
+async fn set_operator_enabled_pg(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    name: &str,
+    enabled: bool,
+    actor_uid: &str,
+    decision_id: Option<&str>,
+    expected: Option<&ExpectedToolSetState>,
+) -> Result<ToolSetHead, ApplyToolSetError> {
     if tenant.trim().is_empty() || actor_uid.trim().is_empty() {
-        return Err(munarium_core::KernelError::InvalidInput(
+        return Err(ApplyToolSetError::Invalid(
             "tenant and actor_uid are required".into(),
         ));
     }
     if is_reserved_mcp_set_name(name) {
-        return Err(munarium_core::KernelError::InvalidInput(format!(
+        return Err(ApplyToolSetError::Invalid(format!(
             "use set_builtin_enabled for built-in set '{name}'"
         )));
     }
-    let mut tx = pool.begin().await.map_err(storage_err)?;
-    lock_set(&mut tx, tenant, name).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
+    lock_set(&mut tx, tenant, name)
+        .await
+        .map_err(ApplyToolSetError::Storage)?;
 
-    let existing: Option<(i64, bool)> = sqlx::query_as(
-        "SELECT current_version, retired
+    let existing: Option<(i64, bool, bool)> = sqlx::query_as(
+        "SELECT current_version, enabled, retired
            FROM mcp_tool_sets
           WHERE tenant_id = $1 AND name = $2",
     )
@@ -552,14 +719,45 @@ pub(crate) async fn set_operator_enabled(
     .bind(name)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(storage_err)?;
+    .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
 
-    let (version, retired) = existing.ok_or_else(|| munarium_core::KernelError::NotFound {
-        kind: "mcp_tool_set",
-        id: name.to_string(),
-    })?;
+    let (version, cur_enabled, retired) = match existing {
+        Some(row) => row,
+        None if expected.is_some() => {
+            return Err(ApplyToolSetError::Stale(format!(
+                "tool set '{name}' no longer exists"
+            )));
+        }
+        None => {
+            return Err(ApplyToolSetError::NotFound(name.to_string()));
+        }
+    };
+    if let Some(expected) = expected {
+        match expected {
+            ExpectedToolSetState::Operator {
+                version: exp_ver,
+                enabled: exp_en,
+                retired: false,
+            } if !retired && version == *exp_ver && cur_enabled == *exp_en => {}
+            ExpectedToolSetState::Operator { .. } => {
+                return Err(ApplyToolSetError::Stale(format!(
+                    "tool set '{name}' changed since review"
+                )));
+            }
+            _ => {
+                return Err(ApplyToolSetError::Invalid(
+                    "enable or disable requires a non-retired operator set".into(),
+                ));
+            }
+        }
+        if cur_enabled == enabled {
+            return Err(ApplyToolSetError::Invalid(format!(
+                "tool set '{name}' is already in the requested state"
+            )));
+        }
+    }
     if retired {
-        return Err(munarium_core::KernelError::InvalidInput(format!(
+        return Err(ApplyToolSetError::Invalid(format!(
             "tool set '{name}' is retired and cannot be enabled or disabled"
         )));
     }
@@ -575,7 +773,7 @@ pub(crate) async fn set_operator_enabled(
     .bind(actor_uid)
     .execute(&mut *tx)
     .await
-    .map_err(storage_err)?;
+    .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
 
     let action = if enabled { "enable" } else { "disable" };
     insert_action(
@@ -588,9 +786,12 @@ pub(crate) async fn set_operator_enabled(
         actor_uid,
         decision_id,
     )
-    .await?;
+    .await
+    .map_err(ApplyToolSetError::Storage)?;
 
-    tx.commit().await.map_err(storage_err)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
     Ok(ToolSetHead {
         tenant_id: tenant.to_string(),
         name: name.to_string(),
@@ -612,21 +813,39 @@ pub(crate) async fn retire_operator_set(
     decision_id: Option<&str>,
 ) -> munarium_core::Result<ToolSetHead> {
     let pool = ensure_writable(state)?;
+    retire_operator_set_pg(pool, tenant, name, actor_uid, decision_id, None)
+        .await
+        .map_err(ApplyToolSetError::into_kernel)
+}
+
+async fn retire_operator_set_pg(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    name: &str,
+    actor_uid: &str,
+    decision_id: Option<&str>,
+    expected: Option<&ExpectedToolSetState>,
+) -> Result<ToolSetHead, ApplyToolSetError> {
     if tenant.trim().is_empty() || actor_uid.trim().is_empty() {
-        return Err(munarium_core::KernelError::InvalidInput(
+        return Err(ApplyToolSetError::Invalid(
             "tenant and actor_uid are required".into(),
         ));
     }
     if is_reserved_mcp_set_name(name) {
-        return Err(munarium_core::KernelError::InvalidInput(format!(
+        return Err(ApplyToolSetError::Invalid(format!(
             "built-in tool set '{name}' cannot be retired"
         )));
     }
-    let mut tx = pool.begin().await.map_err(storage_err)?;
-    lock_set(&mut tx, tenant, name).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
+    lock_set(&mut tx, tenant, name)
+        .await
+        .map_err(ApplyToolSetError::Storage)?;
 
-    let existing: Option<(i64, bool)> = sqlx::query_as(
-        "SELECT current_version, retired
+    let existing: Option<(i64, bool, bool)> = sqlx::query_as(
+        "SELECT current_version, enabled, retired
            FROM mcp_tool_sets
           WHERE tenant_id = $1 AND name = $2",
     )
@@ -634,14 +853,40 @@ pub(crate) async fn retire_operator_set(
     .bind(name)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(storage_err)?;
+    .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
 
-    let (version, retired) = existing.ok_or_else(|| munarium_core::KernelError::NotFound {
-        kind: "mcp_tool_set",
-        id: name.to_string(),
-    })?;
+    let (version, cur_enabled, retired) = match existing {
+        Some(row) => row,
+        None if expected.is_some() => {
+            return Err(ApplyToolSetError::Stale(format!(
+                "tool set '{name}' no longer exists"
+            )));
+        }
+        None => {
+            return Err(ApplyToolSetError::NotFound(name.to_string()));
+        }
+    };
+    if let Some(expected) = expected {
+        match expected {
+            ExpectedToolSetState::Operator {
+                version: exp_ver,
+                enabled: exp_en,
+                retired: false,
+            } if !retired && version == *exp_ver && cur_enabled == *exp_en => {}
+            ExpectedToolSetState::Operator { .. } => {
+                return Err(ApplyToolSetError::Stale(format!(
+                    "tool set '{name}' changed since review"
+                )));
+            }
+            _ => {
+                return Err(ApplyToolSetError::Invalid(
+                    "retire requires a non-retired operator set".into(),
+                ));
+            }
+        }
+    }
     if retired {
-        return Err(munarium_core::KernelError::InvalidInput(format!(
+        return Err(ApplyToolSetError::Invalid(format!(
             "tool set '{name}' is already retired"
         )));
     }
@@ -657,7 +902,7 @@ pub(crate) async fn retire_operator_set(
     .bind(actor_uid)
     .execute(&mut *tx)
     .await
-    .map_err(storage_err)?;
+    .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
 
     insert_action(
         &mut tx,
@@ -669,9 +914,12 @@ pub(crate) async fn retire_operator_set(
         actor_uid,
         decision_id,
     )
-    .await?;
+    .await
+    .map_err(ApplyToolSetError::Storage)?;
 
-    tx.commit().await.map_err(storage_err)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
     Ok(ToolSetHead {
         tenant_id: tenant.to_string(),
         name: name.to_string(),
@@ -694,18 +942,68 @@ pub(crate) async fn set_builtin_enabled(
     decision_id: Option<&str>,
 ) -> munarium_core::Result<bool> {
     let pool = ensure_writable(state)?;
+    set_builtin_enabled_pg(pool, tenant, name, enabled, actor_uid, decision_id, None)
+        .await
+        .map_err(ApplyToolSetError::into_kernel)
+}
+
+async fn set_builtin_enabled_pg(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    name: &str,
+    enabled: bool,
+    actor_uid: &str,
+    decision_id: Option<&str>,
+    expected: Option<&ExpectedToolSetState>,
+) -> Result<bool, ApplyToolSetError> {
     if tenant.trim().is_empty() || actor_uid.trim().is_empty() {
-        return Err(munarium_core::KernelError::InvalidInput(
+        return Err(ApplyToolSetError::Invalid(
             "tenant and actor_uid are required".into(),
         ));
     }
     if name != DEFAULT_MCP_SET {
-        return Err(munarium_core::KernelError::InvalidInput(format!(
+        return Err(ApplyToolSetError::Invalid(format!(
             "built-in tool set '{name}' is not available in this Server version"
         )));
     }
-    let mut tx = pool.begin().await.map_err(storage_err)?;
-    lock_set(&mut tx, tenant, name).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
+    lock_set(&mut tx, tenant, name)
+        .await
+        .map_err(ApplyToolSetError::Storage)?;
+
+    if let Some(expected) = expected {
+        let ExpectedToolSetState::Builtin {
+            enabled: exp_enabled,
+        } = expected
+        else {
+            return Err(ApplyToolSetError::Invalid(
+                "built-in enablement requires a built-in review state".into(),
+            ));
+        };
+        let cur_enabled: bool = sqlx::query_scalar(
+            "SELECT enabled FROM mcp_builtin_tool_set_states
+              WHERE tenant_id = $1 AND name = $2",
+        )
+        .bind(tenant)
+        .bind(name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?
+        .unwrap_or(true);
+        if cur_enabled != *exp_enabled {
+            return Err(ApplyToolSetError::Stale(
+                "built-in research enablement changed since review".into(),
+            ));
+        }
+        if cur_enabled == enabled {
+            return Err(ApplyToolSetError::Invalid(
+                "research is already in the requested state".into(),
+            ));
+        }
+    }
 
     sqlx::query(
         "INSERT INTO mcp_builtin_tool_set_states (tenant_id, name, enabled, updated_at, updated_by)
@@ -721,7 +1019,7 @@ pub(crate) async fn set_builtin_enabled(
     .bind(actor_uid)
     .execute(&mut *tx)
     .await
-    .map_err(storage_err)?;
+    .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
 
     let action = if enabled { "enable" } else { "disable" };
     insert_action(
@@ -734,9 +1032,12 @@ pub(crate) async fn set_builtin_enabled(
         actor_uid,
         decision_id,
     )
-    .await?;
+    .await
+    .map_err(ApplyToolSetError::Storage)?;
 
-    tx.commit().await.map_err(storage_err)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?;
     Ok(enabled)
 }
 
@@ -788,6 +1089,12 @@ pub(crate) async fn resolve_for_request(
     if settings.tool_sets_file.is_some() {
         return resolve_configured(settings, tenant, name, is_named_route)
             .map_err(ResolveError::Unavailable);
+    }
+    #[cfg(test)]
+    if state.pg_pool().is_none() {
+        if let Some(backend) = state.mcp.tool_sets_test_backend.get() {
+            return resolve_from_test_backend(backend, tenant, name, is_named_route);
+        }
     }
     let Some(pool) = state.pg_pool() else {
         return resolve_configured(settings, tenant, name, is_named_route)
@@ -841,4 +1148,751 @@ pub(crate) async fn resolve_for_request(
         source: ToolSetSource::Console,
         tools,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Console read snapshots and conditional reviewed writes
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OperatorToolSetRecord {
+    pub name: String,
+    pub current_version: i64,
+    pub enabled: bool,
+    pub retired: bool,
+    pub updated_by: String,
+    pub tools: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TenantToolSetsSnapshot {
+    pub research_enabled: bool,
+    pub operator_sets: Vec<OperatorToolSetRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct ToolSetHistory {
+    pub versions: Vec<ToolSetVersionRow>,
+    pub actions: Vec<ToolSetActionRow>,
+}
+
+#[allow(dead_code)]
+pub(crate) const HISTORY_LIMIT: i64 = 50;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ExpectedToolSetState {
+    Absent,
+    Operator {
+        version: i64,
+        enabled: bool,
+        retired: bool,
+    },
+    Builtin {
+        enabled: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReviewedToolSetAction {
+    Create,
+    Edit,
+    Enable,
+    Disable,
+    Retire,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ReviewedToolSetChange {
+    pub action: ReviewedToolSetAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    pub expected: ExpectedToolSetState,
+}
+
+#[derive(Debug)]
+pub(crate) enum ApplyToolSetError {
+    ReadOnlyFile,
+    Disabled,
+    StoreUnavailable(String),
+    NotFound(String),
+    Invalid(String),
+    Stale(String),
+    Storage(munarium_core::KernelError),
+}
+
+impl ApplyToolSetError {
+    fn into_kernel(self) -> munarium_core::KernelError {
+        match self {
+            Self::ReadOnlyFile => munarium_core::KernelError::InvalidInput(
+                "MCP tool sets are managed by MUNARIUM_MCP_TOOL_SETS_FILE; database writes are read-only"
+                    .into(),
+            ),
+            Self::Disabled => {
+                munarium_core::KernelError::InvalidInput("MCP tool sets are disabled".into())
+            }
+            Self::StoreUnavailable(msg) => munarium_core::KernelError::Storage(msg),
+            Self::NotFound(id) => munarium_core::KernelError::NotFound {
+                kind: "mcp_tool_set",
+                id,
+            },
+            Self::Invalid(msg) | Self::Stale(msg) => munarium_core::KernelError::InvalidInput(msg),
+            Self::Storage(err) => err,
+        }
+    }
+}
+
+pub(crate) fn has_console_store(state: &crate::state::AppState) -> bool {
+    #[cfg(test)]
+    if state.mcp.tool_sets_test_backend.get().is_some() {
+        return true;
+    }
+    state.pg_pool().is_some()
+}
+
+fn canonical_tools(tools: &[String]) -> Result<Vec<String>, String> {
+    validate_tools(tools)?;
+    let ordered = resolve_tool_list(tools).map_err(|_| "invalid tool list".to_string())?;
+    Ok(ordered.into_iter().map(str::to_owned).collect())
+}
+
+/// Load current versions only for one tenant's main Tool sets page.
+pub(crate) async fn load_tenant_snapshot(
+    state: &crate::state::AppState,
+    tenant: &str,
+) -> munarium_core::Result<TenantToolSetsSnapshot> {
+    #[cfg(test)]
+    if state.pg_pool().is_none() {
+        if let Some(backend) = state.mcp.tool_sets_test_backend.get() {
+            let data = backend
+                .inner
+                .lock()
+                .map_err(|_| munarium_core::KernelError::Storage("test backend lock".into()))?;
+            if data.fail_snapshot {
+                return Err(munarium_core::KernelError::Storage(
+                    "tenant tool set inventory unavailable".into(),
+                ));
+            }
+            let research_enabled = data.builtin_research.get(tenant).copied().unwrap_or(true);
+            let mut operator_sets = Vec::new();
+            for ((row_tenant, name), set) in &data.sets {
+                if row_tenant != tenant {
+                    continue;
+                }
+                let tools = set
+                    .versions
+                    .iter()
+                    .find(|v| v.version == set.current_version)
+                    .map(|v| v.tools.clone())
+                    .unwrap_or_default();
+                operator_sets.push(OperatorToolSetRecord {
+                    name: name.clone(),
+                    current_version: set.current_version,
+                    enabled: set.enabled,
+                    retired: set.retired,
+                    updated_by: set.updated_by.clone(),
+                    tools,
+                });
+            }
+            return Ok(TenantToolSetsSnapshot {
+                research_enabled,
+                operator_sets,
+            });
+        }
+    }
+
+    let pool = state.pg_pool().ok_or_else(|| {
+        munarium_core::KernelError::Storage(
+            "MCP tool sets store requires PostgreSQL (MUNARIUM_STORE=postgres)".into(),
+        )
+    })?;
+    let research_enabled: bool = sqlx::query_scalar(
+        "SELECT enabled FROM mcp_builtin_tool_set_states
+          WHERE tenant_id = $1 AND name = $2",
+    )
+    .bind(tenant)
+    .bind(DEFAULT_MCP_SET)
+    .fetch_optional(pool)
+    .await
+    .map_err(storage_err)?
+    .unwrap_or(true);
+
+    type CurrentRow = (String, i64, bool, bool, String, Vec<String>);
+    let rows: Vec<CurrentRow> = sqlx::query_as(
+        "SELECT s.name, s.current_version, s.enabled, s.retired, s.updated_by, v.tools
+           FROM mcp_tool_sets s
+           JOIN mcp_tool_set_versions v
+             ON v.tenant_id = s.tenant_id
+            AND v.name = s.name
+            AND v.version = s.current_version
+          WHERE s.tenant_id = $1
+          ORDER BY s.name",
+    )
+    .bind(tenant)
+    .fetch_all(pool)
+    .await
+    .map_err(storage_err)?;
+
+    let operator_sets = rows
+        .into_iter()
+        .map(
+            |(name, current_version, enabled, retired, updated_by, tools)| OperatorToolSetRecord {
+                name,
+                current_version,
+                enabled,
+                retired,
+                updated_by,
+                tools,
+            },
+        )
+        .collect();
+
+    Ok(TenantToolSetsSnapshot {
+        research_enabled,
+        operator_sets,
+    })
+}
+
+/// Bounded immutable version and action history read for one selected set.
+#[allow(dead_code)]
+pub(crate) async fn load_set_history(
+    state: &crate::state::AppState,
+    tenant: &str,
+    name: &str,
+    limit: i64,
+) -> munarium_core::Result<ToolSetHistory> {
+    let limit = limit.clamp(1, HISTORY_LIMIT);
+    #[cfg(test)]
+    if state.pg_pool().is_none() {
+        if let Some(backend) = state.mcp.tool_sets_test_backend.get() {
+            let data = backend
+                .inner
+                .lock()
+                .map_err(|_| munarium_core::KernelError::Storage("test backend lock".into()))?;
+            let max = limit as usize;
+            if name == DEFAULT_MCP_SET {
+                let actions = data
+                    .builtin_actions
+                    .get(tenant)
+                    .map(|rows| rows.iter().take(max).cloned().collect())
+                    .unwrap_or_default();
+                return Ok(ToolSetHistory {
+                    versions: Vec::new(),
+                    actions,
+                });
+            }
+            let Some(set) = data.sets.get(&(tenant.to_string(), name.to_string())) else {
+                return Ok(ToolSetHistory {
+                    versions: Vec::new(),
+                    actions: Vec::new(),
+                });
+            };
+            let versions = set.versions.iter().rev().take(max).cloned().collect();
+            let actions = set.actions.iter().take(max).cloned().collect();
+            return Ok(ToolSetHistory { versions, actions });
+        }
+    }
+
+    let pool = state.pg_pool().ok_or_else(|| {
+        munarium_core::KernelError::Storage(
+            "MCP tool sets store requires PostgreSQL (MUNARIUM_STORE=postgres)".into(),
+        )
+    })?;
+    type VerRow = (i64, Vec<String>, String);
+    let versions: Vec<VerRow> = sqlx::query_as(
+        "SELECT version, tools, created_by
+           FROM mcp_tool_set_versions
+          WHERE tenant_id = $1 AND name = $2
+          ORDER BY version DESC
+          LIMIT $3",
+    )
+    .bind(tenant)
+    .bind(name)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(storage_err)?;
+
+    type ActRow = (String, String, i64, bool, String, Option<String>);
+    let actions: Vec<ActRow> = sqlx::query_as(
+        "SELECT action_id, action, set_version, enabled, actor_uid, decision_id
+           FROM mcp_tool_set_actions
+          WHERE tenant_id = $1 AND name = $2
+          ORDER BY recorded_at DESC, action_id DESC
+          LIMIT $3",
+    )
+    .bind(tenant)
+    .bind(name)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(storage_err)?;
+
+    Ok(ToolSetHistory {
+        versions: versions
+            .into_iter()
+            .map(|(version, tools, created_by)| ToolSetVersionRow {
+                tenant_id: tenant.to_string(),
+                name: name.to_string(),
+                version,
+                tools,
+                created_by,
+            })
+            .collect(),
+        actions: actions
+            .into_iter()
+            .map(
+                |(action_id, action, set_version, enabled, actor_uid, decision_id)| {
+                    ToolSetActionRow {
+                        action_id,
+                        tenant_id: tenant.to_string(),
+                        name: name.to_string(),
+                        action,
+                        set_version,
+                        enabled,
+                        actor_uid,
+                        decision_id,
+                    }
+                },
+            )
+            .collect(),
+    })
+}
+
+pub(crate) async fn apply_reviewed_change(
+    state: &crate::state::AppState,
+    tenant: &str,
+    change: &ReviewedToolSetChange,
+    actor_uid: &str,
+    decision_id: &str,
+) -> Result<ToolSetHead, ApplyToolSetError> {
+    if state.mcp.settings.tool_sets_file.is_some() {
+        return Err(ApplyToolSetError::ReadOnlyFile);
+    }
+    if !state.mcp.settings.enabled || !state.mcp.settings.tool_sets_enabled {
+        return Err(ApplyToolSetError::Disabled);
+    }
+    if decision_id.trim().is_empty() {
+        return Err(ApplyToolSetError::Invalid(
+            "a decision ID is required".into(),
+        ));
+    }
+    if !is_valid_mcp_set_name(&change.name) {
+        return Err(ApplyToolSetError::Invalid(format!(
+            "invalid tool set name '{}'",
+            change.name
+        )));
+    }
+
+    #[cfg(test)]
+    if state.pg_pool().is_none() {
+        if let Some(backend) = state.mcp.tool_sets_test_backend.get() {
+            return apply_reviewed_change_test(backend, tenant, change, actor_uid, decision_id);
+        }
+    }
+
+    let pool = state.pg_pool().ok_or_else(|| {
+        ApplyToolSetError::StoreUnavailable(
+            "MCP tool sets store requires PostgreSQL (MUNARIUM_STORE=postgres)".into(),
+        )
+    })?;
+    apply_reviewed_change_pg(pool, tenant, change, actor_uid, decision_id).await
+}
+
+async fn apply_reviewed_change_pg(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    change: &ReviewedToolSetChange,
+    actor_uid: &str,
+    decision_id: &str,
+) -> Result<ToolSetHead, ApplyToolSetError> {
+    match change.action {
+        ReviewedToolSetAction::Create | ReviewedToolSetAction::Edit => {
+            let tools = canonical_tools(&change.tools).map_err(ApplyToolSetError::Invalid)?;
+            save_operator_set_pg(
+                pool,
+                tenant,
+                &change.name,
+                &tools,
+                false,
+                actor_uid,
+                Some(decision_id),
+                Some(&change.expected),
+            )
+            .await
+        }
+        ReviewedToolSetAction::Enable | ReviewedToolSetAction::Disable => {
+            let target_enabled = change.action == ReviewedToolSetAction::Enable;
+            if change.name == DEFAULT_MCP_SET {
+                let enabled = set_builtin_enabled_pg(
+                    pool,
+                    tenant,
+                    DEFAULT_MCP_SET,
+                    target_enabled,
+                    actor_uid,
+                    Some(decision_id),
+                    Some(&change.expected),
+                )
+                .await?;
+                Ok(ToolSetHead {
+                    tenant_id: tenant.to_string(),
+                    name: DEFAULT_MCP_SET.to_string(),
+                    current_version: RESEARCH_VERSION,
+                    enabled,
+                    retired: false,
+                    updated_by: actor_uid.to_string(),
+                })
+            } else {
+                set_operator_enabled_pg(
+                    pool,
+                    tenant,
+                    &change.name,
+                    target_enabled,
+                    actor_uid,
+                    Some(decision_id),
+                    Some(&change.expected),
+                )
+                .await
+            }
+        }
+        ReviewedToolSetAction::Retire => {
+            retire_operator_set_pg(
+                pool,
+                tenant,
+                &change.name,
+                actor_uid,
+                Some(decision_id),
+                Some(&change.expected),
+            )
+            .await
+        }
+    }
+}
+
+#[cfg(test)]
+fn resolve_from_test_backend(
+    backend: &TestToolSetBackend,
+    tenant: &str,
+    name: &str,
+    is_named_route: bool,
+) -> Result<ResolvedToolSet, ResolveError> {
+    let data = backend
+        .inner
+        .lock()
+        .map_err(|_| ResolveError::Storage(munarium_core::KernelError::Storage("lock".into())))?;
+    if data.fail_resolve {
+        return Err(ResolveError::Storage(munarium_core::KernelError::Storage(
+            "tool set store unavailable".into(),
+        )));
+    }
+    if !is_named_route {
+        let enabled = data.builtin_research.get(tenant).copied().unwrap_or(true);
+        return if enabled {
+            Ok(research_builtin())
+        } else {
+            Err(ResolveError::Unavailable(UnavailableReason::Disabled))
+        };
+    }
+    let Some(set) = data.sets.get(&(tenant.to_string(), name.to_string())) else {
+        return Err(ResolveError::Unavailable(UnavailableReason::Unknown));
+    };
+    if set.retired {
+        return Err(ResolveError::Unavailable(UnavailableReason::Retired));
+    }
+    if !set.enabled {
+        return Err(ResolveError::Unavailable(UnavailableReason::Disabled));
+    }
+    let raw_tools = set
+        .versions
+        .iter()
+        .find(|v| v.version == set.current_version)
+        .map(|v| v.tools.as_slice())
+        .unwrap_or(&[]);
+    let tools = resolve_tool_list(raw_tools).map_err(ResolveError::Unavailable)?;
+    Ok(ResolvedToolSet {
+        name: name.to_string(),
+        version: set.current_version,
+        source: ToolSetSource::Console,
+        tools,
+    })
+}
+
+#[cfg(test)]
+fn apply_reviewed_change_test(
+    backend: &TestToolSetBackend,
+    tenant: &str,
+    change: &ReviewedToolSetChange,
+    actor_uid: &str,
+    decision_id: &str,
+) -> Result<ToolSetHead, ApplyToolSetError> {
+    let mut data = backend.inner.lock().map_err(|_| {
+        ApplyToolSetError::Storage(munarium_core::KernelError::Storage("lock".into()))
+    })?;
+    let action_row = |action: &str, version: i64, enabled: bool| ToolSetActionRow {
+        action_id: format!("mtsa-{}", uuid::Uuid::now_v7().simple()),
+        tenant_id: tenant.to_string(),
+        name: change.name.clone(),
+        action: action.to_string(),
+        set_version: version,
+        enabled,
+        actor_uid: actor_uid.to_string(),
+        decision_id: Some(decision_id.to_string()),
+    };
+    let key = (tenant.to_string(), change.name.clone());
+
+    match change.action {
+        ReviewedToolSetAction::Create => {
+            if is_reserved_mcp_set_name(&change.name) {
+                return Err(ApplyToolSetError::Invalid(format!(
+                    "tool set name '{}' is reserved for built-in sets",
+                    change.name
+                )));
+            }
+            if change.expected != ExpectedToolSetState::Absent {
+                return Err(ApplyToolSetError::Invalid(
+                    "create requires an absent set state".into(),
+                ));
+            }
+            let tools = canonical_tools(&change.tools).map_err(ApplyToolSetError::Invalid)?;
+            if data.sets.contains_key(&key) {
+                return Err(ApplyToolSetError::Stale(format!(
+                    "tool set '{}' already exists; review again",
+                    change.name
+                )));
+            }
+            data.sets.insert(
+                key,
+                TestOperatorSet {
+                    current_version: 1,
+                    enabled: false,
+                    retired: false,
+                    updated_by: actor_uid.to_string(),
+                    versions: vec![ToolSetVersionRow {
+                        tenant_id: tenant.to_string(),
+                        name: change.name.clone(),
+                        version: 1,
+                        tools,
+                        created_by: actor_uid.to_string(),
+                    }],
+                    actions: vec![action_row("create", 1, false)],
+                },
+            );
+            Ok(ToolSetHead {
+                tenant_id: tenant.to_string(),
+                name: change.name.clone(),
+                current_version: 1,
+                enabled: false,
+                retired: false,
+                updated_by: actor_uid.to_string(),
+            })
+        }
+        ReviewedToolSetAction::Edit => {
+            if is_reserved_mcp_set_name(&change.name) {
+                return Err(ApplyToolSetError::Invalid(format!(
+                    "built-in tool set '{}' cannot be edited",
+                    change.name
+                )));
+            }
+            let ExpectedToolSetState::Operator {
+                version: expected_version,
+                enabled: expected_enabled,
+                retired: false,
+            } = change.expected
+            else {
+                return Err(ApplyToolSetError::Invalid(
+                    "edit requires a non-retired operator set".into(),
+                ));
+            };
+            let tools = canonical_tools(&change.tools).map_err(ApplyToolSetError::Invalid)?;
+            let Some(set) = data.sets.get_mut(&key) else {
+                return Err(ApplyToolSetError::Stale(format!(
+                    "tool set '{}' no longer exists",
+                    change.name
+                )));
+            };
+            if set.retired
+                || set.current_version != expected_version
+                || set.enabled != expected_enabled
+            {
+                return Err(ApplyToolSetError::Stale(format!(
+                    "tool set '{}' changed since review",
+                    change.name
+                )));
+            }
+            let cur_canonical = set
+                .versions
+                .iter()
+                .find(|v| v.version == set.current_version)
+                .and_then(|v| canonical_tools(&v.tools).ok())
+                .unwrap_or_default();
+            if cur_canonical == tools {
+                return Err(ApplyToolSetError::Invalid(
+                    "the proposed tool list matches the current version".into(),
+                ));
+            }
+            let next_version = set
+                .current_version
+                .checked_add(1)
+                .ok_or_else(|| ApplyToolSetError::Invalid("tool set version overflow".into()))?;
+            set.current_version = next_version;
+            set.updated_by = actor_uid.to_string();
+            set.versions.push(ToolSetVersionRow {
+                tenant_id: tenant.to_string(),
+                name: change.name.clone(),
+                version: next_version,
+                tools,
+                created_by: actor_uid.to_string(),
+            });
+            let enabled = set.enabled;
+            set.actions
+                .insert(0, action_row("update", next_version, enabled));
+            Ok(ToolSetHead {
+                tenant_id: tenant.to_string(),
+                name: change.name.clone(),
+                current_version: next_version,
+                enabled,
+                retired: false,
+                updated_by: actor_uid.to_string(),
+            })
+        }
+        ReviewedToolSetAction::Enable | ReviewedToolSetAction::Disable => {
+            let target_enabled = change.action == ReviewedToolSetAction::Enable;
+            let action_name = if target_enabled { "enable" } else { "disable" };
+            if change.name == DEFAULT_MCP_SET {
+                let ExpectedToolSetState::Builtin {
+                    enabled: expected_enabled,
+                } = change.expected
+                else {
+                    return Err(ApplyToolSetError::Invalid(
+                        "built-in enablement requires a built-in review state".into(),
+                    ));
+                };
+                let cur_enabled = data.builtin_research.get(tenant).copied().unwrap_or(true);
+                if cur_enabled != expected_enabled {
+                    return Err(ApplyToolSetError::Stale(
+                        "built-in research enablement changed since review".into(),
+                    ));
+                }
+                if cur_enabled == target_enabled {
+                    return Err(ApplyToolSetError::Invalid(
+                        "research is already in the requested state".into(),
+                    ));
+                }
+                data.builtin_research
+                    .insert(tenant.to_string(), target_enabled);
+                data.builtin_actions
+                    .entry(tenant.to_string())
+                    .or_default()
+                    .insert(0, action_row(action_name, RESEARCH_VERSION, target_enabled));
+                Ok(ToolSetHead {
+                    tenant_id: tenant.to_string(),
+                    name: DEFAULT_MCP_SET.to_string(),
+                    current_version: RESEARCH_VERSION,
+                    enabled: target_enabled,
+                    retired: false,
+                    updated_by: actor_uid.to_string(),
+                })
+            } else {
+                if is_reserved_mcp_set_name(&change.name) {
+                    return Err(ApplyToolSetError::Invalid(format!(
+                        "built-in tool set '{}' is not available in this Server version",
+                        change.name
+                    )));
+                }
+                let ExpectedToolSetState::Operator {
+                    version: expected_version,
+                    enabled: expected_enabled,
+                    retired: false,
+                } = change.expected
+                else {
+                    return Err(ApplyToolSetError::Invalid(
+                        "enable or disable requires a non-retired operator set".into(),
+                    ));
+                };
+                let Some(set) = data.sets.get_mut(&key) else {
+                    return Err(ApplyToolSetError::Stale(format!(
+                        "tool set '{}' no longer exists",
+                        change.name
+                    )));
+                };
+                if set.retired
+                    || set.current_version != expected_version
+                    || set.enabled != expected_enabled
+                {
+                    return Err(ApplyToolSetError::Stale(format!(
+                        "tool set '{}' changed since review",
+                        change.name
+                    )));
+                }
+                if set.enabled == target_enabled {
+                    return Err(ApplyToolSetError::Invalid(format!(
+                        "tool set '{}' is already in the requested state",
+                        change.name
+                    )));
+                }
+                set.enabled = target_enabled;
+                set.updated_by = actor_uid.to_string();
+                let ver = set.current_version;
+                set.actions
+                    .insert(0, action_row(action_name, ver, target_enabled));
+                Ok(ToolSetHead {
+                    tenant_id: tenant.to_string(),
+                    name: change.name.clone(),
+                    current_version: ver,
+                    enabled: target_enabled,
+                    retired: false,
+                    updated_by: actor_uid.to_string(),
+                })
+            }
+        }
+        ReviewedToolSetAction::Retire => {
+            if is_reserved_mcp_set_name(&change.name) {
+                return Err(ApplyToolSetError::Invalid(format!(
+                    "built-in tool set '{}' cannot be retired",
+                    change.name
+                )));
+            }
+            let ExpectedToolSetState::Operator {
+                version: expected_version,
+                enabled: expected_enabled,
+                retired: false,
+            } = change.expected
+            else {
+                return Err(ApplyToolSetError::Invalid(
+                    "retire requires a non-retired operator set".into(),
+                ));
+            };
+            let Some(set) = data.sets.get_mut(&key) else {
+                return Err(ApplyToolSetError::Stale(format!(
+                    "tool set '{}' no longer exists",
+                    change.name
+                )));
+            };
+            if set.retired
+                || set.current_version != expected_version
+                || set.enabled != expected_enabled
+            {
+                return Err(ApplyToolSetError::Stale(format!(
+                    "tool set '{}' changed since review",
+                    change.name
+                )));
+            }
+            set.enabled = false;
+            set.retired = true;
+            set.updated_by = actor_uid.to_string();
+            let ver = set.current_version;
+            set.actions.insert(0, action_row("retire", ver, false));
+            Ok(ToolSetHead {
+                tenant_id: tenant.to_string(),
+                name: change.name.clone(),
+                current_version: ver,
+                enabled: false,
+                retired: true,
+                updated_by: actor_uid.to_string(),
+            })
+        }
+    }
 }
