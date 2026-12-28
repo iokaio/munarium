@@ -271,7 +271,8 @@ applied without change:
 
 The set claim and the new scopes are shared wire semantics. They need a
 shared decision record and a contract export before implementation, as
-`mcp` and `evidence_read` did.
+`mcp` and `evidence_read` did. The proposed record for 1.7.0 is
+[MCP tool sets: the shared semantics](../../server/docs/design/mcp-tool-sets-decision.md).
 
 ### `research` (existing)
 
@@ -558,7 +559,7 @@ semantic indexes are not served in datastore mode
 
 | Unit | What | Components | Size | Depends on |
 |---|---|---|---|---|
-| C1 | Tool catalog and configurable sets: set store with versions, routes, set claim, seven-tool checks at save and listing, allowlist test, set name and version in audit rows | Server, clients | M | Shared decision record |
+| C1 | Tool catalog and configurable sets: set store with versions, routes, set claim, seven-tool checks at save and listing, allowlist test, set name and version in audit rows | Server, clients | M | [Shared decision record](../../server/docs/design/mcp-tool-sets-decision.md) |
 | C1a | Console Tool sets page: catalog view, set editor, preview per credential, reviewed and audited saves, file-based mode | Server | M | C1 |
 | C2 | Collection and lineage set policy | Server | S | C1 |
 | C3 | `memory` set and capability tokens on ledger handlers | Server, clients | L | C1, C2 |
