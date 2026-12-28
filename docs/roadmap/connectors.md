@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Matrix connectors
+# Roadmap: Matrix connectors
 
 ## SAP connectors
 
-SAP OData (Open Data Protocol) is the only SAP connector planned for Matrix in 1.7.
+SAP OData (Open Data Protocol) is the only SAP connector planned for Matrix.
 SAP HANA and legacy SAP ECC are follow-on options.
 [Matrix SAP connector design](../../matrix/docs/design/sap-connectors.md)
 
@@ -23,7 +23,7 @@ adapter for extracts or a supported database adapter to read from a replica.
 
 ## Microsoft Dynamics 365 connectors
 
-Matrix connectors for Microsoft Dynamics 365 are planned for 1.7. The
+Matrix connectors for Microsoft Dynamics 365 are planned. The
 Dynamics 365 apps store their data in three different places, each with
 its own API, so the plan is three connectors rather than one per app.
 

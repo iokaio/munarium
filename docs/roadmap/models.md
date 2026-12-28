@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Model access
+# Roadmap: Model access
 
 ## Microsoft Foundry model access
 
 An optional integration with Microsoft Foundry (formerly Azure AI Foundry)
-for model access is planned for 1.7. Operators could point Server at
+for model access is planned. Operators could point Server at
 embedding, rerank and completion models deployed in their own Foundry
 project. Server would authenticate with Microsoft Entra ID, using the
 identity described in [Cloud identity for Server

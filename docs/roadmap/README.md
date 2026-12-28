@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# Munarium 1.7 roadmap
+# Munarium roadmap: 1.7.0 to 1.7.3
 
-These pages propose the 1.7 changes to Munarium Server, Matrix and Lens.
+These pages propose changes to Munarium Server, Matrix and Lens after 1.6.
 Each page describes what 1.6 does today, the proposed change and the
 decisions still needed. The scope covers the open services, clients,
 operator tools and reusable APIs. Applications built on those interfaces
@@ -13,17 +13,32 @@ For current code and guides, see [server/](../../server/README.md),
 retains links to source revisions reviewed before [consolidation](../monorepo.md).
 In work tables, Server, Matrix and Lens refer to these directories.
 
+## Release plan
+
+[Priorities and release plan](PRIORITIES.md) places the most important work
+in four releases, 1.7.0 to 1.7.3, one every two to four weeks. It lists
+everything else [for future consideration](PRIORITIES.md#for-future-consideration),
+to be planned in more detail after the 1.7.x releases. On 27 December 2026
+the maintainer set the cadence and the release numbers, and placed Code Mode
+in 1.7. The rest of the plan is a recommendation.
+
+| Release | Theme | Main items |
+|---|---|---|
+| [1.7.0](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) | Code Mode and MCP tool sets | [Code Mode](codemode.md) for tables of up to 100,000 rows, [MCP tool sets](core.md#mcp-tool-sets) and [faster evidence pages](application-apis.md#u7-evidence-row-reads). |
+| [1.7.1](PRIORITIES.md#release-171-larger-limits-and-answers-that-show-their-support) | Larger limits and answers that show their support | [Larger limits](limits.md) for questions, answers and evidence pages. [Statement support, metadata filters and answer feedback](core.md#work-units). For applications: [credentials that can be revoked](identity.md#application-credential-lifecycle), a [capability report](operations.md#read-only-capability-report), and original documents with page locators. |
+| [1.7.2](PRIORITIES.md#release-172-governed-access-and-reviewed-answers) | Governed access and reviewed answers | [Console sign-in and custom roles](identity.md). [Quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application). A review queue, [certified answers](learning.md) and answers across collections. Larger builds and vocabularies. |
+| [1.7.3](PRIORITIES.md#release-173-large-tables-large-documents-and-a-supported-platform) | Large tables, large documents and a supported platform | Streaming storage, larger documents and load-tested limits. Code Mode for 1,000,000 rows. A [support policy](lifecycle.md#support-and-version-policy), typed client models and [audit export](compliance.md#audit-export-to-security-monitoring). |
+| After 1.7.x | [For Future Consideration](PRIORITIES.md#for-future-consideration) | Connectors, usage reporting, scaling changes, reporting, agents and the remaining items. They wait for more detailed planning after the 1.7.x releases. None is withdrawn. |
+
+The other pages describe each proposal. The release plan decides its
+release.
+
+## Pages by value
+
 The pages are grouped below by the value they are most likely to bring to
 an enterprise customer, highest first. This ordering is a judgment. It
-does not set delivery order: [Code organization](architecture.md) sets the
-order of the refactors, and each page lists the dependencies of its work
-units.
-
-[Priorities and build sequence](PRIORITIES.md) turns all of these pages
-into one recommended build order. It groups every work unit into
-milestones and steps, with at most two features built at the same time,
-and shows the critical path and the open decisions that would change the
-order.
+does not set delivery order. The [release plan](PRIORITIES.md) does, and
+each page lists the dependencies of its work units.
 
 ## 1. Answers people trust and use
 
@@ -32,7 +47,8 @@ Applications need attributable answers, current permissions and evidence.
 | Page | Summary |
 |---|---|
 | [Core capabilities and MCP tool sets](core.md) | Use cases, MCP tool sets grouped by type of work (no more than seven tools per listing, configured in the console), statement-level answer support, a review queue, answer feedback and retrieval scale. |
-| [APIs for applications](application-apis.md) | Original documents and page locators, intake review, multi-collection answers, progress, [bounded evidence reads](application-apis.md#bounded-evidence-reads), shape changes and shared results with audited access, configurable expiry (30 days by default) and fresh queries. |
+| [Code Mode for read-only evidence](codemode.md) | One MCP tool, `compute_evidence`, that runs a short function written by an agent against one sealed evidence table, in a separate sandbox. Planned for 1.7.0 for tables of up to 100,000 rows, and for 1.7.3 for up to 1,000,000 rows where an operator allows it. Off by default. |
+| [APIs for applications](application-apis.md) | Original documents and page locators, intake review, multi-collection answers, progress, [bounded evidence reads](application-apis.md#bounded-evidence-reads), [faster evidence pages](application-apis.md#u7-evidence-row-reads), shape changes and shared results with audited access, configurable expiry (30 days by default) and fresh queries. |
 | [Languages and content types](content.md) | Multilingual retrieval and answers, meeting transcripts with speaker and time citations, tables and forms with cell citations, and images. |
 
 ## 2. Connecting enterprise data and AI platforms
@@ -75,6 +91,7 @@ Large deployments need predictable capacity, recovery and visibility.
 | Page | Summary |
 |---|---|
 | [Scaling](scaling.md) | How each of Server, Matrix and Lens scales today; what can be done now with configuration alone; and the code changes for better scaling. These include read routing, tenant placement, bounded workers, Lens session pools and batching, capacity signals, autoscaling and regional capacity. |
+| [Server limits](limits.md) | Every main built-in limit on documents, builds, answers, evidence and requests, with much larger proposed values that operators can set. Covers streaming uploads, memory budgets and clear refusals. New defaults are planned for 1.7.1 and 1.7.2, and streaming storage and load-tested ceilings for 1.7.3. |
 | [ONNX Runtime or Candle in Lens](onnx-v-candle.md) | Whether Lens's CUDA build could drop ONNX Runtime for the Rust Candle framework, loading FP16 safetensors and converting them once at load. Covers pros and cons, how the GPU is still used through Candle's CUDA backend, and the effect on model identity and re-indexing. Recommends a side-by-side evaluation, with Candle for CUDA and ONNX kept for CPU INT8 only if measurements justify it. |
 | [Resilience and operations](operations.md) | Qualified high availability, installation identity and recovery checks, [capability definitions and verification](operations.md#capability-definitions-and-verification), read-only reports, upgrade preflight, multi-region deployment, sizing and quotas. |
 | [Deployment and distribution](deployment.md) | Several Matrix deployments per Server, cloud marketplace listings, Helm charts for Lens and the suite, tested deployment designs, a [dedicated suite per tenant](deployment.md#dedicated-suite-per-tenant), offline installation, OpenShift, production settings and external databases. |
@@ -100,7 +117,7 @@ terms customers plan around.
 
 | Page | Summary |
 |---|---|
-| [Code organization](architecture.md) | Structural problems in Server, Matrix and Lens that slow change, with a proposal for each. Its [Where 1.7 features live](architecture.md#where-17-features-live) section places every roadmap feature in a repository, crate or module. |
+| [Code organization](architecture.md) | Structural problems in Server, Matrix and Lens that slow change, with a proposal for each. Its [Where roadmap features live](architecture.md#where-roadmap-features-live) section places every roadmap feature in a repository, crate or module. |
 | [Product lifecycle](lifecycle.md) | Support and version policy, [release evidence for independent consumers](lifecycle.md#release-evidence-for-independent-consumers), the open edition boundary, console accessibility and translation, Lens on GPUs and an operator handbook. |
 | [Operator console](console.md) | Built-in help in the console. |
 | [Dependency maintenance](maintenance.md) | The token validation library update. |
@@ -112,10 +129,5 @@ proposal behind the marketplace listings item.
 
 [AI assurance and governance](ai-assurance-and-governance.md) proposes
 citation checks, answer regression tests, permission rehearsals, evidence
-and verifiable evidence exports. These proposals are outside the current
-1.7 build sequence.
-
-[Code Mode for read-only evidence](codemode.md) plans both a client helper
-and a Server MCP tool for counting rows in sealed evidence. Both are on by
-default in the proposal. An administrator can turn either one off in the
-[Server admin console](codemode.md#server-policy-in-the-admin-console).
+and verifiable evidence exports. These proposals are listed
+[for future consideration](PRIORITIES.md#proposals-without-work-units).

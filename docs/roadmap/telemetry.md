@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Telemetry and logging
+# Roadmap: Telemetry and logging
 
 This page proposes one telemetry standard for Server, Matrix and Lens:
 - the same log format and settings;
@@ -283,5 +283,5 @@ The maintainer accepted these on 9 December 2026:
    Prometheus text.
 3. Tenant IDs appear in logs and spans by default.
    `MUNARIUM_LOG_REDACT_TENANT` gives deployments pseudonymous logs.
-4. For 1.7 the shared standard is a profile document with identical small
+4. For this roadmap the shared standard is a profile document with identical small
    modules in each product, not a shared crate.

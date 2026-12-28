@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Agents built on Munarium
+# Roadmap: Agents built on Munarium
 
 **Status.** This is an architecture design for review. Its nine design
 decisions were accepted on 9 December 2026 (see [Decisions](#2-decisions)).
@@ -28,7 +28,7 @@ three example scopes.
 The [core capabilities and MCP tool sets](core.md) decisions also apply:
 - operators configure tool sets in the admin console;
 - no agent or prompt is offered more than seven tools at once;
-- no operator action is reachable over MCP in 1.7.
+- no operator action is reachable over MCP in this roadmap.
 
 ## 1. What exists in 1.6
 

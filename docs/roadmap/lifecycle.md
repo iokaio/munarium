@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Product lifecycle
+# Roadmap: Product lifecycle
 
 ## Support and version policy
 
@@ -28,8 +28,8 @@ lists package versions and supported Server minors. The [client guide](../../cli
 records which packages reached their registries. An application team also
 needs to establish which interface definitions and tests match those packages.
 
-**Proposal.** Extend the shared version check at step 12A and the support
-policy at 13B. Apply the following acceptance checks to each affected
+**Proposal.** Extend the shared version check and the support policy, both
+in release 1.7.3 of the [release plan](PRIORITIES.md). Apply the following acceptance checks to each affected
 release. The product that owns an interface publishes its contract through
 its existing release process. Keep contract, SDK and service versions
 independent and preserve the Matrix publisher and consumer pin procedure.
@@ -59,7 +59,7 @@ to check what a particular installation enables.
 **1.6 today.** Everything in the public repositories is Apache-2.0, while
 [SUPPORT.md](../../SUPPORT.md) names a separate proprietary Munarium
 Enterprise subscription. The [marketplace analysis](../marketplaces.md)
-recommends a free open edition for the 1.7 listings. Matrix has an adapter
+recommends a free open edition for the listings. Matrix has an adapter
 registry intended for adapters outside its repository, but in-tree adapters
 bypass it (see [Matrix item
 3](architecture.md#3-adapter-kinds-are-a-closed-list-hard-coded-in-the-server)).

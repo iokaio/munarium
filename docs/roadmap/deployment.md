@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Deployment and distribution
+# Roadmap: Deployment and distribution
 
 ## Several Matrix deployments per Server
 
 Support for managing several separate Matrix deployments from one Server
-and console is planned for 1.7.
+and console is planned.
 
 In 1.6, `MUNARIUM_MATRIX_BASE_URL` selects one Matrix deployment. For a
 role-split deployment, `MUNARIUM_MATRIX_CONTROL_URL` selects the control
@@ -16,7 +16,7 @@ Confluence together in one Matrix deployment.
 ## Cloud marketplace listings
 
 Listing Munarium on the AWS Marketplace, the Microsoft commercial marketplace
-and Google Cloud Marketplace is under analysis for 1.7. Only free
+and Google Cloud Marketplace is under analysis. Only free
 listings of the open suite are in scope. Each would install Server
 with Matrix and Lens CPU as optional components. The options are an Azure
 Kubernetes application, an AWS container product with Helm delivery and a

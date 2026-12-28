@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Languages and content types
+# Roadmap: Languages and content types
 
 Global organizations need questions and answers across languages. After
 ordinary documents, the most valuable content is in meetings, scanned

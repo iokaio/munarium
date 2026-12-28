@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Integrations with AI platforms and data governance
+# Roadmap: Integrations with AI platforms and data governance
 
 Munarium is most valuable as the governed memory and evidence layer under
 the AI tools an organization already uses. This page proposes

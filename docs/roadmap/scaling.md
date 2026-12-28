@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Scaling
+# Roadmap: Scaling
 
 Grow Server, Matrix and Lens independently as tenants, users, documents,
 collections, sources, queries and agents increase. First measure the limiting
@@ -27,7 +27,7 @@ their implementation.
 
 | Owner | Scaling dependency |
 |---|---|
-| [Architecture: Server 1–9, Matrix 1–9, Lens 1–6](architecture.md) | Feature boundaries, store traits, typed settings, adapter identity and transport, Lens pipeline and session pools. Use the target crates in [Where 1.7 features live](architecture.md#where-17-features-live); names marked new there remain proposed |
+| [Architecture: Server 1–9, Matrix 1–9, Lens 1–6](architecture.md) | Feature boundaries, store traits, typed settings, adapter identity and transport, Lens pipeline and session pools. Use the target crates in [Where roadmap features live](architecture.md#where-roadmap-features-live); names marked new there remain proposed |
 | [Operations](operations.md) | HA/DR qualification, zero-downtime upgrades, active-passive regions, sizing baselines and tenant/application quotas |
 | [Deployment](deployment.md) | Product and suite charts, external databases, several Matrix deployments, resource settings and autoscaler packaging |
 | [Telemetry](telemetry.md) | The accepted profile, bounded metric labels, request propagation and optional traces. No new cross-workspace telemetry crate |
@@ -50,6 +50,9 @@ their implementation.
 | Retrieval and partitions | Collection chunks are partitioned by collection, with hash-vector and lexical indexes. Learned semantic vectors are different: supported dimensions are 64–4,096, and their search scans one index version exactly. The ledger also has time partitions. Neither arrangement routes tenants to independent databases | [Server capability record](../../server/README.md#what-is-built-and-what-is-not), [semantic implementation](../../server/src/munarium-retrieval-pg/src/semantic.rs), [ledger partitions](../../server/src/munarium-store-pg/src/partitions.rs) |
 | Datastore | Immutable derived artifacts can move eligible search work out of PostgreSQL. Durable artifacts are L2; local hydrated files are L1; open shards are L0. The catalog remains in PostgreSQL. Serving requires verified bindings and retained versions. Learned semantic indexes are not served in Datastore mode | [Datastore guide](../../server/docs/guides/datastore.md), [capabilities](../../server/src/munarium-retrieval/src/capabilities.rs), [inference limitations](../../server/docs/guides/inference-endpoints.md#limitations) |
 | Storage growth | Sources, retained index versions, audit and evidence have different lifetimes. The extraction reuse cache has per-entry bounds but no automatic total-size eviction. More history therefore needs storage as well as CPU | [Retention inventory](../../server/docs/ops/retention-inventory.md), [extraction cache and pruning](../../server/docs/guides/datastore.md#prune-the-extraction-cache) |
+
+The largest document, answer, evidence table and request that Server accepts
+are covered in [Server limits](limits.md).
 
 **Likely bottlenecks, to measure:** database I/O and connection waits, exact
 semantic scans, a hot lineage, build CPU and staging disk, cold artifact

@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Assurance and governance services
 
-These four Server proposals are outside the current 1.7 build sequence.
+These four Server proposals are listed
+[for future consideration](PRIORITIES.md#proposals-without-work-units).
 They supply checks, records and portable evidence for any authorized client.
 Review existing capabilities before adding endpoints. The [ledger and review
 queue](core.md#review-queue-for-disputes-findings-and-proposals) propose

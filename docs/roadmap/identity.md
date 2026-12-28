@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Identity and access
+# Roadmap: Identity and access
 
 ## Cloud identity for Server deployments
 
 Running Server on Azure, AWS or Google Cloud under a cloud identity is
-planned for 1.7. Server would authenticate as its workload identity or a
+planned. Server would authenticate as its workload identity or a
 named service principal, with no stored password or key, to:
 
 - its PostgreSQL database: Microsoft Entra authentication for Azure
@@ -42,8 +42,8 @@ supplied from the cloud's secret store, and rotate it there.
 
 ## Cloud service principals for Matrix data sources
 
-Matrix is planned to reach data sources as a specific cloud principal in
-1.7, chosen per source. Each source would name its principal through a
+Matrix is planned to reach data sources as a specific cloud principal,
+chosen per source. Each source would name its principal through a
 Matrix credential reference, so separate sources can run under separate
 identities, each granted only the access its source needs. The
 principal's secret, certificate or token file stays out of the source
@@ -173,7 +173,7 @@ change.
 
 ### Delegated access and scheduled work
 
-**Proposed requirements for step 27A.** In 1.6 an application authenticates
+**Proposed requirements for the application credential lifecycle.** In 1.6 an application authenticates
 the user and requests a token through a
 [management credential](../../server/docs/security-posture.md#4-capability-tokens-what-they-are-and-what-they-are-not).
 A reporting application should be able to request a brief, read-only

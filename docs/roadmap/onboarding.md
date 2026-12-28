@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: First-value onboarding
+# Roadmap: First-value onboarding
 
 Buyers judge a product in its first hour. Today a new team must:
 - deploy Server, and Matrix and Lens if it needs them;

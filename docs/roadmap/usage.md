@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Usage reporting and analytics
+# Roadmap: Usage reporting and analytics
 
 This page proposes usage measurements, operator diagnostics and governed
 datasets across Server, Matrix and Lens. Consumers can build their own
@@ -426,5 +426,5 @@ privacy rules.
    they came from, with each view audited and examples kept for at most
    the raw interaction retention.
 5. **Scaling actions.** Should the advisor be able to apply changes?
-   **Recommendation:** no in 1.7. It recommends; people act through the
+   **Recommendation:** no in this roadmap. It recommends; people act through the
    console or deployment tooling.

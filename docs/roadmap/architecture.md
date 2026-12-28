@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Code organization
+# Roadmap: Code organization
 
 This page lists the code-organization problems in Server, Matrix and Lens
 that make changes slower or riskier than they need to be. It proposes a
 change for each one. These are refactors: none of them changes product
 behavior, wire formats or stored data unless the entry says so. The
-section [Where 1.7 features live](#where-17-features-live) then places
+section [Where roadmap features live](#where-roadmap-features-live) then places
 every feature from the other roadmap pages in that target layout.
 
 The review read Server at `467e087`, Matrix at
@@ -187,7 +187,7 @@ decided later.
 ## Matrix
 
 Matrix has about 126,000 lines of Rust, about 35,000 of them tests. The
-1.7 connectors (SAP, Dynamics 365) and per-source cloud principals depend
+planned connectors (SAP, Dynamics 365) and per-source cloud principals depend
 on items 1 to 3.
 
 ### 1. No shared cloud identity layer, and identity is per process
@@ -379,9 +379,9 @@ before readiness can report them.
 **Proposal.** Per-stage limit overrides, a small logging layer, and a
 failure category kept on the failed stage for `/readyz` (S).
 
-## Where 1.7 features live
+## Where roadmap features live
 
-The refactors above make room for the 1.7 features. This section shows,
+The refactors above make room for the roadmap features. This section shows,
 for every page of the roadmap, which component owns each feature, which
 crate, module or service holds its code, and the boundary it must keep.
 Names marked *new* do not exist yet. Feature placement follows the target
@@ -451,6 +451,7 @@ Rules for every feature below:
 | [Data protection](data-protection.md) | FIPS 140 | All three | A build feature selecting the FIPS crypto provider in each product | One build switch per product |
 | [Operations](operations.md) | HA and DR qualification, upgrades, regions, sizing | Server, with each product | Test plans and scripts under each product's `deploy/` and `tools/`; no product code beyond readiness and drain hooks | Qualification runs only when authorized |
 | [Operations](operations.md) | Rate limits and quotas | Server | A `quota` module in `munarium-access` with counters behind a store trait | Applied once in the shared API service |
+| [Server limits](limits.md) | Typed limits, memory budget, streaming storage and larger documents, answers and evidence | Server; clients and Matrix where noted | The limits table in the typed settings section ([item 5](#5-settings-are-strings-read-anywhere)); the memory budget beside admission; streaming in the source store trait | Each limit is defined once and checked in the shared API service |
 | [Scaling](scaling.md) | Replica coordination, read routing, tenant placement, bounded workers, Lens session pools and batching, capacity signals, autoscaling | Server, Matrix, Lens | Server store traits in `munarium-store-pg` and `munarium-retrieval-pg`; Matrix `roles.rs`, queue store and adapter factory; Lens stage pipeline and `gte.rs`; load scenarios in `munarium-bench`; policies in each product's chart | Scaling never relaxes tenant isolation, ledger ordering, point-in-time reads or access checks |
 | [Alternative databases](alt-db.md) | Managed PostgreSQL qualification; a second store backend | Server, then Matrix | Guarantee traits and a conformance suite beside the store traits; one crate per engine, such as `munarium-store-mssql`, with its own migrations | PostgreSQL stays the reference; a backend is supported only when it passes the same conformance and frozen evaluations |
 | [ONNX Runtime or Candle](onnx-v-candle.md) | A Candle backend for Lens on CUDA | Lens | A Candle backend behind the existing embedding and rerank traits in `src/backend.rs`, with runtime, storage and compute precision as model catalog fields; selected by build feature | No silent fallback between runtimes; a changed embedding needs a new model identity and a re-index |
@@ -489,6 +490,7 @@ Rules for every feature below:
 | [Learning](learning.md) | Domain-tuned Lens models | Lens | A training tool outside the serving binary, producing a manifest for the model catalog | The serving binary never trains |
 | [Quality](quality.md) | Frozen evaluation runner | Server | Frozen evaluation code, a console page and an `mmctl` command | Answer keys stay outside searchable prefixes |
 | [Quality](quality.md) | Public benchmark | `munarium-bench` (*new* repository) | Corpora, grader, baseline pipeline and results | Runs against published releases only |
+| [Code Mode](codemode.md) | The `compute_evidence` tool and compute worker, planned for release 1.7.0 | Server workspace, separate process | Checks and completion record in the evidence and MCP feature crates; a *new* `compute-worker` binary with its own image | The worker holds no database, storage or caller credentials |
 | [Assurance](ai-assurance-and-governance.md) | Unscheduled citation, regression, permission and evidence proposals | Server | Reuse retrieval, evaluation, access and evidence services | Preserve per-caller scope and report coverage |
 
 ### Adoption pages
@@ -501,7 +503,7 @@ Rules for every feature below:
 | [Integrations](integrations.md) | A2A inbound and outbound | Server | A module in the `munarium-agents` crate | Uses agent authority rules |
 | [Integrations](integrations.md) | Sensitivity labels and lineage | Matrix, Server, `munarium-integrations` | Label mapping in connector crates; lineage export in Matrix; catalog clients in `munarium-integrations` | Unmapped labels are held back |
 | [Administration](administration.md#versioned-configuration-installation-sp1) | Versioned bundle installation | Server | Compatibility checks in `munarium-authoring` | Apply ordinary definitions with review |
-| [Application APIs](application-apis.md) | Originals, locators, intake, multi-collection answers, progress, shape changes and shared results | Server and clients | Evidence and extraction, intake and review, sessions and runbooks | Check current permissions on each read, audit access and preserve immutable shares |
+| [Application APIs](application-apis.md) | Originals, locators, intake, multi-collection answers, progress, shape changes, shared results and evidence row reads | Server and clients | Evidence and extraction, intake and review, sessions and runbooks | Check current permissions on each read, audit access and preserve immutable shares |
 
 ### New repositories
 
@@ -528,6 +530,11 @@ build or test Server, Matrix or Lens.
 - **Independent.** The new repositories can start at any time, because
   they depend only on published interfaces.
 
+The [release plan](PRIORITIES.md#what-this-plan-changes) departs from the
+first rule. It builds tool sets and Code Mode in release 1.7.0, before the MCP
+crate is extracted, to ship on a fixed cadence. New MCP and evidence code
+should go in modules shaped for the later move.
+
 ## Suggested order
 
 1. **Quick wins (S):**
@@ -535,7 +542,7 @@ build or test Server, Matrix or Lens.
    - Version sources in all three product directories.
    - Matrix item 6.
    - Lens items 5 and 6.
-2. **Before the 1.7 connectors and cloud identity work:**
+2. **Before the planned connectors and cloud identity work:**
    - Matrix items 1 and 2, then 3 and 4.
    - Lens items 1 and 2 with the Server side of the Lens fixtures.
 3. **Server structure:** item 3, then `lib.rs`, then item 2's store traits

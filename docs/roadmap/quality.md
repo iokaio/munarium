@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Proof of quality
+# Roadmap: Proof of quality
 
 Munarium's claims are that every answer is cited, every number is
 verified, and nothing unsupported is presented as fact. Buyers believe
