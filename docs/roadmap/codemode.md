@@ -3,7 +3,7 @@
 
 **Add one Server MCP tool, `compute_evidence`, that runs a short JavaScript function written by an agent against one sealed evidence table.** The agent first asks for a description of the table, then sends a function. The function runs in a separate sandbox with no tools, network, clock or credentials, and Server returns its result.
 
-The tool is meant for tables too large for an agent to read a page at a time: **up to 100,000 rows by default, and up to 1,000,000 rows where an operator allows it**. It is **off by default**.
+The tool is meant for tables too large for an agent to read a page at a time: **up to 100,000 rows by default, and up to 1,000,000 rows where an operator allows it**. It also serves a table of any size when the work is computing, selecting or checking, not reading: see [Uses beyond large tables](#uses-beyond-large-tables). It is **off by default**.
 
 **Code Mode is planned for [release 1.7.0](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets).** The maintainer set that on 27 December 2026. The standard profile ships in 1.7.0, and the large profile follows in [1.7.3](PRIORITIES.md#release-173-large-tables-large-documents-and-a-supported-platform). The tool may be switched on only after its [release checks](#before-the-tool-can-be-released) pass. Existing interfaces were checked against Munarium `476786b` on 27 December 2026. Nothing here has been built or benchmarked, and every limit is a starting point for testing.
 
@@ -29,9 +29,55 @@ An agent that needs a number from a sealed evidence table has one option today: 
 
 Each call also makes Server [read and scan the whole table again](../../server/src/munarium-server/src/evidence_api.rs).
 
-Better paging solves the small tables. It does not solve the large ones, because every row still has to pass through the model. That is why this proposal is sized for large tables.
+Better paging solves the small tables. It does not solve the large ones, because every row still has to pass through the model. That is why the limits in this proposal are sized for large tables. Size is not the only reason to compute beside the data: [Uses beyond large tables](#uses-beyond-large-tables) lists the others.
 
 Code Mode moves the computation to the data. The interaction follows [Cloudflare Code Mode](https://developers.cloudflare.com/agents/tools/codemode/), where a model sees typed declarations and writes code against them. This design gives the code **one table and no tools**, and adds its own rules for errors.
+
+## Uses beyond large tables
+
+Large tables set the limits. They are not the only reason to compute beside the data. Three properties of this design hold for a table of any size:
+
+- **Only the result reaches the model.** The rows stay beside the data.
+- **The computation is exact and repeatable.** The same table and program give the same result digest, and the run is recorded.
+- **The program reads every row.** It cannot skip one, as a model reading pages can.
+
+These matter at default settings. A Matrix query seals at most 500 rows per query contract unless an administrator raises the limit (see [Limits](#limits)), so most sealed tables are small until then.
+
+### Uses the design already supports
+
+The tool needs no change for these. They are part of what `compute_evidence` is for, and the [accuracy evaluation](#acceptance-tests) includes questions of each kind.
+
+| Use | Example | Why a program helps |
+|---|---|---|
+| Exact arithmetic on a small table | A total, a weighted average, a median, a share of the total, a ranking with ties | A model that has read 300 rows still adds them unreliably |
+| Few rows with large cells | Three fields from a JSON column, or the length of a long text column | The table is small in rows and large in tokens. `JSON.parse` is available to a program |
+| Learning a table's shape before asking | Distinct values, the share of nulls, the smallest and largest value, duplicate keys | One short program replaces reading the table to find out what it holds |
+| Selecting the rows that matter | The 20 rows that match a compound condition, a pattern or a computed score | The agent reads those 20 rows. Today it reads every row to find them |
+| Checking a statement | "No invoice is above its approved amount": true or false, with the rows that break it | The reply is a result with its counterexamples, and anyone with access can run it again |
+| Keeping row detail out of the model's context | A count by region over rows that each hold personal details | Only the aggregate reaches the model |
+
+The last use reduces what a model receives. It is not an access control. A program can return rows up to the output limit, and the caller may read them in any case: see [What users and administrators should know](#what-users-and-administrators-should-know).
+
+### Small extensions
+
+Each keeps one table, one program and the same sandbox. None is scheduled, and each would be a new work unit.
+
+- **A fuller `describe`.** The [manifest](../../server/src/munarium-core/src/evidence.rs) already records each column's type, unit, scale and additivity, whether the column is part of the key, and the table's freshness and completeness. `describe` could return them, so that a program does not add a column that must not be added, or mix units. The [decision record](../../server/docs/design/code-mode-decision.md#results-and-records-before-170-a5) proposes this for the declarations (D26). `describe` could then be the first call for any sealed evidence: for a table too small to need a program, or one that cannot be computed over, it still says what the evidence is and how to read it.
+- **Exact decimals and large integers.** `Number()` cannot hold every `decimal` or `int64` value, so a total of money can be wrong in its last digits. This is [open decision 4](#open-decisions), and exact arithmetic on small tables depends on it.
+- **Dates without a clock.** `Date` is removed, so a program must work out day differences and months by hand. A function that only converts ISO text to a number gives no access to the current time, and results stay repeatable.
+- **Rows returned by identifier.** A program returns row identifiers, and the worker attaches those rows from the sealed table unchanged. The choice of rows is derived. The rows are the sealed rows, so a client can cite them. The manifest's row identity rule, by key or by position, defines the identifier.
+
+### Larger extensions
+
+Each changes what a program can reach or what a result means, so each needs its own decision record before any design work.
+
+- **Two seals of the same query compared.** Which rows were added, removed or changed between them, matched by key. This is the narrowest case of [several tables in one program](#not-in-this-plan).
+- **A long document's passages as rows.** Ranked search returns the best matches, not every match. A program over all of a document's passages could answer "list every mention" and "does any section say this". It needs a sealed snapshot of the passages, which this page does not design.
+- **Reviewed programs.** A program that a person has approved, identified by its digest, could carry a stronger marking than `derived`. That would be a route from an agent's computation to the reviewed figures that [governed reports](reporting.md#principles) require.
+- **Run again on a new seal.** A stored program runs when the same query is sealed again, and reports whether its result changed.
+- **Observations.** Windows, rates, gaps and threshold crossings over a batch of typed observations. The [decision record](../../server/docs/design/code-mode-decision.md#results-and-records-before-170-a5) proposes tables only in 1.7.0 (D20).
+
+Three exclusions under [Not in this plan](#not-in-this-plan) stay as they are: computing over rows the caller cannot read, tools inside the sandbox, and programs that join unrelated tables.
 
 ## What comes first
 
@@ -479,7 +525,7 @@ flowchart LR
 - **Safe failure.** The result is withheld after a cancellation, a revoked credential, a hash mismatch, a lost completion record or a failed cleanup.
 - **Coverage.** A cut-short table is refused. Excluded rows and masked columns appear with the result.
 - **Controls.** With any of the five controls missing, the tool is not listed and a direct call is refused. The six-tool `research` set is unchanged.
-- **Agent accuracy.** Run 30 to 50 plain-language questions over sample tables through real clients, including questions the table cannot answer. Compare with agents that page through the same rows. Record correct answers, attempts, tokens, and wrong answers presented as right.
+- **Agent accuracy.** Run 30 to 50 plain-language questions over sample tables through real clients, including questions the table cannot answer. Compare with agents that page through the same rows. Record correct answers, attempts, tokens, and wrong answers presented as right. Include small tables as well as large ones, and at least one question for each of the [uses the design already supports](#uses-the-design-already-supports).
 
 A disclosure, an escape, an unrepeatable result, a missed revocation or a missing completion record blocks release. Run the [real-client qualification](../../server/docs/ops/mcp-client-qualification.md) on both revisions.
 
@@ -488,7 +534,10 @@ A disclosure, an escape, an unrepeatable result, a missed revocation or a missin
 1. **Interpreter.** Which QuickJS-family engine, and whether to build it with no imports or use a standard build with an empty system interface. **Recommendation:** no imports, if the trial shows it can be maintained.
 2. **Stored programs.** How long to keep them. **Recommendation:** no longer than the evidence they read.
 3. **Allowed values.** Whether sealed manifests should list a column's allowed values, so agents need not discover them. This changes the Matrix contract.
-4. **Numbers.** Whether a later profile should deliver numeric columns as numbers. JavaScript cannot hold every large integer or decimal exactly, so this needs care.
+4. **Numbers.** Whether a later profile should deliver numeric columns as numbers. JavaScript cannot hold every large integer or decimal exactly, so this needs care. Exact arithmetic on money depends on the answer.
+5. **A fuller `describe`.** Whether `describe` also returns each column's unit, scale, additivity and key, and the table's freshness and completeness, and whether it becomes the first call for any sealed evidence. See [Small extensions](#small-extensions).
+6. **Dates.** Whether a program gets a function that converts ISO text to a number, with no access to the current time.
+7. **Rows by identifier.** Whether a result may name rows that the worker then attaches unchanged from the sealed table, so a client can cite them.
 
 Whether to build Code Mode is no longer open. The maintainer placed it in 1.7.0 on 27 December 2026.
 
@@ -524,4 +573,5 @@ Reconsider the large profile (CM8) if the UX13 measurement shows that agents rar
 | The program is parsed in Server | Everything untrusted is parsed in a separate worker | Fewer parsers handle hostile input next to Server's credentials. |
 | No error detail | A limited message with a line number | An agent cannot fix what it cannot see. |
 | Measure demand, then fix paging | Fix paging, then measure demand | Paging may remove much of the need. |
+| Large tables as the only purpose | Large tables set the limits. Computing, selecting and checking over a table of any size are also uses | By default most sealed tables are small, and a model that has read the rows still computes unreliably. |
 | A proposal that waits for a demand gate | Planned for 1.7.0 | The maintainer placed it in 1.7.0 on 27 December 2026. The measurement now sets limits. It no longer decides whether to build. |

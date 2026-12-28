@@ -772,6 +772,7 @@ projects, not forgotten units.
 | Option and source | Source size | Prerequisites and reason it waits |
 |---|---|---|
 | [Assurance and governance services](ai-assurance-and-governance.md) | Not sized as units | Four Server proposals: a citation check, answer regression tests, permission rehearsals and an evidence pack. Review existing capabilities and the review queue (1.7.2-B1) first. |
+| [Code Mode beyond large tables](codemode.md#uses-beyond-large-tables) | Not sized as units | Four small extensions and five larger ones. The 1.7.0 tool and its accuracy evaluation come first and show which uses agents attempt. Each larger extension needs its own decision record. |
 | [Cloud marketplace listings](deployment.md#cloud-marketplace-listings) | Not sized here | Suite chart, external database mode, TLS/secrets and cloud qualification; seller onboarding and marketplace acceptance depend on outside parties and maintainer decisions. |
 | [Terraform provider or Kubernetes operator](administration.md#configuration-as-code) | L | The declarative bundle and apply command first. Add a new runtime/controller only for demonstrated deployment demand. |
 | [Outside security assessment](compliance.md#compliance-mapping-and-security-assurance) | Not sized | Threat models and a reference deployment first; budget and maintainer selection of an assessor remain open. The whitepaper must state what has actually been assessed. |
