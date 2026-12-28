@@ -174,17 +174,22 @@ cannot probe for valid grant ids.
 ### MCP endpoint slugs
 
 ClearView ([operating the MCP endpoint](../ops/mcp.md)). These
-are returned only by the opt-in `POST /mcp` endpoint, inside a tool result with
-`isError: true` whose structured content is the problem and whose
-`_meta["io.munarium/problem"]` is the slug. The two generation slugs and
+are returned only by the opt-in MCP routes (`POST /mcp` and, when enabled,
+`POST /mcp/{set}`). `mcp-set-not-granted` and `mcp-set-unavailable` are HTTP
+`application/problem+json` entry refusals returned before reading the request
+body, like `scope-missing`. The remaining slugs below are returned inside a
+tool result with `isError: true` whose structured content is the problem and
+whose `_meta["io.munarium/problem"]` is the slug. The two generation slugs and
 `mcp-accounting-unavailable` are raised only under an MCP tool call; native
 routes never return any of these. Entry refusals (`unauthenticated`,
-`token-expired`, `token-revoked`, `scope-missing`, `uid-mismatch`, `forbidden`)
-keep their registered meanings and HTTP statuses, with a `Bearer` challenge on
-401.
+`token-expired`, `token-revoked`, `scope-missing`, `uid-mismatch`, `forbidden`,
+`mcp-set-not-granted`, `mcp-set-unavailable`) keep their registered meanings
+and HTTP statuses, with a `Bearer` challenge on 401.
 
 | Slug | HTTP | gRPC code | Meaning |
 |---|---|---|---|
+| `mcp-set-not-granted`<a id="problem-mcp-set-not-granted"></a> | 403 | `PERMISSION_DENIED` | the token's `mcp_sets` claim does not list the requested tool set (whether or not the set exists), or the path segment is not a granted set name. Returned as an HTTP problem at entry with no retry guidance. |
+| `mcp-set-unavailable`<a id="problem-mcp-set-unavailable"></a> | 404 | `NOT_FOUND` | the token's `mcp_sets` claim lists the requested tool set, but the set is not currently served (unknown, disabled, retired, empty, over the seven-tool limit, or `/mcp/research`). Returned as an HTTP problem at entry with no retry guidance; server logs and metrics record the specific cause. |
 | `mcp-audit-unavailable`<a id="problem-mcp-audit-unavailable"></a> | 503 | `UNAVAILABLE` | the durable admission record for the tool call was not confirmed (no durable store, store error, deadline, or a lost commit acknowledgment), so the tool **did not run**: no read, mutation, reservation or provider call. The problem carries `executed: false`. Content-free. A keyed call can be recovered with the same operation key. |
 | `mcp-tool-unavailable`<a id="problem-mcp-tool-unavailable"></a> | 403 | `PERMISSION_DENIED` | the tool or argument form is not offered on this deployment: the execution form of a generating tool with `MUNARIUM_MCP_PAID_TOOLS=disabled`, or any keyed execution with `MUNARIUM_MCP_EXECUTION=recovery-only`. The recovery form (the operation key alone) stays available. |
 | `mcp-operation-conflict`<a id="problem-mcp-operation-conflict"></a> | 409 | `FAILED_PRECONDITION` | the operation key already identifies a call with different arguments. Nothing ran. Recover with the key alone, or choose a new key for new work. |

@@ -30,7 +30,7 @@ pub async fn op_issue_token(
     })?;
     let jti = format!("tok-{}", uuid::Uuid::now_v7().simple());
     let ttl = req.ttl_secs.unwrap_or(state.config.token_ttl_secs);
-    let (token, claims) = munarium_access::issue(
+    let (token, claims) = munarium_access::issue_with_mcp_sets(
         secret,
         req.uid.trim(),
         tenant_id,
@@ -38,6 +38,7 @@ pub async fn op_issue_token(
         req.compartments.clone(),
         req.scopes.clone(),
         req.runbook_refs.clone(),
+        req.mcp_sets.clone(),
         ttl,
         jti.clone(),
     )
@@ -51,8 +52,8 @@ pub async fn op_issue_token(
         sqlx::query(
             "INSERT INTO access_tokens
                (tenant_id, jti, uid, access_level, compartments, scopes,
-                runbook_refs, issued_by, expires_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                runbook_refs, mcp_sets, issued_by, expires_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         )
         .bind(tenant_id)
         .bind(&jti)
@@ -61,6 +62,7 @@ pub async fn op_issue_token(
         .bind(&claims.cmp)
         .bind(&claims.scopes)
         .bind(&claims.rb)
+        .bind(&claims.mcp_sets)
         .bind(issued_by)
         .bind(expires_at)
         .execute(pool)

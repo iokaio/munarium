@@ -378,6 +378,7 @@ async fn wire_evidence_pagination_rejects_signed_overflow_before_reading() {
         all_compartments: true,
         scopes: vec![],
         runbooks: None,
+        mcp_sets: None,
         jti: String::new(),
     };
     for from in [i64::MAX as usize + 1, usize::MAX] {
@@ -387,4 +388,39 @@ async fn wire_evidence_pagination_rejects_signed_overflow_before_reading() {
             "{result:?}"
         );
     }
+}
+
+#[test]
+fn tool_sets_token_listing_preserves_the_optional_rest_and_grpc_members() {
+    let legacy_json = concat!(
+        r#"{"jti":"tok-example","uid":"reader","access_level":0,"compartments":[],"#,
+        r#""scopes":["mcp"],"issued_by":"broker","issued_at":"2026-12-20T00:00:00Z","#,
+        r#""expires_at":"2026-12-20T01:00:00Z"}"#,
+    );
+    let old_row: munarium_api_types::TokenInfoDto = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(serde_json::to_string(&old_row).unwrap(), legacy_json);
+    let null_row = legacy_json.replacen('{', r#"{"mcp_sets":null,"#, 1);
+    let null_row: munarium_api_types::TokenInfoDto = serde_json::from_str(&null_row).unwrap();
+    assert_eq!(serde_json::to_string(&null_row).unwrap(), legacy_json);
+    let restricted_json =
+        legacy_json.replacen('{', r#"{"mcp_sets":["support-desk","research"],"#, 1);
+    let restricted_row: munarium_api_types::TokenInfoDto =
+        serde_json::from_str(&restricted_json).unwrap();
+
+    use munarium_proto::mmp::v1::AccessTokenInfo;
+    let legacy_proto = b"\x0a\x0btok-example";
+    let old_message = AccessTokenInfo::decode(&legacy_proto[..]).unwrap();
+    assert_eq!(old_message.encode_to_vec().as_slice(), legacy_proto);
+    let restricted_proto = b"\x0a\x0btok-example\x5a\x0csupport-desk\x5a\x08research";
+    let restricted_message = AccessTokenInfo::decode(&restricted_proto[..]).unwrap();
+
+    let mut unmet = Vec::new();
+    let value = serde_json::to_value(restricted_row).unwrap();
+    if value["mcp_sets"] != serde_json::json!(["support-desk", "research"]) {
+        unmet.push("REST dropped the nonempty mcp_sets field");
+    }
+    if restricted_message.encode_to_vec().as_slice() != restricted_proto {
+        unmet.push("gRPC dropped the nonempty tag 11 values");
+    }
+    assert!(unmet.is_empty(), "{}", unmet.join("\n"));
 }

@@ -50,6 +50,10 @@ message IssueAccessTokenRequest {
   // Runbook NAME allowlist; empty = any runbook the level permits.
   repeated string runbook_refs = 5;
   uint64 ttl_secs = 6;     // 0 = server default; clamped to the 24 h ceiling
+  // Complete list of MCP tool set names the token may enter. Each name has
+  // 1 to 32 ASCII characters matching ^[a-z][a-z0-9]*(-[a-z0-9]+)*$. At most
+  // 16 entries with no duplicates. Absent or empty means "research" only.
+  repeated string mcp_sets = 7;
 }
 message IssueAccessTokenResponse {
   string token = 1;        // the signed JWT — never persisted server-side
@@ -72,6 +76,11 @@ message AccessTokenInfo {
   string issued_at = 8;
   string expires_at = 9;
   string revoked_at = 10;  // empty = not revoked
+  // Complete list of MCP tool set names carried by the token. Each name has
+  // 1 to 32 ASCII characters matching ^[a-z][a-z0-9]*(-[a-z0-9]+)*$. At most
+  // 16 entries with no duplicates. Empty when the token has no mcp_sets claim
+  // (absent or empty means "research" only).
+  repeated string mcp_sets = 11;
 }
 message ListAccessTokensResponse {
   repeated AccessTokenInfo tokens = 1;

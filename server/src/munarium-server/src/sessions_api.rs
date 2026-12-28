@@ -376,6 +376,7 @@ async fn permitted_collections(
         all_compartments: false,
         scopes: Vec::new(),
         runbooks: None,
+        mcp_sets: None,
         jti: String::new(),
     };
     let mut out = Vec::new();

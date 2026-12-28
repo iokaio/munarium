@@ -3615,6 +3615,7 @@ mod tests {
                 compartments: vec!["finance".into()],
                 scopes: vec!["query".into()],
                 runbook_refs: None,
+                mcp_sets: None,
                 ttl_secs: Some(600),
             },
         )

@@ -1736,6 +1736,7 @@ fn token_review_request(
         compartments: csv(field("compartments")),
         scopes,
         runbook_refs: (!runbook_refs.is_empty()).then_some(runbook_refs),
+        mcp_sets: None,
         ttl_secs: Some(ttl_secs),
     })
 }
@@ -1874,18 +1875,33 @@ const REVOKE_ACTION: &str = "token.revoke";
 /// but every field is included so any change at all reads as stale.
 fn token_revision(t: &dto::TokenInfoDto) -> String {
     use sha2::Digest as _;
-    let v = serde_json::json!([
-        t.jti,
-        t.uid,
-        t.access_level,
-        t.compartments,
-        t.scopes,
-        t.runbook_refs,
-        t.issued_by,
-        t.issued_at,
-        t.expires_at,
-        t.revoked_at,
-    ]);
+    let v = match &t.mcp_sets {
+        None => serde_json::json!([
+            t.jti,
+            t.uid,
+            t.access_level,
+            t.compartments,
+            t.scopes,
+            t.runbook_refs,
+            t.issued_by,
+            t.issued_at,
+            t.expires_at,
+            t.revoked_at,
+        ]),
+        Some(sets) => serde_json::json!([
+            t.jti,
+            t.uid,
+            t.access_level,
+            t.compartments,
+            t.scopes,
+            t.runbook_refs,
+            t.issued_by,
+            t.issued_at,
+            t.expires_at,
+            t.revoked_at,
+            sets,
+        ]),
+    };
     hex::encode(sha2::Sha256::digest(v.to_string().as_bytes()))
 }
 

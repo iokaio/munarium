@@ -11865,6 +11865,16 @@
             },
             "description": "Optional need-to-know compartment tags."
           },
+          "mcp_sets": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional complete list of MCP tool set names the token may enter.\nEach name has 1 to 32 ASCII characters matching `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`.\nAt most 16 entries with no duplicates. Absent, null, or empty means `research` only."
+          },
           "runbook_refs": {
             "type": [
               "array",
@@ -12025,6 +12035,13 @@
               "null"
             ],
             "description": "SHA-256 of the trusted MCP generation policy bytes loaded at startup."
+          },
+          "mcp_tool_sets_file_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the loaded MCP tool sets file, when configured."
           },
           "plane": {
             "type": "string",
@@ -13732,6 +13749,13 @@
             ],
             "description": "True when the answering replica and a live heartbeat disagree on the\nMCP generation policy. Null when membership is unavailable."
           },
+          "mcp_tool_sets_file_mismatch": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the answering replica and live members have different tool sets files.\nAbsent when membership is unavailable or no replica has a file."
+          },
           "reason": {
             "type": [
               "string",
@@ -15249,6 +15273,16 @@
           },
           "jti": {
             "type": "string"
+          },
+          "mcp_sets": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Complete list of MCP tool set names carried by the token, omitted when\nthe token has no `mcp_sets` claim (absent or empty means `research` only;\nnames are 1 to 32 ASCII chars matching `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`,\nat most 16 entries with no duplicates)."
           },
           "revoked_at": {
             "type": [

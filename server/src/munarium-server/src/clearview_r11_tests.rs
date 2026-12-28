@@ -52,6 +52,8 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     ("evidence-grant-invalid", None),
     ("evidence-on-hold", None),
     ("result-too-large", None),
+    ("mcp-set-not-granted", None),
+    ("mcp-set-unavailable", None),
     ("mcp-audit-unavailable", Some((false, "retry_later"))),
     ("mcp-tool-unavailable", None),
     ("mcp-operation-conflict", None),
@@ -164,6 +166,8 @@ fn both_transports_carry_the_same_hint_for_the_same_error() {
         CustomError::session_not_open("closed"),
         CustomError::required_collection_unavailable("alpha", "search_failed"),
         CustomError::token_expired(),
+        CustomError::mcp_set_not_granted(),
+        CustomError::mcp_set_unavailable(),
     ] {
         let (_, problem) = custom.to_problem();
         let (reason, grpc) = grpc_hint(&custom.to_status());

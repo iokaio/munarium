@@ -418,6 +418,7 @@ impl pb::admin_service_server::AdminService for AdminSvc {
             compartments: inner.compartments,
             scopes: inner.scopes,
             runbook_refs: (!inner.runbook_refs.is_empty()).then_some(inner.runbook_refs),
+            mcp_sets: (!inner.mcp_sets.is_empty()).then_some(inner.mcp_sets),
             ttl_secs: (inner.ttl_secs > 0).then_some(inner.ttl_secs),
         };
         // The response carries the signed JWT. The gRPC capture layer stores
@@ -463,6 +464,7 @@ impl pb::admin_service_server::AdminService for AdminSvc {
                     issued_at: t.issued_at,
                     expires_at: t.expires_at,
                     revoked_at: t.revoked_at.unwrap_or_default(),
+                    mcp_sets: t.mcp_sets.unwrap_or_default(),
                 })
                 .collect(),
         }))

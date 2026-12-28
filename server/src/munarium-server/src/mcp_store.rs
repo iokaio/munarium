@@ -86,6 +86,9 @@ pub struct Admission {
     /// `read`, `execute` or `recover`.
     pub form: &'static str,
     pub instance_id: String,
+    pub tool_set: String,
+    pub tool_set_version: i64,
+    pub tool_set_source: &'static str,
 }
 
 /// A caller-known operation key (§5.3): an immutable UTC expiry and a
@@ -179,8 +182,8 @@ async fn insert_admission(
     sqlx::query(
         "INSERT INTO mcp_invocations
             (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
-             form, original_invocation_id, instance_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+             form, original_invocation_id, instance_id, tool_set, tool_set_version, tool_set_source)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     )
     .bind(&a.invocation_id)
     .bind(&a.tenant_id)
@@ -192,6 +195,9 @@ async fn insert_admission(
     .bind(a.form)
     .bind(original)
     .bind(&a.instance_id)
+    .bind(&a.tool_set)
+    .bind(a.tool_set_version)
+    .bind(a.tool_set_source)
     .execute(&mut **tx)
     .await
     .map(|_| ())

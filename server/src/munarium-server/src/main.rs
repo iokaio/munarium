@@ -86,6 +86,7 @@ mod max_tokens_api;
 mod mcp;
 mod mcp_generation;
 mod mcp_store;
+mod mcp_tool_sets;
 mod mcp_tools;
 mod metrics;
 mod middleware;

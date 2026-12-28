@@ -344,6 +344,33 @@ impl CustomError {
         }
     }
 
+    /// 403: the token's `mcp_sets` claim does not grant entry to the requested
+    /// MCP tool set. Constant detail so callers without the grant cannot tell
+    /// whether a set exists.
+    pub fn mcp_set_not_granted() -> Self {
+        Self {
+            slug: "mcp-set-not-granted",
+            status: StatusCode::FORBIDDEN,
+            code: tonic::Code::PermissionDenied,
+            title: "MCP tool set not granted",
+            detail: "the access token does not grant entry to this MCP tool set".into(),
+        }
+    }
+
+    /// 404: the token grants the MCP tool set, but the set is not currently
+    /// served (unknown, disabled, retired, empty, over the tool limit, or the
+    /// disallowed `/mcp/research` alias). Constant detail; the server log and
+    /// metric label carry the specific cause.
+    pub fn mcp_set_unavailable() -> Self {
+        Self {
+            slug: "mcp-set-unavailable",
+            status: StatusCode::NOT_FOUND,
+            code: tonic::Code::NotFound,
+            title: "MCP tool set unavailable",
+            detail: "this MCP tool set is not available".into(),
+        }
+    }
+
     /// 409: a turn (or other lifecycle action) against a session that is no
     /// longer open (2026-08-17, with the close-session endpoint — §13 entry
     /// 11). The extensions carry the actual state so clients can

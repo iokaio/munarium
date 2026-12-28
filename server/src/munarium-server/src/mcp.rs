@@ -27,6 +27,8 @@
 //! generation allowances (A2/A8/A9) in `mcp_generation`.
 
 use crate::error::{ApiError, CustomError};
+use crate::mcp_tool_sets::ToolSetsFile;
+use crate::settings::{MCP_TOOL_SETS, MCP_TOOL_SETS_FILE};
 use crate::state::{AppState, Principal};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -73,6 +75,10 @@ pub enum Execution {
 pub struct McpSettings {
     /// `MUNARIUM_MCP`: `disabled` (default) or `enabled`.
     pub enabled: bool,
+    /// Enables named sets and per-tenant enablement.
+    pub tool_sets_enabled: bool,
+    /// When present, the file is the exclusive source for configured sets.
+    pub tool_sets_file: Option<Arc<ToolSetsFile>>,
     /// `MUNARIUM_MCP_ALLOWED_ORIGINS`: exact `Origin` values accepted when a
     /// request carries one. Empty: any request WITH an `Origin` is refused,
     /// and server-side agents (which send none) are unaffected.
@@ -114,6 +120,8 @@ impl Default for McpSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            tool_sets_enabled: false,
+            tool_sets_file: None,
             allowed_origins: Vec::new(),
             max_concurrency: 0,
             paid_tools: false,
@@ -198,8 +206,22 @@ impl McpSettings {
                     .map_err(|e| format!("MUNARIUM_MCP_GENERATION_POLICY: {e}"))?
             }
         };
+        let tool_sets_enabled = switch(MCP_TOOL_SETS.name, MCP_TOOL_SETS.default == "enabled")?;
+        let tool_sets_file = match get(MCP_TOOL_SETS_FILE.name) {
+            None => None,
+            Some(path) => {
+                let setting = MCP_TOOL_SETS_FILE.name;
+                let bytes = std::fs::read(&path)
+                    .map_err(|error| format!("{setting}: cannot read {path}: {error}"))?;
+                let file =
+                    ToolSetsFile::parse(&bytes).map_err(|error| format!("{setting}: {error}"))?;
+                Some(Arc::new(file))
+            }
+        };
         let s = Self {
             enabled: switch("MUNARIUM_MCP", false)?,
+            tool_sets_enabled,
+            tool_sets_file,
             allowed_origins,
             max_concurrency: number("MUNARIUM_MCP_MAX_CONCURRENCY", 0, 0, 100_000)? as usize,
             paid_tools: switch("MUNARIUM_MCP_PAID_TOOLS", false)?,
@@ -328,22 +350,49 @@ pub struct McpService {
     pub inner: axum::Router,
 }
 
-/// Mounts `/mcp` on the REST router. Called only when enabled.
+enum TargetRoute {
+    DefaultResearch,
+    Named(Result<String, ()>),
+}
+
+/// Mounts `/mcp` (and `/mcp/{set}` when tool sets are enabled) on the REST
+/// router. Called only when `MUNARIUM_MCP=enabled`.
 pub fn mount(
     router: axum::Router<Arc<AppState>>,
     state: Arc<AppState>,
 ) -> axum::Router<Arc<AppState>> {
+    let mount_named = state.mcp.settings.tool_sets_enabled;
     let service = Arc::new(McpService {
         inner: crate::rest::router_without_mcp(state.clone()),
         state,
     });
-    router.route(
+    let default_service = service.clone();
+    let router = router.route(
         "/mcp",
         axum::routing::any(move |req: axum::extract::Request| {
-            let service = service.clone();
-            async move { handle(service, req).await }
+            let service = default_service.clone();
+            async move { handle(service, TargetRoute::DefaultResearch, req).await }
         }),
-    )
+    );
+    if mount_named {
+        router.route(
+            "/mcp/{set}",
+            axum::routing::any(
+                move |path: Result<
+                    axum::extract::Path<String>,
+                    axum::extract::rejection::PathRejection,
+                >,
+                      req: axum::extract::Request| {
+                    let service = service.clone();
+                    let target =
+                        TargetRoute::Named(path.map(|axum::extract::Path(s)| s).map_err(|_| ()));
+                    async move { handle(service, target, req).await }
+                },
+            ),
+        )
+    } else {
+        router
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -609,7 +658,11 @@ fn rpc_result(id: &Value, result: Value) -> Value {
 // the handler
 // ---------------------------------------------------------------------------
 
-pub async fn handle(service: Arc<McpService>, req: axum::extract::Request) -> Response {
+async fn handle(
+    service: Arc<McpService>,
+    target: TargetRoute,
+    req: axum::extract::Request,
+) -> Response {
     let state = service.state.clone();
     if req.method() != Method::POST {
         // GET (a standalone stream) and DELETE (session teardown) are not part
@@ -659,6 +712,76 @@ pub async fn handle(service: Arc<McpService>, req: axum::extract::Request) -> Re
         Err(r) => {
             count(&state, "(http)", "entry-refused");
             return r;
+        }
+    };
+    let (target_name, is_named_route) = match target {
+        TargetRoute::DefaultResearch => (munarium_access::DEFAULT_MCP_SET.to_string(), false),
+        TargetRoute::Named(Ok(name)) => (name, true),
+        TargetRoute::Named(Err(())) => {
+            tracing::debug!(
+                tenant = %caller.access.tenant_id,
+                reason = "invalid-path",
+                "MCP tool set entry refused: path segment is not valid UTF-8"
+            );
+            state.metrics.inc(
+                "munarium_mcp_set_refusals_total",
+                crate::metrics::labels(&[("reason", "invalid-path")]),
+            );
+            count(&state, "(http)", "set-not-granted");
+            return problem(CustomError::mcp_set_not_granted());
+        }
+    };
+    let valid_name = munarium_access::is_valid_mcp_set_name(&target_name);
+    if !valid_name || !caller.access.permits_mcp_set(&target_name) {
+        let reason = if valid_name {
+            "not-granted"
+        } else {
+            "invalid-name"
+        };
+        tracing::debug!(
+            tenant = %caller.access.tenant_id,
+            reason,
+            "MCP tool set entry refused: token claim does not list requested set"
+        );
+        state.metrics.inc(
+            "munarium_mcp_set_refusals_total",
+            crate::metrics::labels(&[("reason", reason)]),
+        );
+        count(&state, "(http)", "set-not-granted");
+        return problem(CustomError::mcp_set_not_granted());
+    }
+    let resolved_set = match crate::mcp_tool_sets::resolve_for_request(
+        &state,
+        &caller.access.tenant_id,
+        &target_name,
+        is_named_route,
+    )
+    .await
+    {
+        Ok(set) => set,
+        Err(crate::mcp_tool_sets::ResolveError::Unavailable(reason)) => {
+            tracing::debug!(
+                tenant = %caller.access.tenant_id,
+                reason = reason.label(),
+                "MCP tool set unavailable"
+            );
+            state.metrics.inc(
+                "munarium_mcp_set_refusals_total",
+                crate::metrics::labels(&[("reason", reason.label())]),
+            );
+            count(&state, "(http)", "set-unavailable");
+            return problem(CustomError::mcp_set_unavailable());
+        }
+        Err(crate::mcp_tool_sets::ResolveError::Storage(err)) => {
+            tracing::warn!(
+                tenant = %caller.access.tenant_id,
+                error = %err,
+                "MCP tool set resolution failed against store"
+            );
+            count(&state, "(http)", "storage-error");
+            return api_problem(ApiError::Mesh(munarium_core::KernelError::Storage(
+                "unable to verify MCP tool set availability".into(),
+            )));
         }
     };
     if !is_json_content(&headers) {
@@ -896,10 +1019,18 @@ pub async fn handle(service: Arc<McpService>, req: axum::extract::Request) -> Re
             }))
         }
         (_, "ping") => Ok(json!({})),
-        (_, "tools/list") => Ok(crate::mcp_tools::list(&state, &caller)),
+        (_, "tools/list") => Ok(crate::mcp_tools::list(&state, &caller, &resolved_set)),
         (_, "tools/call") => {
             let request_id = crate::middleware::new_request_id();
-            crate::mcp_tools::call(&service, &caller, revision, &request_id, &params).await
+            crate::mcp_tools::call(
+                &service,
+                &caller,
+                &resolved_set,
+                revision,
+                &request_id,
+                &params,
+            )
+            .await
         }
         _ => {
             count(&state, method, "method-not-found");

@@ -133,6 +133,10 @@ pub struct ReplicaMembership {
     /// True when the answering replica and a live heartbeat disagree on the
     /// MCP generation policy. Null when membership is unavailable.
     pub mcp_generation_policy_mismatch: Option<bool>,
+    /// Whether the answering replica and live members have different tool sets files.
+    /// Absent when membership is unavailable or no replica has a file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_tool_sets_file_mismatch: Option<bool>,
     /// The live replicas, ordered by instance id. Empty when unavailable.
     pub replicas: Vec<crate::replica_fleet::LiveReplica>,
     /// A short reason when `status` is `unavailable`.
@@ -178,6 +182,7 @@ pub fn membership_report(
     environment_id: String,
     configured: u32,
     local_policy_digest: Option<&str>,
+    local_tool_sets_digest: Option<&str>,
     read: Result<Vec<crate::replica_fleet::LiveReplica>>,
 ) -> ReplicaMembership {
     match read {
@@ -190,6 +195,15 @@ pub fn membership_report(
                     .iter()
                     .any(|r| r.mcp_generation_policy_sha256.as_deref() != local_policy_digest),
             ),
+            mcp_tool_sets_file_mismatch: (local_tool_sets_digest.is_some()
+                || replicas
+                    .iter()
+                    .any(|r| r.mcp_tool_sets_file_sha256.is_some()))
+            .then(|| {
+                replicas
+                    .iter()
+                    .any(|r| r.mcp_tool_sets_file_sha256.as_deref() != local_tool_sets_digest)
+            }),
             replicas,
             reason: None,
         },
@@ -200,6 +214,7 @@ pub fn membership_report(
                 environment_id,
                 exceeds_configured: None,
                 mcp_generation_policy_mismatch: None,
+                mcp_tool_sets_file_mismatch: None,
                 replicas: Vec::new(),
                 reason: Some(match e {
                     KernelError::Storage(m) if m == "replica heartbeat read timed out" => m,
@@ -285,6 +300,12 @@ pub async fn op_scale_report(state: &AppState, tenant: &str) -> ScaleReport {
         state.fleet.environment(),
         state.config.replica_count,
         state.mcp.settings.generation.digest(),
+        state
+            .mcp
+            .settings
+            .tool_sets_file
+            .as_ref()
+            .map(|file| file.digest()),
         crate::replica_fleet::live_replicas(state).await,
     );
     ScaleReport {
@@ -419,6 +440,9 @@ pub fn health_section(report: &ScaleReport) -> String {
             r#"<div class="notice" role="alert">warning: live replicas disagree on the MCP generation policy. Generation pauses until the policy agrees across the fleet.</div>"#,
         );
     }
+    if m.mcp_tool_sets_file_mismatch == Some(true) {
+        note.push_str(r#"<div class="notice" role="alert">warning: live replicas disagree on the MCP tool sets file.</div>"#);
+    }
     let members = if m.status == "observed" {
         let rows: Vec<Vec<String>> = m
             .replicas
@@ -492,7 +516,7 @@ mod tests {
     use super::*;
 
     fn report(queue: Option<Result<BuildQueueBacklog>>) -> ScaleReport {
-        let membership = membership_report("env".into(), 2, None, Ok(Vec::new()));
+        let membership = membership_report("env".into(), 2, None, None, Ok(Vec::new()));
         ScaleReport {
             instance_id: "pod-<a>".into(),
             version: "x".into(),
@@ -525,17 +549,61 @@ mod tests {
             replica_count: 2,
             capabilities: vec!["console-sessions".into()],
             mcp_generation_policy_sha256: None,
+            mcp_tool_sets_file_sha256: None,
             seconds_since_heartbeat: 3.2,
         }
+    }
+
+    #[test]
+    fn tool_sets_file_digest_reports_mixed_live_replicas() {
+        let mut configured = live("configured");
+        configured.mcp_tool_sets_file_sha256 = Some("a".repeat(64));
+        let mut other = live("other");
+        other.mcp_tool_sets_file_sha256 = Some("b".repeat(64));
+        let digest = configured.mcp_tool_sets_file_sha256.clone();
+        let mut scale = report(None);
+        scale.replica_membership = membership_report(
+            "env".into(),
+            2,
+            None,
+            digest.as_deref(),
+            Ok(vec![configured.clone(), other]),
+        );
+        assert_eq!(
+            scale.replica_membership.mcp_tool_sets_file_mismatch,
+            Some(true)
+        );
+        assert!(health_section(&scale).contains("disagree on the MCP tool sets file"));
+
+        let with_old_replica = membership_report(
+            "env".into(),
+            2,
+            None,
+            digest.as_deref(),
+            Ok(vec![configured.clone(), live("older")]),
+        );
+        assert_eq!(with_old_replica.mcp_tool_sets_file_mismatch, Some(true));
+        let local_without_file =
+            membership_report("env".into(), 1, None, None, Ok(vec![configured]));
+        assert_eq!(local_without_file.mcp_tool_sets_file_mismatch, Some(true));
+
+        let unavailable = membership_report(
+            "env".into(),
+            2,
+            None,
+            digest.as_deref(),
+            Err(KernelError::Storage("fixture membership failure".into())),
+        );
+        assert_eq!(unavailable.mcp_tool_sets_file_mismatch, None);
     }
 
     /// The membership rule (SCALE-3): live against configured, a warning
     /// only when more are live, and a failed read unavailable, never 0.
     #[test]
     fn membership_warns_on_excess_and_a_failed_read_is_unavailable() {
-        let two = membership_report("env".into(), 2, None, Ok(vec![live("a"), live("b")]));
+        let two = membership_report("env".into(), 2, None, None, Ok(vec![live("a"), live("b")]));
         assert_eq!(two.exceeds_configured, Some(false));
-        let one = membership_report("env".into(), 2, None, Ok(vec![live("a")]));
+        let one = membership_report("env".into(), 2, None, None, Ok(vec![live("a")]));
         assert_eq!(
             one.exceeds_configured,
             Some(false),
@@ -544,6 +612,7 @@ mod tests {
         let three = membership_report(
             "env".into(),
             2,
+            None,
             None,
             Ok(vec![live("a"), live("b"), live("<c>")]),
         );
@@ -567,6 +636,7 @@ mod tests {
             "env".into(),
             2,
             None,
+            None,
             Err(KernelError::Storage("connection refused <db>".into())),
         );
         assert_eq!(failed.status, "unavailable");
@@ -578,7 +648,13 @@ mod tests {
         );
         assert_eq!(observed_count(&failed), None, "unknown, never 0");
         assert_eq!(
-            observed_count(&membership_report("env".into(), 2, None, Ok(Vec::new()))),
+            observed_count(&membership_report(
+                "env".into(),
+                2,
+                None,
+                None,
+                Ok(Vec::new())
+            )),
             Some(0),
             "an observed empty fleet is 0"
         );

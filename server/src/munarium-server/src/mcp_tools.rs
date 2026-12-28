@@ -25,6 +25,7 @@
 use crate::error::CustomError;
 use crate::mcp::{Caller, McpService, Revision, RpcFailure, INVALID_PARAMS};
 use crate::mcp_store::{self, Admitted, Claim, OperationKey, OperationRow, Outcome};
+use crate::mcp_tool_sets::ResolvedToolSet;
 use crate::state::AppState;
 use axum::body::Body;
 use munarium_core::KernelError;
@@ -95,8 +96,8 @@ pub struct ToolSpec {
     pub name: &'static str,
     pub title: &'static str,
     pub description: &'static str,
-    /// The operation scope required beside `mcp`.
-    pub scope: &'static str,
+    /// Required operation scopes in the order a call checks them.
+    pub scopes: &'static [&'static str],
     /// Takes an operation key (§5.3).
     pub keyed: bool,
     /// Can make generative model calls (A2): its execution form is listed
@@ -104,6 +105,18 @@ pub struct ToolSpec {
     pub paid: bool,
     pub read_only: bool,
     pub destructive: bool,
+}
+
+impl ToolSpec {
+    pub(crate) fn missing_scope(
+        &self,
+        access: &munarium_access::AccessCtx,
+    ) -> Option<&'static str> {
+        self.scopes
+            .iter()
+            .copied()
+            .find(|scope| !access.has_scope(scope))
+    }
 }
 
 const Q: &str = munarium_access::SCOPE_QUERY;
@@ -115,7 +128,7 @@ pub const CATALOG: &[ToolSpec] = &[
         name: "list",
         title: "List collections or runbooks",
         description: "List visible active collections or permitted runbooks. Select kind and pass next_cursor back as cursor for the same kind.",
-        scope: Q,
+        scopes: &[Q],
         keyed: false,
         paid: false,
         read_only: true,
@@ -125,7 +138,7 @@ pub const CATALOG: &[ToolSpec] = &[
         name: "search",
         title: "Search a collection",
         description: "Search one collection with its vocabulary and retrieval policy. Needs an operation_key; send the key alone to recover an interrupted call.",
-        scope: Q,
+        scopes: &[Q],
         keyed: true,
         paid: false,
         read_only: true,
@@ -135,7 +148,7 @@ pub const CATALOG: &[ToolSpec] = &[
         name: "ask",
         title: "Ask collections or a runbook",
         description: "Answer from collections, or ask a runbook with strict collection availability. A runbook call opens a session unless you provide session_id. May call a model under the operator's token allowances. Needs an operation_key; send the key alone to recover an interrupted call.",
-        scope: Q,
+        scopes: &[Q],
         keyed: true,
         paid: true,
         read_only: false,
@@ -145,7 +158,7 @@ pub const CATALOG: &[ToolSpec] = &[
         name: "get_session",
         title: "Read a session",
         description: "Read one turn (ordinal) or a short page of turns (after_ordinal, limit) of your session, with native field values.",
-        scope: Q,
+        scopes: &[Q],
         keyed: false,
         paid: false,
         read_only: true,
@@ -155,7 +168,7 @@ pub const CATALOG: &[ToolSpec] = &[
         name: "close_session",
         title: "Close a session",
         description: "Close your session; closing a closed session reports its state. Needs an operation_key; send the key alone to recover an interrupted call.",
-        scope: Q,
+        scopes: &[Q],
         keyed: true,
         paid: false,
         read_only: false,
@@ -165,7 +178,7 @@ pub const CATALOG: &[ToolSpec] = &[
         name: "get_evidence",
         title: "Read sealed evidence",
         description: "Read a sealed evidence manifest or page its canonical CSV rows with rows.limit and rows.cursor. The read is audited.",
-        scope: E,
+        scopes: &[E],
         keyed: false,
         paid: false,
         read_only: true,
@@ -360,10 +373,10 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
 
 /// `tools/list`: every tool the caller's scopes open, in catalog order, with
 /// the forms offered here. Independent of tenant data (MCP-RULE-7).
-pub fn list(state: &AppState, caller: &Caller) -> Value {
+pub fn list(state: &AppState, caller: &Caller, set: &ResolvedToolSet) -> Value {
     let tools: Vec<Value> = CATALOG
         .iter()
-        .filter(|t| caller.access.has_scope(t.scope))
+        .filter(|t| set.tools.contains(&t.name) && t.missing_scope(&caller.access).is_none())
         .map(|t| {
             json!({
                 "name": t.name,
@@ -883,6 +896,7 @@ fn ok(v: Value) -> Result<Value, RpcFailure> {
 pub async fn call(
     service: &Arc<McpService>,
     caller: &Caller,
+    set: &ResolvedToolSet,
     revision: Revision,
     request_id: &str,
     params: &Value,
@@ -894,7 +908,7 @@ pub async fn call(
             message: "params.name is required".into(),
         });
     };
-    let Some(spec) = find(name) else {
+    let Some(spec) = find(name).filter(|spec| set.tools.contains(&spec.name)) else {
         return Err(RpcFailure {
             code: INVALID_PARAMS,
             message: format!(
@@ -921,11 +935,10 @@ pub async fn call(
             ))));
         }
     };
-    // A1: the operation scope, on a direct call exactly as on the listing.
-    if !caller.access.has_scope(spec.scope) {
+    if let Some(scope) = spec.missing_scope(&caller.access) {
         rec.metric("scope-missing");
         return ok(problem_result(custom_problem(CustomError::scope_missing(
-            spec.scope,
+            scope,
         ))));
     }
     // Bounded arguments and the form, before any admission or work.
@@ -1000,6 +1013,9 @@ pub async fn call(
             Form::Recover(_) => "recover",
         },
         instance_id: state.config.instance_id.clone(),
+        tool_set: set.name.clone(),
+        tool_set_version: set.version,
+        tool_set_source: set.source.as_str(),
     };
     let s = &state.mcp.settings;
     let exec_digest = plan.as_ref().map(|p| digest(spec.name, &p.canonical));

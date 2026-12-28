@@ -236,3 +236,24 @@ read them from raw JSON.
   request field breaks exhaustive `prost` literals of `TurnRequest` in the same
   way. The official Rust client sets it explicitly to `""`, the v1.4 value
   (`8f81f7f`).
+
+## Server 1.7 MCP tool sets
+
+MMP v1 adds the optional `mcp_sets` array to the REST token issue request
+and token listing, gRPC `IssueAccessTokenRequest` tag 7 and `AccessTokenInfo`
+tag 11, and the capability-token claim. Existing JSON and protobuf encodings
+are unchanged when no set is supplied. An omitted or empty request grants
+entry to `research` when the token carries `mcp`. Token listings omit the
+REST member when the issuance audit has no set restriction. The two new
+entry problems are `mcp-set-not-granted` and `mcp-set-unavailable`.
+
+**Rust source break.** The generated gRPC structs and the shared REST DTOs now
+have one more public field. Applications constructing any of these messages
+with a complete Rust literal must set `mcp_sets: None` on the REST DTO or
+`mcp_sets: Vec::new()` on the gRPC type to retain the old behavior. A Rust
+client compiled against the 1.6 wire crates keeps its original wire behavior.
+Match the Rust client and wire crate minor versions when upgrading, since the
+1.6 client uses exhaustive literals.
+
+See [the MCP operator guide](../ops/mcp.md#roll-out-and-roll-back-tool-sets)
+for mixed versions and rollback.
