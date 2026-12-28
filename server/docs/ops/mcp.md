@@ -127,6 +127,16 @@ granted set that is unavailable returns 404 `mcp-set-unavailable`. If Server
 cannot read the configured state, it returns 500 `storage-error`. A call for
 a tool outside the set returns the same JSON-RPC `-32602` as an unknown tool.
 
+### Manage sets in the console
+
+Open **Access and audit → Tool sets** to inspect your tenant's sets and
+preview a same-tenant token's listing on this replica. With PostgreSQL and
+both MCP switches enabled, management operators can review and save changes
+with a decision ID. Saved versions and actions are available from the set's
+**History** link. Review the [rollout order](#roll-out-and-roll-back-tool-sets)
+before enabling named sets or issuing tokens that name them.
+[Console Tool sets and capability tokens](../guides/console.md#tool-sets)
+
 ### Configure sets from a file
 
 `MUNARIUM_MCP_TOOL_SETS_FILE` names a UTF-8 JSON file. Server reads and

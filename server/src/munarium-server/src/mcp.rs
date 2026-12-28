@@ -27,7 +27,7 @@
 //! generation allowances (A2/A8/A9) in `mcp_generation`.
 
 use crate::error::{ApiError, CustomError};
-use crate::mcp_tool_sets::ToolSetsFile;
+use crate::mcp_tool_sets::{self, ResolveError, ResolvedToolSet, ToolSetsFile};
 use crate::settings::{MCP_TOOL_SETS, MCP_TOOL_SETS_FILE};
 use crate::state::{AppState, Principal};
 use axum::body::Body;
@@ -310,6 +310,8 @@ pub struct McpRuntime {
     /// Test-only fault injection for the durable admission (A6-T1).
     #[cfg(test)]
     pub faults: crate::mcp_store::Faults,
+    #[cfg(test)]
+    pub(crate) tool_sets_test_backend: std::sync::OnceLock<mcp_tool_sets::TestToolSetBackend>,
 }
 
 impl McpRuntime {
@@ -325,6 +327,8 @@ impl McpRuntime {
             slot_capacity: capacity,
             #[cfg(test)]
             faults: Default::default(),
+            #[cfg(test)]
+            tool_sets_test_backend: Default::default(),
         }
     }
 }
@@ -417,13 +421,7 @@ fn json_response(status: StatusCode, body: &Value) -> Response {
     no_store(r)
 }
 
-pub(crate) fn rpc_error(
-    status: StatusCode,
-    id: Option<&Value>,
-    code: i64,
-    message: &str,
-    data: Option<Value>,
-) -> Response {
+fn rpc_error_body(id: Option<&Value>, code: i64, message: &str, data: Option<Value>) -> Value {
     let mut error = json!({"code": code, "message": message});
     if let Some(d) = data {
         error["data"] = d;
@@ -432,6 +430,17 @@ pub(crate) fn rpc_error(
     if let Some(id) = id {
         body["id"] = id.clone();
     }
+    body
+}
+
+pub(crate) fn rpc_error(
+    status: StatusCode,
+    id: Option<&Value>,
+    code: i64,
+    message: &str,
+    data: Option<Value>,
+) -> Response {
+    let body = rpc_error_body(id, code, message, data);
     json_response(status, &body)
 }
 
@@ -505,9 +514,12 @@ pub struct Caller {
     pub bearer: String,
 }
 
-/// A1 entry: a valid, unrevoked, tenant-bound capability JWT carrying `mcp`.
-/// Static role credentials are refused. 401 carries a Bearer challenge.
-pub(crate) async fn entry(state: &AppState, headers: &HeaderMap) -> Result<Caller, Response> {
+/// Resolve the credential without checking a set or reading its tenant state.
+/// Static role credentials cannot enter MCP.
+pub(crate) fn authenticate_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Caller, Response> {
     let Some(bearer) = crate::rest::bearer(headers) else {
         return Err(api_problem(ApiError::Mesh(
             munarium_core::KernelError::Unauthenticated("missing bearer token".into()),
@@ -528,6 +540,18 @@ pub(crate) async fn entry(state: &AppState, headers: &HeaderMap) -> Result<Calle
             )))
         }
     };
+    Ok(Caller {
+        access,
+        bearer: bearer.to_string(),
+    })
+}
+
+pub(crate) async fn authorize_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    caller: &Caller,
+) -> Result<(), Response> {
+    let access = &caller.access;
     if let Some(asserted) = headers
         .get("x-munarium-uid")
         .and_then(|v| v.to_str().ok())
@@ -552,10 +576,34 @@ pub(crate) async fn entry(state: &AppState, headers: &HeaderMap) -> Result<Calle
             munarium_access::SCOPE_MCP,
         )));
     }
-    Ok(Caller {
-        access,
-        bearer: bearer.to_string(),
-    })
+    Ok(())
+}
+
+/// A1 entry: a valid, unrevoked, tenant-bound capability JWT carrying `mcp`.
+pub(crate) async fn entry(state: &AppState, headers: &HeaderMap) -> Result<Caller, Response> {
+    let caller = authenticate_caller(state, headers)?;
+    authorize_caller(state, headers, &caller).await?;
+    Ok(caller)
+}
+
+pub(crate) enum SetEntryError {
+    NotGranted { valid_name: bool },
+    Resolve(ResolveError),
+}
+
+pub(crate) async fn resolve_granted_set(
+    state: &AppState,
+    caller: &Caller,
+    name: &str,
+    named_route: bool,
+) -> Result<ResolvedToolSet, SetEntryError> {
+    let valid_name = munarium_access::is_valid_mcp_set_name(name);
+    if !valid_name || !caller.access.permits_mcp_set(name) {
+        return Err(SetEntryError::NotGranted { valid_name });
+    }
+    mcp_tool_sets::resolve_for_request(state, &caller.access.tenant_id, name, named_route)
+        .await
+        .map_err(SetEntryError::Resolve)
 }
 
 fn accepts_json(headers: &HeaderMap) -> bool {
@@ -654,6 +702,49 @@ fn rpc_result(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
+/// Complete JSON-RPC response produced after protocol-revision finalization
+/// and the replica's `MUNARIUM_MCP_RESULT_MAX_BYTES` check.
+pub(crate) struct FinalizedRpc {
+    pub(crate) status: StatusCode,
+    pub(crate) body: Value,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) too_large: bool,
+}
+
+/// Finalize a method result into the exact JSON-RPC response served on `/mcp`
+/// and `/mcp/{name}` for the given protocol revision and result byte limit.
+pub(crate) fn finalize_rpc_response(
+    state: &AppState,
+    revision: Revision,
+    method: &str,
+    id: &Value,
+    result: Value,
+) -> FinalizedRpc {
+    let body = rpc_result(id, finish_result(revision, method, result));
+    let bytes = serde_json::to_vec(&body).unwrap_or_default();
+    if bytes.len() > state.mcp.settings.result_max_bytes {
+        let error_body = rpc_error_body(
+            Some(id),
+            INVALID_REQUEST,
+            "the response exceeds MUNARIUM_MCP_RESULT_MAX_BYTES",
+            None,
+        );
+        let error_bytes = serde_json::to_vec(&error_body).unwrap_or_default();
+        return FinalizedRpc {
+            status: StatusCode::OK,
+            body: error_body,
+            bytes: error_bytes,
+            too_large: true,
+        };
+    }
+    FinalizedRpc {
+        status: StatusCode::OK,
+        body,
+        bytes,
+        too_large: false,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // the handler
 // ---------------------------------------------------------------------------
@@ -731,59 +822,52 @@ async fn handle(
             return problem(CustomError::mcp_set_not_granted());
         }
     };
-    let valid_name = munarium_access::is_valid_mcp_set_name(&target_name);
-    if !valid_name || !caller.access.permits_mcp_set(&target_name) {
-        let reason = if valid_name {
-            "not-granted"
-        } else {
-            "invalid-name"
+    let resolved_set =
+        match resolve_granted_set(&state, &caller, &target_name, is_named_route).await {
+            Ok(set) => set,
+            Err(SetEntryError::NotGranted { valid_name }) => {
+                let reason = if valid_name {
+                    "not-granted"
+                } else {
+                    "invalid-name"
+                };
+                tracing::debug!(
+                    tenant = %caller.access.tenant_id,
+                    reason,
+                    "MCP tool set entry refused: token claim does not list requested set"
+                );
+                state.metrics.inc(
+                    "munarium_mcp_set_refusals_total",
+                    crate::metrics::labels(&[("reason", reason)]),
+                );
+                count(&state, "(http)", "set-not-granted");
+                return problem(CustomError::mcp_set_not_granted());
+            }
+            Err(SetEntryError::Resolve(ResolveError::Unavailable(reason))) => {
+                tracing::debug!(
+                    tenant = %caller.access.tenant_id,
+                    reason = reason.label(),
+                    "MCP tool set unavailable"
+                );
+                state.metrics.inc(
+                    "munarium_mcp_set_refusals_total",
+                    crate::metrics::labels(&[("reason", reason.label())]),
+                );
+                count(&state, "(http)", "set-unavailable");
+                return problem(CustomError::mcp_set_unavailable());
+            }
+            Err(SetEntryError::Resolve(ResolveError::Storage(err))) => {
+                tracing::warn!(
+                    tenant = %caller.access.tenant_id,
+                    error = %err,
+                    "MCP tool set resolution failed against store"
+                );
+                count(&state, "(http)", "storage-error");
+                return api_problem(ApiError::Mesh(munarium_core::KernelError::Storage(
+                    "unable to verify MCP tool set availability".into(),
+                )));
+            }
         };
-        tracing::debug!(
-            tenant = %caller.access.tenant_id,
-            reason,
-            "MCP tool set entry refused: token claim does not list requested set"
-        );
-        state.metrics.inc(
-            "munarium_mcp_set_refusals_total",
-            crate::metrics::labels(&[("reason", reason)]),
-        );
-        count(&state, "(http)", "set-not-granted");
-        return problem(CustomError::mcp_set_not_granted());
-    }
-    let resolved_set = match crate::mcp_tool_sets::resolve_for_request(
-        &state,
-        &caller.access.tenant_id,
-        &target_name,
-        is_named_route,
-    )
-    .await
-    {
-        Ok(set) => set,
-        Err(crate::mcp_tool_sets::ResolveError::Unavailable(reason)) => {
-            tracing::debug!(
-                tenant = %caller.access.tenant_id,
-                reason = reason.label(),
-                "MCP tool set unavailable"
-            );
-            state.metrics.inc(
-                "munarium_mcp_set_refusals_total",
-                crate::metrics::labels(&[("reason", reason.label())]),
-            );
-            count(&state, "(http)", "set-unavailable");
-            return problem(CustomError::mcp_set_unavailable());
-        }
-        Err(crate::mcp_tool_sets::ResolveError::Storage(err)) => {
-            tracing::warn!(
-                tenant = %caller.access.tenant_id,
-                error = %err,
-                "MCP tool set resolution failed against store"
-            );
-            count(&state, "(http)", "storage-error");
-            return api_problem(ApiError::Mesh(munarium_core::KernelError::Storage(
-                "unable to verify MCP tool set availability".into(),
-            )));
-        }
-    };
     if !is_json_content(&headers) {
         count(&state, "(http)", "unsupported-media-type");
         return rpc_error(
@@ -1050,22 +1134,15 @@ async fn handle(
     };
     match result {
         Ok(result) => {
-            let body = rpc_result(&id, finish_result(revision, method, result));
-            let bytes = serde_json::to_vec(&body).unwrap_or_default();
-            if bytes.len() > state.mcp.settings.result_max_bytes {
+            let finalized = finalize_rpc_response(&state, revision, method, &id, result);
+            if finalized.too_large {
                 // The tool layer bounds its own results with a typed tool
                 // error. Fixed protocol responses can exceed a small bound.
                 count(&state, method, "too-large");
-                return rpc_error(
-                    StatusCode::OK,
-                    Some(&id),
-                    INVALID_REQUEST,
-                    "the response exceeds MUNARIUM_MCP_RESULT_MAX_BYTES",
-                    None,
-                );
+            } else {
+                count(&state, method, "ok");
             }
-            count(&state, method, "ok");
-            let mut r = (StatusCode::OK, Body::from(bytes)).into_response();
+            let mut r = (finalized.status, Body::from(finalized.bytes)).into_response();
             r.headers_mut().insert(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/json"),

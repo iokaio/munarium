@@ -330,13 +330,51 @@ its deployment. [Inference setup](inference-endpoints.md)
   them. **Operators** compares the Server and Matrix identity and
   tenant resolution. [Console actions report](../api/rest.md#console-actions-report)
 
+### Tool sets
+
+Open **Access and audit → Tool sets** to see the compiled catalog and the
+sets for your tenant. The catalog shows each tool's description, whether it
+reads or writes, and the scopes it requires. Each set shows its URL, source,
+version, status, and tools. **History** on a stored set shows its latest
+versions and recorded decisions.
+
+On PostgreSQL, with MCP and named tool sets enabled, management operators
+can create, copy, or edit a set and change its enabled state. Review the
+proposed change, enter its decision ID, and type the set name to confirm.
+Review again if the current state changes before you confirm. A changed
+tool list gets a new version. Enabling, disabling, and retiring keep the
+current version. Retirement closes the set name permanently for that tenant.
+Copy the built-in `research` set to customize it, or change its enabled state.
+Find saved decision IDs in the set's **History**. Find action outcomes in
+**Console actions**.
+
+Use **Credential preview** with a capability token issued for your tenant
+and select the MCP protocol version (`2026-07-28` default, or `2025-11-25`).
+The preview shows the complete `tools/list` JSON-RPC response (request
+`id: 1`) at each set's URL on this replica, including tool schemas, the
+replica's `MUNARIUM_MCP_RESULT_MAX_BYTES` size-limit error when exceeded,
+and the refusal a client receives for an unavailable or ungranted set. If
+the tenant set inventory cannot be read, a separate notice appears while
+`/mcp` and the token's named URLs are still evaluated.
+
+A configured tool sets file makes the page read-only and shows the file's
+SHA-256. Update the file's version for the set when changing its tools.
+Upgrade every replica that handles MCP traffic before enabling named tool
+sets or issuing tokens with named grants.
+[Tool sets configuration and rollout](../ops/mcp.md#tool-sets)
+
 ### Capability tokens
 
 Open **Access and audit → Tokens → Issue a token**. Choose from `query`, `ingest`,
 `mcp`, `evidence`, `findings`, `vocabulary`, and `evidence_read`. Set the recipient,
-access level, compartments, lifetime, and optional runbook name allowlist. Review the
-claims before confirming. Copy the minted token from the result page. The issuance audit
-keeps its identifier and claims, and **Console actions** records the operator and outcome.
+access level, compartments, lifetime, and optional runbook name allowlist.
+The optional **MCP tool sets** field accepts up to 16 distinct names separated
+by commas. Leave it blank for `research` only. A filled list is the complete
+set grant. The token also needs the `mcp` scope and each tool's operation
+scopes. Upgrade all MCP replicas before issuing tokens with named grants.
+Review the claims before confirming. Copy the minted token from the result
+page. The issuance audit keeps its identifier and claims, and **Console
+actions** records the operator and outcome.
 To revoke a token or console session, open its review and type its ID to
 confirm. Capability-token enforcement depends on
 `MUNARIUM_TOKEN_REVOCATION_CHECK`. **Needs attention** reports when it is off.
