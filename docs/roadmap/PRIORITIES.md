@@ -416,11 +416,11 @@ stated by a source page. This plan drops them:
 
 | Release | Decision | Source | Needed before |
 |---|---|---|---|
-| 1.7.0 | The written exception that lets one tool take agent-written code, with its scope, tool set and result contract | [Code Mode](codemode.md#who-controls-it) | 1.7.0-B1 |
+| 1.7.0 | The written exception that lets one tool take agent-written code, with its scope, tool set and result contract. **Decided 27 December 2026:** [accepted](../../server/docs/design/code-mode-decision.md) | [Code Mode](codemode.md#who-controls-it) | 1.7.0-B1 |
 | 1.7.0 | Which interpreter build the worker uses | [Code Mode](codemode.md#open-decisions) | 1.7.0-B2 |
-| 1.7.0 | Shared tool-set semantics, recorded and exported before consumer code | [Core](core.md#work-units) | 1.7.0-A2 |
-| 1.7.0 | Whether an evidence page may return null values to existing clients | [Application APIs](application-apis.md#u7-evidence-row-reads) | 1.7.0-A1 |
-| 1.7.0 | The benchmark repository and the scope of the baseline | [Quality](quality.md#decisions-needed) | 1.7.0-A7 |
+| 1.7.0 | Shared tool-set semantics, recorded and exported before consumer code. **Decided 27 December 2026:** [record accepted](../../server/docs/design/mcp-tool-sets-decision.md); the export follows the Server change | [Core](core.md#work-units) | 1.7.0-A2 |
+| 1.7.0 | Whether an evidence page may return null values to existing clients. **Decided 27 December 2026:** yes, on the existing route, only where the sealed file holds a null | [Application APIs](application-apis.md#u7-evidence-row-reads) | 1.7.0-A1 |
+| 1.7.0 | The benchmark repository and the scope of the baseline. **Decided 27 December 2026:** in this repository for 1.7.0 to 1.7.2; one documented baseline pipeline, no named products | [Quality](quality.md#decisions-needed) | 1.7.0-A7 |
 | 1.7.1 | Which limits rise at upgrade, and who may raise a limit | [Server limits](limits.md#decisions-needed) | 1.7.1-A1 |
 | 1.7.1 | How Server learns a model's context window | [Server limits](limits.md#decisions-needed) | 1.7.1-A6 |
 | 1.7.1 | The capability identifiers, and what each status means | [Operations](operations.md#capability-definitions-and-verification) | 1.7.1-A4 |

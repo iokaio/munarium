@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # MCP tool sets: the shared semantics
 
-**Status: proposed, 27 December 2026. Awaiting the maintainer's decision on four open choices.** This is the record that the [release plan](../../../docs/roadmap/PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) requires for feature 1.7.0-A2 (roadmap unit [C1](../../../docs/roadmap/core.md#work-units)): the shared semantics of MCP tool sets, in exact values, before any code uses them.
+**Status: accepted by the maintainer, 27 December 2026, with the recommendation for each of the four [open choices](#open-choices).** This is the record that the [release plan](../../../docs/roadmap/PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) requires for feature 1.7.0-A2 (roadmap unit [C1](../../../docs/roadmap/core.md#work-units)): the shared semantics of MCP tool sets, in exact values, before any code uses them.
 
-It answers 16 points. Thirteen are settled in this proposal. Three (4, 8 and 12) are returned to the maintainer with a recommendation. The fourth open choice is the names of two settings.
+It answers 16 points. Thirteen are settled in this proposal. Three (4, 8 and 12) are returned to the maintainer with a recommendation. The fourth open choice is the names of two settings. The maintainer accepted all four recommendations; the text below is kept as proposed.
 
 Statements about the current code were checked by reading it at revision `68271eb`, and every line number refers to that revision. Nothing was built or run.
 
@@ -302,6 +302,8 @@ Cutting the bundle, and any edit of a contract directory, is the maintainer's st
 **Standing.** Settled. Performing it is not part of this record.
 
 ## Open choices
+
+Decided on 27 December 2026: the maintainer accepted the recommendation in each row.
 
 | # | Choice | Recommendation | Other option, and what it changes |
 |---:|---|---|---|
