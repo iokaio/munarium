@@ -301,7 +301,7 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
 pub const MAX_PAGE: usize = 100;
 pub const DEFAULT_PAGE: usize = 25;
 pub const MAX_TURNS: usize = 10;
-pub const MAX_ROWS: usize = 200;
+pub const MAX_ROWS: usize = munarium_core::evidence::MAX_ROW_LIMIT;
 pub const MAX_COLLECTIONS: usize = 16;
 
 fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
@@ -577,7 +577,8 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
                 if let Some(cursor) = get_u64(rows, "cursor", 0, u32::MAX as u64)? {
                     query.push(("from", cursor.to_string()));
                 }
-                let limit = get_u64(rows, "limit", 1, MAX_ROWS as u64)?.unwrap_or(100);
+                let limit = get_u64(rows, "limit", 1, MAX_ROWS as u64)?
+                    .unwrap_or(munarium_core::evidence::DEFAULT_ROW_LIMIT as u64);
                 query.push(("limit", limit.to_string()));
                 Action::EvidenceRows
             } else {
@@ -601,6 +602,43 @@ fn reject_fields(args: &Args, fields: &[&str]) -> Result<(), CustomError> {
         return Err(bad(format!("'{field}' is not valid for this form of ask")));
     }
     Ok(())
+}
+
+#[test]
+fn evidence_mcp_plan_accepts_the_larger_explicit_row_limit() {
+    let spec = find("get_evidence").unwrap();
+    for (rows, expected) in [(json!({}), "100"), (json!({"limit": 10_000}), "10000")] {
+        let args = json!({"evidence_id": "ev-fixture", "rows": rows});
+        let plan = plan(spec, args.as_object().unwrap()).unwrap();
+        assert_eq!(plan.query, [("limit", expected.to_string())]);
+    }
+    let invalid = json!({"evidence_id": "ev-fixture", "rows": {"limit": 10_001}});
+    assert!(plan(spec, invalid.as_object().unwrap()).is_err());
+}
+
+/// Exercise the MCP evidence route and projection in memory. Durable
+/// admission is covered separately by the PostgreSQL tests.
+#[cfg(test)]
+pub(crate) async fn evidence_projection_for_test(
+    state: Arc<AppState>,
+    headers: &axum::http::HeaderMap,
+    evidence_id: &str,
+    cursor: usize,
+) -> Value {
+    let caller = crate::mcp::entry(&state, headers).await.unwrap();
+    let service = McpService {
+        inner: crate::rest::router_without_mcp(state.clone()),
+        state,
+    };
+    let input = json!({"evidence_id": evidence_id, "rows": {"cursor": cursor, "limit": 2}});
+    let args = input.as_object().unwrap();
+    let plan = plan(find("get_evidence").unwrap(), args).unwrap();
+    let mut session = None;
+    let outcome = dispatch_action(&service, &caller, "invocation", &plan, args, &mut session).await;
+    let Dispatched::Projection(page) = outcome else {
+        panic!("expected an MCP row projection");
+    };
+    page
 }
 
 #[cfg(test)]

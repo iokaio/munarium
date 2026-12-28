@@ -291,6 +291,19 @@ impl CustomError {
         }
     }
 
+    /// 422: a sealed CSV artifact cannot be decoded into rows under its
+    /// manifest schema (invalid UTF-8, malformed CSV syntax, missing header,
+    /// header or row width mismatch, or duplicate manifest column names).
+    pub fn evidence_malformed(detail: String) -> Self {
+        Self {
+            slug: "evidence-malformed",
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: tonic::Code::InvalidArgument,
+            title: "evidence malformed",
+            detail,
+        }
+    }
+
     /// 403: the upload grant is unknown, expired, already spent, or belongs to
     /// a different artifact. One slug for all four on purpose — distinguishing
     /// them would let a caller probe for valid grant ids.

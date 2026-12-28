@@ -688,3 +688,45 @@ def test_office_sanitizes_status_and_keeps_spaceless_preview(server, tmp_path):
     assert "Status: review\ufffd" in text
     assert "識" * 32 in text and "証" * 32 in text
     assert "[see report.docx]" in text
+
+
+def test_evidence_package_reads_server_170_null_and_empty_rows_directly(server):
+    # Ten nullable empty-string rows plus explicit NULL rows exceed the legacy
+    # 8-ambiguous-cell search cap; when Server 1.7.0 returns JSON null for NULL,
+    # _recover_csv needs zero guesses and verifies the exact sealed CSV bytes.
+    lines = ['"id","optional"']
+    wire_rows = []
+    for i in range(10):
+        lines.append(f'"{i}",""')
+        wire_rows.append({"id": str(i), "optional": ""})
+    lines.append('"10",')
+    wire_rows.append({"id": "10", "optional": None})
+    lines.append('"11","line 1\n""quoted"""')
+    wire_rows.append({"id": "11", "optional": 'line 1\n"quoted"'})
+    csv_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+
+    server.table["bytes_len"] = len(csv_bytes)
+    server.table["artifact_hash"] = "sha256:" + hashlib.sha256(csv_bytes).hexdigest()
+    server.table["schema"]["columns"] = [
+        {"id": "a", "name": "id", "type": "string", "nullable": False},
+        {"id": "b", "name": "optional", "type": "string", "nullable": True},
+    ]
+    server.table["identity"]["rows"] = len(wire_rows)
+    server.rows = {
+        "evidence_id": "ev-1",
+        "from": 0,
+        "total": len(wire_rows),
+        "has_more": False,
+        "rows": wire_rows,
+    }
+
+    with httpx.Client(transport=httpx.MockTransport(server)) as http_client:
+        api = ServerApiClient(OPTIONS, http_client=http_client)
+        table, data = evidence_package._reads.read_table(api, "ev-1")
+
+    assert table.status == "sealed_csv_verified"
+    assert data == csv_bytes
+    assert table.rows is not None
+    assert table.rows[0] == ["0", ""]
+    assert table.rows[10] == ["10", None]
+    assert table.rows[11] == ["11", 'line 1\n"quoted"']

@@ -5,6 +5,16 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
+## 1.7.0 (unreleased)
+
+- Evidence row pages preserve sealed NULL as JSON `null`, empty text as `""`,
+  and line breaks inside strings. This applies to the existing REST route,
+  gRPC bridge and MCP `get_evidence`. Applications that assume every cell is
+  a string should handle `null` when upgrading. Server reuses verified CSV
+  tables across page requests. Explicit pages can request up to 10,000 rows,
+  with a default of 100. Malformed files return a named error.
+  [Evidence row pages](docs/api/rest.md#evidence-row-pages)
+
 ## 1.6.0
 
 - Console OIDC discovery and key fetches preserve IPv4 and IPv6 DNS

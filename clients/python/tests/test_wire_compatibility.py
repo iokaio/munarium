@@ -130,3 +130,42 @@ def test_additive_fields_and_null_omission_keep_existing_typed_behavior():
     explicit = models.ClaimInput(subject="fixture", key="key", value="value", origin=None)
     assert _specs.claim_body(omitted) == _specs.claim_body(explicit)
     assert "origin" not in _specs.claim_body(explicit)
+
+
+def test_evidence_rows_preserve_null_and_empty_string_in_both_directions():
+    payload = {
+        "evidence_id": "ev-wire-1",
+        "from": 0,
+        "rows": [
+            {"region": "EMEA", "amount": "2770001.00", "note": None},
+            {"region": "AMER", "amount": None, "note": ""},
+            {"region": "APAC", "amount": "0.00", "note": 'line 1\n"quoted"'},
+        ],
+        "total": 3,
+        "has_more": False,
+    }
+    raw = json.dumps(payload)
+    typed = models.EvidenceRows.model_validate_json(raw)
+    spec_parsed = _specs.evidence_rows("ev-wire-1", 0, 10).parse(json.loads(raw))
+    assert typed == spec_parsed
+    assert typed.rows[0]["note"] is None
+    assert typed.rows[1]["note"] == ""
+    assert typed.rows[1]["amount"] is None
+    assert typed.rows[2]["note"] == 'line 1\n"quoted"'
+
+    dumped = json.loads(typed.model_dump_json(by_alias=True))
+    assert dumped == payload
+    bridge = ApiResponse(200, "application/json", ApiRequest.json(dumped).proto().body).json()
+    assert bridge == payload
+
+    one_col = {
+        "evidence_id": "ev-wire-one-col",
+        "from": 0,
+        "rows": [{"text": None}, {"text": ""}],
+        "total": 2,
+        "has_more": False,
+    }
+    parsed_one_col = models.EvidenceRows.model_validate(one_col)
+    assert parsed_one_col.rows[0]["text"] is None
+    assert parsed_one_col.rows[1]["text"] == ""
+    assert json.loads(parsed_one_col.model_dump_json(by_alias=True)) == one_col

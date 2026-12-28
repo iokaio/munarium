@@ -197,3 +197,57 @@ fn wire_previous_client_completion_model_matches_current_at_integer_limits() {
         }
     }
 }
+
+#[test]
+fn wire_evidence_rows_preserve_null_and_empty_string_in_both_directions() {
+    let payload = json!({
+        "evidence_id": "ev-wire-1",
+        "from": 0,
+        "rows": [
+            {"region": "EMEA", "amount": "2770001.00", "note": null},
+            {"region": "AMER", "amount": null, "note": ""},
+            {"region": "APAC", "amount": "0.00", "note": "line 1\n\"quoted\""}
+        ],
+        "total": 3,
+        "has_more": false
+    });
+    let response = ApiResponse {
+        status: 200,
+        content_type: "application/json".into(),
+        body: serde_json::to_vec(&payload).unwrap(),
+    };
+    let decoded: dto::EvidenceRowsResponse = response.json().unwrap();
+    assert_eq!(decoded.evidence_id, "ev-wire-1");
+    assert_eq!(decoded.from, 0);
+    assert_eq!(decoded.total, Some(3));
+    assert!(!decoded.has_more);
+    assert!(decoded.rows[0]["note"].is_null());
+    assert_eq!(decoded.rows[1]["note"], json!(""));
+    assert!(decoded.rows[1]["amount"].is_null());
+    assert_eq!(decoded.rows[2]["note"], json!("line 1\n\"quoted\""));
+
+    // Round-trip back to JSON and through the full-API bridge carrier.
+    let reencoded = ApiRequest::json(&decoded).unwrap();
+    let round_trip: dto::EvidenceRowsResponse = ApiResponse {
+        status: 200,
+        content_type: "application/json".into(),
+        body: reencoded.body,
+    }
+    .json()
+    .unwrap();
+    assert_eq!(serde_json::to_value(&round_trip).unwrap(), payload);
+
+    // One-column NULL row survives in both directions.
+    let one_col = json!({
+        "evidence_id": "ev-wire-one-col",
+        "from": 0,
+        "rows": [{"text": null}, {"text": ""}],
+        "total": 2,
+        "has_more": false
+    });
+    let parsed_one_col: dto::EvidenceRowsResponse =
+        serde_json::from_value(one_col.clone()).unwrap();
+    assert!(parsed_one_col.rows[0]["text"].is_null());
+    assert_eq!(parsed_one_col.rows[1]["text"], json!(""));
+    assert_eq!(serde_json::to_value(&parsed_one_col).unwrap(), one_col);
+}

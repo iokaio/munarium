@@ -60,6 +60,7 @@ mod datastore_serving;
 mod docs_coverage;
 mod error;
 mod evidence_api;
+mod evidence_csv;
 mod evidence_hierarchy;
 mod evidence_providers;
 mod evidence_routes;
