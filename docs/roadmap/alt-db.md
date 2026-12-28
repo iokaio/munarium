@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Alternative database backends
+# Roadmap: Alternative database backends
 
 Some enterprises standardize on a database other than PostgreSQL, or on
 a managed cloud data platform, and ask whether Munarium can run on it.

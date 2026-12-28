@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: ONNX Runtime or Candle in Lens
+# Roadmap: ONNX Runtime or Candle in Lens
 
 Nothing on this page is decided.
 

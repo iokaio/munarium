@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Governance, compliance and supply chain
+# Roadmap: Governance, compliance and supply chain
 
 ## Audit export to security monitoring
 

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Core capabilities and MCP tool sets
+# Roadmap: Core capabilities and MCP tool sets
 
 This page is a proposal. Its open questions were decided on 9 December
 2026 (see [Decisions](#decisions)). It reviews what Server,
@@ -35,7 +35,7 @@ were checked against the linked files. Everything under "Proposal" is new.
   structured evidence, a review queue for disputes and findings, answer
   feedback, retrieval filters and an approximate semantic index.
 
-Related 1.7 items are linked, not repeated: [identity](identity.md),
+Related roadmap items are linked, not repeated: [identity](identity.md),
 [quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application),
 [audit export](compliance.md#audit-export-to-security-monitoring),
 [events and webhooks](administration.md#events-and-webhooks),
@@ -116,7 +116,7 @@ earlier eleven. The 1.5 catalog shipped with six
 The same decision said governed-memory reads would be folded in. They were
 not: the six-tool catalog has none, and the design still lists them as
 [deferred](../../server/docs/design/mcp-analysis.md#111-governed-memory-tools).
-On 9 December 2026 the maintainer refined the ceiling for 1.7: it applies
+On 9 December 2026 the maintainer refined the ceiling for this roadmap: it applies
 to what one agent is offered at any time, not to the catalog (see
 [decision 1](#decisions)).
 
@@ -192,6 +192,11 @@ own.
 | `curation` | Proposals and feedback from knowledge workers | 6 | Proposals only | Server |
 | `audit` | Read-only governance and audit | 6 | None | Server |
 | `operator` | Read-only operational status | 5 | None | Server |
+
+[Code Mode](codemode.md#who-controls-it) proposes a seventh set, `evidence`,
+and one tool that runs agent-written code. Both are planned for release 1.7.0.
+The tool needs a written exception to the rule, at the end of this section, that a tool never
+takes a free-form query language.
 
 Examples of operator-defined sets: a `support-desk` set with `search`,
 `ask`, `get_evidence` and `flag_answer`; or a `contract-review` set that
@@ -428,7 +433,7 @@ failures.
 | `report` | Traffic, endpoint, inference or evidence-layer report for a window. | Read | `ops_read` | `GET /v1/reports/timeseries`, `/endpoints`, `/inference`, `/evidence` |
 | `explain_problem` | Look up a problem slug in the error registry. | Read | `ops_read` | [Error registry](../../server/docs/api/errors.md) |
 
-**Governance.** There are no writes in 1.7. Approvals, revocation,
+**Governance.** There are no writes in this roadmap. Approvals, revocation,
 enrollment and rollback stay in the console, with review and typed
 confirmation. A later release could let an agent prepare an action for a
 person to confirm, once
@@ -597,6 +602,6 @@ The maintainer decided these on 9 December 2026.
    work adds asymmetric signing.
 7. **Curation writes.** `submit_document` is in the first release of the
    `curation` set.
-8. **Operator writes.** No operator action is reachable over MCP in 1.7.
+8. **Operator writes.** No operator action is reachable over MCP in this roadmap.
 9. **Statement support check.** Measure the enrolled reranker first on a
    frozen evaluation set, and add a Lens stage only if it falls short.

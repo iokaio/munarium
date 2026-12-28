@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Dependency maintenance
+# Roadmap: Dependency maintenance
 
 ## Token validation library update
 

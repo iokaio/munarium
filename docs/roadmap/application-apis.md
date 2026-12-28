@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: APIs for applications
+# Roadmap: APIs for applications
 
 Server and the client SDKs should give any application the same governed
 access to originals, review state, query progress and shared evidence.
@@ -115,6 +115,10 @@ missing. Size this extension separately before scheduling it.
   where supported and discard late results. Expose consistent machine-readable
   outcomes across supported transports and client libraries.
 
+Typed queries here may include filters, grouping and counts over one sealed
+table. That would answer many simple questions without the agent-written code
+proposed in [Code Mode](codemode.md).
+
 **Acceptance.** Exercise a mixed batch, a source change between pages,
 access loss during a read, an expired cursor, a legitimate zero and a
 missing source. Verify the caller can distinguish safe outcomes without
@@ -205,6 +209,57 @@ updates preserve the original snapshot and use the recipient's authority.
 
 **Size.** M to L for Server and clients.
 
+### U7 Evidence row reads
+
+**What.** An application or agent can read a sealed table quickly and
+correctly, and can tell when it has not received the whole table.
+
+**1.6 today.**
+- **Slow on large tables.** Every page request
+  [reads and scans the whole table](../../server/src/munarium-server/src/evidence_api.rs).
+  Reading 100,000 rows over MCP takes 500 requests of 200 rows, and 500 full
+  scans.
+- **Some rows come back wrong.** The row reader splits on every line break,
+  including one inside a quoted value. It drops blank lines, which can be the
+  only sign of a null in a one-column table. It returns the same empty text
+  for a null and for an empty string. Two columns with the same name are
+  merged into one.
+- **Clients can count short.** The [Python](../../clients/python/src/munarium_client/models.py)
+  and .NET models treat a missing `from`, `rows` or `has_more` as zero, empty
+  or false. The Java model does the same for `from` and `has_more`. An
+  incomplete reply can look like the last page.
+
+**Design.**
+- **UX11, paging.** Verify a table once and reuse it for the pages that
+  follow, in a cache with a size limit. Check access again on every page.
+  Raise the page limits as described in [Server limits](limits.md#evidence-mcp-and-reports).
+  Replace the row reader with one that follows the sealed CSV rules exactly
+  and refuses duplicate column names.
+- **UX12, clients.** Require every page field in the Python, .NET and Java
+  models, and check the Rust client. Add a helper that reads or counts a whole
+  table. It checks that each page follows the last, that the total does not
+  change and that the final page is marked as final. Any bad page fails the
+  whole read. A verified empty table counts as zero.
+- **UX13, measurement.** Link each evidence access record to the MCP call that
+  made it, by adding a column. Count a whole-table read when the pages one
+  token read from one table cover every row. Report totals and table sizes
+  only, and never row content.
+
+**Compatibility.** Returning null instead of empty text changes a reply that
+applications may depend on. Decide whether it needs an opt-in or a new API
+version before UX11 ships.
+
+**Acceptance.** Read tables with nulls, empty strings, line breaks inside
+quotes, blank lines and duplicate column names. Paging, the client helper and
+the sealed file must agree on every value and on the row count. Withdraw
+access between two pages and confirm that the next page is refused, cached or
+not. Remove each page field in turn and confirm that every client fails.
+
+**Size.** M, S and S.
+
+These units stand on their own. They are also the first work for
+[Code Mode](codemode.md#what-comes-first) in release 1.7.0.
+
 ## Work units
 
 | Unit | What | Repositories | Size | Depends on |
@@ -215,6 +270,9 @@ updates preserve the original snapshot and use the recipient's authority.
 | UX4 | Intake review (U2) | Server | M to L | None |
 | UX5 | Shape changes without new collections (U5) | Server | M to L | None |
 | UX10 | Shared-result snapshots, authorization, audit, configurable expiry and update linkage (U6) | Server, clients | M to L | Existing query and evidence APIs; user identity and durable audit |
+| UX11 | Faster, larger and correct evidence pages (U7) | Server | M | None |
+| UX12 | Complete-page checks and a whole-table helper (U7) | Clients | S | None |
+| UX13 | Measurement of whole-table evidence reads (U7) | Server | S | None |
 
 ## Decisions needed
 

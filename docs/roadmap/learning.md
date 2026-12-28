@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Governed learning
+# Roadmap: Governed learning
 
 Most AI systems either never improve or change without anyone noticing.
 Governed learning lets Munarium get better from its own use, with every
@@ -176,7 +176,7 @@ path as people's claims.
 1. **Who may turn on self-tuning.** **Recommendation:** the collection
    owner, per collection, with a budget.
 2. **Equivalent questions for certified answers.** **Recommendation:**
-   exact or normalized matches in 1.7. Semantic matching follows only
+   exact or normalized matches first. Semantic matching follows only
    after it is measured against frozen cases.
 3. **Fine-tuning location.** **Recommendation:** only on the customer's
    own infrastructure, never on a hosted service.

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Resilience and operations
+# Roadmap: Resilience and operations
 
 ## Qualified high availability and disaster recovery
 
@@ -89,6 +89,15 @@ update is not stated for each release.
 4. Helm hooks that run the preflight and migrations in order (S).
 
 ### Read-only capability report
+
+The [release plan](PRIORITIES.md) schedules a first part of this proposal on
+its own, ahead of the preflight commands that read it, so that an
+application can check an installation before it relies on a capability. The
+first part is the report and its permission, the
+[installation identity and recovery epoch](#coordinated-recovery-checks) it
+carries, and the catalogue of capability identifiers. The bounded checks,
+the coverage of serving replicas and the comparison with a target release
+follow with preflight.
 
 **Proposal for preflight.** Provide a versioned Server report under a
 dedicated permission that grants no evidence access, token issuance or
@@ -208,6 +217,11 @@ others.
 - Requests over a limit get 429 with `Retry-After`.
 - The console shows each tenant's use against its limits.
 - Admission stays as the per-process overload guard.
+
+These quotas limit how much a tenant uses over time. [Server
+limits](limits.md) cover how large one request, document or answer may be.
+The higher limits proposed there depend on these quotas. Count every
+[Code Mode](codemode.md) attempt, including failures.
 
 For [bounded evidence reads](application-apis.md#bounded-evidence-reads),
 count each query in a batch and each page against the caller's allowance.

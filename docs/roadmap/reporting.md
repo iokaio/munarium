@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Reporting and business intelligence
+# Roadmap: Reporting and business intelligence
 
 This page proposes how the Munarium suite takes part in reporting and
 business intelligence (BI). It covers two routes:
@@ -55,7 +55,9 @@ No BI connector, OData feed, warehouse export or BI extension exists.
    narrative must trace to a sealed cell, or to a declared derivation
    recomputed from sealed cells. A model may choose among reviewed
    queries and fill their typed parameters. It never writes SQL, DAX,
-   LookML or any other query at question time.
+   LookML or any other query at question time. Results of agent-written
+   programs from [Code Mode](codemode.md#what-a-result-means) are not
+   accepted as figures.
 2. **Every statement is cited.** Narrative statements cite document
    passages or sealed rows. A statement without support is removed, or
    marked unsupported using the statement checks proposed in
@@ -358,7 +360,7 @@ crates](architecture.md#1-no-shared-cloud-identity-layer-and-identity-is-per-pro
    only to a destination an operator has approved for that compartment,
    with two-person approval. The live feed, which authorizes each reader,
    is the default for such data.
-3. **SQL access.** Should 1.7 include a SQL endpoint or ODBC/JDBC driver?
+3. **SQL access.** Should this roadmap include a SQL endpoint or ODBC/JDBC driver?
    **Recommendation:** no. OData and snapshots cover the selected stacks.
    Revisit when a customer needs SQL access.
 4. **Narrative cost.** Apply the caller's quota and the collection's

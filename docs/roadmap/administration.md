@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Tenants and administration
+# Roadmap: Tenants and administration
 
 ## Tenant lifecycle
 

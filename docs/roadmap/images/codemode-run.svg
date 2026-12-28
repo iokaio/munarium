@@ -1,0 +1,137 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="860" viewBox="0 0 1440 860" role="img" aria-labelledby="title description">
+  <title id="title">Inside one Code Mode run</title>
+  <desc id="description">The worked example in three stages. First, the table bytes are held once, the hash is verified, and a row is decoded only when it is read. The rows are west queued, east queued, west ready and west done. Second, the agent’s function receives one row at a time and adds one to a dome’s count when the state is queued or ready. The running count is west 2 and east 1. Third, the function returns one JSON value, east 1 and west 2. It is marked as derived and returned with the artifact hash, program hash, result hash and coverage. Four meters show the default limits: fuel, which counts instructions, 128 MiB of sandbox memory, 32 KiB of output and a 10 second clock. Bar levels are illustrative.</desc>
+  <defs>
+    <linearGradient id="night" x2="0.8" y2="1">
+      <stop stop-color="#071321"/><stop offset="0.55" stop-color="#040c16"/><stop offset="1" stop-color="#081525"/>
+    </linearGradient>
+    <linearGradient id="panel" x2="0.8" y2="1">
+      <stop stop-color="#102337"/><stop offset="1" stop-color="#081421"/>
+    </linearGradient>
+    <linearGradient id="gold-panel" x2="0" y2="1">
+      <stop stop-color="#25251f"/><stop offset="1" stop-color="#101b25"/>
+    </linearGradient>
+    <marker id="ab" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M1 1 L11 6 L1 11" fill="none" stroke="#7cc4ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="ag" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M1 1 L11 6 L1 11" fill="none" stroke="#e8c887" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      .kick { font: 600 13px "Segoe UI", Helvetica, Arial, sans-serif; letter-spacing: 2.6px; }
+      .title { font: 400 46px Georgia, "Times New Roman", serif; fill: #f6ead2; }
+      .serif { font: 400 28px Georgia, "Times New Roman", serif; fill: #f6ead2; }
+      .sub { font: 400 20px "Segoe UI", Helvetica, Arial, sans-serif; fill: #c3d0df; }
+      .h { font: 600 20px "Segoe UI", Helvetica, Arial, sans-serif; fill: #ffffff; }
+      .b { font: 400 16px "Segoe UI", Helvetica, Arial, sans-serif; fill: #b4c4d6; }
+      .s { font: 400 14px "Segoe UI", Helvetica, Arial, sans-serif; fill: #9fb2c8; }
+      .mono { font: 400 16px Consolas, "Courier New", monospace; fill: #dbe6f2; }
+      .gold { fill: #e8c887; } .blue { fill: #7cc4ff; } .cream { fill: #f6ead2; } .dim { fill: #6f8298; }
+    </style>
+  </defs>
+  <rect width="1440" height="860" rx="28" fill="url(#night)"/>
+  <text x="720" y="62" class="kick gold" text-anchor="middle">MUNARIUM · CODE MODE</text>
+  <text x="720" y="122" class="title" text-anchor="middle">Inside one run</text>
+  <text x="720" y="162" class="sub" text-anchor="middle">The worked example: count the queued or ready rows for each dome</text>
+  <line x1="420" y1="192" x2="706" y2="192" stroke="#8b6938" stroke-width="1.2" stroke-linecap="round"/>
+  <line x1="734" y1="192" x2="1020" y2="192" stroke="#8b6938" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M720 185 l7 7 l-7 7 l-7 -7 z" fill="none" stroke="#e8c887" stroke-width="1.4"/>
+  <rect x="60" y="222" width="400" height="400" rx="18" fill="url(#panel)" stroke="#27506f" stroke-width="1.5"/>
+  <text x="92" y="264" class="kick blue">1 · TABLE BYTES, HELD ONCE</text>
+  <text x="118" y="312" class="mono dim" style="font-size:18px">"dome","state"</text>
+  <text x="118" y="350" class="mono" style="font-size:18px">"west","queued"</text>
+  <text x="412" y="350" class="s" text-anchor="end">read</text>
+  <text x="118" y="388" class="mono" style="font-size:18px">"east","queued"</text>
+  <text x="412" y="388" class="s" text-anchor="end">read</text>
+  <rect x="84" y="401" width="352" height="36" rx="8" fill="#2a2a22" stroke="#e8c887" stroke-width="1.4"/>
+  <path d="M96 413 l10 6 l-10 6 z" fill="#e8c887"/>
+  <text x="118" y="426" class="mono" style="font-size:18px">"west","ready"</text>
+  <text x="412" y="426" class="s gold" text-anchor="end">reading</text>
+  <text x="118" y="464" class="mono" style="font-size:18px">"west","done"</text>
+  <line x1="92" y1="500" x2="428" y2="500" stroke="#27506f" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M100 523 l5 5 l-5 5 l-5 -5 z" fill="#7cc4ff"/>
+  <text x="118" y="534" class="b">The hash is verified before the run</text>
+  <path d="M100 551 l5 5 l-5 5 l-5 -5 z" fill="#7cc4ff"/>
+  <text x="118" y="562" class="b">A row is decoded only when it is read</text>
+  <path d="M100 579 l5 5 l-5 5 l-5 -5 z" fill="#7cc4ff"/>
+  <text x="118" y="590" class="b">The function cannot change the table</text>
+  <text x="495" y="400" class="s cream" text-anchor="middle">one row</text>
+  <text x="495" y="419" class="s cream" text-anchor="middle">at a time</text>
+  <line x1="468" y1="434" x2="522" y2="434" stroke="#e8c887" stroke-width="2.2" stroke-linecap="round" marker-end="url(#ag)"/>
+  <rect x="530" y="222" width="380" height="400" rx="18" fill="url(#gold-panel)" stroke="#8b6938" stroke-width="1.5"/>
+  <text x="562" y="264" class="kick gold">2 · THE AGENT’S FUNCTION</text>
+  <rect x="554" y="286" width="332" height="44" rx="22" fill="#14202b" stroke="#e8c887" stroke-width="1.2"/>
+  <text x="720" y="314" class="mono" text-anchor="middle">{ dome: "west", state: "ready" }</text>
+  <line x1="720" y1="336" x2="720" y2="362" stroke="#e8c887" stroke-width="2.2" stroke-linecap="round" marker-end="url(#ag)"/>
+  <text x="562" y="394" class="h" style="font-size:18px">For each row:</text>
+  <text x="562" y="422" class="b">if the state is queued or ready,</text>
+  <text x="562" y="446" class="b">add one to that dome’s count.</text>
+  <line x1="562" y1="472" x2="878" y2="472" stroke="#8b6938" stroke-width="1.2" stroke-linecap="round"/>
+  <text x="562" y="504" class="kick gold" style="font-size:11px">RUNNING COUNT</text>
+  <rect x="562" y="520" width="152" height="64" rx="10" fill="#1b2a36" stroke="#8b6938" stroke-width="1"/>
+  <text x="580" y="560" class="b cream" style="font-size:18px">west</text>
+  <text x="696" y="562" class="serif gold" text-anchor="end">2</text>
+  <rect x="726" y="520" width="152" height="64" rx="10" fill="#1b2a36" stroke="#8b6938" stroke-width="1"/>
+  <text x="744" y="560" class="b cream" style="font-size:18px">east</text>
+  <text x="860" y="562" class="serif gold" text-anchor="end">1</text>
+  <text x="562" y="606" class="s">Runs once. No tools, network or clock.</text>
+  <text x="955" y="400" class="s cream" text-anchor="middle">one JSON</text>
+  <text x="955" y="419" class="s cream" text-anchor="middle">value</text>
+  <line x1="918" y1="434" x2="992" y2="434" stroke="#e8c887" stroke-width="2.2" stroke-linecap="round" marker-end="url(#ag)"/>
+  <rect x="1000" y="222" width="380" height="400" rx="18" fill="url(#panel)" stroke="#27506f" stroke-width="1.5"/>
+  <text x="1032" y="264" class="kick blue">3 · THE RESULT</text>
+  <rect x="1024" y="286" width="332" height="56" rx="10" fill="#0b1c2e" stroke="#7cc4ff" stroke-width="1.2"/>
+  <text x="1190" y="321" class="mono" text-anchor="middle" style="font-size:19px">{ "east": 1, "west": 2 }</text>
+  <rect x="1024" y="358" width="156" height="34" rx="17" fill="#2a2a22" stroke="#e8c887" stroke-width="1.2"/>
+  <text x="1102" y="381" class="mono gold" text-anchor="middle" style="font-size:15px">derived: true</text>
+  <text x="1196" y="381" class="s">not a verified fact</text>
+  <line x1="1032" y1="414" x2="1348" y2="414" stroke="#27506f" stroke-width="1.2" stroke-linecap="round"/>
+  <text x="1032" y="446" class="kick blue" style="font-size:11px">RETURNED WITH IT</text>
+  <path d="M1040 467 l5 5 l-5 5 l-5 -5 z" fill="#7cc4ff"/>
+  <text x="1058" y="478" class="b cream">Artifact hash</text>
+  <text x="1348" y="478" class="s" text-anchor="end">which table was read</text>
+  <path d="M1040 497 l5 5 l-5 5 l-5 -5 z" fill="#7cc4ff"/>
+  <text x="1058" y="508" class="b cream">Program hash</text>
+  <text x="1348" y="508" class="s" text-anchor="end">which function ran</text>
+  <path d="M1040 527 l5 5 l-5 5 l-5 -5 z" fill="#7cc4ff"/>
+  <text x="1058" y="538" class="b cream">Result hash</text>
+  <text x="1348" y="538" class="s" text-anchor="end">what it returned</text>
+  <path d="M1040 557 l5 5 l-5 5 l-5 -5 z" fill="#7cc4ff"/>
+  <text x="1058" y="568" class="b cream">Coverage</text>
+  <text x="1348" y="568" class="s" text-anchor="end">rows excluded or masked</text>
+  <text x="1032" y="606" class="s">The same inputs always give the same result.</text>
+  <rect x="60" y="650" width="315" height="150" rx="14" fill="url(#panel)" stroke="#27506f" stroke-width="1.5"/>
+  <text x="84" y="686" class="kick gold">FUEL</text>
+  <text x="351" y="686" class="kick dim" text-anchor="end" style="font-size:10px">LIMIT</text>
+  <rect x="84" y="700" width="267" height="10" rx="5" fill="#0b1c2e" stroke="#27506f"/>
+  <rect x="84" y="700" width="112" height="10" rx="5" fill="#e8c887"/>
+  <path d="M351 694 v22" stroke="#f6ead2" stroke-width="2"/>
+  <text x="84" y="744" class="s cream">Counts the instructions run. The same</text>
+  <text x="84" y="766" class="s">function stops at the same point anywhere.</text>
+  <rect x="395" y="650" width="315" height="150" rx="14" fill="url(#panel)" stroke="#27506f" stroke-width="1.5"/>
+  <text x="419" y="686" class="kick gold">MEMORY</text>
+  <text x="686" y="686" class="kick dim" text-anchor="end" style="font-size:10px">LIMIT</text>
+  <rect x="419" y="700" width="267" height="10" rx="5" fill="#0b1c2e" stroke="#27506f"/>
+  <rect x="419" y="700" width="80" height="10" rx="5" fill="#e8c887"/>
+  <path d="M686 694 v22" stroke="#f6ead2" stroke-width="2"/>
+  <text x="419" y="744" class="s cream">128 MiB in the sandbox by default.</text>
+  <text x="419" y="766" class="s">Keeping every row can reach it.</text>
+  <rect x="730" y="650" width="315" height="150" rx="14" fill="url(#panel)" stroke="#27506f" stroke-width="1.5"/>
+  <text x="754" y="686" class="kick gold">OUTPUT</text>
+  <text x="1021" y="686" class="kick dim" text-anchor="end" style="font-size:10px">LIMIT</text>
+  <rect x="754" y="700" width="267" height="10" rx="5" fill="#0b1c2e" stroke="#27506f"/>
+  <rect x="754" y="700" width="32" height="10" rx="5" fill="#e8c887"/>
+  <path d="M1021 694 v22" stroke="#f6ead2" stroke-width="2"/>
+  <text x="754" y="744" class="s cream">32 KiB by default,</text>
+  <text x="754" y="766" class="s">including any error text.</text>
+  <rect x="1065" y="650" width="315" height="150" rx="14" fill="url(#panel)" stroke="#27506f" stroke-width="1.5"/>
+  <text x="1089" y="686" class="kick gold">CLOCK</text>
+  <text x="1356" y="686" class="kick dim" text-anchor="end" style="font-size:10px">LIMIT</text>
+  <rect x="1089" y="700" width="267" height="10" rx="5" fill="#0b1c2e" stroke="#27506f"/>
+  <rect x="1089" y="700" width="53" height="10" rx="5" fill="#e8c887"/>
+  <path d="M1356 694 v22" stroke="#f6ead2" stroke-width="2"/>
+  <text x="1089" y="744" class="s cream">10 seconds by default.</text>
+  <text x="1089" y="766" class="s">A backstop, not the main limit.</text>
+  <text x="720" y="836" class="s" text-anchor="middle">Bar levels are illustrative. No limit has been measured.</text>
+</svg>

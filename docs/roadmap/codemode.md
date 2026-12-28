@@ -1,20 +1,78 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Code Mode for read-only evidence
 
-**Implement both options and enable both by default.** An administrator can turn either one off independently in the [Server admin console](#server-policy-in-the-admin-console). Both answer the same question about sealed evidence. The difference is where the rows travel.
+**Add one Server MCP tool, `compute_evidence`, that runs a short JavaScript function written by an agent against one sealed evidence table.** The agent first asks for a description of the table, then sends a function. The function runs in a separate sandbox with no tools, network, clock or credentials, and Server returns its result.
 
-- **[A · Client](#option-a--a-helper-in-the-client)** ships a checked reader, a reviewed count helper and fixtures in the [Python client](../../clients/python/README.md). A trusted application reads pages over REST or MCP and counts locally. Only the checked summary goes to the model.
-- **[B · Server](#option-b--a-read-only-server-tool)** ships a read-only MCP tool, `compute_evidence`. Server applies a typed rule and returns a count with provenance. This works for hosts that cannot install a helper and avoids sending the rows across the network.
+The tool is meant for tables too large for an agent to read a page at a time: **up to 100,000 rows by default, and up to 1,000,000 rows where an operator allows it**. It is **off by default**.
 
-Both counts work without generated code. Running an agent's JavaScript is a separate, optional extension that stays off by default in both places.
+**Code Mode is planned for [release 1.7.0](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets).** The maintainer set that on 27 December 2026. The standard profile ships in 1.7.0, and the large profile follows in [1.7.3](PRIORITIES.md#release-173-large-tables-large-documents-and-a-supported-platform). The tool may be switched on only after its [release checks](#before-the-tool-can-be-released) pass. Existing interfaces were checked against Munarium `476786b` on 27 December 2026. Nothing here has been built or benchmarked, and every limit is a starting point for testing.
 
-This roadmap proposal sits outside the current 1.7 build sequence. The existing interfaces were checked against Munarium `476786b` on 27 December 2026. The controls and both implementations are planned. Neither path has been benchmarked here.
+## How it works at a glance
 
-[Cloudflare Code Mode](https://developers.cloudflare.com/agents/tools/codemode/) lets a model write a function against typed tools. Its [hosted executor](https://developers.cloudflare.com/agents/tools/codemode/how-it-works/) isolates the code and mediates tool calls. Borrow the idea of computing near the data and returning only the result. With six Server tools, shrinking the catalog is a weak reason to introduce a runtime. This design gives a program one table and **no tools**.
+![Two panels compare reading a sealed table of 100,000 rows. Today, an agent makes 500 calls of 200 rows each, every row passes through the model, and Server reads the whole table again on each call. With Code Mode, the agent makes two calls: describe returns the columns and hash, and run sends a short function to a compute worker beside the table. Only the result returns to the model.](images/codemode-overview.png)
 
-## One question, two places to count
+1. The agent calls `describe`. It gets the table's columns, hash and limits. No rows are read.
+2. The agent writes a short function and calls `run`.
+3. Server checks access. It then hands the table and the function to a separate worker that has no credentials and no network.
+4. The worker runs the function once and returns one JSON value.
+5. Server checks the result, records the run and returns the result marked as `derived`.
 
-An observatory asks, “How many rows for the west dome are queued or ready?” Its approved export is a sealed table. These are the complete fictional CSV bytes in UTF-8 with LF after every line, including the last.
+## The problem
+
+An agent that needs a number from a sealed evidence table has one option today: read every row with `get_evidence` and count in its own context. That is slow, costs tokens and is easy to get wrong.
+
+| Rows in the table | MCP calls today, 200 rows each | MCP calls at the proposed 1,000 rows each |
+|---:|---:|---:|
+| 2,000 | 10 | 2 |
+| 100,000 | 500 | 100 |
+| 1,000,000 | 5,000 | 1,000 |
+
+Each call also makes Server [read and scan the whole table again](../../server/src/munarium-server/src/evidence_api.rs).
+
+Better paging solves the small tables. It does not solve the large ones, because every row still has to pass through the model. That is why this proposal is sized for large tables.
+
+Code Mode moves the computation to the data. The interaction follows [Cloudflare Code Mode](https://developers.cloudflare.com/agents/tools/codemode/), where a model sees typed declarations and writes code against them. This design gives the code **one table and no tools**, and adds its own rules for errors.
+
+## What comes first
+
+Three improvements help every caller, with or without Code Mode. They are the first work in 1.7.0, and part of the [application API work](application-apis.md#u7-evidence-row-reads):
+
+- **UX11:** faster and larger evidence pages, and a correct row reader.
+- **UX12:** client libraries that fail on an incomplete page instead of counting short.
+- **UX13:** a measurement of how often agents read whole tables.
+
+## Before the tool can be released
+
+Placing Code Mode in 1.7.0 settles whether to build it. These checks still decide whether the tool may be switched on in a release:
+
+1. **Paging is fixed first.** UX11, UX12 and UX13 ship before the tool, in the same release.
+2. **The exception is written down.** [CM1](#work-units) records the exception for agent-written code, the scope, the tool set and the result contract, before any Code Mode code.
+3. **The sandbox can be built.** A short trial ([CM2](#work-units)) must show that the worker meets the limits and isolation described here.
+4. **The containment review passes** ([CM4](#work-units)).
+5. **Agents get right answers.** The accuracy evaluation ([CM7](#work-units)) passes with real clients.
+
+The UX13 measurement no longer decides whether to build the tool. It sets the default limits and supplies real questions for CM7. It also shows how many tables are too large for the standard profile, which is the case for the large profile in 1.7.3.
+
+**Reviewed features still come first.** A Matrix [`MetricView` or `DataView`](../../matrix/docs/guides/mode-b-query.md) already groups and totals data at the source. [Bounded evidence reads](application-apis.md#bounded-evidence-reads) could add typed filters and counts. Both are safer than running code. Use them where they answer the question.
+
+```mermaid
+flowchart TD
+    accTitle: Checks before Code Mode is released
+    accDescr: The paging fixes ship first and the exception is recorded. The worker trial must pass before the worker and the tool are built. The containment review and the accuracy evaluation must both pass before the tool may be enabled in a release. A failed trial sends the design back for change. A failed review or evaluation holds the tool back until the finding is fixed.
+    A["Ship the paging fixes: UX11 to UX13"] --> B["CM1: record the exception"]
+    B --> C{"CM2: does the sandbox trial meet the limits and isolation?"}
+    C -- No --> R1(["Change the design and repeat the trial"])
+    C -- Yes --> D["Build the worker and the tool: CM3, CM5 and CM6"]
+    D --> E{"CM4: does the containment review pass?"}
+    E -- No --> R2(["Hold the tool back and fix the finding"])
+    E -- Yes --> F{"CM7: does the accuracy evaluation pass?"}
+    F -- No --> R2
+    F -- Yes --> G(["The tool may be enabled in 1.7.0"])
+```
+
+## One worked example
+
+An observatory asks, "Break down all queued or ready rows by dome." The approved export is a sealed table. These are the complete fictional CSV bytes in UTF-8, with a line feed after every line, including the last.
 
 ```csv
 "dome","state"
@@ -24,455 +82,446 @@ An observatory asks, “How many rows for the west dome are queued or ready?” 
 "west","done"
 ```
 
-**Answer — 2 of 4 rows.** Data offsets 0 and 2 match. For the follow-up “Break down all queued or ready rows by dome”, the answer is west 2, east 1. The counts describe this artifact only. Repeated rows count separately. Neither answer is a new seal or a claim about the live queue.
-
-```mermaid
-flowchart TB
-    M["Model<br/>Question and approved fields"]
-    subgraph Client["Client trust boundary"]
-        H["Trusted host<br/>Consent, binding and release"]
-        A["A · Local count<br/>Fixed or typed count, optional worker"]
-    end
-    subgraph Server["Server trust boundary"]
-        R["Current evidence reads<br/>REST or MCP"]
-        B["B · Proposed MCP computation<br/>Admission and result checks"]
-        W["Optional program worker<br/>No network or credentials"]
-        E["Authorized sealed CSV<br/>Access log"]
-    end
-    M -->|Arguments or program| H
-    H -->|Checked summary only| M
-    H -->|Option A| A
-    A -->|Manifest and page requests| R
-    R -->|Rows across network| A
-    A -->|Count and proof| H
-    R --> E
-    H -->|Option B · One bound request| B
-    B --> E
-    B -->|Rows and program| W
-    W -->|Row labels| B
-    B -->|Count and proof across network| H
-    accTitle: Two places to count the same rows
-    accDescr: In A the client receives pages and counts locally. In B the Server receives a rule and optional program and sends back a checked count. Only the client decides what the model sees.
-```
-
-Both paths start with a trusted client. Obtain the user's consent for the source, rule and destination. Bind one known evidence ID and expected artifact hash outside the model. Send the model only approved field descriptions and values. Keep the bearer, source mapping and protected evidence references in the host. Model output is a suggestion. Check it against the approved request before using it.
-
-| Boundary | A · Caller computes | B · Server computes |
-|---|---|---|
-| Across the service connection | Manifest and all pages to the application | Bound reference and rule, optionally source code, to Server. Only a derived result with provenance comes back. |
-| Across the model boundary | Approved summary or safe status | Same. Returning the whole protocol envelope to the model would defeat the policy. |
-| Authority | Server checks every read. The application controls its budget, any worker and display. | Server also controls computation, cleanup and release to the caller. The client still checks the recipient before display. |
-
-## Server policy in the admin console
-
-Add a **Code Mode** section to Server configuration with two independent switches, **Client computation (A)** and **Server computation (B)**. Apply these settings across the deployment. Show which paths a selected caller can actually use alongside the saved settings. For example, B can be on while MCP is disabled. Show that prerequisite in the console and leave MCP disabled.
-
-| Client (A) | Server (B) | What an authorized caller can do |
-|---|---|---|
-| On | On | **Default.** Choose the local helper or the Server tool before starting a count. |
-| On | Off | Count locally. Omit `compute_evidence` from every listing and refuse direct calls. |
-| Off | On | Request a Server count. Hide the managed helper and refuse its reads. |
-| Off | Off | Run neither Code Mode path. Ordinary authorized evidence reads remain available. |
-
-Initialize both switches to on at installation or the first upgrade that introduces them. Preserve saved choices across restarts and upgrades. Only an authorized administrator can save a change. Follow the [reviewed console write](core.md#mcp-tool-sets) process. Check the expected version to prevent lost updates, record the decision ID, administrator, time and old and new values, then apply the change without a restart.
-
-### Enforcing the switches
-
-1. **Select a path.** The trusted host asks the deployment broker which paths are eligible for this user and source. Intersect Server policy with the client's capabilities, the user's grants and the available transports. Choose [where to count](#choosing-where-to-count) before requesting access. If the requested path is unavailable, explain why to the authorized caller. Never silently move the rows or retry on the other path.
-2. **Bind the request.** Extend short-lived capabilities with a Code Mode purpose, the selected path, the evidence ID and that path's policy revision. The broker checks current Server policy before issuance. Require these claims for managed calls. They can only narrow the caller's existing authority. The helper must never substitute an ordinary read credential. Keep these claims out of model-supplied arguments.
-3. **Enforce on Server.** For A, check the grant and current A revision on both REST and MCP reads, including every page and the final manifest check. For B, filter discovery and check B again at dispatch and release, even for a cached tool name. Reject a grant for the wrong path or source. Require the trusted host to confirm current permission before displaying the result.
-4. **Handle changes during a run.** A save advances the revision of each changed path. Stop admitting work under its old revision and cancel affected work where possible. Withhold pending results and discard buffered rows on a failed check. A replica that cannot verify current policy must refuse managed work. Never treat missing policy as a new installation. Re-enabling a path requires a fresh grant. A change to A alone leaves active B grants intact, and vice versa.
-
-**What turning off A means.** Server can stop issuing and honoring grants for the managed helper. It cannot stop someone who has ordinary row access from counting those rows independently or recall data already delivered. To keep rows off a device, restrict raw access separately as described under [tool placement](#tool-placement). An older Server without verifiable policy supports ordinary reads only for the new client.
-
-## What an MCP client can call
-
-The [operator guide](../../server/docs/ops/mcp.md) and [handler](../../server/src/munarium-server/src/mcp.rs) describe the current Server. The HTTP path selects a service, the JSON-RPC method selects a protocol operation and `params.name` selects a tool.
-
-| Layer | Existing calls used by A | Proposed additions for B |
-|---|---|---|
-| HTTP | Enable `MUNARIUM_MCP=enabled` for `POST /mcp` on the REST listener. Otherwise the route is absent. One JSON-RPC 2.0 message per POST, unary JSON replies. GET and DELETE return 405. | Use `POST /mcp/evidence` under the planned tool-set routing. No dedicated execution URL, port, REST operation or gRPC method. See [tool placement](#tool-placement). |
-| Protocol | `server/discover` on the modern revision or `initialize` on the legacy revision. Both support `ping`, `tools/list` and `tools/call`. Only the tools capability is advertised. | No extra method, session, streaming, resource, task or prompt capability. |
-| Catalog | With `mcp` and `query`, `list` enumerates collections or runbooks, `search` retrieves, `ask` can generate, `get_session` reads and `close_session` closes. With `mcp` and `evidence_read`, `get_evidence` reads a sealed manifest or row page. | Add only `compute_evidence`, gated separately. Keep all six existing schemas and behaviors. |
-
-`tools/list` discovers tools. The tool named `list` does something else. Neither lists evidence IDs. `mcp` alone permits discovery with an empty tool list. An authorized deployment broker issues short-lived tenant-bound capabilities. Static role credentials cannot enter MCP. Keep the existing checks on origin, subject, clearance, compartments, retention and scope. Enable `MUNARIUM_TOKEN_REVOCATION_CHECK=true` on **every** serving replica and prove it works. Otherwise revocation can wait until expiry.
-
-### Connect and discover
-
-Use TLS and the approved URL. Send `Authorization: Bearer <capability>`, `Content-Type: application/json` and `Accept: application/json, text/event-stream`. The following bodies are separate requests.
-
-**[2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)** is stateless. Set `MCP-Protocol-Version: 2026-07-28` and `Mcp-Method` equal to the body method on every request. For `tools/call` also set `Mcp-Name` to the tool name. Include version and client capabilities in every request. [Discovery](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) is optional. Use it to check supported versions and capabilities, then inspect the actual tools.
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "method": "server/discover",
-  "params": {
-    "_meta": {
-      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-      "io.modelcontextprotocol/clientCapabilities": {}
-    }
-  }
-}
-```
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "method": "tools/list",
-  "params": {
-    "_meta": {
-      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-      "io.modelcontextprotocol/clientCapabilities": {}
-    }
-  }
-}
-```
-
-**[2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)** starts with `initialize` carrying `protocolVersion`, `capabilities` and `clientInfo`. Verify the selected version, then send `notifications/initialized`. Use [the negotiated version header](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) on subsequent POSTs including the notification. No MCP session ID is issued. Send `tools/list` with empty params. Legacy calls below omit the modern headers and metadata except for `MCP-Protocol-Version: 2025-11-25`.
-
-Inspect the listing under the actual bearer and URL. Check the advertised forms and pinned schemas. Never infer availability from version alone. The [compiled catalog](../../server/src/munarium-server/src/mcp_tools.rs) publishes input schemas today. Responses are private and uncached. Direct calls must pass the same gates even when the client skips discovery.
-
-## Option A · A helper in the client
-
-When A is available, the host registers one local function, for example `countWaiting(dome)`. The trusted implementation binds the reference and the fixed statuses. It can compute the answer without asking the model to choose pages or evaluate rows.
-
-1. Read `GET /v1/evidence/{id}` with `evidence_read` or call `get_evidence` with only `evidence_id` in its arguments. Require an authorized, committed manifest matching the binding and the [coverage checks](#evidence-and-release). Stop if the caller lacks permission to read the whole artifact.
-2. Request `GET /v1/evidence/{id}/rows?from=0&limit=1000`, or use the following legacy MCP call. REST clamps the limit to 1,000. MCP rejects limits above 200.
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 3,
-  "method": "tools/call",
-  "params": {
-    "name": "get_evidence",
-    "arguments": {
-      "evidence_id": "ev-1a2b3c4d5e6f478890abcdef12345678",
-      "rows": {
-        "cursor": 0,
-        "limit": 200
-      }
-    }
-  }
-}
-```
-
-3. Require explicit `evidence_id`, `from`, `rows`, `has_more` and a stable numeric `total` before client defaults. Start at zero. Require progress and each next offset to equal `from + len(rows)`. MCP also requires that value in `next_cursor` while more rows remain. Pass it as `rows.cursor`. At the end require `has_more=false`, a null MCP cursor and the exact total. A complete empty table yields zero. A gap, missing total or oversize error yields no count.
-4. Compare the two fields as exact strings and count locally. Recheck the manifest under current authority. Release the count, coverage and permitted citation only after the host has checked the destination and logged the decision. Close reads and discard buffers on every exit. A failed page invalidates the entire result.
-
-### Where to start in Python
-
-Follow the request shapes of [`ServerApiClient.get_manifest` and `get_rows`](../../clients/python/src/munarium_client/server_api.py). Keep the example outside the generated file. The [evidence package reader](../../clients/python/src/munarium_client/evidence_package/_reads.py) already checks a single window and tries to reconstruct the CSV. The count helper needs to follow every page and withhold the count if verification fails.
-
-Check the raw response before constructing the [Python response model](../../clients/python/src/munarium_client/models.py). It defaults missing `from`, `rows` and `has_more` to zero, an empty list and false. The [HTTP reader](../../clients/python/src/munarium_client/_server_api.py) also permits up to 256 MiB per response. Add an opt-in check in the read loop that charges each chunk against the remaining [whole-request budget](#initial-limits-to-test) before buffering it. Checking the size after `get_rows` returns is too late. Disable transparent retries on transports that use [`read_retries`](../../clients/python/src/munarium_client/_options.py). Keep existing defaults for other callers.
-
-Use the four-row example with a page limit of two as the first test. Both pages start at data offsets, excluding the header.
-
-| What the helper receives | Running matches | What it may release |
-|---|---:|---|
-| Rows 0 and 1, more rows available | 1 | Nothing yet |
-| Rows 2 and 3, total 4, no more rows | 2 | Nothing until it verifies the artifact and rechecks access |
-| Same authorized manifest, destination permitted and decision logged | 2 | 2 of 4 with a reference to the verified source |
-
-Repeat with a second page starting at 3, a missing `has_more` and a refusal on the final manifest read, one fault at a time. Each must suppress the entire count. A verified table containing only east-dome rows is the control for a genuine zero.
-
-If users repeatedly vary conditions, first let the helper accept the [typed rule](#typed-count) below. Evaluate it directly in the client. If a program later qualifies, the client starts the [isolated worker](#the-optional-program-worker) locally, supplies checked fields and verifies its output before the final manifest check. All three use the same evidence operations with the A grant. No new MCP tool is needed for A. An MCP-only client that can install this helper can still use A.
-
-## Option B · A read-only Server tool
-
-### Tool placement
-
-Propose `compute_evidence` with one dedicated handler for one sealed table. Require `mcp`, `evidence_read` and a new `evidence_compute` scope. An upgrade cannot silently grant compute to existing readers. Computing returns less data, but `evidence_read` still permits native reads. **This is not a counts-only permission.** Where clients must never receive rows, keep the bearer behind a trusted gateway that enforces that restriction independently or decline the workload.
-
-Use the following placement and record the shared contract decisions before implementation.
-
-- Use the [planned tool sets](core.md#mcp-tool-sets) as a prerequisite for B. Include a default `evidence` set with `get_evidence` and `compute_evidence` on `POST /mcp/evidence`. Leave the six tools and spare slot in `research` on `POST /mcp` unchanged. Check the set claim, operation scopes and source policy at listing and dispatch. Existing credentials without a set claim still reach only `research`. Turning B off removes only `compute_evidence` from the caller's view. Never merge listings.
-- Record the scope and wire semantics through the shared decision and contract process. Document the intentional MCP-only interface. The [closed mapping rule](../../server/docs/design/mcp-analysis.md#3-design-rules) still applies. The tool cannot select an HTTP route, RPC method, SQL query, connector or another tool. The typed rule below is a closed object with fixed operators. Ask maintainers to confirm that it meets the roadmap restriction on free-form query languages. Accepting a JavaScript program requires an explicit exception.
-- Keep `search`, `ask`, sessions, discovery, live queries, ledger access, ingestion, sealing, publication, index changes, provider calls and administration outside the computation. No paid generation or effects. Read-only still incurs durable admission, access logs, accounting and CPU time.
-
-### Typed count
-
-Use the [Server computation switch](#server-policy-in-the-admin-console) as the single B setting. When B is available, advertise only the `count` form by default. The proposed `tools/list` entry names `compute_evidence` and carries `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`. Treat annotations as hints, never as authorization. Use a closed input object with all fields shown below required. This legacy example needs no worker.
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 4,
-  "method": "tools/call",
-  "params": {
-    "name": "compute_evidence",
-    "arguments": {
-      "mode": "count",
-      "evidence_id": "ev-1a2b3c4d5e6f478890abcdef12345678",
-      "artifact_hash": "sha256:aafbc5cfa050a10f80bc3fd1ffafb96c475486ede71c4fd2c877b66b413bb2af",
-      "rule": {
-        "dome": ["west"],
-        "state": ["queued", "ready"]
-      },
-      "output": "count"
-    }
-  }
-}
-```
-
-For a small first profile, accept one `evidence_id` of 1–256 UTF-8 bytes, the expected `sha256:` digest with 64 lower-case hex digits, and a `rule` mapping one to eight approved field names to lists of one to eight distinct allowed strings. Bound names and values to 64 ASCII bytes each. Require exact membership within each list and conjunction across fields. Map names to approved stable column IDs under a versioned binding. Allow only `output: "count"` for this form. Reject duplicate keys, unknown fields, unsupported types and any source text in count mode. Keep schemas static and tenant data out of descriptions.
-
-The trusted handler applies the rule once as it scans the table. It would return `matched: 2` and `rows: 4` in the projection below with `mode: "count"` and no program digest. This is the simplest Server implementation to test. It removes row transfers without executing model-authored code.
-
-### Optional program
-
-For B, require the Server computation switch **and** a separately approved opt-in, proposed as `MUNARIUM_MCP_COMPUTE_PROGRAMS=enabled`. Add a second closed form to the same tool's `inputSchema`. Require `mode: "program"`, the same binding and typed rule, a `program` string and `output` equal to `count` or `by_dome` for this profile. Require an explicit program grant in deployment policy. Check it again on direct calls. A local worker likewise needs A and a separate client program opt-in.
-
-The client supplies TypeScript declarations as guidance. Field names and permitted values come from the approved binding. This example uses two non-null string columns.
-
-```ts
-type Dome = "east" | "west"
-type State = "queued" | "ready" | "done"
-type Row = { dome: Dome, state: State }
-type Rule = { dome: Dome[], state: State[] }
-type Program = (rows: Row[], rule: Rule) => (Dome | null)[]
-```
-
-The agent writes one plain JavaScript function. Each result position names the matching dome or marks a nonmatch. The agent cannot choose a second source.
-
-```js
-(rows, rule) => rows.map(r =>
-  rule.dome.includes(r.dome) && rule.state.includes(r.state)
-    ? r.dome : null
-)
-```
-
-For the modern request use `Mcp-Method: tools/call` and `Mcp-Name: compute_evidence`. The host supplies the binding and confirms the rule independently of the program.
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 5,
-  "method": "tools/call",
-  "params": {
-    "_meta": {
-      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-      "io.modelcontextprotocol/clientCapabilities": {}
-    },
-    "name": "compute_evidence",
-    "arguments": {
-      "mode": "program",
-      "evidence_id": "ev-1a2b3c4d5e6f478890abcdef12345678",
-      "artifact_hash": "sha256:aafbc5cfa050a10f80bc3fd1ffafb96c475486ede71c4fd2c877b66b413bb2af",
-      "rule": {
-        "dome": ["west"],
-        "state": ["queued", "ready"]
-      },
-      "output": "count",
-      "program": "(rows, rule) => rows.map(r =>\n  rule.dome.includes(r.dome) && rule.state.includes(r.state)\n    ? r.dome : null\n)"
-    }
-  }
-}
-```
-
-The worker should return `["west",null,"west",null]`. For the follow-up include both domes in the rule and request `by_dome`. The expected vector becomes `["west","east","west",null]`. The owner checks length, order and every label against the typed rule and original rows, then computes `groups: {"east":1,"west":2}` and `matched: 3` itself. Only approved group names are allowed.
-
-**The owner can already compute both answers.** This program adds a possible authoring convenience and no new verified fact. Extending the typed count with grouping would likely be cheaper. Do that if it meets demand. Arbitrary guest output cannot be verified this way and is out of scope.
-
-### Success and refusal on the wire
-
-Use the existing projection and problem envelopes. Returning `invocation_id` in the success projection is new. Existing evidence reads do not return that audit link. Publish a [tool output schema](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) for the new tool covering both structured variants, including valid native problems. Keep JSON text and `structuredContent` equivalent for [legacy clients](https://modelcontextprotocol.io/specification/2025-11-25/server/tools). The example ID, logical hash, invocation and build version are illustrative. The artifact and program digests use the bytes above, with LF between program lines and no trailing program newline.
-
-A complete modern reply to request 5 could look like this.
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 5,
-  "result": {
-    "resultType": "complete",
-    "_meta": {
-      "io.modelcontextprotocol/serverInfo": {
-        "name": "munarium-server",
-        "version": "0.0.0-example"
-      },
-      "io.munarium/result": "projection"
-    },
-    "isError": false,
-    "structuredContent": {
-      "profile": "count-v1",
-      "invocation_id": "mci-123456780abc71238abc123456789abc",
-      "evidence_id": "ev-1a2b3c4d5e6f478890abcdef12345678",
-      "artifact_hash": "sha256:aafbc5cfa050a10f80bc3fd1ffafb96c475486ede71c4fd2c877b66b413bb2af",
-      "logical_result_hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
-      "program_sha256": "sha256:372be9d757c83797defe319618fb9227d82e4e5ba98203ab082cba1b394afee3",
-      "rows": 4,
-      "matched": 2,
-      "complete": true,
-      "mode": "program",
-      "rule": {
-        "dome": ["west"],
-        "state": ["queued", "ready"]
-      },
-      "output": "count"
-    },
-    "content": [
-      {
-        "type": "text",
-        "text": "{\"profile\":\"count-v1\",\"invocation_id\":\"mci-123456780abc71238abc123456789abc\",\"evidence_id\":\"ev-1a2b3c4d5e6f478890abcdef12345678\",\"artifact_hash\":\"sha256:aafbc5cfa050a10f80bc3fd1ffafb96c475486ede71c4fd2c877b66b413bb2af\",\"logical_result_hash\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"program_sha256\":\"sha256:372be9d757c83797defe319618fb9227d82e4e5ba98203ab082cba1b394afee3\",\"rows\":4,\"matched\":2,\"complete\":true,\"mode\":\"program\",\"rule\":{\"dome\":[\"west\"],\"state\":[\"queued\",\"ready\"]},\"output\":\"count\"}"
-      }
-    ]
-  }
-}
-```
-
-Alternatively, an incomplete table would yield a tool failure inside HTTP 200. `evidence-incomplete` is a proposed problem slug. `resultType: "complete"` means the RPC finished, even here.
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 5,
-  "result": {
-    "resultType": "complete",
-    "_meta": {
-      "io.modelcontextprotocol/serverInfo": {
-        "name": "munarium-server",
-        "version": "0.0.0-example"
-      },
-      "io.munarium/result": "problem",
-      "io.munarium/problem": "evidence-incomplete"
-    },
-    "isError": true,
-    "structuredContent": {
-      "type": "https://munarium.ioka.io/problems/evidence-incomplete",
-      "status": 422,
-      "title": "Incomplete evidence",
-      "detail": "Cannot establish full coverage."
-    },
-    "content": [
-      {
-        "type": "text",
-        "text": "{\"type\":\"https://munarium.ioka.io/problems/evidence-incomplete\",\"status\":422,\"title\":\"Incomplete evidence\",\"detail\":\"Cannot establish full coverage.\"}"
-      }
-    ]
-  }
-}
-```
-
-For legacy results omit `resultType` and the modern `serverInfo` metadata entry. Preserve `isError`, the Munarium metadata, structured content and text. Check the raw envelope before any client unwraps it.
-
-- **Transport.** Distinguish missing routes, HTTP 401/403 and overload from tool errors. No work can be inferred from a timeout.
-- **Protocol.** Reject a mismatched JSON-RPC ID or unexpected variant. A modern header mismatch gives `-32020`, an unsupported version `-32022`, an unknown method `-32601` and an unknown tool `-32602`. Negotiate before sending work.
-- **Tool.** A recognized but forbidden form returns a problem such as `scope-missing` or `mcp-tool-unavailable`. Keep existing evidence denials, `result-too-large` and `mcp-audit-unavailable` distinct. Register new incomplete, invalid program and limit outcomes in the [error registry](../../server/docs/api/errors.md). No partial rows, guest exceptions or protected identifiers in failures.
-- **Success.** Require the correct profile, form, rule, output, bound ID and hashes, exact coverage and `0 ≤ matched ≤ rows`. Require group totals to agree, verify the program digest when applicable and retain the invocation reference. Resolve an authorized manifest to check proof if the binding lacks it. These checks do not prove the arithmetic to an external client. Independent verification requires an authorized recount.
-
-## Evidence and release
-
-Both paths require a preapproved profile for a committed `canon@1` CSV table. Bind the source version, expected period, schema, distinct field names and IDs, types, nullability and allowed values. Require `identity.rows`, no truncation, sufficient coverage, no disqualifying exclusion or redaction and a valid retention state. If the binding cannot establish these conditions, decline the exact count. Keep the [manifest](../../server/src/munarium-core/src/evidence.rs), rule and coverage with the protected citation. `logical_result_hash` identifies the logical result. `artifact_hash` identifies its serialized bytes. Neither proves that every real observation reached the table.
-
-The [row reader](../../server/src/munarium-server/src/evidence_api.rs) uses manifest names and produces strings or nulls. For this profile restrict the table to the approved, nonempty string values and simple one-line fields. Reject missing or unknown values. Extending the profile to numbers needs null checks, explicit ranges and exact parsing. Text comparison can order “10” before “2”.
-
-A must validate the decoded pages. To verify the bytes too, reconstruct the complete [canonical CSV](../../matrix/src/munarium-matrix-workers/src/evidence.rs) in manifest order for this restricted profile, including quoted header and final LF, and compare byte length and digest. Page metadata alone cannot do this. B checks the original bytes directly, including length, hash, header, row count and field widths, before trusting the data.
+**Answer: west 2, east 1, from 4 rows.** The result describes this artifact only. It is not a new seal or a claim about the live queue.
 
 ```mermaid
 sequenceDiagram
-    accTitle: Server count from admission to release
-    accDescr: A failed check prevents release. The Server stops the worker before verifying the answer and committing the release decision. The client separately checks its destination.
-    participant C as Client host
+    accTitle: Describe, then run
+    accDescr: The agent asks for a description of the table, writes a function and sends it. Server checks access, a separate worker runs the function, and Server returns a derived result or an error.
+    participant A as Agent
     participant S as Server
-    participant D as Audit and evidence
-    participant W as Worker
-    C->>S: Bound call with delegated authority
-    S->>S: Check route, caller, scope and input
-    alt Invalid or unauthorized
-        S-->>C: Refuse without reading
-    else Eligible
-        S->>D: Commit admission and reserve budget
-        alt Admission unconfirmed
-            S-->>C: Unavailable, no read
-        else Confirmed
-            S->>D: Authorize, log and read one source
-            opt Complete table in program mode
-                S->>W: Validated rows, rule and program
-                W-->>S: One label per row or failure
-            end
-            S->>S: Stop and reap any worker
-            alt Denial, gap, limit, cancellation or failed cleanup
-                S->>D: Withhold result and reconcile cost
-                S-->>C: Safe status if connected
-            else Clean finish
-                S->>S: Apply rule, verify any labels and build count
-                S->>D: Recheck access and commit release if valid
-                alt Verified and committed before deadline
-                    S-->>C: Release derived count and proof
-                    C->>C: Check proof and access before display
-                else Any failure
-                    S-->>C: Withhold count
-                end
-            end
-        end
-    end
+    participant W as Compute worker
+    A->>S: describe (evidence ID)
+    S-->>A: Declarations, artifact hash, coverage and limits
+    A->>S: run (evidence ID, hash and program)
+    S->>S: Authorize, admit and read the table
+    S->>W: Table bytes and program
+    W->>W: Verify hash, parse rows and run once
+    W-->>S: JSON result or failure
+    S->>S: Check result, recheck access, record completion
+    S-->>A: Derived result, or error with line
 ```
 
-### Implementing the Server path
+## The tool
 
-1. **Gate requests.** Add settings and compatibility checks to [`mcp.rs`](../../server/src/munarium-server/src/mcp.rs). In [`mcp_tools.rs`](../../server/src/munarium-server/src/mcp_tools.rs) extend `CATALOG`, `offer`, `list`, `execution_fields`, `input_schema` and `plan`. Replace the single operation-scope assumption for this entry with one shared eligibility check. Validate sizes and allowed forms before admission. Reject duplicate fields before decoding into a map. Use a dedicated action in `dispatch_action` with no caller-selected route. Mark it read-only, non-destructive and closed to external systems.
-2. **Admit before reading.** Check tenant, subject, scope and token before reserving work. Confirm the PostgreSQL `mcp_invocations` commit under the existing admission deadline. Reserve a bounded compute slot and budget before reading application data. A missing acknowledgement, unavailable store or failed reservation stops the request. A pre-admission refusal can lack an invocation row.
-3. **Read once.** Factor an audited bounded scan from `resolve_readable` and `op_get_rows` in the evidence service. Preserve native authorization under the caller's identity. Check current authority before resolution and enforce byte limits during storage I/O, before allocating the full object. Reuse one verified buffer for the computation. Keep authorization, storage and runtime dependencies outside `munarium-core`.
-4. **Verify and release.** After any worker exits, require confirmed cleanup and no unresolved work. Recheck the original credential, expiry, revocation, source manifest, retention, deployment policy and budget. Reconstruct the projection, check the entire serialized reply size and order cancellation against the release decision. Commit the protected release record before sending. Withhold the answer if any check fails. Track transmission separately. A lost acknowledgement leaves delivery unknown. The client must still authorize display, history and export. A later revocation cannot recall data already sent.
-5. **Make the audit link explicit.** [Admission storage](../../server/src/munarium-server/src/mcp_store.rs) currently records the outcome on a best-effort basis. Add a durable completion and release record tied to the invocation, protected source references, rule and program digests, policy and worker versions, resource use and cleanup. Use an additive migration. Never log credentials, source text, raw rows or arbitrary error output. Keep ordinary evidence access records. A missing artifact can have no access row.
+`compute_evidence` has a required `mode` of `describe` or `run`.
 
-Neither form takes `operation_key`. Repeating a pure read has no domain effect, but each attempt gets fresh authorization, a new admission and a charge against resource limits. A JSON-RPC ID cannot recover an answer. Do not retry automatically or switch to another path after a refusal. Existing recovery for `search`, `ask` and `close_session` is unchanged.
+The tool is `compute_evidence`. The scope a credential needs to call it is `evidence_code`. The scope name tells whoever grants it that the credential may run agent-written code over evidence.
 
-### The optional program worker
+| Field | Mode | Rule |
+|---|---|---|
+| `mode` | both | `describe` or `run` |
+| `evidence_id` | both | 1–256 UTF-8 bytes |
+| `artifact_hash` | `run` only | `sha256:` and 64 lower-case hex digits, as returned by `describe` |
+| `program` | `run` only | JavaScript source, up to the [program limit](#limits) |
 
-Use the same design in the client for A or beside Server for B. The trusted owner sends only validated rows, rule and source over bounded pipes. Start a fresh unprivileged process for one invocation. Parse exactly one synchronous arrow expression with a [JavaScript parser](https://docs.rs/swc_ecma_parser/latest/swc_ecma_parser/) inside it. Reject diagnostics, annotations, imports, dynamic code construction and asynchronous work. Use the original expression with a fixed wrapper. No TypeScript compiler, package loading or supplied bytecode.
+Refuse unknown fields, and refuse `run` fields in `describe` mode. The tool cannot select a route, a second table, a connector or another tool. Its annotations are `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`. They are hints to the client and never authorize anything.
 
-Pin a [QuickJS](https://bellard.org/quickjs/quickjs.html) interpreter compiled to a core WebAssembly module. Run it in a fresh [Wasmtime](https://docs.wasmtime.dev/security.html) store with **zero imports**, including no WASI. Copy bounded inputs into guest memory and copy out only a bounded label vector. Remove clocks, randomness, module loaders and runtime evaluation from the guest interface. Prove that build and its import list before exposing the switch. Syntax checks and type declarations cannot enforce containment.
+The tool description is fixed and contains no tenant data:
 
-Use an isolated Linux worker with a separate identity, empty environment, no network, no host mounts or handles beyond the pipes, a system-call allowlist and [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) resource controls. Disable the program form on unqualified platforms. A supervisor independent of the request owns timeouts, kill, reap and crash reconciliation. Ignore late results. On supervisor loss the service manager kills the worker group. Hold capacity until cleanup and accounting are confirmed.
+> Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known.
 
-Treat disconnect as cancellation under the [modern HTTP rules](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation). Stop new work, cancel I/O and terminate the worker on disconnect, deadline or withdrawal. Finish accounting outside the dropped request. The current unary handler answers notifications with 202 before dispatch. That acknowledgement does not prove a read stopped. In A the client must discard late replies and reconcile unknown work.
+### Describe
 
-### Initial limits to test
+`describe` checks that the caller may read the evidence, then answers from the manifest alone. It does not read the table or use a compute slot.
 
-These are proposed ceilings for a trial, independent of any model limit. The owner enforces them across the request and charges failed attempts too.
+```json
+{
+  "profile": "codemode-v1",
+  "mode": "describe",
+  "evidence_id": "ev-1a2b3c4d5e6f478890abcdef12345678",
+  "artifact_hash": "sha256:aafbc5cfa050a10f80bc3fd1ffafb96c475486ede71c4fd2c877b66b413bb2af",
+  "computable": true,
+  "rows": 4,
+  "coverage": { "truncated": false, "rows_excluded": 0, "masked_columns": [] },
+  "limits": { "rows": 100000, "table_bytes": 33554432, "program_bytes": 8192, "output_bytes": 32768 },
+  "declarations": "type Row = { ... }"
+}
+```
 
-| Owner | Proposed ceiling and response |
-|---|---|
-| A host or B service | One source, 2,000 rows, 1 MiB of CSV, 8 fields and 8 KiB of released JSON. Stop at the first excess. Limit repeated requests by subject and tenant. Withhold small groups when disclosure policy requires it. Counts can leak information across repeated comparisons. |
-| A host | At most 12 service reads including two manifests, 4 MiB of replies and 15 seconds total. One active request per session. Reject overrun even if a later page might finish. |
-| B service | Keep existing MCP and ordinary REST permits. Add one compute slot per tenant across replicas, two per replica and a 5-second deadline including checks and cleanup. Cap trusted buffers at 8 MiB per run. Refuse excess work without queueing. |
-| Either program owner | One attempt, 4 KiB of source, 32 KiB of worker output, 128 MiB process memory, one CPU core and 1 second wall time within the outer deadline. Reserve the final second of the outer deadline for cleanup and release. |
-| Wasmtime host | One 32 MiB linear memory, 16 MiB interpreter heap, 256 KiB interpreter stack and 20 million [fuel units](https://docs.wasmtime.dev/examples-interrupting-wasm.html) without refills. Trap on exhaustion. [Store limits](https://docs.rs/wasmtime/latest/wasmtime/trait.ResourceLimiter.html) miss some host allocations. Calibrate against the actual worker, including parsing and startup. |
+When a table cannot be computed over, `computable` is false and a `reason` says why, so the agent does not waste an attempt. `rows` is null when the manifest does not record a count. The worker then counts the rows itself and refuses a table over the limit.
 
-Ship a versioned offline worker bundle separately from the ordinary binary. Verify its digest, runtime, no-import check, policy and OS isolation at startup. The [Server image](../../server/Dockerfile) targets a static musl build below 30 MB. [Wasmtime lists both Linux musl targets as Tier 3](https://docs.wasmtime.dev/stability-tiers.html). Qualify each worker build, license and update path independently. Do not assume it fits that image. No hosted executor is required.
+The agent sends `artifact_hash` back with `run`. This ties the program to the exact table it was written for.
 
-Require authentication, durable audit, live revocation checks and consistent policy across replicas for both paths. MCP must be enabled for B and for A over MCP. A over REST can operate independently. Qualify both MCP revisions on an isolated deployment. To withdraw a path, turn it off, revoke affected grants and reconcile active work. Current `recovery-only` behavior for keyed tools cannot drain this new read by itself.
+The `declarations` text for the example is:
 
-## Choosing where to count
+```ts
+/** Sealed table. 4 rows. Read-only. Every value is text or null. */
+type Row = {
+  dome: string;
+  state: string;
+};
+/** Read rows in order with for...of, or use these methods. */
+interface Rows extends Iterable<Row> {
+  readonly length: number;
+  at(index: number): Row | undefined;
+  filter(test: (row: Row, index: number) => boolean): Row[];
+  map<T>(fn: (row: Row, index: number) => T): T[];
+  reduce<T>(fn: (total: T, row: Row, index: number) => T, initial: T): T;
+  forEach(fn: (row: Row, index: number) => void): void;
+  some(test: (row: Row, index: number) => boolean): boolean;
+  every(test: (row: Row, index: number) => boolean): boolean;
+  find(test: (row: Row, index: number) => boolean): Row | undefined;
+}
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+type Program = (rows: Rows) => Json;
+```
 
-When both paths are available, choose according to where rows may travel and what the host can run. Use the same approved rule and evidence checks in either location.
+Rules for the declarations:
 
-For **600 small rows** within byte limits, assume one known reference, no retries, no discovery overhead and the final authorization checks above. Each [current rows request](../../server/src/munarium-server/src/evidence_api.rs) loads and scans the entire CSV. These estimates count evidence requests only. Measure grant issuance and policy checks separately and include them in end-to-end timings.
+- One property per manifest column, in order, using the manifest name. Quote names that are not valid identifiers.
+- A nullable column is `string | null`. Numbers and dates arrive as text. A comment gives the column's declared type, so the agent knows to convert with `Number()`.
+- Column names come from tenant data. Escape them so a name cannot end a comment or add code to the declarations.
+- The manifest does not list a column's allowed values. An agent that needs them can run a short program that returns the distinct values.
+- The declarations guide the model. Server never type-checks a program against them.
 
-| Path | Requests over the network | Full CSV scans in Server | Rows delivered to client / forwarded to model |
-|---|---:|---:|---:|
-| Direct MCP with pages forwarded once | 2 manifests + 3 pages | 3 | 600 / 600 |
-| A over MCP | 2 manifests + 3 pages | 3 | 600 / 0 |
-| A over REST | 2 manifests + 1 page | 1 | 600 / 0 |
-| B typed count or program | 1 call with internal checks | 1 | 0 / 0 |
+### Run
 
-For four rows, both A transports take three requests and one scan. B still needs authority checks, storage access and audit. Add any independent client manifest reads to its cost. A program also pays for startup, copying and verification. For frequent fixed reports, compare an existing reviewed aggregate before adding any new computation.
+```js
+(rows) => {
+  const counts = {};
+  for (const r of rows) {
+    if (r.state === "queued" || r.state === "ready") {
+      counts[r.dome] = (counts[r.dome] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
+```
 
-- **Use A** for trusted applications with a local helper and small or nearby extracts. A host restricted to MCP can still use A if it can install local logic.
-- **Use B** when the host cannot install a helper or when repeated scans and transfers dominate. Measure demand with instrumented request traces. The existing [invocation](../../server/src/munarium-store-pg/migrations/0070_mcp_endpoint.sql) and [access](../../server/src/munarium-store-pg/migrations/0023_evidence.sql) tables lack a shared run key. Avoid inferring completed scans from timestamps.
-- **Measure placement costs.** Compare direct MCP, both A transports and typed B on the same inputs. Randomize at least 100 runs per case on a pinned test deployment with a second tenant under load. Record correctness, proof, bytes to the model and client, p95 completion time, scans, CPU, memory, audit cost and neighbor throughput. For hosts that can run either path, recommend B on performance grounds if it lowers p95 by at least 30% over the best feasible A within a predeclared cost ceiling and at most 5% neighbor throughput loss. This threshold guides the caller's choice. Both paths ship regardless of which is faster.
-- **Consider programs last.** Compare with a typed rule extended to grouping. Require a measured improvement in correct completions on unseen tasks within the same budgets and independent containment review. If the same trusted rule gives the same answer, keep the typed implementation.
+The call, shown as `tools/call` params:
+
+```json
+{
+  "name": "compute_evidence",
+  "arguments": {
+    "mode": "run",
+    "evidence_id": "ev-1a2b3c4d5e6f478890abcdef12345678",
+    "artifact_hash": "sha256:aafbc5cfa050a10f80bc3fd1ffafb96c475486ede71c4fd2c877b66b413bb2af",
+    "program": "(rows) => {\n  const counts = {};\n  for (const r of rows) {\n    if (r.state === \"queued\" || r.state === \"ready\") {\n      counts[r.dome] = (counts[r.dome] ?? 0) + 1;\n    }\n  }\n  return counts;\n}"
+  }
+}
+```
+
+Program rules:
+
+- Exactly one synchronous arrow function taking one parameter.
+- No `import`, `export`, `async`, `await`, generators or `eval`. Every route to building code from text is removed, including function constructors reached through a prototype.
+- Loops, variables, closures, nested functions and the standard string, array, object, `Map`, `Set`, `Math` and `JSON` built-ins are available.
+- `Date`, `Math.random`, timers, locale-dependent formatting, `WeakRef` and `FinalizationRegistry` are removed.
+- `rows` is read-only. Each row is a read-only object with no inherited properties, so a column named `constructor` or `__proto__` is ordinary data.
+- The result must be valid JSON within the output limit. `undefined`, functions, symbols, cyclic values and numbers that are not finite are errors.
+
+**Rows are decoded as the program reads them.** The worker holds the table bytes once and builds each row on demand. A program that totals a million rows does not need a million row objects in memory. A program that keeps every row can still reach the memory limit, and gets a clear error.
+
+![Inside one run of the worked example. On the left, the table's bytes are held once and their hash is verified. In the middle, one row at a time is decoded and passed to the agent's function, which keeps a running count for each dome. On the right, the function returns a single JSON value with west 2 and east 1, which is marked as derived and returned with the artifact, program and result hashes. Four meters along the bottom show the limits on fuel, memory, output size and time.](images/codemode-run.png)
+
+### Results
+
+A successful run, shown as `structuredContent`:
+
+```json
+{
+  "profile": "codemode-v1",
+  "mode": "run",
+  "derived": true,
+  "result": { "east": 1, "west": 2 },
+  "rows": 4,
+  "coverage": { "truncated": false, "rows_excluded": 0, "masked_columns": [] },
+  "invocation_id": "mci-123456780abc71238abc123456789abc",
+  "evidence_id": "ev-1a2b3c4d5e6f478890abcdef12345678",
+  "artifact_hash": "sha256:aafbc5cfa050a10f80bc3fd1ffafb96c475486ede71c4fd2c877b66b413bb2af",
+  "program_sha256": "sha256:60cd22e058d3d4824fea2f9608807111ccd8b2bc2a315f8e8bc7794bd05e1f42",
+  "result_sha256": "sha256:9ac0f744d6c1fa30f0f12cf395a0c9dd6be5ef4f2c0b6ab4b6189e689fccd336",
+  "worker": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+}
+```
+
+The artifact, program and result digests are real values for the bytes in this document. The program digest covers the source with line feeds between lines and no trailing newline. The result digest covers canonical JSON with sorted keys and no whitespace. The invocation ID and worker digest are illustrative.
+
+A failed program is a tool error inside HTTP 200:
+
+```json
+{
+  "type": "https://munarium.ioka.io/problems/program-failed",
+  "status": 422,
+  "title": "Program failed",
+  "detail": "TypeError: cannot read property 'dome' of undefined",
+  "line": 4,
+  "column": 14
+}
+```
+
+| Proposed problem | When | Try again? |
+|---|---|---|
+| `program-invalid` | The source does not parse or breaks a program rule | With a corrected program |
+| `program-failed` | The function threw, or returned a value that is not valid JSON | With a corrected program |
+| `program-limit` | The program reached the work, memory or output limit. Names the limit | With a program that does less |
+| `compute-timeout` | The run took too long on the clock, usually because the worker was busy | Yes, unchanged |
+| `compute-unavailable` | The worker cannot be reached. Nothing ran | Yes, later |
+| `evidence-not-computable` | The table is too large, is not CSV, or has two columns with the same name. Gives the reason and the limit | No |
+| `evidence-incomplete` | The manifest says the table was cut short, or its rows do not match the declared count | No |
+
+Existing problems keep their meaning: evidence denials, `evidence-hash-mismatch`, `scope-missing`, `mcp-tool-unavailable`, `result-too-large`, `overloaded` and `mcp-audit-unavailable`. Register the new ones in the [error registry](../../server/docs/api/errors.md). `line` and `column` are new optional fields on the shared problem type.
+
+A program can put row values into an error message, so error text counts as output. Limit `detail` to 1 KiB. Never include a host path, a stack trace or worker internals.
+
+### What the agent does with each reply
+
+```mermaid
+flowchart TD
+    accTitle: How an agent uses describe, run and each reply
+    accDescr: The agent calls describe. If the table can be computed over, it writes a function and calls run. A result is reported as a computation. A program error is fixed and sent again. A limit error needs a smaller program. A busy or unreachable worker is retried later. Any other refusal ends the attempt.
+    A(["A question needs a number from a sealed table"]) --> B["Call describe"]
+    B --> C{"Is the table computable?"}
+    C -- No --> D(["Tell the user why"])
+    C -- Yes --> E["Write a function from the declarations"]
+    E --> F["Call run with the hash and the function"]
+    F --> G{"What came back?"}
+    G -- "A result" --> H(["Report it as a computation over the cited evidence"])
+    G -- "program-invalid or program-failed" --> I["Fix the function, using the line number"]
+    G -- "program-limit" --> J["Write a function that does less"]
+    G -- "compute-timeout, compute-unavailable or overloaded" --> K["Wait, then send the same call"]
+    G -- "Any other refusal" --> L(["Stop and report the refusal"])
+    I --> F
+    J --> F
+    K --> F
+```
+
+Every `run` call is a new attempt. It is authorized again and counted against the caller's quota.
+
+Both MCP revisions use the existing [result and problem envelopes](../../server/docs/ops/mcp.md), with one output schema covering every form.
+
+### What a result means
+
+- **Derived, not verified.** `derived: true` marks a value computed by a program nobody reviewed. Server vouches for which table was read, which program ran and that the run was contained. It does not vouch that the program answers the question.
+- **Honest about gaps.** `coverage` repeats what the manifest says about excluded rows and masked columns. A count over a table with excluded rows is a count of what was sealed. A cut-short table is refused.
+- **Repeatable.** The same table, program and worker version give the same result, so an authorized person can run it again and compare `result_sha256`.
+- **Not a governed figure.** Clients show a result as a computation over cited evidence. It cannot be used as a number in a [governed report](reporting.md#principles) or a [certified answer](learning.md#l5-certified-answers), where figures come from reviewed queries.
+
+## Limits
+
+Two profiles, set by the operator. These join the shared limits in [Server limits](limits.md).
+
+| Limit | Standard (default) | Large (operator opts in) |
+|---|---|---|
+| Rows | 100,000 | 1,000,000 |
+| Table size | 32 MiB of CSV | 256 MiB, today's largest sealed artifact |
+| Program | 8 KiB | 8 KiB |
+| Result, including error text | 32 KiB | 32 KiB |
+| Sandbox memory | 128 MiB | 512 MiB |
+| Worker process memory | 256 MiB | 1 GiB |
+| Work | A base amount of fuel, plus an amount for each byte of the table | Same formula |
+| Time for one run | 10 seconds | 30 seconds |
+| Whole request, with checks and cleanup | 15 seconds | 45 seconds |
+| Runs at once, per worker replica | 2 | 1 |
+
+- **Work is measured in fuel, not seconds.** Fuel counts the instructions a program runs, so the same program stops at the same point on a fast or slow machine. The clock is a backstop. Reaching it is reported as `compute-timeout`.
+- **Refuse, do not queue.** A worker accepts a run only when it has a free slot. When every slot is busy, the caller gets `overloaded` at once and can retry.
+- **Attempts count, including failures.** From 1.7.2 they count against the per-tenant and per-credential [quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application). Until then, one credential may have one run in progress at a time.
+- **Matrix evidence is small by default.** A Matrix query seals at most [500 rows and 1 MiB per query contract, and 10,000 rows and 8 MiB per source](../../matrix/src/munarium-matrix-types/src/assets.rs), whichever is smaller, unless an administrator raises them. Large tables need those settings raised too, or another system that seals them.
+- **Large needs streaming.** Server reads a whole artifact into memory today. The large profile waits for the streaming storage in [SL3](limits.md#work-units).
+
+**Parquet.** Server stores Parquet evidence but does not decode it. Version 1 returns `evidence-not-computable`. A later version could decode it inside the worker, which would add a second complex parser to the sandbox and needs its own review.
+
+## The sandbox
+
+Run programs in a **separate, optional compute worker**, never inside Server. A deployment that does not use Code Mode does not install it.
+
+| Layer | What it is | What it stops |
+|---|---|---|
+| Language | A QuickJS-family interpreter with unpredictable and code-building features removed | Use of time, randomness and code loading |
+| WebAssembly | The interpreter compiled to WebAssembly and run in a new [Wasmtime](https://docs.wasmtime.dev/security.html) instance for every run | Interpreter memory bugs reaching the worker, and runaway work or memory |
+| Process | A new process for every run, with a system-call allowlist and memory and time limits | A bug in Wasmtime reaching other runs |
+| Container | A separate service with no database or storage credentials, no outbound network, a read-only file system and no Linux capabilities | A full escape reaching Munarium's data |
+
+![The sandbox as four nested boxes. Munarium Server sits on the left and holds the credentials, database and evidence store. It sends one table and one program to the compute worker over a private connection and receives one JSON result or a failure. The worker container has no credentials and no outbound network. Inside it, a new process is started for every run. Inside the process, a new WebAssembly instance has fuel and memory limits. Inside that, a JavaScript interpreter has no clock, randomness or code loading. The agent's function runs at the center.](images/codemode-sandbox.png)
+
+**What the worker does:**
+
+- It receives one table and one program over an authenticated private connection. It parses both inside the per-run process, so no untrusted source or table is parsed in Server.
+- It verifies the table's hash, and withholds the result if the hash does not match.
+- The WebAssembly guest can only receive its input and return its output. Whether that means no imports or an empty system interface is an [open decision](#open-decisions).
+- A supervisor inside the worker stops, cleans up and records every run, even when the caller disconnects. Late output is discarded.
+
+**Same input, same result.** Follow Wasmtime's [settings for deterministic runs](https://docs.wasmtime.dev/examples-deterministic-wasm-execution.html): fixed handling of NaN values, no relaxed vector instructions, memory allocated before the run starts, and fuel instead of timers.
+
+**Platform.** The [Server image](../../server/Dockerfile) uses musl, which Wasmtime lists in its [lowest support tier](https://docs.wasmtime.dev/stability-tiers.html). Build the worker as its own glibc Linux image. Wasmtime lists 64-bit x86 in its highest tier and 64-bit Arm one below. Offer the tool only on a qualified platform.
+
+**What the trial must prove.** Per-run process limits must work in an ordinary Kubernetes pod without extra privileges. Where they do not, use the container's own memory limit and one run at a time. A stronger container runtime, such as gVisor, is an option for operators who want another layer.
+
+## Who controls it
+
+All of these must be true before a program runs:
+
+1. The operator has enabled the MCP endpoint and installed the worker.
+2. The operator has turned on the `compute_evidence` tool on the [Tool sets page](core.md#mcp-tool-sets). The switch is off after an install or upgrade, and it blocks the tool in every set.
+3. A tool set containing the tool is enabled, and the credential may enter that set.
+4. The credential has three scopes: `mcp`, `evidence_read` and the new `evidence_code`. An upgrade never adds the new scope to an existing credential.
+5. The caller may read this evidence.
+
+```mermaid
+flowchart TD
+    accTitle: Five controls before a program runs
+    accDescr: A call passes five checks in order. The operator must have enabled the MCP endpoint and installed the worker, and switched the tool on. A tool set with the tool must be enabled and open to the credential. The credential must hold three scopes. The caller must be allowed to read the evidence. Any failed check refuses the call before anything is read.
+    A(["An agent calls the compute_evidence tool"]) --> B{"Operator: MCP enabled and worker installed?"}
+    B -- Yes --> C{"Operator: tool switched on?"}
+    C -- Yes --> D{"Operator and token: tool set enabled and open to this credential?"}
+    D -- Yes --> E{"Token: has the scopes mcp, evidence_read and evidence_code?"}
+    E -- Yes --> F{"Access rules: may this caller read the evidence?"}
+    F -- Yes --> G(["The program may run"])
+    B -- No --> X(["Refused: nothing is read"])
+    C -- No --> X
+    D -- No --> X
+    E -- No --> X
+    F -- No --> X
+```
+
+Server checks at listing, at the call and again before the result is released. Turning the tool off takes effect at the next call.
+
+**Proposed tool set.** A seventh built-in set, `evidence`, holds `get_evidence` and `compute_evidence` at `POST /mcp/evidence`. The `research` set on `POST /mcp` does not change. Operators can add the tool to their own sets within the seven-tool limit.
+
+**An exception is needed.** The [tool-set design](core.md#design) says a tool never takes a free-form query language. This one does. By placing Code Mode in 1.7.0, the maintainer accepted that it will be built. [CM1](#work-units) records the exception in writing before implementation, with the containment and the `derived` marking as its conditions.
+
+### What users and administrators should know
+
+- **Compute needs read access.** A program can return the rows it reads, up to the output limit. Code Mode saves effort and context. It does not hide rows from the caller.
+- **The model chooses the inputs.** In an ordinary MCP client the model supplies the evidence ID, hash and program. Server still enforces access, the hash and the sandbox. It cannot confirm that the user approved the call or that the right table was chosen. A trusted application can fix the evidence ID itself and let the model supply only the program.
+- **Programs may contain sensitive text.** Treat a stored program like the evidence it reads.
+
+## Implementing it in Server
+
+The flow below follows one `run` call. A dotted line shows the refusal for a failed step. Steps 1 to 5 fail before the table is read. Steps 9 and 10 withhold a result that already exists.
+
+```mermaid
+flowchart TD
+    accTitle: What Server does with a run call
+    accDescr: Ten steps in order. Server checks the fields, the controls and the quota, commits the invocation record, checks the evidence and its manifest, and reserves a worker slot. It reads the table and sends it with the program. The worker verifies the hash and runs the program once. Server checks the result, rechecks access, commits the completion record and replies. Each step has a named refusal.
+    S1["1 · Check the fields and sizes"] --> S2["2 · Check the controls and the quota"]
+    S2 --> S3["3 · Commit the invocation record"]
+    S3 --> S4["4 · Check access to the evidence, and its manifest"]
+    S4 --> S5["5 · Reserve a worker slot"]
+    S5 --> S6["6 · Read the table and send it with the program"]
+    S6 --> S7["7 · Worker: verify the hash, parse and run once"]
+    S7 --> S8["8 · Check the result's size and form"]
+    S8 --> S9["9 · Recheck the credential and the evidence"]
+    S9 --> S10["10 · Commit the completion record"]
+    S10 --> OK(["Reply with the derived result"])
+    S1 -.-> R1["invalid-input"]
+    S2 -.-> R2["mcp-tool-unavailable, scope-missing or a quota refusal"]
+    S3 -.-> R3["mcp-audit-unavailable"]
+    S4 -.-> R4["An evidence denial, evidence-not-computable or evidence-incomplete"]
+    S5 -.-> R5["overloaded or compute-unavailable"]
+    S7 -.-> R7["evidence-hash-mismatch, program-invalid, program-failed, program-limit or compute-timeout"]
+    S8 -.-> R8["program-limit"]
+    S9 -.-> R9["Result withheld, with the denial that now applies"]
+    S10 -.-> R10["Result withheld, with mcp-audit-unavailable"]
+```
+
+The work in Server:
+
+1. **Catalog and gate.** Add the tool to the MCP catalog and to the separate route allowlist. Check the fields and sizes before admission.
+2. **Admit before reading.** Check the credential, the controls and the quota, then commit the `mcp_invocations` row. Any failure stops the request before evidence is read.
+3. **Check the manifest.** Refuse tables that are too large, not CSV, cut short or have duplicate column names, before reading them.
+4. **Send the table to the worker.** Reserve a worker slot, read the table with a byte limit and send it with the program. The worker uses the same strict row reader as UX11, so paging and computing always agree on what a row is.
+5. **Check the result.** Confirm the size and that it is valid JSON, and compute the digests. Recheck the credential, the evidence and its retention.
+6. **Record, then reply.** Commit one completion record with the artifact, program and result digests, worker version, resource use and outcome. Withhold the result if the record cannot be saved. Today's MCP outcome record is [best effort](../../server/src/munarium-server/src/mcp_store.rs), so this needs a new durable step. Also write an evidence access row of kind `compute`.
+
+**Stored programs.** Keep the program text in its own protected table, readable only by people who may read the evidence. It follows the evidence's retention, legal hold and erasure. The audit record holds only digests. Never log a program, a row or a credential.
+
+**No operation key.** Every attempt is a new authorization. Server never retries a program on its own.
+
+## Work units
+
+Sizes are first estimates.
+
+| Unit | Work | Size | Needs | Release |
+|---|---|---|---|---|
+| CM1 | Decision record: free-form language exception, scope, tool set, result contract | S | None | 1.7.0 |
+| CM2 | Worker trial: interpreter, limits at both profiles, repeatable results, isolation in Kubernetes | M | CM1 | 1.7.0 |
+| CM3 | Compute worker: image, supervisor, private connection, chart | L | CM2 | 1.7.0 |
+| CM4 | Independent containment review | M | CM3 | 1.7.0 |
+| CM5 | `compute_evidence`: describe, run, checks, completion record and stored programs | M | CM3; [C1](core.md#work-units); UX11 | 1.7.0 |
+| CM6 | On/off switch and `evidence` set | S | C1a, CM5 | 1.7.0 |
+| CM7 | Agent accuracy evaluation and client qualification | M | CM5, CM6 | 1.7.0 |
+| CM8 | Large profile | M | CM4, CM7; [SL3](limits.md#work-units) and its load test | 1.7.3 |
+
+CM5 can be developed while the containment review runs. The tool cannot be enabled in a release until CM4 and CM7 pass.
+
+The [release plan](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) gives the build order. Tenant quotas arrive in 1.7.2, after the tool. Until then, one credential may have one run in progress at a time.
+
+```mermaid
+flowchart LR
+    accTitle: Order of the Code Mode work units
+    accDescr: The decision record comes first, then the worker trial and the compute worker. The containment review and the tool follow the worker. The tool also needs the paging fix and tool sets. The switch and the accuracy evaluation follow the tool. A release needs both the containment review and the evaluation. The large profile comes in 1.7.3 and also needs streaming storage.
+    CM1["CM1: decision record"] --> CM2["CM2: worker trial"]
+    CM2 --> CM3["CM3: compute worker"]
+    CM3 --> CM4["CM4: containment review"]
+    CM3 --> CM5["CM5: compute_evidence tool"]
+    UX["UX11: paging fix"] --> CM5
+    C1["C1: tool sets"] --> CM5
+    CM5 --> CM6["CM6: switch and evidence set"]
+    C1a["C1a: Tool sets page"] --> CM6
+    CM6 --> CM7["CM7: accuracy and client qualification"]
+    CM4 --> REL(["May be enabled in release 1.7.0"])
+    CM7 --> REL
+    REL --> CM8["CM8: large profile, in 1.7.3"]
+    SL3["SL3: streaming storage"] --> CM8
+```
 
 ## Acceptance tests
 
-- **Console and policy.** Test all four combinations, first install, upgrade, restart, unauthorized writes, concurrent saves and the audit trail. Disable one path mid-run, then re-enable it. Verify the old grant stays invalid, the other path keeps working and a stale replica cannot release a result.
-- **Client.** Exercise A over REST and MCP. With A off, check that the helper is unavailable and a cached A grant fails on each transport. With both off, verify an ordinary authorized reader can still read. With MCP disabled, verify A still works over REST. Test a missing policy, a changed source and a refusal without fallback.
-- **Server.** Extend [Server tests](../../server/src/munarium-server/src/mcp_tests.rs), especially `the_compiled_table_is_closed`, A1, A3, A4 and A6. Preserve the six-tool research catalog. Check the evidence listing for each grant, a direct call after B is disabled, wrong tenants and grants used on the wrong path. Neither default switch may enable programs.
-- **Parity and safe failure.** Require both paths to return 2 of 4 for the example with matching evidence and coverage. Test missing fields, invalid coverage, cancellation during I/O, revocation before release, lost audit acknowledgements and rollback. Test traps and cleanup if programs are enabled. Any disclosure, wrong count, missed revocation, missing required audit or failed cleanup blocks release.
+- **Example.** The program above returns `{"east":1,"west":2}` with the digests in this document, on both MCP revisions.
+- **Same rows everywhere.** Paging and computing agree on nulls, empty strings, blank values, line breaks inside quotes and columns that need escaping.
+- **Limits.** Each profile passes at its row and byte limit with a realistic program, and refuses one unit above. Peak memory and time are recorded.
+- **Repeatable.** The same inputs give the same `result_sha256` or the same `program-limit` error across runs, replicas and restarts.
+- **Containment.** Endless loops, deep recursion, memory growth, very large output and hostile regular expressions all end cleanly. No program reaches the network, the file system or another run's data.
+- **Safe failure.** The result is withheld after a cancellation, a revoked credential, a hash mismatch, a lost completion record or a failed cleanup.
+- **Coverage.** A cut-short table is refused. Excluded rows and masked columns appear with the result.
+- **Controls.** With any of the five controls missing, the tool is not listed and a direct call is refused. The six-tool `research` set is unchanged.
+- **Agent accuracy.** Run 30 to 50 plain-language questions over sample tables through real clients, including questions the table cannot answer. Compare with agents that page through the same rows. Record correct answers, attempts, tokens, and wrong answers presented as right.
 
-Run the [real-client qualification](../../server/docs/ops/mcp-client-qualification.md) on both revisions with the [SDK harness](../../server/tools/compat/mcp_sdk.mjs). A passing schema check alone cannot establish interoperability.
+A disclosure, an escape, an unrepeatable result, a missed revocation or a missing completion record blocks release. Run the [real-client qualification](../../server/docs/ops/mcp-client-qualification.md) on both revisions.
+
+## Open decisions
+
+1. **Interpreter.** Which QuickJS-family engine, and whether to build it with no imports or use a standard build with an empty system interface. **Recommendation:** no imports, if the trial shows it can be maintained.
+2. **Stored programs.** How long to keep them. **Recommendation:** no longer than the evidence they read.
+3. **Allowed values.** Whether sealed manifests should list a column's allowed values, so agents need not discover them. This changes the Matrix contract.
+4. **Numbers.** Whether a later profile should deliver numeric columns as numbers. JavaScript cannot hold every large integer or decimal exactly, so this needs care.
+
+Whether to build Code Mode is no longer open. The maintainer placed it in 1.7.0 on 27 December 2026.
+
+## When to hold the tool back
+
+Do not enable the tool in a release if:
+
+- the containment review finds an escape that cannot be closed; or
+- agents present wrong results as right more often with Code Mode than when paging.
+
+Either finding holds the tool back until it is fixed.
+
+Reconsider the large profile (CM8) if the UX13 measurement shows that agents rarely read tables beyond the standard profile.
+
+## Not in this plan
+
+- **Typed filters and counts without code.** These belong with [bounded evidence reads](application-apis.md#bounded-evidence-reads), and are the fallback if the questions are simple.
+- **Several tables in one program.**
+- **Tools inside the sandbox.** A program cannot call `search`, `ask`, connectors or anything else.
+- **Writes of any kind.** No sealing, publishing, ingestion or ledger access.
+- **Counts without row access.** Letting someone compute over rows they cannot read needs a different design and threat model.
+- **TypeScript compilation, packages or precompiled code.**
+- **A hosted service.** Everything runs inside the deployment.
+
+## What changed from the earlier proposals
+
+| Earlier | Now | Why |
+|---|---|---|
+| Tables up to 2,000 rows and 1 MiB | 100,000 rows by default, 1,000,000 as an option | Better paging already handles small tables. The need is in the large ones. |
+| Client and Server paths, both on by default | One Server tool, off by default. Client fixes move to ordinary work | A client that can read rows can always count them. A switch there controlled nothing. |
+| A program labels rows and Server recounts | The program returns the answer | Recounting made the program pointless. |
+| `describe` reads and verifies the table | `describe` reads the manifest only | It is cheaper, and it gives the agent the hash it needs to run. |
+| The program is parsed in Server | Everything untrusted is parsed in a separate worker | Fewer parsers handle hostile input next to Server's credentials. |
+| No error detail | A limited message with a line number | An agent cannot fix what it cannot see. |
+| Measure demand, then fix paging | Fix paging, then measure demand | Paging may remove much of the need. |
+| A proposal that waits for a demand gate | Planned for 1.7.0 | The maintainer placed it in 1.7.0 on 27 December 2026. The measurement now sets limits. It no longer decides whether to build. |

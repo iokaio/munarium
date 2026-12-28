@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# 1.7 roadmap: Secrets and data protection
+# Roadmap: Secrets and data protection
 
 ## External secret stores
 
