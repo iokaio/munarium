@@ -145,25 +145,23 @@ python3 scripts/plan.py --source iokaio/munarium-matrix --family matrix-clients 
 
 ## Where these tools sit
 
-Munarium is growing from a governed-memory foundation into the Munarium Governance Platform: nine
-open-source components (Registry, Harness, Warden, Gate, Gateway, Council, Sentinel, Assure and
-Console) around Munarium Server and Munarium Matrix, coordinated from the public hub
-[iokaio/munarium-platform](https://github.com/iokaio/munarium-platform). These tools are not one
-of the nine. They are release tooling for the foundation's client libraries, and they hold one
-platform invariant for them: **untrusted pull-request code cannot acquire release secrets or
-replace the controls that approve a release.** Preflight and build jobs hold no publishing
+The original platform design grouped nine components around Munarium Server
+and Munarium Matrix. These tools support releases of the client libraries.
+**Untrusted pull-request code cannot acquire release secrets or replace the
+controls that approve a release.** Preflight and build jobs hold no publishing
 credential; the NuGet, PyPI and Maven publish jobs run nothing from the source. `cargo publish`
 is the documented exception: packaging uses the verified source, with build-script verification
 completed before the credential is present. Publishing credentials live in a reviewer-gated
 environment that accepts the publishing repository's `main` and nothing else.
 
-The platform plan expects Munarium Harness to publish client bindings that identify the contract
+The original design called for Munarium Harness to publish client bindings that identify the contract
 digest they were generated from. Whether those packages publish through the publishing repository is decided
 when they exist, as a change to `sources.json` reviewed like any other release setting.
 
+The table uses the component names and roles from that design.
+
 | Source | Plane | Role |
 |---|---|---|
-| [iokaio/munarium-platform](https://github.com/iokaio/munarium-platform) | hub | Architecture, normative contracts, decision records, roadmap and composition evidence for the whole platform |
 | [server/](../../server/README.md) | foundation (mediation) | Governed memory, the append-only ledger and [Server clients](../README.md) |
 | [matrix/](../../matrix/README.md) | foundation (mediation) | Governed, read-only structured evidence from enterprise data sources |
 | [lens/](../../lens/README.md) | foundation (mediation) | Optional embedding and reranking endpoint for Server |

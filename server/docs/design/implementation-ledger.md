@@ -242,7 +242,8 @@ code belongs in the next C2 export.
 
 ### Handoff progress after the Server implementation
 
-- The hub's [C2 and MCP allowance review candidate](https://github.com/iokaio/munarium-platform/tree/042973e3e13f1be635adf46d905f9de7944738ef/docs/decisions/clearview-c2-mcp-v1)
+- The C2 and MCP allowance review candidate at historical revision
+  `042973e3e13f1be635adf46d905f9de7944738ef`
   records the 21 November amendments to ADRs 0022 and 0026. The candidate
   passed 20 JSON Schema vectors and the hub's 83 offline tests. All eight
   job-failure messages matched the registry at Server `67e368d`. A

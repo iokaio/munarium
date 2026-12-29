@@ -427,9 +427,8 @@ Notes per mode:
   about an *end user* for a token, so that SAP authorizes the request as that
   user. Matrix reads under an authorization class, not as an end user, and has
   no verified end-user identity to assert from. Supporting them would wait for
-  the platform's verified identity context, which the
-  [platform hub](https://github.com/iokaio/munarium-platform) tracks and which
-  AGENTS.md says must not be implemented here without its decision record.
+  a verified identity context. [Matrix guidance](../../AGENTS.md#matrix-in-the-munarium-governance-platform)
+  requires a cross-component decision record before implementation.
   Principal propagation through SAP Cloud Connector additionally requires the
   BTP Connectivity service, which a container outside BTP does not have.
 

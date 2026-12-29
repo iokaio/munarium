@@ -5,8 +5,8 @@ Server's S2-A implementation consumes the unchanged hub candidate at
 `8aca66588c87107a0c7a7720c68f921dfd2bdcaecf6433728afa4b1c51420aa6`.
 The [exported candidate](../../contract/platform-stage2-v1/README.md) remains proposed;
 this implementation is not contract acceptance or production qualification.
-[ADR 0013](https://github.com/iokaio/munarium-platform/blob/implement/stage2-packets/docs/decisions/0013-action-record-admission.md)
-records the admission and recovery choices. Stage 1 bytes and behavior are unchanged.
+The original decision record (ADR 0013) describes the admission and recovery
+choices. Stage 1 bytes and behavior are unchanged.
 
 ## Admission and API
 
@@ -54,7 +54,8 @@ target effect occurred.
 ## Retained-record checkpoint export
 
 The experimental `stage2-recovery-checkpoint-v1` read implements R1 of
-[ADR 0018](https://github.com/iokaio/munarium-platform/blob/15a5d9231567b296a3a06dd7a38046b8a14a0a67/docs/decisions/0018-restore-checkpoint-protocol.md).
+ADR 0018 (restore checkpoint protocol, historical revision
+`15a5d9231567b296a3a06dd7a38046b8a14a0a67`).
 Use `after:0`, `limit:1..64` and optional `cutoff:null` for the first page, then
 retain its exact `ledger_position` as `cutoff` and follow `next_after`. Reject a
 future cutoff or continuation beyond it. Each encoded page is at most 1 MiB;

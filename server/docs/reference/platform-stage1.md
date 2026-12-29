@@ -57,7 +57,10 @@ checks do not establish human acceptance or production qualification.
 The internal [platform module](../../src/munarium-core/src/platform.rs) stores Stage 1
 proposal, decision and refusal events and immutable replay bundles over the existing
 `StorageBackend`. It uses the unchanged proposed
-[hub candidate](../../contract/platform-stage1/README.md). The platform profile exposes
+[candidate](../../contract/platform-stage1/README.md). Use the revision and hashes in
+[the vendor lock](../../contract/platform-stage1/vendor-lock.json) to identify the
+original inputs. The historical repository name alone cannot identify them.
+The platform profile exposes
 `POST /v1/platform/{tenant}/records` through REST and the equivalent named gRPC/SDK
 operation. Its closed body contains original signed `chain` and `action`: `append`
 with canonical event bytes, `source-head`, `lookup` with operation ID, `archive`
