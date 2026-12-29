@@ -131,8 +131,9 @@ Treat them as a coupled change:
 ## Stage 1 development authorization
 
 The maintainer has authorized implementation of both Stage 1 rows in the parallel
-build plan and the supporting guidance and CI changes (6 October 2026). See the
-[scope and acceptance boundary](https://github.com/iokaio/munarium-platform/blob/main/docs/stage1-authorization.md). This covers the hub,
+build plan and the supporting guidance and CI changes (6 October 2026).
+See [Protected files](CONTRIBUTING.md#protected-files) for the review requirements.
+This authorization covers the hub,
 Server, Registry, Warden, Gate and Harness, including required S1 bootstrap authority,
 S2/S3/S4 and minimum S6 foundation work, provider identity admission, authenticated
 service transport and decision-only integration. Proceed with necessary source,

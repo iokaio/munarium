@@ -178,17 +178,15 @@ repository and built on this one through the public adapter interface. Never cop
 licensee registries or private endpoints here, and never add a dependency on
 them. An asset naming one of them validates against this repository's grammar
 and is refused at execution with `adapter_not_available`, naming what it needs;
-that refusal is the design, not a defect to fix. Whether those adapters join the
-Munarium Governance Platform's all-open direction is a separate decision recorded
-in the platform hub if it is made; it is not made by a pull request here.
+that refusal is the design, not a defect to fix. Making those adapters open
+source requires a separate decision outside a pull request here.
 
 ## Matrix in the Munarium Governance Platform
 
-Matrix is the governed-read component of the platform's mediation plane, and
-its posture does not change in that program. Three integrations are planned and
-tracked in the public hub, `github.com/iokaio/munarium-platform`: registering
-approved query capabilities with Munarium Registry, accepting the platform's
-verified identity context, and assembling evidence packets for Munarium Council.
+Matrix provides governed reads. The [original platform design](README.md#matrix-in-the-munarium-governance-platform)
+proposed registering approved query capabilities with Munarium Registry,
+accepting verified identity context, and assembling evidence packets for
+Munarium Council.
 They are not capabilities of 1.5.0. Do not implement a cross-component contract
 here without the hub decision record that defines it; this repository may narrow
 what it accepts, it may not redefine what a platform contract means.

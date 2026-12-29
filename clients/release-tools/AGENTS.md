@@ -23,10 +23,9 @@ does, [sources.json](sources.json) for what may be published from where, and `sc
 how a release is planned. Do not substitute remembered behavior or assumptions about a source
 repository for what these files say.
 
-This is release tooling, not a component of the Munarium Governance Platform. The
-platform's architecture and roadmap are coordinated from `github.com/iokaio/munarium-platform`;
-the invariant it upholds for client packages is that untrusted pull-request code
-cannot acquire release secrets or replace the controls that approve a release.
+These [release tools](README.md#where-these-tools-sit) protect client packages.
+Untrusted pull-request code must never acquire release secrets or replace the
+controls that approve a release.
 
 ## What is here
 

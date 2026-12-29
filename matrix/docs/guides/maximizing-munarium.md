@@ -856,5 +856,4 @@ qualification is pending, so treat it as a preview in production planning.
   pending.
 - **Not capabilities of 1.5.x.** Registering query capabilities with Munarium
   Registry, accepting the platform's verified identity context and assembling
-  evidence packets for Council are planned and tracked in the
-  [platform hub](https://github.com/iokaio/munarium-platform), not implemented.
+  evidence packets for Council remain [proposals](../../README.md#matrix-in-the-munarium-governance-platform).

@@ -138,7 +138,7 @@ This option keeps both images. It adds a **pair manifest** that names a Server i
 
 **Advantages.** It gives one versioned "platform" unit to install, verify and transfer without changing either codebase or image. It keeps independent patching, because a new pair can bump one digest. Air-gapped delivery becomes one bundle (two images, two charts and the manifest) with one verification step.
 
-**Disadvantages.** It adds a third version line and an owner for it. The Server chart says Matrix installs "as its OWN release beside this one … never as a sub-chart, because ground rule 1 keeps the trees apart" ([values](../../deploy/helm/munarium/values.yaml)). *Inference:* ground rule 1 concerns crates, so a chart dependency is a deployment edge, not a code edge. Still, the comment records an intent that an umbrella chart would revise. Putting the umbrella in the platform hub (`iokaio/munarium-platform`) rather than in either component avoids that.
+**Disadvantages.** It adds a third version line and an owner for it. The Server chart says Matrix installs "as its OWN release beside this one … never as a sub-chart, because ground rule 1 keeps the trees apart" ([values](../../deploy/helm/munarium/values.yaml)). *Inference:* ground rule 1 concerns crates, so a chart dependency is a deployment edge, not a code edge. Still, the comment records an intent that an umbrella chart would revise. Hosting the umbrella outside both components would avoid that conflict.
 
 **Effort.** **S**, about 5–10 engineer-days. That covers the pair manifest and its verification script (2–3), the umbrella chart or install guide (2–3), a compose profile that runs both published images (1), documentation (1–2) and a Matrix image publication decision (outside this estimate).
 

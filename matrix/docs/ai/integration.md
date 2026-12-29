@@ -75,9 +75,8 @@ and [Lens with Matrix documents](../guides/maximizing-munarium.md#lens-better-re
 
 ## Matrix in the Munarium Governance Platform
 
-Matrix is the governed-read component of the platform's mediation plane. Three
-integrations are planned and tracked in
-[iokaio/munarium-platform](https://github.com/iokaio/munarium-platform):
+The original platform design proposed three integrations for Matrix, the
+governed-read component of the mediation plane. They cover
 registering query capabilities with Registry, accepting the platform's verified
 identity context, and assembling evidence packets for Council. **None is
 implemented.** Do not write code that assumes them.
