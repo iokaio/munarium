@@ -1254,3 +1254,9 @@ class SyncGrpcEvidence:
         limit: int | None = None,
     ) -> m.EvidenceRows:
         raise _evidence_unsupported("GET /v1/evidence/{id}/rows")
+
+    def all_rows(self, evidence_id: str, *, page_size: int | None = None) -> list[dict[str, Any]]:
+        raise _evidence_unsupported("GET /v1/evidence/{id}/rows")
+
+    def count_rows(self, evidence_id: str, *, page_size: int | None = None) -> int:
+        raise _evidence_unsupported("GET /v1/evidence/{id}/rows")

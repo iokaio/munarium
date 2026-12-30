@@ -262,7 +262,8 @@ public final class Params {
 
     /**
      * Query options for {@code evidenceRows}. Both null = the server's
-     * defaults (from 0, 100 rows, capped server-side at 1000).
+     * defaults (from 0, 100 rows). Server 1.7.0 caps pages at 10,000 rows;
+     * Server 1.6 and 1.5 cap them at 1,000.
      */
     public record EvidenceRowsQuery(Integer from, Integer limit) {
         public static EvidenceRowsQuery all() {

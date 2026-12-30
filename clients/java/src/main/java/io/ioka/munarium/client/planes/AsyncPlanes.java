@@ -13,6 +13,7 @@ import io.ioka.munarium.client.model.Retrieval;
 import io.ioka.munarium.client.model.Runbooks;
 import io.ioka.munarium.client.model.SessionsApi;
 import io.ioka.munarium.client.model.Tokens;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
@@ -239,6 +240,36 @@ public final class AsyncPlanes {
 
         CompletableFuture<Evidence.EvidenceRows> evidenceRows(
                 String evidenceId, Params.EvidenceRowsQuery q);
+
+        /** Async twin of {@link Planes.EvidencePlane#allEvidenceRows(String)}. */
+        default CompletableFuture<List<JsonNode>> allEvidenceRows(String evidenceId) {
+            return allEvidenceRows(evidenceId, null);
+        }
+
+        /** Async twin of {@link Planes.EvidencePlane#allEvidenceRows(String, Integer)}. */
+        default CompletableFuture<List<JsonNode>> allEvidenceRows(
+                String evidenceId, Integer pageSize) {
+            try {
+                List<JsonNode> rows = new ArrayList<>();
+                return new EvidenceTableRead(evidenceId, pageSize, rows).run(this, count -> rows);
+            } catch (RuntimeException e) {
+                return CompletableFuture.failedFuture(e);
+            }
+        }
+
+        /** Async twin of {@link Planes.EvidencePlane#countEvidenceRows(String)}. */
+        default CompletableFuture<Integer> countEvidenceRows(String evidenceId) {
+            return countEvidenceRows(evidenceId, null);
+        }
+
+        /** Async twin of {@link Planes.EvidencePlane#countEvidenceRows(String, Integer)}. */
+        default CompletableFuture<Integer> countEvidenceRows(String evidenceId, Integer pageSize) {
+            try {
+                return new EvidenceTableRead(evidenceId, pageSize, null).run(this, count -> count);
+            } catch (RuntimeException e) {
+                return CompletableFuture.failedFuture(e);
+            }
+        }
     }
 
     public interface AuthoringPlane {

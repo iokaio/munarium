@@ -10,10 +10,11 @@ from dataclasses import dataclass, field
 from typing import Any, Generic, Literal, TypeVar
 from urllib.parse import quote
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from . import models as m
-from ._errors import check_bulk_files, check_promise_status
+from ._errors import UnexpectedError, check_bulk_files, check_promise_status
+from ._evidence_table import validate_wire_page
 
 RetryClass = Literal["read", "command", "write"]
 
@@ -521,6 +522,18 @@ def evidence(evidence_id: str) -> Spec[dict[str, Any]]:
     )
 
 
+def _parse_evidence_rows(raw: Any) -> m.EvidenceRows:
+    try:
+        return validate_wire_page(raw)
+    except ValidationError as exc:
+        parts = []
+        for err in exc.errors(include_url=False, include_input=False):
+            loc = ".".join(str(item) for item in err["loc"]) or "body"
+            parts.append(f"{loc} ({err['type']})")
+        detail = "; ".join(parts) or "invalid evidence rows page"
+        raise UnexpectedError(f"malformed evidence rows page: {detail}", status=200) from None
+
+
 def evidence_rows(
     evidence_id: str,
     from_: int | None,
@@ -529,7 +542,7 @@ def evidence_rows(
     return Spec(
         "GET",
         f"/v1/evidence/{seg(evidence_id)}/rows",
-        parse=m.EvidenceRows.model_validate,
+        parse=_parse_evidence_rows,
         params=_params(**{"from": from_, "limit": limit}),
     )
 

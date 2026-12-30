@@ -1366,10 +1366,10 @@ class EvidenceRows(BaseModel):
     rather than pretending the rows are unavailable.
     """
 
-    evidence_id: str
-    from_: int = Field(0, alias="from")
-    rows: list[dict[str, Any]] = Field(default_factory=list)
-    total: int | None = None
-    has_more: bool = False
+    evidence_id: Annotated[str, Field(strict=True)]
+    from_: UInt64 = Field(alias="from")
+    rows: list[dict[str, Any]]
+    total: UInt64
+    has_more: Annotated[bool, Field(strict=True)]
 
     model_config = ConfigDict(populate_by_name=True)

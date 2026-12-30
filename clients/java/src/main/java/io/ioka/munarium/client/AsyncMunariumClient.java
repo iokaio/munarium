@@ -16,11 +16,14 @@ import io.ioka.munarium.client.model.SessionsApi;
 import io.ioka.munarium.client.model.Tokens;
 import io.ioka.munarium.client.planes.AsyncPlanes;
 import io.ioka.munarium.client.planes.Params;
+import io.ioka.munarium.client.planes.Planes;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -523,6 +526,37 @@ public final class AsyncMunariumClient implements AutoCloseable {
         public CompletableFuture<Evidence.EvidenceRows> evidenceRows(
                 String evidenceId, Params.EvidenceRowsQuery q) {
             return supply(() -> sync.evidence.evidenceRows(evidenceId, q));
+        }
+
+        // Keep the entire read on one virtual thread so close() drains it.
+        // Cancellation lets an in-flight request finish but stops the next one.
+        private <T> CompletableFuture<T> readTable(Function<Planes.EvidencePlane, T> read) {
+            var result = new CompletableFuture<T>();
+            return result.completeAsync(() -> read.apply(new Planes.EvidencePlane() {
+                @Override
+                public JsonNode evidence(String id) {
+                    return sync.evidence.evidence(id);
+                }
+
+                @Override
+                public Evidence.EvidenceRows evidenceRows(String id, Params.EvidenceRowsQuery query) {
+                    if (result.isDone()) {
+                        throw new CancellationException();
+                    }
+                    return sync.evidence.evidenceRows(id, query);
+                }
+            }), executor);
+        }
+
+        @Override
+        public CompletableFuture<List<JsonNode>> allEvidenceRows(
+                String evidenceId, Integer pageSize) {
+            return readTable(plane -> plane.allEvidenceRows(evidenceId, pageSize));
+        }
+
+        @Override
+        public CompletableFuture<Integer> countEvidenceRows(String evidenceId, Integer pageSize) {
+            return readTable(plane -> plane.countEvidenceRows(evidenceId, pageSize));
         }
     }
 

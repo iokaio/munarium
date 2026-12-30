@@ -46,6 +46,9 @@ pub(crate) mod retry;
 #[cfg(test)]
 mod wire_compat;
 
+#[cfg(all(test, feature = "rest"))]
+mod evidence_table_tests;
+
 #[cfg(all(test, feature = "rest", feature = "grpc"))]
 mod tls_tests;
 

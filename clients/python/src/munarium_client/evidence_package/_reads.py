@@ -9,7 +9,8 @@ from itertools import combinations
 from typing import Any
 
 from .. import ApiRequest, ServerApiClient
-from ..models import EvidenceRows, SearchResult
+from .._evidence_table import validate_wire_page
+from ..models import SearchResult
 from ._format import MAX_BYTES, MAX_ROWS, EvidencePackageError, Parameters, sha256
 
 _CITATION_FIELDS = (
@@ -281,16 +282,18 @@ def read_table(api: ServerApiClient, evidence_id: str) -> tuple[Table, bytes | N
     if len(result.body) > MAX_BYTES:
         table.status = "table_exceeds_export_limit"
         return table, None
-    page = EvidenceRows.model_validate(result.json())
+    page = validate_wire_page(result.json())
     if page.evidence_id != evidence_id or page.from_ != 0:
         raise EvidencePackageError("Server returned a different Matrix row window")
-    if page.has_more or len(page.rows) > MAX_ROWS:
+    if page.total > MAX_ROWS and page.has_more and page.rows and len(page.rows) <= MAX_ROWS:
         table.status = "table_exceeds_export_limit"
         return table, None
     if (
-        len(set(table.columns)) != len(table.columns)
+        page.has_more
+        or len(page.rows) > MAX_ROWS
+        or len(set(table.columns)) != len(table.columns)
         or (row_count is not None and row_count != len(page.rows))
-        or (page.total is not None and page.total != len(page.rows))
+        or page.total != len(page.rows)
         or any(set(row) != set(table.columns) for row in page.rows)
         or any(
             value is not None and not isinstance(value, str)

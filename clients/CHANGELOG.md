@@ -1,5 +1,32 @@
 # Munarium clients — release notes
 
+## Unreleased
+
+- Read or count a whole sealed evidence table in one call: Rust
+  `all_evidence_rows` / `count_evidence_rows`, Python `all_rows` / `count_rows`
+  (sync and async), .NET `AllRowsAsync` / `CountRowsAsync`, Java
+  `allEvidenceRows` / `countEvidenceRows` (sync and async). Each call checks the
+  whole page sequence and discards partial results on failure. Cancelling a
+  Java whole-table future stops subsequent page requests.
+  Use Server 1.7.0 or later for exact sealed rows and counts. Servers 1.5 and
+  1.6 can drop blank lines, split quoted line breaks, return NULL as empty
+  text and merge columns with duplicate names. Their totals can agree with
+  those incorrect pages.
+  [Guide](docs/guides/evidence.md#read-or-count-a-whole-table)
+- An evidence row page must now carry `evidence_id`, `from`, `rows`, `total` and
+  `has_more` with the right types, and every row must be an object. Clients
+  used to read some missing fields as zero, empty or false. The read now fails
+  with the client's unexpected-response error. Server 1.5 and 1.6 already send
+  every field.
+- Python: `EvidenceRows` needs all five fields when you construct it, and
+  `total` is an `int`. An undecodable reply to `evidence.rows` raises
+  `UnexpectedError` instead of pydantic's `ValidationError`. Rust, .NET and Java
+  keep their existing types, constructors and plane interfaces.
+- Python evidence packages: an incomplete row page is now recorded as
+  `inconsistent_row_projection`. A page marked as having more rows used to be
+  recorded as `table_exceeds_export_limit` even when its total was within the
+  export limit. A row page without one of its five fields publishes no package.
+
 ## 1.6.0
 
 - The Rust, Python, .NET, and Java clients target Server 1.6.0 and declare

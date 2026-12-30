@@ -13,6 +13,7 @@ from typing import Any
 from . import _specs as s
 from . import models as m
 from ._chunks import ChunkSource
+from ._evidence_table import TableRead
 from .rest import AsyncRestTransport, SyncRestTransport
 
 # ---------------------------------------------------------------------------
@@ -1383,6 +1384,39 @@ class RestEvidence:
         """A bounded, audited window over the sealed rows."""
         return self._t.run(s.evidence_rows(evidence_id, from_, limit))
 
+    def all_rows(self, evidence_id: str, *, page_size: int | None = None) -> list[dict[str, Any]]:
+        """Every row of the sealed table, in sealed order.
+
+        Reads page by page and checks that the pages follow each other, that
+        the total does not change and that the last page is marked final.
+        Anything else raises ``UnexpectedError``, and a refusal on any page
+        raises as :meth:`rows` does; no rows are returned either way. A
+        verified empty table returns ``[]``.
+
+        Complete means the whole **sealed** table. Check the manifest's
+        ``completeness`` for a result truncated before it was sealed.
+        ``page_size`` defaults to 1,000 rows.
+        """
+        table = TableRead(evidence_id, page_size)
+        rows: list[dict[str, Any]] = []
+        while True:
+            page = self.rows(evidence_id, from_=table.next_from, limit=table.page_size)
+            complete = table.accept(page)
+            rows.extend(page.rows)
+            if complete:
+                return rows
+
+    def count_rows(self, evidence_id: str, *, page_size: int | None = None) -> int:
+        """The number of rows in the sealed table, counted by reading every
+        page under the same checks as :meth:`all_rows` without keeping the
+        rows. A verified empty table counts as 0."""
+        table = TableRead(evidence_id, page_size)
+        while not table.accept(
+            self.rows(evidence_id, from_=table.next_from, limit=table.page_size)
+        ):
+            pass
+        return table.next_from
+
 
 class AsyncRestEvidence:
     """Async twin of :class:`RestEvidence`."""
@@ -1401,3 +1435,23 @@ class AsyncRestEvidence:
         limit: int | None = None,
     ) -> m.EvidenceRows:
         return await self._t.run(s.evidence_rows(evidence_id, from_, limit))
+
+    async def all_rows(
+        self, evidence_id: str, *, page_size: int | None = None
+    ) -> list[dict[str, Any]]:
+        table = TableRead(evidence_id, page_size)
+        rows: list[dict[str, Any]] = []
+        while True:
+            page = await self.rows(evidence_id, from_=table.next_from, limit=table.page_size)
+            complete = table.accept(page)
+            rows.extend(page.rows)
+            if complete:
+                return rows
+
+    async def count_rows(self, evidence_id: str, *, page_size: int | None = None) -> int:
+        table = TableRead(evidence_id, page_size)
+        while not table.accept(
+            await self.rows(evidence_id, from_=table.next_from, limit=table.page_size)
+        ):
+            pass
+        return table.next_from

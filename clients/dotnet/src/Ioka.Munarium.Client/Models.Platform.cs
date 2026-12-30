@@ -29,16 +29,51 @@ public sealed record StoredFinding
 /// Served for canonical-CSV artifacts only. A Parquet artifact is sealed and
 /// replayable byte-for-byte, but the server does not decode it and says so
 /// rather than pretending the rows are unavailable.</summary>
-public sealed record EvidenceRows
+public sealed record EvidenceRows : IJsonOnDeserialized
 {
+    [JsonRequired]
     [JsonPropertyName("evidence_id")] public required string EvidenceId { get; init; }
     /// <summary>Zero-based index of the first row returned.</summary>
+    [JsonRequired]
     [JsonPropertyName("from")] public int From { get; init; }
+    [JsonRequired]
     [JsonPropertyName("rows")] public IReadOnlyList<JsonElement> Rows { get; init; } = [];
-    /// <summary>Total rows in the artifact, when the serialization allows
-    /// counting them without decoding everything.</summary>
+    /// <summary>Total rows reported by the Server, required on every page.</summary>
+    [JsonRequired]
     [JsonPropertyName("total")] public int? Total { get; init; }
+    [JsonRequired]
     [JsonPropertyName("has_more")] public bool HasMore { get; init; }
+
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        if (EvidenceId is null)
+        {
+            throw new JsonException("evidence_id must not be null");
+        }
+        if (From < 0)
+        {
+            throw new JsonException("from must not be negative");
+        }
+        if (Rows is null)
+        {
+            throw new JsonException("rows must not be null");
+        }
+        for (var i = 0; i < Rows.Count; i++)
+        {
+            if (Rows[i].ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException($"rows[{i}] must be a JSON object");
+            }
+        }
+        if (Total is null)
+        {
+            throw new JsonException("total must not be null");
+        }
+        if (Total < 0)
+        {
+            throw new JsonException("total must not be negative");
+        }
+    }
 }
 
 // -- ingest: file plane + bulk upload sessions ------------------------------

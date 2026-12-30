@@ -617,7 +617,11 @@ public final class RestTransport implements Transport {
         var p = params();
         param(p, "from", q.from());
         param(p, "limit", q.limit());
-        return get("/v1/evidence/" + seg(evidenceId) + "/rows", p, Evidence.EvidenceRows.class);
+        var page = get("/v1/evidence/" + seg(evidenceId) + "/rows", p, Evidence.EvidenceRows.class);
+        if (page == null) {
+            throw new UnexpectedServerException("missing evidence row page", null);
+        }
+        return page;
     }
 
     @Override

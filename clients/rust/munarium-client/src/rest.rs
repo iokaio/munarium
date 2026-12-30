@@ -1586,8 +1586,30 @@ impl crate::planes::EvidencePlane for RestTransport {
         if let Some(n) = q.limit {
             params.push(("limit", n.to_string()));
         }
-        self.get_json(&format!("/v1/evidence/{}/rows", seg(evidence_id)), &params)
-            .await
+        let page: dto::EvidenceRowsResponse = self
+            .get_json(&format!("/v1/evidence/{}/rows", seg(evidence_id)), &params)
+            .await?;
+        if page.total.is_none() {
+            return Err(MunariumError::Unexpected {
+                status: Some(200),
+                detail: "malformed evidence rows page: missing or null total".into(),
+                retryable: None,
+                retry_action: None,
+            });
+        }
+        for (i, row) in page.rows.iter().enumerate() {
+            if !row.is_object() {
+                return Err(MunariumError::Unexpected {
+                    status: Some(200),
+                    detail: format!(
+                        "malformed evidence rows page: rows[{i}] must be a JSON object"
+                    ),
+                    retryable: None,
+                    retry_action: None,
+                });
+            }
+        }
+        Ok(page)
     }
 }
 

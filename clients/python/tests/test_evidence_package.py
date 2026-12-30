@@ -281,6 +281,43 @@ def test_reports_unavailable_matrix_rows(server, tmp_path, changes, status):
     assert "matrix/01.csv" not in entries
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"has_more": True},
+        {"has_more": True, "rows": []},
+        {"total": 3},
+        {"total": 3, "has_more": True},
+    ],
+    ids=["more_after_the_total", "no_rows_and_more", "final_before_the_total", "short_page"],
+)
+def test_an_incomplete_row_page_is_not_reported_as_an_oversize_table(server, tmp_path, changes):
+    server.table["identity"].pop("rows")
+    server.rows.update(changes)
+    entries = members(export(tmp_path / "short.zip", evidence_ids=["ev-1"]))
+    table = json.loads(entries["evidence.json"])["matrix"][0]
+    assert table["status"] == "inconsistent_row_projection" and table["rows"] is None
+    assert "matrix/01.csv" not in entries
+
+
+def test_a_page_beyond_the_export_limit_is_reported_as_oversize(server, tmp_path):
+    server.table["identity"].pop("rows")
+    server.rows.update({"total": 1001, "has_more": True})
+    entries = members(export(tmp_path / "large.zip", evidence_ids=["ev-1"]))
+    table = json.loads(entries["evidence.json"])["matrix"][0]
+    assert table["status"] == "table_exceeds_export_limit" and table["rows"] is None
+
+
+@pytest.mark.parametrize("field", ["evidence_id", "from", "rows", "total", "has_more"])
+def test_a_row_page_without_one_of_its_fields_does_not_publish(server, tmp_path, field):
+    server.rows["from_"] = server.rows["from"]
+    del server.rows[field]
+    output = tmp_path / "missing.zip"
+    with pytest.raises(EvidencePackageError, match="invalid evidence package data"):
+        export(output, evidence_ids=["ev-1"])
+    assert not output.exists()
+
+
 def test_refused_evidence_does_not_publish_a_package(server, tmp_path):
     output = tmp_path / "mixed.zip"
     with pytest.raises(UnexpectedError) as error:
