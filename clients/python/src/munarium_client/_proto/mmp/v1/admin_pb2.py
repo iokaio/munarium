@@ -25,7 +25,7 @@ _sym_db = _symbol_database.Default()
 from google.protobuf import timestamp_pb2 as google_dot_protobuf_dot_timestamp__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12mmp/v1/admin.proto\x12\x06mmp.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"g\n\x06Tenant\x12\x11\n\ttenant_id\x18\x01 \x01(\t\x12\x0c\n\x04slug\x18\x02 \x01(\t\x12\x0c\n\x04\x63\x65ll\x18\x03 \x01(\t\x12.\n\ncreated_at\x18\x04 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"#\n\x13\x43reateTenantRequest\x12\x0c\n\x04slug\x18\x01 \x01(\t\"6\n\x14\x43reateTenantResponse\x12\x1e\n\x06tenant\x18\x01 \x01(\x0b\x32\x0e.mmp.v1.Tenant\"\x14\n\x12ListTenantsRequest\"6\n\x13ListTenantsResponse\x12\x1f\n\x07tenants\x18\x01 \x03(\x0b\x32\x0e.mmp.v1.Tenant\"!\n\x0cUsageRequest\x12\x11\n\ttenant_id\x18\x01 \x01(\t\"o\n\rUsageResponse\x12\x15\n\rledger_events\x18\x01 \x01(\x04\x12\x15\n\rsources_bytes\x18\x02 \x01(\x04\x12\x13\n\x0binvocations\x18\x03 \x01(\x04\x12\x1b\n\x13invocation_cost_usd\x18\x04 \x01(\x01\"\x8a\x01\n\x17IssueAccessTokenRequest\x12\x0b\n\x03uid\x18\x01 \x01(\t\x12\x14\n\x0c\x61\x63\x63\x65ss_level\x18\x02 \x01(\x05\x12\x14\n\x0c\x63ompartments\x18\x03 \x03(\t\x12\x0e\n\x06scopes\x18\x04 \x03(\t\x12\x14\n\x0crunbook_refs\x18\x05 \x03(\t\x12\x10\n\x08ttl_secs\x18\x06 \x01(\x04\"J\n\x18IssueAccessTokenResponse\x12\r\n\x05token\x18\x01 \x01(\t\x12\x0b\n\x03jti\x18\x02 \x01(\t\x12\x12\n\nexpires_at\x18\x03 \x01(\t\"6\n\x17ListAccessTokensRequest\x12\x0b\n\x03uid\x18\x01 \x01(\t\x12\x0e\n\x06\x61\x63tive\x18\x02 \x01(\x08\"\xcb\x01\n\x0f\x41\x63\x63\x65ssTokenInfo\x12\x0b\n\x03jti\x18\x01 \x01(\t\x12\x0b\n\x03uid\x18\x02 \x01(\t\x12\x14\n\x0c\x61\x63\x63\x65ss_level\x18\x03 \x01(\x05\x12\x14\n\x0c\x63ompartments\x18\x04 \x03(\t\x12\x0e\n\x06scopes\x18\x05 \x03(\t\x12\x14\n\x0crunbook_refs\x18\x06 \x03(\t\x12\x11\n\tissued_by\x18\x07 \x01(\t\x12\x11\n\tissued_at\x18\x08 \x01(\t\x12\x12\n\nexpires_at\x18\t \x01(\t\x12\x12\n\nrevoked_at\x18\n \x01(\t\"C\n\x18ListAccessTokensResponse\x12\'\n\x06tokens\x18\x01 \x03(\x0b\x32\x17.mmp.v1.AccessTokenInfo\"\'\n\x18RevokeAccessTokenRequest\x12\x0b\n\x03jti\x18\x01 \x01(\t\"[\n\x19RevokeAccessTokenResponse\x12\x0b\n\x03jti\x18\x01 \x01(\t\x12\x0f\n\x07revoked\x18\x02 \x01(\x08\x12 \n\x18revocation_check_enabled\x18\x03 \x01(\x08\x32\xdf\x03\n\x0c\x41\x64minService\x12I\n\x0c\x43reateTenant\x12\x1b.mmp.v1.CreateTenantRequest\x1a\x1c.mmp.v1.CreateTenantResponse\x12\x46\n\x0bListTenants\x12\x1a.mmp.v1.ListTenantsRequest\x1a\x1b.mmp.v1.ListTenantsResponse\x12\x34\n\x05Usage\x12\x14.mmp.v1.UsageRequest\x1a\x15.mmp.v1.UsageResponse\x12U\n\x10IssueAccessToken\x12\x1f.mmp.v1.IssueAccessTokenRequest\x1a .mmp.v1.IssueAccessTokenResponse\x12U\n\x10ListAccessTokens\x12\x1f.mmp.v1.ListAccessTokensRequest\x1a .mmp.v1.ListAccessTokensResponse\x12X\n\x11RevokeAccessToken\x12 .mmp.v1.RevokeAccessTokenRequest\x1a!.mmp.v1.RevokeAccessTokenResponseb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12mmp/v1/admin.proto\x12\x06mmp.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"g\n\x06Tenant\x12\x11\n\ttenant_id\x18\x01 \x01(\t\x12\x0c\n\x04slug\x18\x02 \x01(\t\x12\x0c\n\x04\x63\x65ll\x18\x03 \x01(\t\x12.\n\ncreated_at\x18\x04 \x01(\x0b\x32\x1a.google.protobuf.Timestamp\"#\n\x13\x43reateTenantRequest\x12\x0c\n\x04slug\x18\x01 \x01(\t\"6\n\x14\x43reateTenantResponse\x12\x1e\n\x06tenant\x18\x01 \x01(\x0b\x32\x0e.mmp.v1.Tenant\"\x14\n\x12ListTenantsRequest\"6\n\x13ListTenantsResponse\x12\x1f\n\x07tenants\x18\x01 \x03(\x0b\x32\x0e.mmp.v1.Tenant\"!\n\x0cUsageRequest\x12\x11\n\ttenant_id\x18\x01 \x01(\t\"o\n\rUsageResponse\x12\x15\n\rledger_events\x18\x01 \x01(\x04\x12\x15\n\rsources_bytes\x18\x02 \x01(\x04\x12\x13\n\x0binvocations\x18\x03 \x01(\x04\x12\x1b\n\x13invocation_cost_usd\x18\x04 \x01(\x01\"\x9c\x01\n\x17IssueAccessTokenRequest\x12\x0b\n\x03uid\x18\x01 \x01(\t\x12\x14\n\x0c\x61\x63\x63\x65ss_level\x18\x02 \x01(\x05\x12\x14\n\x0c\x63ompartments\x18\x03 \x03(\t\x12\x0e\n\x06scopes\x18\x04 \x03(\t\x12\x14\n\x0crunbook_refs\x18\x05 \x03(\t\x12\x10\n\x08ttl_secs\x18\x06 \x01(\x04\x12\x10\n\x08mcp_sets\x18\x07 \x03(\t\"J\n\x18IssueAccessTokenResponse\x12\r\n\x05token\x18\x01 \x01(\t\x12\x0b\n\x03jti\x18\x02 \x01(\t\x12\x12\n\nexpires_at\x18\x03 \x01(\t\"6\n\x17ListAccessTokensRequest\x12\x0b\n\x03uid\x18\x01 \x01(\t\x12\x0e\n\x06\x61\x63tive\x18\x02 \x01(\x08\"\xdd\x01\n\x0f\x41\x63\x63\x65ssTokenInfo\x12\x0b\n\x03jti\x18\x01 \x01(\t\x12\x0b\n\x03uid\x18\x02 \x01(\t\x12\x14\n\x0c\x61\x63\x63\x65ss_level\x18\x03 \x01(\x05\x12\x14\n\x0c\x63ompartments\x18\x04 \x03(\t\x12\x0e\n\x06scopes\x18\x05 \x03(\t\x12\x14\n\x0crunbook_refs\x18\x06 \x03(\t\x12\x11\n\tissued_by\x18\x07 \x01(\t\x12\x11\n\tissued_at\x18\x08 \x01(\t\x12\x12\n\nexpires_at\x18\t \x01(\t\x12\x12\n\nrevoked_at\x18\n \x01(\t\x12\x10\n\x08mcp_sets\x18\x0b \x03(\t\"C\n\x18ListAccessTokensResponse\x12\'\n\x06tokens\x18\x01 \x03(\x0b\x32\x17.mmp.v1.AccessTokenInfo\"\'\n\x18RevokeAccessTokenRequest\x12\x0b\n\x03jti\x18\x01 \x01(\t\"[\n\x19RevokeAccessTokenResponse\x12\x0b\n\x03jti\x18\x01 \x01(\t\x12\x0f\n\x07revoked\x18\x02 \x01(\x08\x12 \n\x18revocation_check_enabled\x18\x03 \x01(\x08\x32\xdf\x03\n\x0c\x41\x64minService\x12I\n\x0c\x43reateTenant\x12\x1b.mmp.v1.CreateTenantRequest\x1a\x1c.mmp.v1.CreateTenantResponse\x12\x46\n\x0bListTenants\x12\x1a.mmp.v1.ListTenantsRequest\x1a\x1b.mmp.v1.ListTenantsResponse\x12\x34\n\x05Usage\x12\x14.mmp.v1.UsageRequest\x1a\x15.mmp.v1.UsageResponse\x12U\n\x10IssueAccessToken\x12\x1f.mmp.v1.IssueAccessTokenRequest\x1a .mmp.v1.IssueAccessTokenResponse\x12U\n\x10ListAccessTokens\x12\x1f.mmp.v1.ListAccessTokensRequest\x1a .mmp.v1.ListAccessTokensResponse\x12X\n\x11RevokeAccessToken\x12 .mmp.v1.RevokeAccessTokenRequest\x1a!.mmp.v1.RevokeAccessTokenResponseb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -47,19 +47,19 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_USAGERESPONSE']._serialized_start=374
   _globals['_USAGERESPONSE']._serialized_end=485
   _globals['_ISSUEACCESSTOKENREQUEST']._serialized_start=488
-  _globals['_ISSUEACCESSTOKENREQUEST']._serialized_end=626
-  _globals['_ISSUEACCESSTOKENRESPONSE']._serialized_start=628
-  _globals['_ISSUEACCESSTOKENRESPONSE']._serialized_end=702
-  _globals['_LISTACCESSTOKENSREQUEST']._serialized_start=704
-  _globals['_LISTACCESSTOKENSREQUEST']._serialized_end=758
-  _globals['_ACCESSTOKENINFO']._serialized_start=761
-  _globals['_ACCESSTOKENINFO']._serialized_end=964
-  _globals['_LISTACCESSTOKENSRESPONSE']._serialized_start=966
-  _globals['_LISTACCESSTOKENSRESPONSE']._serialized_end=1033
-  _globals['_REVOKEACCESSTOKENREQUEST']._serialized_start=1035
-  _globals['_REVOKEACCESSTOKENREQUEST']._serialized_end=1074
-  _globals['_REVOKEACCESSTOKENRESPONSE']._serialized_start=1076
-  _globals['_REVOKEACCESSTOKENRESPONSE']._serialized_end=1167
-  _globals['_ADMINSERVICE']._serialized_start=1170
-  _globals['_ADMINSERVICE']._serialized_end=1649
+  _globals['_ISSUEACCESSTOKENREQUEST']._serialized_end=644
+  _globals['_ISSUEACCESSTOKENRESPONSE']._serialized_start=646
+  _globals['_ISSUEACCESSTOKENRESPONSE']._serialized_end=720
+  _globals['_LISTACCESSTOKENSREQUEST']._serialized_start=722
+  _globals['_LISTACCESSTOKENSREQUEST']._serialized_end=776
+  _globals['_ACCESSTOKENINFO']._serialized_start=779
+  _globals['_ACCESSTOKENINFO']._serialized_end=1000
+  _globals['_LISTACCESSTOKENSRESPONSE']._serialized_start=1002
+  _globals['_LISTACCESSTOKENSRESPONSE']._serialized_end=1069
+  _globals['_REVOKEACCESSTOKENREQUEST']._serialized_start=1071
+  _globals['_REVOKEACCESSTOKENREQUEST']._serialized_end=1110
+  _globals['_REVOKEACCESSTOKENRESPONSE']._serialized_start=1112
+  _globals['_REVOKEACCESSTOKENRESPONSE']._serialized_end=1203
+  _globals['_ADMINSERVICE']._serialized_start=1206
+  _globals['_ADMINSERVICE']._serialized_end=1685
 # @@protoc_insertion_point(module_scope)

@@ -62,20 +62,22 @@ class UsageResponse(_message.Message):
     def __init__(self, ledger_events: _Optional[int] = ..., sources_bytes: _Optional[int] = ..., invocations: _Optional[int] = ..., invocation_cost_usd: _Optional[float] = ...) -> None: ...
 
 class IssueAccessTokenRequest(_message.Message):
-    __slots__ = ("uid", "access_level", "compartments", "scopes", "runbook_refs", "ttl_secs")
+    __slots__ = ("uid", "access_level", "compartments", "scopes", "runbook_refs", "ttl_secs", "mcp_sets")
     UID_FIELD_NUMBER: _ClassVar[int]
     ACCESS_LEVEL_FIELD_NUMBER: _ClassVar[int]
     COMPARTMENTS_FIELD_NUMBER: _ClassVar[int]
     SCOPES_FIELD_NUMBER: _ClassVar[int]
     RUNBOOK_REFS_FIELD_NUMBER: _ClassVar[int]
     TTL_SECS_FIELD_NUMBER: _ClassVar[int]
+    MCP_SETS_FIELD_NUMBER: _ClassVar[int]
     uid: str
     access_level: int
     compartments: _containers.RepeatedScalarFieldContainer[str]
     scopes: _containers.RepeatedScalarFieldContainer[str]
     runbook_refs: _containers.RepeatedScalarFieldContainer[str]
     ttl_secs: int
-    def __init__(self, uid: _Optional[str] = ..., access_level: _Optional[int] = ..., compartments: _Optional[_Iterable[str]] = ..., scopes: _Optional[_Iterable[str]] = ..., runbook_refs: _Optional[_Iterable[str]] = ..., ttl_secs: _Optional[int] = ...) -> None: ...
+    mcp_sets: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, uid: _Optional[str] = ..., access_level: _Optional[int] = ..., compartments: _Optional[_Iterable[str]] = ..., scopes: _Optional[_Iterable[str]] = ..., runbook_refs: _Optional[_Iterable[str]] = ..., ttl_secs: _Optional[int] = ..., mcp_sets: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class IssueAccessTokenResponse(_message.Message):
     __slots__ = ("token", "jti", "expires_at")
@@ -96,7 +98,7 @@ class ListAccessTokensRequest(_message.Message):
     def __init__(self, uid: _Optional[str] = ..., active: _Optional[bool] = ...) -> None: ...
 
 class AccessTokenInfo(_message.Message):
-    __slots__ = ("jti", "uid", "access_level", "compartments", "scopes", "runbook_refs", "issued_by", "issued_at", "expires_at", "revoked_at")
+    __slots__ = ("jti", "uid", "access_level", "compartments", "scopes", "runbook_refs", "issued_by", "issued_at", "expires_at", "revoked_at", "mcp_sets")
     JTI_FIELD_NUMBER: _ClassVar[int]
     UID_FIELD_NUMBER: _ClassVar[int]
     ACCESS_LEVEL_FIELD_NUMBER: _ClassVar[int]
@@ -107,6 +109,7 @@ class AccessTokenInfo(_message.Message):
     ISSUED_AT_FIELD_NUMBER: _ClassVar[int]
     EXPIRES_AT_FIELD_NUMBER: _ClassVar[int]
     REVOKED_AT_FIELD_NUMBER: _ClassVar[int]
+    MCP_SETS_FIELD_NUMBER: _ClassVar[int]
     jti: str
     uid: str
     access_level: int
@@ -117,7 +120,8 @@ class AccessTokenInfo(_message.Message):
     issued_at: str
     expires_at: str
     revoked_at: str
-    def __init__(self, jti: _Optional[str] = ..., uid: _Optional[str] = ..., access_level: _Optional[int] = ..., compartments: _Optional[_Iterable[str]] = ..., scopes: _Optional[_Iterable[str]] = ..., runbook_refs: _Optional[_Iterable[str]] = ..., issued_by: _Optional[str] = ..., issued_at: _Optional[str] = ..., expires_at: _Optional[str] = ..., revoked_at: _Optional[str] = ...) -> None: ...
+    mcp_sets: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, jti: _Optional[str] = ..., uid: _Optional[str] = ..., access_level: _Optional[int] = ..., compartments: _Optional[_Iterable[str]] = ..., scopes: _Optional[_Iterable[str]] = ..., runbook_refs: _Optional[_Iterable[str]] = ..., issued_by: _Optional[str] = ..., issued_at: _Optional[str] = ..., expires_at: _Optional[str] = ..., revoked_at: _Optional[str] = ..., mcp_sets: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class ListAccessTokensResponse(_message.Message):
     __slots__ = ("tokens",)
