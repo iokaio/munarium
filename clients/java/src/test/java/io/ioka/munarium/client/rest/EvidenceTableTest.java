@@ -31,6 +31,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -41,6 +42,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -739,6 +741,100 @@ class EvidenceTableTest {
                     () -> "row " + row);
             assertFalse(refused.getMessage().contains("cell-text-1"));
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "sync,  all,   0, 0",
+        "sync,  all,   2, 0",
+        "sync,  all,   2, 1",
+        "sync,  count, 0, 0",
+        "sync,  count, 2, 0",
+        "sync,  count, 2, 1",
+        "async, all,   0, 0",
+        "async, all,   2, 0",
+        "async, all,   2, 1",
+        "async, count, 0, 0",
+        "async, count, 2, 0",
+        "async, count, 2, 1",
+    })
+    void aPlanePageWithoutATotalIsRefused(String mode, String helper, int tableRows, int badPage) {
+        var row = Json.MAPPER.createObjectNode().put("a", "cell-text-1");
+        int pageCount = Math.max(1, tableRows);
+        var pages = new ArrayList<Evidence.EvidenceRows>(pageCount);
+        for (int i = 0; i < pageCount; i++) {
+            pages.add(new Evidence.EvidenceRows(
+                    EVIDENCE_ID, i, tableRows == 0 ? List.of() : List.of(row),
+                    tableRows, i + 1 < tableRows));
+        }
+        var starts = new ArrayList<Integer>();
+        var syncPlane = new Planes.EvidencePlane() {
+            @Override
+            public JsonNode evidence(String id) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Evidence.EvidenceRows evidenceRows(String id, Params.EvidenceRowsQuery query) {
+                starts.add(query.from());
+                return pages.get(starts.size() - 1);
+            }
+        };
+        var asyncPlane = new AsyncPlanes.EvidencePlane() {
+            @Override
+            public CompletableFuture<JsonNode> evidence(String id) {
+                return CompletableFuture.failedFuture(new UnsupportedOperationException());
+            }
+
+            @Override
+            public CompletableFuture<Evidence.EvidenceRows> evidenceRows(
+                    String id, Params.EvidenceRowsQuery query) {
+                starts.add(query.from());
+                return CompletableFuture.completedFuture(pages.get(starts.size() - 1));
+            }
+        };
+
+        // Control: the valid table returns the full rows or count.
+        int validCount;
+        if ("sync".equals(mode)) {
+            validCount = "all".equals(helper)
+                    ? syncPlane.allEvidenceRows(EVIDENCE_ID).size()
+                    : syncPlane.countEvidenceRows(EVIDENCE_ID);
+        } else {
+            validCount = "all".equals(helper)
+                    ? asyncPlane.allEvidenceRows(EVIDENCE_ID).join().size()
+                    : asyncPlane.countEvidenceRows(EVIDENCE_ID).join();
+        }
+        assertEquals(tableRows, validCount);
+        assertEquals(IntStream.range(0, pageCount).boxed().toList(), starts);
+
+        // The same table with one total removed, so nothing else is wrong with it.
+        starts.clear();
+        var original = pages.get(badPage);
+        pages.set(badPage, new Evidence.EvidenceRows(
+                original.evidenceId(), original.from(), original.rows(),
+                null, original.hasMore()));
+
+        UnexpectedServerException caught;
+        if ("sync".equals(mode)) {
+            caught = assertThrows(UnexpectedServerException.class, () -> {
+                if ("all".equals(helper)) {
+                    syncPlane.allEvidenceRows(EVIDENCE_ID);
+                } else {
+                    syncPlane.countEvidenceRows(EVIDENCE_ID);
+                }
+            });
+        } else {
+            CompletableFuture<?> read = "all".equals(helper)
+                    ? asyncPlane.allEvidenceRows(EVIDENCE_ID)
+                    : asyncPlane.countEvidenceRows(EVIDENCE_ID);
+            var completion = assertThrows(CompletionException.class, read::join);
+            caught = assertInstanceOf(UnexpectedServerException.class, completion.getCause());
+        }
+        assertEquals("malformed evidence page sequence: a page has no total", caught.getMessage());
+        assertNull(caught.status());
+        assertFalse(caught.isTransient());
+        assertEquals(IntStream.range(0, badPage + 1).boxed().toList(), starts);
     }
 
     @ParameterizedTest

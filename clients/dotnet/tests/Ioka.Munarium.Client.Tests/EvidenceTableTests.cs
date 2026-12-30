@@ -538,6 +538,45 @@ public class EvidenceTableTests
         Assert.DoesNotContain("cell-text-1", caught.Message);
     }
 
+    [Theory]
+    [InlineData("all", 0, 0)]
+    [InlineData("all", 2, 0)]
+    [InlineData("all", 2, 1)]
+    [InlineData("count", 0, 0)]
+    [InlineData("count", 2, 0)]
+    [InlineData("count", 2, 1)]
+    public async Task CustomPlanePageWithoutATotalIsRefused(string helper, int tableRows, int badPage)
+    {
+        var row = JsonSerializer.SerializeToElement(new { a = "cell-text-1" });
+        // One row per page, or one empty page for an empty table.
+        var pages = Enumerable.Range(0, Math.Max(1, tableRows)).Select(i => new EvidenceRows
+        {
+            EvidenceId = EvidenceId,
+            From = i,
+            Rows = tableRows == 0 ? [] : [row],
+            Total = tableRows,
+            HasMore = i + 1 < tableRows,
+        }).ToArray();
+        var starts = new List<int?>();
+        IEvidencePlane plane = new MinimalEvidencePlane((from, _) =>
+        {
+            starts.Add(from);
+            return pages[starts.Count - 1];
+        });
+        Assert.Equal(tableRows, helper == "all"
+            ? (await plane.AllRowsAsync(EvidenceId)).Count
+            : await plane.CountRowsAsync(EvidenceId));
+
+        // The same table with one total removed, so nothing else is wrong with it.
+        starts.Clear();
+        pages[badPage] = pages[badPage] with { Total = null };
+        var caught = await Assert.ThrowsAsync<UnexpectedServerException>(
+            () => RunPlaneHelperAsync(plane, helper));
+        Assert.Equal("malformed evidence page sequence: a page has no total", caught.Message);
+        Assert.False(caught.Transient);
+        Assert.Equal(Enumerable.Range(0, badPage + 1).Select(i => (int?)i), starts);
+    }
+
     // -- Empty/null bodies, cut-off replies, retries, and in-flight cancellation --
 
     [Theory]

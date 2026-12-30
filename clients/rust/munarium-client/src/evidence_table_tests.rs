@@ -337,6 +337,97 @@ async fn an_existing_implementation_inherits_the_helpers_and_their_checks() {
     assert!(malformed(&error), "{error}");
 }
 
+/// A caller's own plane. It answers from a list of pages in request order,
+/// with no transport, and records each requested start.
+struct ScriptedPlane {
+    pages: Vec<crate::dto::EvidenceRowsResponse>,
+    starts: Mutex<Vec<Option<usize>>>,
+}
+
+#[async_trait::async_trait]
+impl EvidencePlane for ScriptedPlane {
+    async fn evidence(&self, _: &str) -> crate::Result<Value> {
+        Ok(Value::Null)
+    }
+
+    async fn evidence_rows(
+        &self,
+        _: &str,
+        q: EvidenceRowsQuery,
+    ) -> crate::Result<crate::dto::EvidenceRowsResponse> {
+        let mut starts = self.starts.lock().unwrap();
+        starts.push(q.from);
+        Ok(self.pages[starts.len() - 1].clone())
+    }
+}
+
+/// Read and count over the same pages. Both must request the same starts,
+/// which are returned.
+async fn read_and_count_on_plane(
+    pages: &[crate::dto::EvidenceRowsResponse],
+) -> (
+    crate::Result<Vec<Value>>,
+    crate::Result<usize>,
+    Vec<Option<usize>>,
+) {
+    let plane = || ScriptedPlane {
+        pages: pages.to_vec(),
+        starts: Mutex::default(),
+    };
+    let (read, count) = (plane(), plane());
+    let rows = read.all_evidence_rows(ID, Some(2)).await;
+    let counted = count.count_evidence_rows(ID, Some(2)).await;
+    let starts = read.starts.into_inner().unwrap();
+    assert_eq!(starts, count.starts.into_inner().unwrap());
+    (rows, counted, starts)
+}
+
+#[tokio::test]
+async fn a_row_that_is_not_an_object_from_another_plane_fails_the_whole_read() {
+    let starts = [Some(0), Some(2), Some(4)];
+    let whole = [(0, true), (2, true), (4, false)].map(|(from, has_more)| {
+        crate::dto::EvidenceRowsResponse {
+            evidence_id: ID.into(),
+            from,
+            rows: vec![json!({"a": from}), json!({"a": from + 1})],
+            total: Some(6),
+            has_more,
+        }
+    });
+    let (rows, count, seen) = read_and_count_on_plane(&whole).await;
+    let expected: Vec<Value> = (0..6).map(|n| json!({"a": n})).collect();
+    assert_eq!(rows.unwrap(), expected);
+    assert_eq!(count.unwrap(), 6);
+    assert_eq!(seen, starts);
+
+    // The same table with one row replaced, so nothing else is wrong with it.
+    for (page, row) in [(0, 0), (1, 1)] {
+        let detail_wanted =
+            format!("malformed evidence page sequence: rows[{row}] must be a JSON object");
+        for bad in [
+            json!("cell-text-1"),
+            json!(7),
+            Value::Null,
+            json!([]),
+            json!(true),
+        ] {
+            let case = format!("page {page} row {row} = {bad}");
+            let mut pages = whole.clone();
+            pages[page].rows[row] = bad;
+            let (rows, count, seen) = read_and_count_on_plane(&pages).await;
+            for error in [rows.expect_err(&case), count.expect_err(&case)] {
+                assert!(malformed(&error), "{case}: {error}");
+                assert!(
+                    matches!(&error, MunariumError::Unexpected { status: None, detail, .. }
+                        if *detail == detail_wanted),
+                    "{case}: {error}"
+                );
+            }
+            assert_eq!(seen, starts[..=page], "{case}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Raw replies cut off in transit, retries, cancellation, empty/null/array
 // bodies, and gRPC refusal
