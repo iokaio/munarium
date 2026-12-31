@@ -61,3 +61,7 @@ base64 = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 futures-util = { workspace = true }
+# Certificates and a TLS listener for the connection-failure tests, generated
+# at run time. Both are the versions the Server workspace uses.
+rcgen = { version = "0.14.9", default-features = false, features = ["crypto", "pem", "ring"] }
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12"] }

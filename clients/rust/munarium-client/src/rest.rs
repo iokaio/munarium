@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! REST transport: reqwest + rustls, problem+json error decoding, automatic
 //! idempotency keys on commands, bounded retries. Retry classes:
-//! - idempotent reads (GETs + search): transient errors (connect, 5xx
-//!   gateway/overload) retried with backoff;
+//! - idempotent reads (GETs + search): transient errors (connect, a body
+//!   that ends early, 5xx gateway/overload) retried with backoff;
 //! - core commands: re-sent with the SAME idempotency key ONLY when the
 //!   request provably never reached the server (a connect-phase failure) or
 //!   the server shed it before executing — the server records an idempotency
@@ -10,7 +10,7 @@
 //!   re-sent (it could execute twice);
 //! - non-idempotent un-keyed writes (turns, provider calls, ingest, …): sent
 //!   exactly once.
-use crate::error::{MunariumError, Result};
+use crate::error::{body_error, request_detail, MunariumError, Result};
 use crate::new_idem_key;
 use crate::planes::*;
 #[cfg(test)]
@@ -191,19 +191,20 @@ impl RestTransport {
     }
 
     /// Decode a response: success -> T, error -> typed problem+json error
-    /// (Retry-After preserved on rate limits).
+    /// (Retry-After preserved on rate limits). A body that ends early is a
+    /// transport failure; a complete body that is not `T` is not.
     async fn decode<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
         let status = resp.status();
         if status.is_success() {
-            return resp
-                .json::<T>()
-                .await
-                .map_err(|e| MunariumError::Unexpected {
-                    retryable: None,
-                    retry_action: None,
-                    status: Some(status.as_u16()),
-                    detail: format!("undecodable success body: {e}"),
-                });
+            let code = status.as_u16();
+            let body = resp.bytes().await.map_err(|e| body_error(Some(code), e))?;
+            // serde's message can quote the body, so it is not passed on.
+            return serde_json::from_slice(&body).map_err(|_| MunariumError::Unexpected {
+                retryable: None,
+                retry_action: None,
+                status: Some(code),
+                detail: "undecodable success body: error decoding response body".into(),
+            });
         }
         Err(Self::decode_error(resp).await)
     }
@@ -219,7 +220,11 @@ impl RestTransport {
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .and_then(parse_retry_after);
-        match resp.json::<serde_json::Value>().await {
+        let body = match resp.bytes().await {
+            Ok(body) => body,
+            Err(e) => return body_error(Some(code), e),
+        };
+        match serde_json::from_slice::<serde_json::Value>(&body) {
             Ok(body) => MunariumError::from_problem(code, retry_after, &body),
             Err(_) => MunariumError::Unexpected {
                 retryable: None,
@@ -232,18 +237,19 @@ impl RestTransport {
 
     fn transport_err(e: reqwest::Error) -> MunariumError {
         if e.is_connect() || e.is_timeout() || e.is_request() {
+            // A connect-phase failure provably never delivered the
+            // request; a timeout on an established connection may have.
+            let may_have_reached_server = !e.is_connect();
             MunariumError::Transport {
-                detail: e.to_string(),
-                // A connect-phase failure provably never delivered the
-                // request; a timeout on an established connection may have.
-                may_have_reached_server: !e.is_connect(),
+                detail: request_detail(e),
+                may_have_reached_server,
             }
         } else {
             MunariumError::Unexpected {
                 retryable: None,
                 retry_action: None,
                 status: None,
-                detail: e.to_string(),
+                detail: request_detail(e),
             }
         }
     }
@@ -418,7 +424,8 @@ impl RestTransport {
             attempt += 1;
             let outcome = match self.http.get(self.url(path)).send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    resp.text().await.map_err(Self::transport_err)
+                    let code = resp.status().as_u16();
+                    resp.text().await.map_err(|e| body_error(Some(code), e))
                 }
                 Ok(resp) => Err(Self::decode_error(resp).await),
                 Err(e) => Err(Self::transport_err(e)),
@@ -1281,7 +1288,7 @@ fn turn_event_stream(bytes: ByteStream) -> CoveredTurnStream {
                     }
                 },
                 Some(Err(e)) => {
-                    st.queue.push_back(Err(RestTransport::transport_err(e)));
+                    st.queue.push_back(Err(body_error(None, e)));
                     st.terminal = true;
                 }
                 None => {

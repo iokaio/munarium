@@ -744,8 +744,8 @@ public class EvidenceTableTests
         }
         finally
         {
+            // The listener closes after the wait: an accept on a stopped one throws.
             stop.Cancel();
-            listener.Stop();
             try
             {
                 await serverTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);

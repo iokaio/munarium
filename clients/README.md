@@ -298,6 +298,19 @@ channel. For local plaintext testing, start Server with
 `MUNARIUM_TLS=disabled` and use explicit `http://` URLs like the examples
 below. [Server deployment guide](../server/README.md)
 
+When a client refuses the certificate, it raises its transport error and sends
+no request. The Rust and .NET messages are:
+
+| Message | What to check |
+|---|---|
+| `server certificate verification failed: the authority is untrusted` | Pass the PEM bundle of the CA that issued the Server's current certificate. |
+| `server certificate verification failed: the host name does not match` | Use a host name or address that the Server certificate lists. |
+| `server certificate verification failed` | The library reported another cause, such as an expired certificate, or no cause. Check the certificate's dates and its issuer. |
+
+.NET can report both causes in one message. Python and Java pass on the text of
+their TLS library, which can include the host name. Message text can change, so
+do not make decisions on it in code.
+
 **Rust**
 
 ```rust

@@ -70,6 +70,14 @@ fn transport(error: impl std::fmt::Display) -> MunariumError {
     }
 }
 #[cfg(feature = "rest")]
+fn unsent(error: reqwest::Error) -> MunariumError {
+    transport(crate::error::request_detail(error))
+}
+#[cfg(feature = "grpc")]
+fn unconnected(error: tonic::transport::Error) -> MunariumError {
+    transport(crate::error::wire_detail("connect", &error))
+}
+#[cfg(feature = "rest")]
 fn component(value: &str) -> String {
     value
         .bytes()
@@ -130,7 +138,7 @@ impl ServerApiClient {
         let client = connection
             .rest_builder(&connection.rest_roots()?)
             .build()
-            .map_err(transport)?;
+            .map_err(unsent)?;
         Ok(Self {
             backend: Backend::Rest {
                 client,
@@ -146,7 +154,7 @@ impl ServerApiClient {
             .grpc_endpoint()?
             .connect()
             .await
-            .map_err(transport)?;
+            .map_err(unconnected)?;
         Ok(Self {
             options: connection.options,
             backend: Backend::Grpc(channel),
@@ -240,10 +248,14 @@ impl ServerApiClient {
             .body(input.body)
             .send()
             .await
-            .map_err(transport)?;
+            .map_err(unsent)?;
         if response.status().is_client_error() || response.status().is_server_error() {
             let status = response.status().as_u16();
-            let body: serde_json::Value = response.json().await.unwrap_or_default();
+            let body = response
+                .bytes()
+                .await
+                .map_err(|e| crate::error::body_error(Some(status), e))?;
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
             return Err(MunariumError::from_problem(status, None, &body));
         }
         Ok(response)
@@ -278,7 +290,7 @@ impl ServerApiClient {
                 let mut stream = response.bytes_stream();
                 let mut body = Vec::new();
                 while let Some(part) = stream.next().await {
-                    let part = part.map_err(transport)?;
+                    let part = part.map_err(|e| crate::error::body_error(Some(status), e))?;
                     if body.len() + part.len() > MAX_BYTES {
                         return Err(transport("response exceeds payload budget"));
                     }
@@ -295,7 +307,7 @@ impl ServerApiClient {
                 let mut client = tonic::client::Grpc::new(channel.clone())
                     .max_decoding_message_size(MAX_BYTES + 65536)
                     .max_encoding_message_size(MAX_BYTES + 65536);
-                client.ready().await.map_err(transport)?;
+                client.ready().await.map_err(unconnected)?;
                 let route = format!("/mmp.v1.ServerApiService/{rpc}")
                     .parse()
                     .map_err(transport)?;
@@ -349,7 +361,7 @@ impl ServerApiClient {
                         content_type: content_type.clone(),
                         body: p.to_vec(),
                     })
-                    .map_err(transport)
+                    .map_err(|e| crate::error::body_error(Some(status), e))
                 })))
             }
             #[cfg(feature = "grpc")]
@@ -357,7 +369,7 @@ impl ServerApiClient {
                 let mut client = tonic::client::Grpc::new(channel.clone())
                     .max_decoding_message_size(MAX_BYTES + 65536)
                     .max_encoding_message_size(MAX_BYTES + 65536);
-                client.ready().await.map_err(transport)?;
+                client.ready().await.map_err(unconnected)?;
                 let route = format!("/mmp.v1.ServerApiService/{rpc}")
                     .parse()
                     .map_err(transport)?;

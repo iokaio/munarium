@@ -66,12 +66,11 @@ impl GrpcTransport {
         let connection = connection.into().normalize()?;
         let endpoint = connection.grpc_endpoint()?;
         let options = connection.options;
-        let url = options.endpoint.clone();
         let channel = endpoint
             .connect()
             .await
             .map_err(|e| MunariumError::Transport {
-                detail: format!("connect {url}: {e}"),
+                detail: crate::error::wire_detail("connect", &e),
                 may_have_reached_server: false,
             })?;
         let auth = match &options.token {

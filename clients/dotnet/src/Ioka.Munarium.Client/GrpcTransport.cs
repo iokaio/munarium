@@ -50,6 +50,7 @@ namespace Ioka.Munarium.Client;
 internal sealed partial class GrpcTransport : ITransport
 {
     private readonly GrpcChannel _channel;
+    private readonly CertificateRefusals _refusals = new();
     private readonly string? _token;
     private readonly string? _uid;
     private readonly TimeSpan _requestTimeout;
@@ -70,7 +71,7 @@ internal sealed partial class GrpcTransport : ITransport
         _channel = GrpcChannel.ForAddress(options.Endpoint, new GrpcChannelOptions
         {
             DisposeHttpClient = true,
-            HttpHandler = ClientTls.CreateHandler(options, grpc: true),
+            HttpHandler = ClientTls.CreateHandler(options, grpc: true, _refusals),
         });
         _token = options.Token;
         _uid = options.Uid;
@@ -122,6 +123,7 @@ internal sealed partial class GrpcTransport : ITransport
         string? idempotencyKey, CancellationToken ct, bool deadline = true) =>
         Retry.RunAsync(retryClass, _retries, idempotencyKey, async idem =>
         {
+            var refusal = _refusals.Begin();
             try
             {
                 // AsyncUnaryCall owns a deadline timer and a registration on
@@ -136,7 +138,7 @@ internal sealed partial class GrpcTransport : ITransport
             }
             catch (RpcException e)
             {
-                throw Errors.FromRpc(e);
+                throw Errors.FromRpc(e, refusal);
             }
         }, ct);
 
@@ -687,6 +689,7 @@ internal sealed partial class GrpcTransport : ITransport
         IAsyncEnumerable<ReadOnlyMemory<byte>> chunks, string declaredSha256,
         string? mediaType, string? filename, string? shapeRef, CancellationToken ct)
     {
+        var refusal = _refusals.Begin();
         // Streaming uploads run without the per-request deadline.
         using var call = _ingest.PutSource(Call(null, ct, deadline: false));
         try
@@ -728,7 +731,7 @@ internal sealed partial class GrpcTransport : ITransport
         }
         catch (RpcException e)
         {
-            throw Errors.FromRpc(e);
+            throw Errors.FromRpc(e, refusal);
         }
     }
 

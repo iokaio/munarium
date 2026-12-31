@@ -91,8 +91,10 @@ internal static class Errors
     /// <summary>Decode a gRPC RpcException via the ErrorInfo structured
     /// detail in grpc-status-details-bin (metadata member names are identical
     /// to the REST problem+json extensions); code-based fallback when details
-    /// are absent (e.g. intermediary-minted statuses).</summary>
-    internal static MunariumException FromRpc(RpcException e)
+    /// are absent (e.g. intermediary-minted statuses). A status made by this
+    /// client carries the local exception, which names a refused Server
+    /// certificate.</summary>
+    internal static MunariumException FromRpc(RpcException e, CertificateRefusal? refusal = null)
     {
         var detail = e.Status.Detail;
         var info = TryGetErrorInfo(e);
@@ -120,6 +122,10 @@ internal static class Errors
             return FromParts(info.Reason, detail, problem);
         }
 
+        if (CertificateFailure.Detail(e.Status.DebugException, refusal) is { } certificate)
+        {
+            return new MunariumTransportException(certificate);
+        }
         return e.StatusCode switch
         {
             // ABORTED is the head-conflict code (grpc.md); 0/0 = re-read.

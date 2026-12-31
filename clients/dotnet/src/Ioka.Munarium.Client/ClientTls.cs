@@ -19,7 +19,8 @@ internal static class ClientTls
         return options with { Endpoint = uri.AbsoluteUri };
     }
 
-    internal static SocketsHttpHandler CreateHandler(MunariumClientOptions options, bool grpc = false)
+    internal static SocketsHttpHandler CreateHandler(
+        MunariumClientOptions options, bool grpc = false, CertificateRefusals? refusals = null)
     {
         var handler = new SocketsHttpHandler
         {
@@ -59,10 +60,12 @@ internal static class ClientTls
             {
                 return true;
             }
-            // SslStream still matches the hostname. Only retry a chain-only failure.
-            if (errors != SslPolicyErrors.RemoteCertificateChainErrors ||
+            // SslStream still matches the hostname. Only a chain failure can be
+            // answered by the bundle.
+            if (!errors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors) ||
                 certificate is not X509Certificate2 leaf)
             {
+                refusals?.Refused(errors, null);
                 return false;
             }
             using var chain = new X509Chain();
@@ -78,7 +81,14 @@ internal static class ClientTls
                     chain.ChainPolicy.ExtraStore.Add(element.Certificate);
                 }
             }
-            return chain.Build(leaf);
+            // Building the chain also shows whether a certificate for another
+            // host at least comes from a trusted authority.
+            if (chain.Build(leaf) && errors == SslPolicyErrors.RemoteCertificateChainErrors)
+            {
+                return true;
+            }
+            refusals?.Refused(errors, chain);
+            return false;
         };
         return handler;
     }

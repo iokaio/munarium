@@ -52,6 +52,9 @@ mod evidence_table_tests;
 #[cfg(all(test, feature = "rest", feature = "grpc"))]
 mod tls_tests;
 
+#[cfg(all(test, feature = "rest", feature = "grpc"))]
+mod wire_failure_tests;
+
 pub use error::{MunariumError, Result};
 pub use planes::{
     chunks_from_bytes, chunks_from_vec, put_source_bytes, AuditQuery, AuthoringPlane, ChunkSource,

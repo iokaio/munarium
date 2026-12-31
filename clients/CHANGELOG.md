@@ -33,6 +33,25 @@
   holds grpcio at 1.83.0, upgrade it to 1.83.1 or later. The `dev` extra's
   `grpcio-tools` pin, used to generate the stubs, is unchanged.
 
+- Rust and .NET: when the client refuses the Server's certificate, the
+  transport error now says `server certificate verification failed`. It adds
+  `the authority is untrusted` or `the host name does not match` when the TLS
+  library reports that cause. This covers REST, gRPC and `ServerApiClient`.
+  Before, Rust reported only a failed request and .NET pointed to an inner
+  exception that it did not include. Error types and the
+  may-have-reached-server flag are unchanged.
+  [Causes and fixes](README.md#connect-to-a-server-with-a-private-ca)
+- Rust: a reply that ends before its body is complete is now a `Transport`
+  error with `may_have_reached_server: true`, over REST and gRPC. It was
+  `Unexpected`, so reads did not retry it. Reads now follow `read_retries`, and
+  commands and other writes are still sent once. A complete reply with
+  undecodable JSON stays `Unexpected`.
+- Rust: connection error messages no longer contain the request URL. They name
+  the underlying cause instead, for example a refused connection.
+- .NET: `ServerApiClient` over REST now raises `MunariumTransportException` for
+  a reply that ends early and for a stream that cannot connect. Before, some of
+  these failures surfaced as `IOException` or `HttpRequestException`.
+
 ## 1.6.0
 
 - The Rust, Python, .NET, and Java clients target Server 1.6.0 and declare

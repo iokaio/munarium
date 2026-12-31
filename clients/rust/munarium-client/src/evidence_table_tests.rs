@@ -535,6 +535,16 @@ async fn empty_null_and_array_success_bodies_fail_every_typed_read() {
     }
 }
 
+/// With a length, the missing bytes show that the connection was lost. Without
+/// one, the reply is complete as far as HTTP can tell and only its JSON is bad.
+fn cut_off(error: &MunariumError, sized: bool) -> bool {
+    if sized {
+        matches!(error, MunariumError::Transport { .. }) && error.is_transient()
+    } else {
+        malformed(error)
+    }
+}
+
 #[tokio::test]
 async fn a_reply_cut_off_in_transit_fails_the_whole_read() {
     let first = page(0, json!([{"a": "1"}]), 2, true).to_string();
@@ -545,8 +555,7 @@ async fn a_reply_cut_off_in_transit_fails_the_whole_read() {
         let (got, seen) =
             read_and_count_raw(vec![raw_reply(200, &first, true, sized)], 0, Some(1)).await;
         let err = got.expect_err("first page cut");
-        // Rust currently classifies mid-body cut-off as Unexpected (owner question).
-        assert!(malformed(&err), "first sized={sized}: {err}");
+        assert!(cut_off(&err, sized), "first sized={sized}: {err}");
         assert_eq!(seen, [target(0, 1)], "first sized={sized}");
 
         // Later page cut off.
@@ -560,7 +569,7 @@ async fn a_reply_cut_off_in_transit_fails_the_whole_read() {
         )
         .await;
         let err = got.expect_err("later page cut");
-        assert!(malformed(&err), "later sized={sized}: {err}");
+        assert!(cut_off(&err, sized), "later sized={sized}: {err}");
         assert_eq!(seen, [target(0, 1), target(1, 1)], "later sized={sized}");
     }
 }

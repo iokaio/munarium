@@ -386,6 +386,103 @@ pub(crate) fn from_parts(
     }
 }
 
+/// Why the Server's certificate was refused, or `None` for any other failure.
+///
+/// The reason comes from the typed rustls value. When the chain holds none
+/// (a caller's own TLS backend), text that mentions a certificate still
+/// identifies the failure but not its reason. Library text is never copied:
+/// it can quote the names on the certificate.
+#[cfg(any(feature = "rest", feature = "grpc"))]
+pub(crate) fn certificate_failure(
+    error: &(dyn std::error::Error + 'static),
+) -> Option<&'static str> {
+    use rustls::{CertificateError as Certificate, Error as Tls};
+    const FAILED: &str = "server certificate verification failed";
+    let mut mentioned = false;
+    for error in causes(error) {
+        match error.downcast_ref::<Tls>() {
+            Some(Tls::InvalidCertificate(Certificate::UnknownIssuer)) => {
+                return Some(
+                    "server certificate verification failed: \
+                     the authority is untrusted",
+                )
+            }
+            Some(Tls::InvalidCertificate(
+                Certificate::NotValidForName | Certificate::NotValidForNameContext { .. },
+            )) => {
+                return Some(
+                    "server certificate verification failed: \
+                     the host name does not match",
+                )
+            }
+            Some(Tls::InvalidCertificate(_) | Tls::NoCertificatesPresented) => return Some(FAILED),
+            Some(_) => return None,
+            None => {
+                let text = error.to_string().to_ascii_lowercase();
+                // An alert is the Server refusing this client's certificate.
+                if text.contains("alert") {
+                    return None;
+                }
+                mentioned |= text.contains("certificate");
+            }
+        }
+    }
+    mentioned.then_some(FAILED)
+}
+
+/// The error and everything beneath it. `io::Error::source` skips the error
+/// it wraps, and that is where the TLS layer puts its own.
+#[cfg(any(feature = "rest", feature = "grpc"))]
+fn causes<'a>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
+    std::iter::successors(Some(error), |error| {
+        match error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            Some(inner) => Some(inner as &(dyn std::error::Error + 'static)),
+            None => error.source(),
+        }
+    })
+}
+
+/// The detail of a connection-level failure: the certificate sentence, or
+/// `context` with the innermost cause unless that quotes a URL.
+#[cfg(any(feature = "rest", feature = "grpc"))]
+pub(crate) fn wire_detail(context: &str, error: &(dyn std::error::Error + 'static)) -> String {
+    if let Some(detail) = certificate_failure(error) {
+        return detail.into();
+    }
+    let cause = causes(error).last().unwrap_or(error).to_string();
+    if cause == context || cause.contains("://") {
+        context.into()
+    } else {
+        format!("{context}: {cause}")
+    }
+}
+
+/// `wire_detail` for a request that got no response, without its URL.
+#[cfg(feature = "rest")]
+pub(crate) fn request_detail(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    wire_detail(&error.to_string(), &error)
+}
+
+/// A response body that could not be read to its end. The Server answered, so
+/// it had the request.
+#[cfg(feature = "rest")]
+pub(crate) fn body_error(status: Option<u16>, error: reqwest::Error) -> MunariumError {
+    let status = status.map(|code| format!(" (HTTP {code})"));
+    MunariumError::Transport {
+        detail: wire_detail(
+            &format!("incomplete response body{}", status.unwrap_or_default()),
+            &error.without_url(),
+        ),
+        may_have_reached_server: true,
+    }
+}
+
 /// Decode a tonic Status into a typed error via the ErrorInfo detail.
 /// Falls back to code-based mapping when no structured details are present
 /// (e.g. errors minted by intermediaries).
@@ -398,6 +495,20 @@ pub(crate) fn from_status(status: tonic::Status) -> MunariumError {
         if info.domain == "mmp.ioka.io" {
             let ext = ProblemExt::from_metadata(&info.metadata);
             return from_parts(&info.reason, detail_text, None, None, ext);
+        }
+    }
+    // tonic attaches a source only to a status it made itself. A certificate
+    // refused on a reconnect is one. So is a connection lost inside a reply,
+    // which it reports as UNKNOWN or INTERNAL like a Server failure.
+    if let Some(source) = std::error::Error::source(&status) {
+        let certificate = certificate_failure(source);
+        if certificate.is_some()
+            || matches!(status.code(), tonic::Code::Unknown | tonic::Code::Internal)
+        {
+            return MunariumError::Transport {
+                detail: certificate.map_or(detail_text, Into::into),
+                may_have_reached_server: true,
+            };
         }
     }
     match status.code() {

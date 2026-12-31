@@ -34,12 +34,14 @@ public sealed partial class ServerApiClient : IAsyncDisposable
     private readonly HttpClient? _http;
     private readonly GrpcChannel? _channel;
     private readonly bool _ownsTransport;
+    private readonly CertificateRefusals? _refusals;
     private ServerApiClient(MunariumClientOptions options, bool grpc)
     {
         options = ClientTls.Normalize(options);
         _options = options;
         _ownsTransport = true;
-        var handler = ClientTls.CreateHandler(options, grpc: grpc);
+        _refusals = new CertificateRefusals();
+        var handler = ClientTls.CreateHandler(options, grpc, _refusals);
         if (grpc)
         {
             _channel = GrpcChannel.ForAddress(options.Endpoint, new GrpcChannelOptions
@@ -128,11 +130,12 @@ public sealed partial class ServerApiClient : IAsyncDisposable
     private async Task<ApiResponse> CallAsync(string rpc, string method, string path, string media, ApiRequest input, CancellationToken ct)
     {
         if (input.Body.Length > MaxBytes) throw new InvalidInputException("request exceeds payload budget");
+        var refusal = _refusals?.Begin();
         if (_channel != null)
         {
             try { using var call = _channel.CreateCallInvoker().AsyncUnaryCall(Rpc(rpc, MethodType.Unary), null, Options(input, method, ct), Proto(input));
                 var response = await call.ResponseAsync.ConfigureAwait(false); return new((int)response.Status, response.ContentType, response.Body.ToByteArray()); }
-            catch (RpcException error) { throw Errors.FromRpc(error); }
+            catch (RpcException error) { throw Errors.FromRpc(error, refusal); }
         }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (method == "GET") deadline.CancelAfter(_options.RequestTimeout);
@@ -141,25 +144,31 @@ public sealed partial class ServerApiClient : IAsyncDisposable
             var body = await ReadBounded(response.Content, deadline.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) throw Errors.FromProblem((int)response.StatusCode, System.Text.Encoding.UTF8.GetString(body), response.Headers.RetryAfter?.Delta);
             return new((int)response.StatusCode, response.Content.Headers.ContentType?.ToString() ?? "", body); }
-        catch (HttpRequestException error) { throw new MunariumTransportException(error.Message); }
+        catch (Exception error) when (error is HttpRequestException or IOException) { throw new MunariumTransportException(CertificateFailure.WireDetail(error, refusal)); }
     }
-    private static async Task<bool> Next(IAsyncStreamReader<Mmp.V1.ServerApiResponse> stream, CancellationToken ct)
-    { try { return await stream.MoveNext(ct).ConfigureAwait(false); } catch (RpcException error) { throw Errors.FromRpc(error); } }
+    private static async Task<bool> Next(IAsyncStreamReader<Mmp.V1.ServerApiResponse> stream, CertificateRefusal? refusal, CancellationToken ct)
+    { try { return await stream.MoveNext(ct).ConfigureAwait(false); } catch (RpcException error) { throw Errors.FromRpc(error, refusal); } }
+    private static async Task<T> Wire<T>(Task<T> io, CertificateRefusal? refusal)
+    {
+        try { return await io.ConfigureAwait(false); }
+        catch (Exception error) when (error is HttpRequestException or IOException) { throw new MunariumTransportException(CertificateFailure.WireDetail(error, refusal)); }
+    }
     private async IAsyncEnumerable<ApiResponse> StreamAsync(string rpc, string method, string path, string media, ApiRequest input, [EnumeratorCancellation] CancellationToken ct)
     {
         if (input.Body.Length > MaxBytes) throw new InvalidInputException("request exceeds payload budget");
+        var refusal = _refusals?.Begin();
         if (_channel != null)
         {
             using var call = _channel.CreateCallInvoker().AsyncServerStreamingCall(Rpc(rpc, MethodType.ServerStreaming), null, Options(input, method, ct), Proto(input));
-            while (await Next(call.ResponseStream, ct).ConfigureAwait(false)) { var part = call.ResponseStream.Current; yield return new((int)part.Status, part.ContentType, part.Body.ToByteArray()); }
+            while (await Next(call.ResponseStream, refusal, ct).ConfigureAwait(false)) { var part = call.ResponseStream.Current; yield return new((int)part.Status, part.ContentType, part.Body.ToByteArray()); }
             yield break;
         }
         using var request = HttpRequest(method, path, media, input);
-        using var response = await _http!.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) throw Errors.FromProblem((int)response.StatusCode, System.Text.Encoding.UTF8.GetString(await ReadBounded(response.Content, ct).ConfigureAwait(false)), response.Headers.RetryAfter?.Delta);
-        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var response = await Wire(_http!.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct), refusal).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) throw Errors.FromProblem((int)response.StatusCode, System.Text.Encoding.UTF8.GetString(await Wire(ReadBounded(response.Content, ct), refusal).ConfigureAwait(false)), response.Headers.RetryAfter?.Delta);
+        await using var stream = await Wire(response.Content.ReadAsStreamAsync(ct), refusal).ConfigureAwait(false);
         var buffer = new byte[65536];
-        while (true) { var count = await stream.ReadAsync(buffer, ct).ConfigureAwait(false); if (count == 0) yield break;
+        while (true) { var count = await Wire(stream.ReadAsync(buffer, ct).AsTask(), refusal).ConfigureAwait(false); if (count == 0) yield break;
             yield return new((int)response.StatusCode, response.Content.Headers.ContentType?.ToString() ?? "", buffer[..count]); }
     }
 }

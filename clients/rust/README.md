@@ -132,7 +132,9 @@ SAME idempotency key only for a `Transport` error with
 `Overloaded` (shed before executing). A gateway 502/504 (`Unexpected`) is
 transient for reads but never re-sent as a command, and on gRPC no
 transport failure is provably undelivered, so `rpc_command` re-sends only
-on `Overloaded`. Two documented gRPC facts: `ingest(...)` mirrors REST
+on `Overloaded`. A reply that ends before its body is complete is a
+`Transport` error with `may_have_reached_server: true`: reads repeat it, and
+commands return it. Two documented gRPC facts: `ingest(...)` mirrors REST
 `POST /v1/ingest` (a locally undecodable base64 body is `InvalidInput`; a
 server-side per-item error on that one file is `Unexpected` carrying the
 text — the wire has no slug), and an explicit `collections: []` /
