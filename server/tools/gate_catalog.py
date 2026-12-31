@@ -265,7 +265,15 @@ def destructive_ddl(sql):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["regenerate"]:
+        # Keep the optional writer out of the required gate inventory.
+        sys.dont_write_bytecode = True
+        import regenerate
+
+        return regenerate.main(ROOT, sys.argv[2:])
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog="For API files, see gate_catalog.py regenerate -h."
+    )
     parser.add_argument("ids", nargs="*")
     parser.add_argument(
         "--boundary", choices=["crates", "datastore", "retrieval", "migrations"]

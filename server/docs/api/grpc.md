@@ -2,8 +2,10 @@
 
 **The proto files under [../../proto/mmp/v1/](../../proto/mmp/v1/) are normative.** This document
 covers connections, metadata conventions, and the two gRPC planes. The generated message/service
-reference is [grpc-reference.md](grpc-reference.md) — regenerate with
-`cargo run -p munarium-proto --bin gen-grpc-docs -- docs/api/grpc-reference.md` (CI drift-checks it).
+reference is [grpc-reference.md](grpc-reference.md). Run
+`python tools/gate_catalog.py regenerate` from `server/` to refresh it
+along with the [other API files](../guides/validation.md#regenerate-the-server-api-files).
+CI checks the reference against the compiled descriptors.
 
 ## Services
 

@@ -268,12 +268,18 @@ permission to share them. [Office dependency notices](THIRD_PARTY_NOTICES.md)
 
 ## Regenerating the gRPC stubs
 
-The generated stubs under `src/munarium_client/_proto/` are committed and
-CI-drift-checked. After a proto change:
+The committed stubs under `src/munarium_client/_proto/` must match the
+Server protos. CI checks for drift. From the repository root, run the
+[API regeneration command](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
+with the Python development dependencies installed.
 
-```bash
-python scripts/gen_protos.py
+```console
+python server/tools/gate_catalog.py regenerate
 ```
+
+Use `--only python` to rebuild just the stubs from the protos on disk.
+The exact `grpcio-tools` version matters because it stamps its version
+into generated code.
 
 ## Tests
 

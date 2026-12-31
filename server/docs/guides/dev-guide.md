@@ -989,12 +989,11 @@ tree already tried the alternative. Documents found only through `ls` and
 folklore might as well not exist. Treat the index row as
 part of the definition of done for any new doc.
 
-Two entries in that index are **generated**:
-[api/openapi.json](../api/openapi.json) (from
-`cargo run -p munarium-server -- openapi`) and
-[api/grpc-reference.md](../api/grpc-reference.md) (from `gen-grpc-docs`). They
-are never hand-edited. CI checks both against your checkout for drift, so a
-hand edit does not survive the first pipeline run.
+The [API regeneration command](validation.md#regenerate-the-server-api-files)
+updates [openapi.json](../api/openapi.json), [grpc-reference.md](../api/grpc-reference.md),
+the [settings reference](../reference/settings.md) and the generated Server
+and client code. Never edit those files by hand. CI checks the API documents
+against the Server and its compiled proto descriptors.
 
 For a new platform developer, the following reading order works. Each
 document answers a different kind of question. Reading them out of order can
@@ -3365,9 +3364,9 @@ artifacts, and the tests that pin its behavior.
 
 This chapter uses two conventions. Line anchors refer to v0.1.2, as stated in
 the Preface. The symbol names beside them remain useful when lines move.
-Where a step produces output, the output shown is real. This applies to the
-two regeneration commands, the migration listing, and the conformance
-wrapper. The output was captured from this tree on 2026-08-11.
+The migration listing and conformance wrapper output were captured on
+2026-08-11. For current generator prerequisites and the output inventory,
+see [validation](validation.md#regenerate-the-server-api-files).
 
 ### Recipe 1: Add a REST endpoint
 
@@ -3446,23 +3445,11 @@ with a documented error response. Read both before writing anything.
    `UidHeaderAddon` modifiers (openapi.rs:14-68) apply bearer auth and
    the required `X-Munarium-Uid` parameter to every `/v1` path once,
    across all routes. Meta routes opt out with `security(())`.
-6. **Regenerate the committed OpenAPI document.** From `server/`:
-
-   ```
-   cargo run -q -p munarium-server -- openapi > docs/api/openapi.json
-   ```
-
-   The following output proves the parsed-JSON comparison that CI runs
-   (server-ci.yml:131-139), executed here on a clean checkout:
-
-   ```
-   drift: NONE
-   paths: 93 schemas: 179
-   ```
-
-   On a clean tree the regeneration is a no-op, which is the property the
-   whole scheme rests on: the file is *generated, never hand-edited*
-   (§12), so after your change it differs by exactly your endpoint.
+6. **Regenerate the API files.** From `server/`, run
+   `python tools/gate_catalog.py regenerate`. Review the diff, including
+   the generated proto and all four clients. A clean checkout should have
+   no differences after `python tools/gate_catalog.py regenerate --check`.
+   The existing CI check also compares parsed OpenAPI JSON.
 7. **Update the registries in the same change:** the route map in
    [docs/api/rest.md](../api/rest.md) (its "Route map" table), and, if
    the endpoint mints a new error slug, recipe 4's registry,
@@ -3544,21 +3531,11 @@ handler's twin down to the service call.
    encoded proto and mirrors REST's serialized-DTO hash.
 5. **Register the service in `main.rs`** if you added a whole new
    service; a new rpc on an existing service needs nothing there.
-6. **Regenerate the gRPC reference.** No external `protoc-gen-doc`: the
-   generator decodes the descriptor set already embedded in munarium-proto
-   (with source comments) and emits byte-stable markdown:
-
-   ```
-   cargo run -q -p munarium-proto --bin gen-grpc-docs -- docs/api/grpc-reference.md
-   ```
-
-   Proven on this tree (generated to scratch, then diffed against the
-   committed file, exactly as CI does at server-ci.yml:140-144):
-
-   ```
-   GRPC-DOCS DRIFT: NONE
-   ```
-
+6. **Regenerate the gRPC reference and stubs.** From `server/`, run
+   `python tools/gate_catalog.py regenerate`. The reference generator
+   reads the descriptor set embedded in `munarium-proto`, including
+   source comments. It needs no external `protoc-gen-doc`. CI compares
+   the reference byte for byte.
 7. **Update the parity ledger.** The "Plane parity notes" section of
    [docs/api/grpc.md](../api/grpc.md) records which REST surfaces have
    gRPC twins and which don't. If your change closes or opens a gap, the
@@ -3725,7 +3702,7 @@ free. The slug rides as the problem `type` suffix on REST and as the
 
 4. **New extension members go on `Problem` in munarium-api-types.** The
    DTO is shared with clients and the OpenAPI schema, so this triggers
-   recipe 1's regeneration step (captured output there; same command).
+   recipe 1's regeneration step.
 5. **Register the row in [docs/api/errors.md](../api/errors.md).** Include the
    slug, HTTP status, gRPC code, meaning, and extensions. The registry is
    the client-facing contract. An unregistered slug is folklore.
@@ -4173,11 +4150,16 @@ fail-closed message naming the way out.
    `resolve_secret` (env-name or `file:` reference, config.rs:443-459)
    and never sit in a config field as inline material. Config errors
    exit 2, before any listener binds (§5's startup order).
-2. **README table row** ("Configuration (env vars)", README.md:93
+2. **Update the settings registry** in `src/munarium-server/src/settings/catalog.rs`.
+   From `server/`, run `python tools/gate_catalog.py regenerate --only settings`.
+   Review the [settings reference](../reference/settings.md) for the type,
+   default and secret handling. The `docs_coverage` tests compare it with
+   the registry.
+3. **README table row** ("Configuration (env vars)", README.md:93
    onward): name, default, one-line meaning including what it fails
    closed against.
-3. **Appendix B quick-ref row** in this guide.
-4. **Add a config unit test.** Existing config.rs tests set and clear variables
+4. **Appendix B quick-ref row** in this guide.
+5. **Add a config unit test.** Existing config.rs tests set and clear variables
    around each case. Follow them. They are also why config parsing is
    testable without booting anything).
 
@@ -4229,10 +4211,9 @@ one change, and §9 for everything this summary compressed.
 Look back across all eleven recipes. The same closing points appear in each
 one. This is the real lesson of the chapter:
 
-1. **Regenerate what is generated.** openapi.json and grpc-reference.md
-   are outputs, never inputs. On a clean tree, regeneration is a no-op
-   (both proven above: `drift: NONE`, `GRPC-DOCS DRIFT: NONE`). After
-   your change, the output differs by exactly your change.
+1. **Regenerate the API files.** Run `python tools/gate_catalog.py regenerate`
+   from `server/` and review the changed paths. A second run should leave
+   every file unchanged.
 2. **Update the registry the same hour you update the code.** The route
    map, the slug table, the tier table, the env table, the parity
    ledger, the schema's vocabulary comment, and deny.toml's exceptions.
@@ -6142,7 +6123,7 @@ F; that every problem slug the crate can emit appears in
 to a file that exists. The audit that motivated it found thirteen
 datastore-plane routes and one slug undocumented while both documents read
 as complete, and twenty-one broken relative links. `docs/route-index.py`
-regenerates Appendix F's table.
+suggests route rows for Appendix F. Review the chapter links before editing.
 
 **4. The `vector-diskann` feature.** Clippy and the tests of
 `munarium-datastore`, `munarium-retrieval` and `munarium-server` with the
@@ -7850,8 +7831,8 @@ both sets of versions and tests the check with deliberately inconsistent inputs.
 `build.ps1 -Image -ImageTag 1.3.0` supplies the workspace version and source
 revision as image labels, adding `-dirty` for tracked or untracked changes under
 `server/`; client-only edits and ignored scratch files do not affect that label.
-Regenerate OpenAPI with the built Server
-and run `scripts/generate_server_api.py`; refresh the Server, Rust client and
+Run `python tools/gate_catalog.py regenerate` from `server/` to refresh the
+API files. Refresh the Server, Rust client and
 isolated embedded-consumer lockfiles without upgrading third-party dependencies.
 The [1.3 checklist](server-1.3.md#build-and-release-checklist) separates local
 validation from multi-platform image qualification and publication.
@@ -14286,13 +14267,13 @@ Platform activation: `POST /v1/platform/{tenant}/activation` requires an enrolle
 peer and current signed coordinator/reader policy. Its apply, lookup and head
 operations are described in [Stage 2](../reference/platform-stage2.md).
 
-Every path the server serves, from the served OpenAPI document, with the
-chapter that teaches it. **Generated** by `docs/route-index.py` (2026-09-02)
-and **enforced**: the server crate's `docs_coverage` tests fail `cargo test`
-when a served route is missing here or from [rest.md](../api/rest.md), or a
-problem slug from [errors.md](../api/errors.md). Regenerate the table after
-a route change; the chapter column is the script's prefix table, so a new
-route family needs one rule there.
+After regenerating the API files, review the routes against the OpenAPI
+document. From `server/`, `python -X utf8 docs/route-index.py` prints a
+suggested table. Preserve the curated chapter links when adding rows and
+update the script's prefix rules for new route families. The Server's
+`docs_coverage` tests check that served routes appear here and in
+[rest.md](../api/rest.md) and that [errors.md](../api/errors.md) covers
+the problem slugs.
 
 
 | Route | Methods | OpenAPI tag | Where this book teaches it |

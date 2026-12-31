@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Regenerate the developers guide's Appendix F route index from the served
-OpenAPI document.
+"""Suggest rows for the developer guide's Appendix F from the OpenAPI document.
 
-    cargo run -q -p munarium-server -- openapi > docs/api/openapi.json   # first, if routes changed
-    python docs/route-index.py                                            # prints the table
+    python tools/gate_catalog.py regenerate   # refresh the API files first
+    python -X utf8 docs/route-index.py        # print a draft table
 
-Paste the output over the table under "### Appendix F: Route index" in
-docs/guides/dev-guide.md. The `docs_coverage` tests in munarium-server fail
-`cargo test` when the appendix, the REST route map (docs/api/rest.md) or the
-error registry (docs/api/errors.md) fall behind the code, which is what keeps
-the book complete for the API after 2026-09-02.
+Review changes against Appendix F in docs/guides/dev-guide.md and preserve
+the curated chapter links. The Server's docs_coverage tests check routes
+in the appendix and docs/api/rest.md and problem slugs in docs/api/errors.md.
 
 The chapter column is a prefix table below; add a rule when a new route
 family gets a chapter. Unmatched routes point at rest.md, which the coverage

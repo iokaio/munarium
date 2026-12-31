@@ -486,6 +486,12 @@ ships a body the server would refuse.
 
 ## Development
 
+After changing a Server endpoint or proto, run
+`python server/tools/gate_catalog.py regenerate` from the repository root.
+The [generation order and check](../server/docs/guides/validation.md#regenerate-the-server-api-files)
+cover the four Server API clients, their shared catalog and the committed
+Python stubs. Review typed models and transport behavior separately.
+
 CI: [clients-ci.yml](../.github/workflows/clients-ci.yml) — lint/type/unit gates per
 language, then the full `{rust, python, dotnet, java} × {rest, grpc}` conformance matrix
 against a Server built from the same commit. The full suites use Server's

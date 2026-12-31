@@ -110,10 +110,15 @@ own idempotency handling. Each of the four SDKs has a generated layer plus
 hand-written typed models (Python `models.py` alone is 1,375 lines).
 `mmctl` builds 16 `/v1` paths by hand. The inference reporting commit
 `c3c945a5` touched 24 files: about 8 generated, the rest hand-edited. The
-regeneration steps run manually and in a fixed order.
+generated files depend on a fixed order.
 
-**Proposal.** One gate-catalog command that runs the whole regeneration
-chain (S). Generate the SDKs' typed models from the OpenAPI schemas (M).
+**Regeneration.** From `server/`, run `python tools/gate_catalog.py regenerate`
+to update the API documents, generated proto, Server bridge, client catalog,
+four SDK method layers and Python stubs. Add `--check` to list drift without
+writing. The [inventory and selection guide](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
+explains which changes still require manual review.
+
+**Remaining proposals.** Generate the SDKs' typed models from the OpenAPI schemas (M).
 Declare `ServerApiService` the canonical gRPC surface and freeze the older
 typed gRPC methods (S, needs a compatibility decision). Point `mmctl` at the
 generated Rust client (S).
