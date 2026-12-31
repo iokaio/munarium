@@ -447,16 +447,37 @@ pub struct MoneyQuery {
     to: DateTime<Utc>,
 }
 
-#[utoipa::path(get, path = "/v1/reports/money", params(("from" = String, Query, description = "Required RFC 3339 inclusive submission bound"), ("to" = String, Query, description = "Required RFC 3339 exclusive submission bound")), responses((status = 200, body = dto::MonetaryReport)), tag = "reports")]
+#[utoipa::path(get, path = "/v1/reports/money", params(crate::report_page::PageQuery,("from" = String, Query, description = "Required RFC 3339 inclusive submission bound"), ("to" = String, Query, description = "Required RFC 3339 exclusive submission bound")), responses((status = 200, body = dto::MonetaryReport)), tag = "reports")]
 pub async fn monetary_report(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(q): Query<MoneyQuery>,
+    Query(query): Query<crate::report_page::PageQuery>,
 ) -> std::result::Result<Json<dto::MonetaryReport>, ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let report = store(&state)?.report(&ctx.tenant_id, q.from, q.to).await?;
+    let page = query.bind(
+        &ctx.tenant_id,
+        "money",
+        "submitted_id",
+        (q.from, q.to),
+        munarium_limits::Limit::ReportList,
+        None,
+    )?;
+    let (report, more) = store(&state)?
+        .report_page(&ctx.tenant_id, q.from, q.to, page.after.as_ref(), page.size)
+        .await?;
+    let next_cursor = if more {
+        let last = report.attempts.last().ok_or_else(|| {
+            KernelError::Storage("monetary report has no continuation key".into())
+        })?;
+        Some(page.encode((last.submitted_at, last.id.clone()))?)
+    } else {
+        None
+    };
     Ok(Json(dto::MonetaryReport {
+        next_cursor,
+        totals_scope: page.size.map(|_| "page".into()),
         scope: report.scope.into(),
         entire_tenant_bill: report.entire_tenant_bill,
         unrecorded_attempts: report.unrecorded_attempts,

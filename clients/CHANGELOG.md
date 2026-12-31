@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The four complete Server API clients support [report paging](docs/guides/tokens-and-reports.md#report-pages)
+  over REST and gRPC. A new request can reuse the filters while changing
+  the page size and continuation.
+
 - Rust, Python, .NET and Java expose [multi-collection answers](../server/docs/guides/multi-collection.md)
   over REST and gRPC when a runbook version opts in.
 - List review items, read history and record review actions through the

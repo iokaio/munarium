@@ -329,7 +329,7 @@ impl CustomError {
             code: tonic::Code::ResourceExhausted,
             title: "result too large",
             detail: format!(
-                "{}; seal it through the grant flow (POST /v1/evidence without bytes, then PUT .../bytes)",
+                "{}; direct Server callers can use the grant flow (POST /v1/evidence without bytes, PUT .../bytes, then POST .../commit)",
                 munarium_limits::Limit::SealBytes.refusal(cap as u64, Some(bytes as u64))
             ),
         }

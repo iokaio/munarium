@@ -1,5 +1,5 @@
-server/body_budget.rs RequestMemory SmallBody
-server/rest.rs UploadBytes RequestBytes FindingRead
+server/body_budget.rs RequestMemory SmallBody WorkingBytes
+server/rest.rs UploadBytes RequestBytes SealRequest FindingRead
 server/ingest_api.rs BatchFiles BulkDocuments
 extract/isolated/mod.rs PdfMemory PdfCpu PdfWall PdfOutput PdfWorkers
 extract/ocr.rs OcrPages
@@ -26,7 +26,8 @@ server/metadata_filter.rs FilterValues FilterValueBytes
 server/curation.rs CurationRecords CurationText CurationRecord
 server/curation/review.rs ReviewPage ReviewReason
 server/mcp_tools.rs McpCollections McpList McpTurns QuestionBytes
-server/reports_api.rs ReportRows ReportList ConsoleList
+server/reports_api.rs UsageRows ReportRows ReportList ConsoleBrowse
+server/console_audit.rs ConsoleList
 server/config.rs PlaneRequests DatabaseConnections
 server/service.rs RegateAttempts
 server/sessions_api.rs RegateAttempts ContextChars

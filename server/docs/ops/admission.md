@@ -84,6 +84,15 @@ about 342 MiB of base64 and a 256 MiB file copy, or to decode the wire and
 owned messages together. A streaming upload can hold two 256 MiB message
 buffers and a 256 MiB accumulator. The individual route limits still apply.
 
+For an [inline seal](../api/rest.md#upgrading-request-limits) with an
+N-byte JSON body above 2 MiB, REST reserves N for the body, N for parsed
+JSON and twice `3 × ceil(N / 4)` for decoded bytes and storage. At the
+13,281,964-byte ceiling the charge is 46,486,874 bytes. The named gRPC
+bridge retains the protobuf message in place of the REST body. With its
+full parameter allowance the charge can reach 46,552,410 bytes. Each
+transport fits 23 such seals in an otherwise idle 1 GiB pool. These
+figures describe reservations, not resident process memory.
+
 Size the container for the process, caches, builds, ordinary requests and
 transport buffers as well as this pool. Ordinary buffers up to 2 MiB use
 their own working allowance. At 512 slots per plane a single such buffer

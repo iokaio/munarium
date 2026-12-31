@@ -266,6 +266,58 @@ async fn exact_budget_growth_disconnect_error_and_unwind() {
 }
 
 #[tokio::test]
+async fn ordinary_json_extractor_accepts_a_full_command_only() {
+    let state = state_with(16, 0, 0, static_auth()).await;
+    let router = crate::rest::router(state.clone());
+    let mut bytes = serde_json::to_vec(&state.config.max_tokens).unwrap();
+    for (size, status) in [(8_388_608, 200), (8_388_609, 413)] {
+        bytes.resize(size, b' ');
+        let req = Request::post("/v1/max-tokens")
+            .header("authorization", "Bearer w")
+            .header("content-type", "application/json")
+            .body(Body::from(bytes.clone()))
+            .unwrap();
+        assert_eq!(router.clone().oneshot(req).await.unwrap().status(), status);
+        assert_eq!(
+            state
+                .memory
+                .current
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn larger_body_requires_a_credential_and_budget_before_polling() {
+    let state = state_with(16, 0, 0, static_auth()).await;
+    let app = crate::rest::router(state.clone());
+    let _held = state.memory.reserve(state.memory.limit as usize).unwrap();
+    for (path, bytes) in [
+        ("/v1/evidence", 13_281_964),
+        ("/v1/access-tokens", 8_388_608),
+    ] {
+        for (auth, status) in [
+            (None, 401),
+            (Some(if path == "/v1/evidence" { "w" } else { "m" }), 503),
+        ] {
+            let mut req = Request::post(path)
+                .header("content-length", bytes)
+                .header("x-munarium-uid", "tester");
+            if let Some(t) = auth {
+                req = req.header("authorization", format!("Bearer {t}"));
+            }
+            let response = app
+                .clone()
+                .oneshot(req.body(unread()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{path}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn exhausted_upload_pool_allows_health_and_ordinary_bodies() {
     let state = state_with(16, 0, 0, static_auth()).await;
     let app = crate::rest::router(state.clone());
@@ -290,10 +342,7 @@ async fn exhausted_upload_pool_allows_health_and_ordinary_bodies() {
     assert_eq!(reply.headers()["retry-after"], "1");
     for (path, body) in [
         ("/healthz", Body::empty()),
-        (
-            "/v1/max-tokens",
-            Body::from(vec![0; crate::rest::DEFAULT_BODY_LIMIT]),
-        ),
+        ("/v1/max-tokens", Body::from(vec![0; 2_097_152])),
     ] {
         let reply = app
             .clone()

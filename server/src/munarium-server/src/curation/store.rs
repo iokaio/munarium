@@ -587,7 +587,7 @@ impl Store<'_> {
                 if self.visible(a, &record, false).await? {
                     bytes += serde_json::to_vec(&record).map_err(|_| storage())?.len();
                     if records.len() == limit
-                        || (!records.is_empty() && bytes > crate::rest::DEFAULT_BODY_LIMIT)
+                        || (!records.is_empty() && bytes > crate::body_budget::SMALL)
                     {
                         return Ok(CurationPage {
                             records,

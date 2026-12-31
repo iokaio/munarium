@@ -271,20 +271,45 @@ impl MoneyStore {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<MoneyReport> {
+        Ok(self.report_page(tenant, from, to, None, None).await?.0)
+    }
+
+    /// With an explicit size, compute totals over exactly the returned rows.
+    /// The extra row indicates continuation and contributes to no total.
+    pub async fn report_page(
+        &self,
+        tenant: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        after: Option<&(DateTime<Utc>, String)>,
+        size: Option<usize>,
+    ) -> Result<(MoneyReport, bool)> {
+        if matches!(size, Some(0 | 10001..)) {
+            return Err(KernelError::InvalidInput(
+                "invalid monetary report size".into(),
+            ));
+        }
         if from >= to {
             return Err(KernelError::InvalidInput("from must precede to".into()));
         }
         #[allow(clippy::type_complexity)]
-        let rows: Vec<(String,String,String,String,String,DateTime<Utc>,String,Option<Json<PriceSnapshot>>,Option<i64>,Option<Json<Observation>>,Option<Json<Calculation>>)> = sqlx::query_as(
+        let mut rows: Vec<(String,String,String,String,String,DateTime<Utc>,String,Option<Json<PriceSnapshot>>,Option<i64>,Option<Json<Observation>>,Option<Json<Calculation>>)> = sqlx::query_as(
             "SELECT a.id,a.invocation_id,a.provider,a.route,a.model,a.submitted_at,a.accounted_units::text,p.snapshot,o.revision,o.observation,o.calculation
              FROM monetary_attempts a LEFT JOIN monetary_prices p ON p.tenant_id=a.tenant_id AND p.id=a.price_id
              LEFT JOIN LATERAL (SELECT revision,observation,calculation FROM monetary_observations WHERE tenant_id=a.tenant_id AND attempt_id=a.id ORDER BY revision DESC LIMIT 1) o ON true
-             WHERE a.tenant_id=$1 AND a.submitted_at >= $2 AND a.submitted_at < $3 ORDER BY a.submitted_at,a.id LIMIT 10001")
-            .bind(tenant).bind(from).bind(to).fetch_all(&self.0).await.map_err(storage_err)?;
-        if rows.len() > 10000 {
+             WHERE a.tenant_id=$1 AND a.submitted_at >= $2 AND a.submitted_at < $3
+               AND ($4::timestamptz IS NULL OR (a.submitted_at,a.id)>($4,$5))
+             ORDER BY a.submitted_at,a.id LIMIT $6")
+            .bind(tenant).bind(from).bind(to).bind(after.map(|k|k.0)).bind(after.map(|k|&k.1))
+            .bind(size.unwrap_or(10000) as i64+1).fetch_all(&self.0).await.map_err(storage_err)?;
+        if size.is_none() && rows.len() > 10000 {
             return Err(KernelError::InvalidInput(
                 "monetary report exceeds 10000 attempts; narrow the time window".into(),
             ));
+        }
+        let more = size.is_some_and(|n| rows.len() > n);
+        if more {
+            rows.pop();
         }
         let mut coverage = Coverage::default();
         let mut totals: BTreeMap<String, u64> = BTreeMap::new();
@@ -358,19 +383,22 @@ impl MoneyStore {
                 calculation,
             });
         }
-        Ok(MoneyReport {
-            scope: "recorded_gateway_http_attempts",
-            entire_tenant_bill: false,
-            unrecorded_attempts: None,
-            coverage,
-            known_subtotals_micro_units: totals
-                .into_iter()
-                .map(|(k, v)| (k, v.to_string()))
-                .collect(),
-            accounted_units: units.to_string(),
-            observed_input_tokens: observed_input.to_string(),
-            observed_output_tokens: observed_output.to_string(),
-            attempts,
-        })
+        Ok((
+            MoneyReport {
+                scope: "recorded_gateway_http_attempts",
+                entire_tenant_bill: false,
+                unrecorded_attempts: None,
+                coverage,
+                known_subtotals_micro_units: totals
+                    .into_iter()
+                    .map(|(k, v)| (k, v.to_string()))
+                    .collect(),
+                accounted_units: units.to_string(),
+                observed_input_tokens: observed_input.to_string(),
+                observed_output_tokens: observed_output.to_string(),
+                attempts,
+            },
+            more,
+        ))
     }
 }

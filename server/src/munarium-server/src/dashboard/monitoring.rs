@@ -1010,6 +1010,7 @@ mod tests {
             p95_latency_ms: Some(40.0),
         };
         let html = endpoints_body(&munarium_api_types::EndpointsResponse {
+            next_cursor: None,
             window: "24h".into(),
             rows: vec![
                 row("GET /v1/sessions/{id}", 2),
@@ -1025,6 +1026,7 @@ mod tests {
         assert!(!html.contains("1 requests"), "{html}");
 
         let empty = endpoints_body(&munarium_api_types::EndpointsResponse {
+            next_cursor: None,
             window: "1h".into(),
             rows: vec![],
         });

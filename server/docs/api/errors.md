@@ -116,8 +116,8 @@ an immediate repeat and `retry_later` means wait for the budget window to reset.
 ## Limit refusals
 
 A limit refusal keeps the existing problem type and status. Its detail names
-the limit, bound and size when known. For example, a 2097153-byte ordinary
-JSON request returns 413 `invalid-input` with `request.bytes` and the 2097152-byte
+the limit, bound and size when known. For example, a 8388609-byte ordinary
+JSON request returns 413 `invalid-input` with `request.bytes` and the 8388608-byte
 limit. A stream can exceed its bound before its full size is known. Use
 [the report](rest.md#server-limits) for numeric values.
 
@@ -130,6 +130,17 @@ question with its required framing and output reservation exceeds a known
 question or ask the provider administrator to verify that model's window.
 A model reply exceeding `answer.citations` or `answer.bytes` fails provider
 validation. A false quotation still fails the entire checked answer.
+
+An oversized seal envelope names `evidence.request_bytes`. Excess decoded
+bytes name `evidence.seal_bytes`. MCP request refusals name `mcp.input_bytes`.
+A full shared buffer pool returns `overloaded` with `request.memory_bytes`.
+The audit and endpoints reports [clamp the requested size](rest.md#report-pages)
+to 1 through 1,000. Other reports refuse invalid sizes and name
+`report.list`, `report.console_rows` or `report.usage_rows`.
+Starting in Server 1.8, audit and endpoints will also refuse limits
+outside 1 through 1,000 with HTTP 400.
+Invalid or mismatched cursors return `invalid-input`
+(400 or `INVALID_ARGUMENT`). Restart with the intended filters.
 
 ## Problem types
 
@@ -205,7 +216,7 @@ cannot probe for valid grant ids.
 | `evidence-malformed`<a id="problem-evidence-malformed"></a> | 422 | `INVALID_ARGUMENT` | a sealed CSV artifact cannot be decoded into rows under its manifest schema: invalid UTF-8, malformed CSV syntax, missing header, header or row width mismatch, or duplicate column names in the manifest. |
 | `evidence-grant-invalid`<a id="problem-evidence-grant-invalid"></a> | 403 | `PERMISSION_DENIED` | the upload grant is unknown, expired, already spent, or bound to a different artifact. One slug for all four, on purpose. |
 | `evidence-on-hold`<a id="problem-evidence-on-hold"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | the artifact is under legal hold and cannot be purged. Distinct from `evidence-expired`: that one says the bytes are already gone, this one says they are deliberately being kept. A hold blocks deletion and never reading. |
-| `result-too-large`<a id="problem-result-too-large"></a> | 413 | `RESOURCE_EXHAUSTED` | the artifact is over the 1 MiB inline cap; the detail names the grant flow to use instead. On the MCP endpoint, also a tool result over `MUNARIUM_MCP_RESULT_MAX_BYTES`; the detail names a smaller limit or cursor, or the recovery read for an operation that ran. |
+| `result-too-large`<a id="problem-result-too-large"></a> | 413 | `RESOURCE_EXHAUSTED` | the artifact exceeds 8 MiB decoded. Direct Server callers can request an upload grant. On the MCP endpoint, also a tool result over `MUNARIUM_MCP_RESULT_MAX_BYTES`; the detail names a smaller limit or cursor, or the recovery read for an operation that ran. |
 
 ### MCP endpoint slugs
 

@@ -80,6 +80,14 @@ pub mod budget_evidence {
 
     #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
     pub struct BudgetUsageReport {
+        /// Continue with cursor and the same filters. Absent on the last page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub next_cursor: Option<String>,
+
+        /// "page" when counts and totals cover only this requested page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub totals_scope: Option<String>,
+
         pub scope: String,
         pub day: String,
         pub reservations: Vec<BudgetEvidence>,
@@ -195,6 +203,14 @@ pub mod monetary {
 
     #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
     pub struct MonetaryReport {
+        /// Continue with cursor and the same filters. Absent on the last page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub next_cursor: Option<String>,
+
+        /// "page" when counts and totals cover only this requested page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub totals_scope: Option<String>,
+
         pub scope: String,
         pub entire_tenant_bill: bool,
         pub unrecorded_attempts: Option<u64>,
@@ -1495,6 +1511,9 @@ pub struct UsageRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UsageResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     /// uid | session | runbook | collection
     pub group_by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1535,6 +1554,9 @@ pub struct AuditEntryDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AuditResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     pub entries: Vec<AuditEntryDto>,
     /// Keyset cursor for the next (older) page: pass it back as `before`.
     /// Present only when this page was full — absence means the trail is
@@ -1566,6 +1588,9 @@ pub struct CostRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CostResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1613,6 +1638,10 @@ pub struct BudgetRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct BudgetReportResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
     pub rows: Vec<BudgetRow>,
 }
 
@@ -1660,6 +1689,9 @@ pub struct EndpointRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct EndpointsResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     pub window: String,
     pub rows: Vec<EndpointRow>,
 }
@@ -1728,6 +1760,10 @@ pub struct EvidenceLayerStatsDto {
 /// returns 200.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct EvidenceReportResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
     pub window: String,
     /// Turns that ran a research profile.
     pub hierarchy_turns: i64,
@@ -1743,6 +1779,10 @@ pub struct EvidenceReportResponse {
 /// (`GET /v1/reports/matrix`).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MatrixReportResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
     /// False when MUNARIUM_MATRIX_BASE_URL is unset — the plane is not wired,
     /// which is different from wired-and-failing and must not read the same.
     pub configured: bool,
@@ -3047,7 +3087,7 @@ pub struct ApplyDraftResponse {
 ///
 /// Two forms in one route, distinguished by whether `bytes_base64` is present:
 ///
-/// - **inline** (bytes present, at or under the 1 MiB cap): manifest and bytes
+/// - **inline** (bytes present, at or under the 8 MiB decoded cap): manifest and bytes
 ///   arrive together and commit atomically in one round-trip. This is the
 ///   common case — a query result backing one answer — and keeping it to a
 ///   single call is why the mode-B seal path does not cost a turn two

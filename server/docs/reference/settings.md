@@ -247,7 +247,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_MCP_PAID_TOOLS` | choice | disabled | no | yes | Controls whether the MCP endpoint offers new paid generation calls. |
 | `MUNARIUM_MCP_EXECUTION` | choice | enabled | no | yes | Selects normal execution or receipt recovery only. |
 | `MUNARIUM_MCP_RESULT_MAX_BYTES` | bytes | 262144 | no | yes | Maximum size of a complete MCP response. |
-| `MUNARIUM_MCP_INPUT_MAX_BYTES` | bytes | 1048576 | no | yes | Maximum size of an MCP request body. |
+| `MUNARIUM_MCP_INPUT_MAX_BYTES` | bytes | 4194304 | no | yes | Maximum size of an MCP request body. |
 | `MUNARIUM_MCP_AUDIT_DEADLINE_MS` | milliseconds | 2000 | no | yes | Deadline for recording durable MCP admission. |
 | `MUNARIUM_MCP_CALL_DEADLINE_SECS` | seconds | 300 | no | yes | Deadline for an admitted MCP tool call. |
 | `MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS` | seconds | 86400 | no | yes | Maximum lifetime of an MCP operation key. |

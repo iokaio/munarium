@@ -56,6 +56,14 @@ class ApiRequest:
             content_type="application/json",
         )
 
+    def with_report_page(self, limit: int, cursor: str | None = None) -> ApiRequest:
+        """Replace only the page, preserving filters and order on either transport."""
+        query = [(k, v) for k, v in self.query if k not in {"limit", "cursor"}]
+        query.append(("limit", str(limit)))
+        if cursor is not None:
+            query.append(("cursor", cursor))
+        return replace(self, query=query)
+
     def uri(self, template: str) -> str:
         for key, value in self.path.items():
             marker = "{" + key + "}"
@@ -83,6 +91,16 @@ class ApiResponse:
     status: int
     content_type: str
     body: bytes
+
+    def next_report_cursor(self) -> str | None:
+        """Return None for the last page or an older Server without continuations."""
+        report = self.json()
+        if not isinstance(report, dict):
+            raise InvalidInputError("expected a report object")
+        cursor = report.get("next_cursor")
+        if cursor is not None and not isinstance(cursor, str):
+            raise InvalidInputError("invalid report cursor")
+        return cursor
 
     def json(self) -> Any:
         return json.loads(self.body)

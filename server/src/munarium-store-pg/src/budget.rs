@@ -292,13 +292,34 @@ impl BudgetStore for PgBudgetStore {
     }
 
     async fn evidence_for_day(&self, tenant: &str, day: &str) -> Result<Vec<BudgetEvidence>> {
-        let rows = sqlx::query("SELECT *, day::text AS original_day FROM token_budget_reservations WHERE tenant_id = $1 AND day = $2::text::date ORDER BY id LIMIT 10001")
-            .bind(tenant).bind(day).fetch_all(&self.pool).await.map_err(storage_err)?;
+        let rows = self.evidence_page(tenant, day, None, 10001).await?;
         if rows.len() > 10000 {
             return Err(munarium_core::KernelError::InvalidInput(
                 "budget report exceeds 10000 reservations".into(),
             ));
         }
+        Ok(rows)
+    }
+
+    async fn evidence_page(
+        &self,
+        tenant: &str,
+        day: &str,
+        after: Option<&str>,
+        fetch: usize,
+    ) -> Result<Vec<BudgetEvidence>> {
+        let rows = sqlx::query(
+            "SELECT *, day::text AS original_day FROM token_budget_reservations
+            WHERE tenant_id=$1 AND day=$2::text::date AND ($3::text IS NULL OR id>$3)
+            ORDER BY id LIMIT $4",
+        )
+        .bind(tenant)
+        .bind(day)
+        .bind(after)
+        .bind(fetch.min(10001) as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_err)?;
         Ok(rows.iter().map(evidence_row).collect())
     }
 

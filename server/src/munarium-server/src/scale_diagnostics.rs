@@ -150,6 +150,10 @@ pub struct ReplicaMembership {
 /// GET /v1/reports/scale.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ScaleReport {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
     /// The replica that answered: `MUNARIUM_INSTANCE_ID`, else the host name.
     pub instance_id: String,
     /// Server version of this process.
@@ -328,6 +332,7 @@ pub async fn op_scale_report(state: &AppState, tenant: &str) -> ScaleReport {
         crate::replica_fleet::live_replicas(state).await,
     );
     ScaleReport {
+        next_cursor: None,
         instance_id: state.config.instance_id.clone(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         replica_count: state.config.replica_count,
@@ -342,15 +347,29 @@ pub async fn op_scale_report(state: &AppState, tenant: &str) -> ScaleReport {
 
 /// GET /v1/reports/scale — this replica's identity, pools and admission,
 /// and the caller's tenant's build-job backlog (SCALE-3).
-#[utoipa::path(get, path = "/v1/reports/scale",
+#[utoipa::path(get, path = "/v1/reports/scale", params(crate::report_page::PageQuery),
     responses((status = 200, body = ScaleReport)), tag = "reports")]
 pub async fn scale_report(
+    axum::extract::Query(query): axum::extract::Query<crate::report_page::PageQuery>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> std::result::Result<Json<ScaleReport>, crate::error::ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(op_scale_report(&state, &ctx.tenant_id).await))
+    let mut report = op_scale_report(&state, &ctx.tenant_id).await;
+    let membership = &mut report.replica_membership;
+    let page = query.bind(
+        &ctx.tenant_id,
+        "scale",
+        "instance_replica",
+        &membership.environment_id,
+        munarium_limits::Limit::ReportList,
+        None,
+    )?;
+    report.next_cursor = page.project(&mut membership.replicas, |r| {
+        (r.instance_id.clone(), r.replica_id.clone())
+    })?;
+    Ok(Json(report))
 }
 
 /// One exposition sample: metric name, rendered labels (may be empty) and
@@ -540,6 +559,7 @@ mod tests {
     fn report(queue: Option<Result<BuildQueueBacklog>>) -> ScaleReport {
         let membership = membership_report("env".into(), 2, None, None, None, Ok(Vec::new()));
         ScaleReport {
+            next_cursor: None,
             instance_id: "pod-<a>".into(),
             version: "x".into(),
             replica_count: 2,

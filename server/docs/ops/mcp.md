@@ -92,7 +92,7 @@ audit store (A6).
 | `MUNARIUM_MCP_SET_POLICY` | unset | Trusted [collection policy](#collection-policy) for MCP tool sets. |
 | `MUNARIUM_MCP_GENERATION_POLICY` | unset | Path to the trusted generation policy file (A2/A8/A9). Unset: no collection may generate over MCP. |
 | `MUNARIUM_MCP_RESULT_MAX_BYTES` | `262144` | Bound on the whole serialized tool response. |
-| `MUNARIUM_MCP_INPUT_MAX_BYTES` | `1048576` | Bound on the request body. |
+| `MUNARIUM_MCP_INPUT_MAX_BYTES` | `4194304` | Entire JSON-RPC body in bytes, from 1024 to 4194304. An explicit smaller setting stays in force. See [upgrade order](../api/rest.md#upgrading-request-limits). |
 | `MUNARIUM_MCP_AUDIT_DEADLINE_MS` | `2000` | How long a tool call waits for its durable admission commit to be acknowledged before refusing. |
 | `MUNARIUM_MCP_CALL_DEADLINE_SECS` | `300` | Bound on one admitted tool's execution. A keyed outcome still missing after it reads `unknown`. |
 | `MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS` | `86400` | Longest operation-key lifetime accepted, judged on the database clock. Must exceed the call deadline. |

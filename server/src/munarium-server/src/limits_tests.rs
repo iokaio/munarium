@@ -116,7 +116,7 @@ async fn limits_table_reports_the_body_limit_the_handler_enforces() {
     )
     .await;
     let router = crate::rest::router(state);
-    let cap = 2_097_152;
+    let cap = 8_388_608;
     for size in [cap - 1, cap, cap + 1] {
         let response = router
             .clone()
@@ -144,7 +144,7 @@ async fn limits_table_reports_the_body_limit_the_handler_enforces() {
             let problem: LegacyProblem = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(problem.status, 413);
             assert!(problem.kind.ends_with("/invalid-input"));
-            for expected in ["request.bytes", "2097152", "2097153"] {
+            for expected in ["request.bytes", "8388608", "8388609"] {
                 assert!(problem.detail.contains(expected), "{}", problem.detail);
             }
         }
@@ -223,9 +223,18 @@ async fn named_rpc_and_rest_return_the_same_limits_and_refusals() {
     );
     let limit = munarium_limits::Limit::RequestBytes;
     let before = limit.refusals();
-    let err = service.get_limits(request(2_097_153)).await.unwrap_err();
+    assert_eq!(
+        service
+            .get_limits(request(8_388_608))
+            .await
+            .unwrap()
+            .into_inner()
+            .status,
+        200
+    );
+    let err = service.get_limits(request(8_388_609)).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::ResourceExhausted);
-    for expected in ["request.bytes", "2097152", "2097153"] {
+    for expected in ["request.bytes", "8388608", "8388609"] {
         assert!(err.message().contains(expected), "{err}");
     }
     assert!(limit.refusals() > before);

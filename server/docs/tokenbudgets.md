@@ -308,8 +308,10 @@ truthful usage. It does not consume a different day's fresh allowance.
 `GET /v1/reports/budget-usage?day=YYYY-MM-DD` reports complete, partial and unknown
 observations and their reservations for the original day. Its scope is explicitly
 `recorded_token_reservations`; `unrecorded_invocations: null` means unknown, not
-zero. Legacy absent evidence and overflowing totals stay unknown. More than 10,000 reservations is an
-explicit error, never a silently truncated report. This report and corrections
+zero. Legacy absent evidence and overflowing totals stay unknown. For more than 10,000
+reservations the whole-day request fails. Request [pages](api/rest.md#report-pages)
+to read all the records. With `totals_scope` set to `page`, observation
+counts cover only that page. This report and corrections
 are separate from the optional monetary ledger.
 
 Migration 0038 adds nullable estimator provenance, revision zero for existing rows,

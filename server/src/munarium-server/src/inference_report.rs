@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use munarium_core::{KernelError, Result};
 use sqlx::PgPool;
 
-use crate::{error::ApiError, state::AppState};
+use crate::{error::ApiError, report_page::PageQuery, state::AppState};
 
 #[derive(serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -38,6 +38,10 @@ pub(crate) struct EndpointReport {
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub(crate) struct InferenceReportResponse {
+    /// Continue with cursor and the same filters. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
     pub endpoints: Vec<EndpointReport>,
@@ -125,6 +129,7 @@ async fn collect_report(
         }
     }
     Ok(InferenceReportResponse {
+        next_cursor: None,
         from,
         to,
         endpoints: endpoints.into_values().collect(),
@@ -148,18 +153,28 @@ pub(crate) async fn op_inference_report(
 
 #[utoipa::path(get, path = "/v1/reports/inference",
     tag = "reports",
-    params(InferenceReportQuery),
+    params(InferenceReportQuery,PageQuery),
     responses((status = 200, description = "inference attempts, fallbacks and latency per endpoint", body = InferenceReportResponse)))]
 pub(crate) async fn inference_report(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<InferenceReportQuery>,
+    Query(mut query): Query<InferenceReportQuery>,
+    Query(paging): Query<PageQuery>,
 ) -> std::result::Result<Json<InferenceReportResponse>, ApiError> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(
-        op_inference_report(&state, &ctx.tenant_id, query).await?,
-    ))
+    let page = paging.bind(
+        &ctx.tenant_id,
+        "inference",
+        "provider_config",
+        (query.from, query.to),
+        munarium_limits::Limit::ReportList,
+        None,
+    )?;
+    query.to.get_or_insert(page.at);
+    let mut report = op_inference_report(&state, &ctx.tenant_id, query).await?;
+    report.next_cursor = page.project(&mut report.endpoints, |r| r.provider_config.clone())?;
+    Ok(Json(report))
 }
 
 #[cfg(test)]

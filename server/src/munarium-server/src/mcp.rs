@@ -954,6 +954,12 @@ async fn handle(
             return rpc_error(e.status, None, INVALID_REQUEST, &e.detail, None);
         }
     };
+    // The collected buffer and parsed request coexist. Reserve the same
+    // parse allowance as REST before allocating the JSON representation.
+    let _parsed = match state.memory.reserve(bytes.len()) {
+        Ok(r) => r,
+        Err(e) => return shed(&state, "shed", e),
+    };
     let message = match serde_json::from_slice::<munarium_api_types::json::LiteralValue>(&bytes) {
         Ok(v) => v.0,
         Err(_) => {

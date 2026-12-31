@@ -50,8 +50,12 @@ fn oversize(len: u64, limit: usize, bridge: bool) -> Status {
         && len <= (rest::MAX_SOURCE_BYTES + body_budget::PUBLIC) as u64
     {
         let cap = limit.saturating_sub(body_budget::PUBLIC);
-        let error =
-            body_budget::too_large(munarium_limits::Limit::RequestBytes.refusal(cap as u64, None));
+        let id = if cap as u64 == munarium_limits::Limit::SealRequest.max() {
+            munarium_limits::Limit::SealRequest
+        } else {
+            munarium_limits::Limit::RequestBytes
+        };
+        let error = body_budget::too_large(id.refusal(cap as u64, None));
         return grpc_api::refusal(error.into());
     }
     Status::out_of_range(format!(

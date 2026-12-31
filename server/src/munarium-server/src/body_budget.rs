@@ -15,7 +15,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-pub const SMALL: usize = Limit::RequestBytes.max() as usize;
+pub const SMALL: usize = Limit::WorkingBytes.max() as usize;
 pub const PUBLIC: usize = Limit::SmallBody.max() as usize;
 
 #[derive(Debug)]

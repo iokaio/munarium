@@ -294,12 +294,12 @@ current `expected_revision`. [Console collection and token reviews](../guides/co
 | [Feedback and proposals](#answer-feedback-and-vocabulary-proposals) | `GET/POST /v1/answer-feedback` · `GET/POST /v1/vocabulary-proposals` | `ServerApiService` |
 | Sessions | `POST /v1/runbooks/{name}/sessions` · `POST /v1/sessions/{id}/turns` (multi-collection access-filtered retrieval + optional completion with policy-gated `model_override`) · `POST /v1/sessions/{id}/turns/stream` (2026-08-23: the same turn as SSE — `progress` events at the real stage boundaries (per-collection retrieval, merge, model resolution, each paid completion with token counts, each verification pass), terminated by exactly one `done` (the full TurnResponse) or `error` (problem+json); auth/refusals before the stream starts answer plain problem+json; delivered live — the capture middleware passes `text/event-stream` through unbuffered (same-day fix: it buffered every /v1 body at first, so the sequence arrived in one burst) and records the interaction at END of stream with the turn's session/runbook attribution and the terminal event's status via the handler's `StreamOutcome` slot; `ServerApiService/TurnStream` gRPC twin) · optional **`research_profile`** on the turn body: runs the turn through a named evidence hierarchy from the runbook's `retrieval.researchProfiles`, layering documents, Matrix data views (a `dataViews` entry with `kind: metric_view` or `data_view` is asked with a **semantic intent** the runbook's `intent` model task composes from the view's declared measures and dimensions — names, never SQL — and refuses `intent-unresolved` as a block when none was produced; `kind: contract`, the default, posts the structured query exactly as before) and pinned ledger facts in declared trust order, and returns an `EvidenceHierarchyDecision` on the response plus `profile`/`layer_start`/`layer_source`/`layer_complete`/`coverage`/`compose` SSE stages. Absent — and with no `retrieval.defaultResearchProfile` — the turn executes and serializes **exactly** as before, which is the invariant the whole feature is built around. A named-but-undeclared profile is 400 `unknown-research-profile`; a REQUIRED layer producing nothing is 424 `required-evidence-unavailable`, naming the layer and never its sources · `GET /v1/sessions/{id}` · `POST /v1/sessions/{id}/close` (2026-08-17: idempotent lifecycle end — owner or rw/mgmt; further turns answer 409 `session-not-open`) — capability JWT (`query` scope) + uid | `SessionService`; `ServerApiService` includes streaming |
 | Governance reads (2026-08-17; findings write 2026-08-28) | `GET /v1/versions/{id}/findings?severity=&rule_id=&rule_prefix=&as_of_seq=&limit=` (the persisted gate findings — until now findings rode only the write response; `rule_prefix=gate.` or `matrix.` selects a family) · **`POST /v1/versions/{id}/findings`** (file findings computed outside the gates — Munarium Matrix's `matrix.discrepancy-candidate`; warn/info only, a `block` is 400; stamped at the current head seq; idempotent by content `(rule_id, detail.evidence_ref, detail.claim_id)`, no `Idempotency-Key`; static rw or a capability token with the new `findings` scope) · `GET /v1/versions/{id}/promises?overdue_scope=&final=` (adds kernel-computed `gate.promise-unfulfilled` warn findings to the response) | `ServerApiService` |
-| Sealed evidence (2026-08-28) | `POST /v1/evidence` — seal an artifact **inline** (manifest + `bytes_base64` in one round-trip, at or under the 1 MiB cap) or take a single-use upload **grant** (omit the bytes) · `PUT /v1/evidence/{id}/bytes?grant=` · `POST /v1/evidence/{id}/commit` (re-reads and re-verifies both hashes; commit is the moment the artifact becomes citable, so it is the moment the claim must be true) · `GET /v1/evidence/{id}` (the manifest itself, **unwrapped** — the contract says this route returns an `EvidenceManifest`, so it does; a 200 already means `committed`, since pending answers 409 and purged 410 — access-checked, audited) · `GET /v1/evidence/{id}/rows?from=&limit=` ([audited CSV pages](#evidence-row-pages); Parquet artifacts can be sealed and replayed) · `GET /v1/evidence/{id}/accesses?limit=` (**mgmt**: who resolved it and how it went, never what was read) · **`DELETE /v1/evidence/{id}`** (**mgmt**: purge the bytes now; refuses `evidence-on-hold` under a legal hold, which is what makes a hold mean anything; the metadata row survives with `purged_at` so every citation keeps resolving as `evidence-expired` rather than `not-found`) · **`POST /v1/evidence/{id}/legal-hold`** (**mgmt**, `{hold: bool}`: a hold blocks deletion and never reading, and survives the artifact's own expiry indefinitely). A retention **janitor** sweeps expired, unheld artifacts on `MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS` (0 = disabled, the default: a janitor nobody configured, deleting regulated data on a schedule nobody chose, is worse than one that never runs); it deletes bytes BEFORE marking the row, so a failure is self-healing rather than a row that claims to be purged while its bytes remain. The manifest is the vendored contract's `EvidenceManifest` (`contract/matrix/evidence-manifest.schema.json`), carried verbatim. Auth: static rw, or a capability token with the new `evidence` scope — which must additionally **dominate** the class the manifest declares, so a principal cannot seal evidence it could not itself read. Idempotent by the domain tuple `(tenant, logical_result_hash, policy_version, authorization_class)` — note `artifact_hash` is absent from it, so re-serializing one logical result does not mint a second artifact; the seal route deliberately does not consult the header-keyed `Idempotency-Key` store the other commands use, because the domain key is the stronger guarantee (it holds across replicas and across headers) (corrected 2026-09-02; the earlier "idempotent twice over" wording described a header layer the route never had). Named `ServerApiService` RPCs in Server 1.2 | `ServerApiService` |
+| Sealed evidence (2026-08-28) | `POST /v1/evidence` — seal an artifact **inline** (manifest + `bytes_base64` in one round-trip, up to 8 MiB decoded) or take a single-use upload **grant** (omit the bytes) · `PUT /v1/evidence/{id}/bytes?grant=` · `POST /v1/evidence/{id}/commit` (re-reads and re-verifies both hashes; commit is the moment the artifact becomes citable, so it is the moment the claim must be true) · `GET /v1/evidence/{id}` (the manifest itself, **unwrapped** — the contract says this route returns an `EvidenceManifest`, so it does; a 200 already means `committed`, since pending answers 409 and purged 410 — access-checked, audited) · `GET /v1/evidence/{id}/rows?from=&limit=` ([audited CSV pages](#evidence-row-pages); Parquet artifacts can be sealed and replayed) · `GET /v1/evidence/{id}/accesses?limit=` (**mgmt**: who resolved it and how it went, never what was read) · **`DELETE /v1/evidence/{id}`** (**mgmt**: purge the bytes now; refuses `evidence-on-hold` under a legal hold, which is what makes a hold mean anything; the metadata row survives with `purged_at` so every citation keeps resolving as `evidence-expired` rather than `not-found`) · **`POST /v1/evidence/{id}/legal-hold`** (**mgmt**, `{hold: bool}`: a hold blocks deletion and never reading, and survives the artifact's own expiry indefinitely). A retention **janitor** sweeps expired, unheld artifacts on `MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS` (0 = disabled, the default: a janitor nobody configured, deleting regulated data on a schedule nobody chose, is worse than one that never runs); it deletes bytes BEFORE marking the row, so a failure is self-healing rather than a row that claims to be purged while its bytes remain. The manifest is the vendored contract's `EvidenceManifest` (`contract/matrix/evidence-manifest.schema.json`), carried verbatim. Auth: static rw, or a capability token with the new `evidence` scope — which must additionally **dominate** the class the manifest declares, so a principal cannot seal evidence it could not itself read. Idempotent by the domain tuple `(tenant, logical_result_hash, policy_version, authorization_class)` — note `artifact_hash` is absent from it, so re-serializing one logical result does not mint a second artifact; the seal route deliberately does not consult the header-keyed `Idempotency-Key` store the other commands use, because the domain key is the stronger guarantee (it holds across replicas and across headers) (corrected 2026-09-02; the earlier "idempotent twice over" wording described a header layer the route never had). Named `ServerApiService` RPCs in Server 1.2 | `ServerApiService` |
 | Chronology rules (2026-08-17) | `POST /v1/chronology-rules` (YAML asset, rw) · `GET /v1/chronology-rules/{name}` — the sixth gate's arming surface: a version created with metadata `{"chronology_rules": "<name>"}` runs `check_chronology` on every gated write; certain violations join the findings stream. `mmctl apply -f` kind-sniffs the asset | `ServerApiService` |
 | Ingestion | `POST /v1/ingest` · `POST /v1/ingest/batch` (base64 files; explicit `collections` or declarative runbook matchers; clearance-checked) — capability JWT (`ingest` scope) + uid | `ServerApiService` |
 | Bulk upload sessions (2026-08-19) | `POST /v1/ingest/bulk` (open with a manifest of `{filename, sha256, bytes_len, media_type}`; the server diffs it against `sources` and answers with the `needed` work list) · `POST /v1/ingest/bulk/{id}/chunk` (≤500 files/chunk, same envelope as batch; each file verified against its manifest sha256 — a mismatch fails per-file, never the chunk; storage/binding identical to single ingest) · `GET /v1/ingest/bulk/{id}?include_needed=` (progress + resume work list) · `POST /v1/ingest/bulk/{id}/complete` (finalize: every entry re-verified against `sources`; `incomplete` names what is missing or hash-drifted). Per-document idempotent — re-sending a failed chunk wholesale re-writes nothing already stored; a re-run over an already-loaded corpus needs zero bytes. Sessions expire after 7 days. Same auth as ingest. `mmctl bulk upload --dir <dir> --prefix <p/>` drives the whole flow | `ServerApiService` |
 | Answer trace | `GET /v1/audit/sessions/{session_id}/turns/{ordinal}` ([details](#answer-trace)) | `ServerApiService.TraceAnswer` |
-| Reports | `GET /v1/reports/usage?group_by=uid\|session\|runbook\|collection` · `GET /v1/reports/audit` (keyset pagination via `before` / `next_before`) · `GET /v1/reports/cost` (mgmt role) · `GET /v1/reports/budgets` (2026-09-01, mgmt: today's spending-cap ledger per provider config × tier — held/settled tokens, reservations — beside each scope's configured `spec.budgets.dailyTokens` or opt-in `dailyTotalTokens` (`all` scope) ceiling and the remaining balance; read through the enforcer's own UTC-day window expression so the report and the 429 `daily-cap-reached` refusal cannot disagree about which day it is; a configured cap with no traffic yet still gets a zero row; when a token total is above 9223372036854775807, its integer is that number and `held_tokens_exact` or `settled_tokens_exact` has the exact total as text, see [large totals](../tokenbudgets.md#large-totals)) | `ServerApiService` |
+| Reports | `GET /v1/reports/usage?group_by=uid\|session\|runbook\|collection` · `GET /v1/reports/audit` ([cursor paging](#report-pages) with a legacy `before` filter) · `GET /v1/reports/cost` (mgmt role) · `GET /v1/reports/budgets` (2026-09-01, mgmt: today's spending-cap ledger per provider config × tier — held/settled tokens, reservations — beside each scope's configured `spec.budgets.dailyTokens` or opt-in `dailyTotalTokens` (`all` scope) ceiling and the remaining balance; read through the enforcer's own UTC-day window expression so the report and the 429 `daily-cap-reached` refusal cannot disagree about which day it is; a configured cap with no traffic yet still gets a zero row; when a token total is above 9223372036854775807, its integer is that number and `held_tokens_exact` or `settled_tokens_exact` has the exact total as text, see [large totals](../tokenbudgets.md#large-totals)) | `ServerApiService` |
 | Reports, dashboard views (2026-08-17) | `GET /v1/reports/timeseries?window=1h\|24h\|7d\|30d&plane=` (bucketed count/4xx/5xx/p50/p95 over the interactions trail — aggregates across every instance on the shared database; `plane` is `rest`, `grpc` or, from ClearView, `mcp`) · `GET /v1/reports/endpoints?window=&limit=` (from 1.6.0 each REST row is a route template such as `GET /v1/sessions/{id}`; calls recorded before then, calls that matched no route, gRPC calls and MCP calls keep their recorded `method`) · `GET /v1/reports/runbooks?window=` · `GET /v1/reports/sessions?window=` (mgmt role) | `ServerApiService` |
 | Reports, evidence hierarchy (2026-08-28) | `GET /v1/reports/evidence?window=` — per-layer turns/refusals/completeness and p50/p95, read from the `session_turns.hierarchy` decision the turn persists. The operational question it answers is *which layer is quietly refusing*: a layer that refuses on most turns still returns 200, so the answers get thinner while every other dashboard stays green. · `GET /v1/reports/matrix` — whether the structured-evidence plane is configured at all (distinct from configured-and-failing), the **per-instance** circuit-breaker state, and every data view declared across the tenant's applied runbooks (mgmt role) | `ServerApiService` |
 | Reports, replica diagnostics (ClearView SCALE-3) | `GET /v1/reports/scale` (mgmt role) — the **answering replica's** identity (`instance_id`, version, configured `MUNARIUM_REPLICA_COUNT`, whether it runs the build loop), its SQL pool (`max_connections`, `open`, `idle`, `in_use`; null on the memory store) and admission pools per plane, plus the caller's tenant's durable build-job backlog (`pending`, `running`, oldest pending age). A failed or timed-out backlog read returns `build_queue.status: unavailable` with null counts, never zeros. `observed_replicas` counts the live replica heartbeats (migration 0087) in the answering replica's `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`, and `replica_membership` lists them (replica id, instance id, version, plane, configured count, capabilities, seconds since the heartbeat) with `exceeds_configured: true` when more are live than `replica_count`; the live replica entries also carry `mcp_generation_policy_sha256` when a policy is loaded, and membership reports `mcp_generation_policy_mismatch: true` when a live digest differs from the answering replica. A failed or timed-out heartbeat read returns `replica_membership.status: unavailable` and `observed_replicas: null`, never 0. v1.4 processes write no heartbeat and are not counted ([SCALE-3 membership](../design/scale-out.md#scale-3-replica-membership)). Each replica answers for its own pools, so repeat the call per pod; `/metrics` carries the all-tenant backlog ([clustering](../ops/clustering.md#replica-pool-and-queue-diagnostics)) | `ServerApiService` |
@@ -358,7 +358,7 @@ rows and fields. Keep existing limits if a replica lacks this operation.
 
 Each row gives unit, description, minimum, default, maximum, current
 `value`, source, scope, owner, class and a `fixed` flag. For example,
-`request.bytes` is fixed at 2097152. The eight `tokens.*` rows use the
+`request.bytes` is fixed at 8388608. The eight `tokens.*` rows use the
 same tenant replacement or process configuration as `GET /v1/max-tokens`.
 Environment includes built-in defaults. Request, collection, provider and
 runbook rows show fallbacks before an individual policy is selected.
@@ -435,6 +435,87 @@ context bytes. It still enforces the four checked-answer defaults above
 and cannot honor higher settings. Enable larger values and model windows
 only after the upgrade. Larger requests can cost more. Their effect on
 answer quality has not been measured.
+
+### Upgrading request limits
+
+Finish updating **all Server replicas first**. During a rolling update an
+older replica can refuse a request a newer one accepts, ignore a new paging
+parameter or return a smaller page. Check `GET /v1/limits` on each replica
+before sending larger requests or following cursors. Restart any unfinished
+traversal after the update. An explicit deployment setting still applies.
+
+| Request | Limit in Server 1.7.1 | What counts |
+|---|---|---|
+| Ordinary JSON | `request.bytes`, 8 MiB | Entire body. Upload routes and public sign-in keep their own limits. |
+| Inline seal | `evidence.seal_bytes`, 8 MiB | Decoded artifact bytes. |
+| `POST /v1/evidence` or `ServerApiService.Seal` | `evidence.request_bytes`, 13,281,964 bytes | Entire JSON body, including up to 11,184,812 bytes for base64 of an 8 MiB artifact and 2 MiB for the manifest and framing. |
+| MCP | `mcp.input_bytes`, 4 MiB by default | Entire JSON-RPC request. See [MCP settings](../ops/mcp.md). |
+
+The seal envelope and the decoded limit both apply. Direct Server callers
+can omit `bytes_base64` to request a single-use upload grant, put the bytes
+and commit. The grant lasts 15 minutes. An artifact still cannot exceed
+256 MiB. [Memory admission](../ops/admission.md#memory-for-large-requests-and-replies)
+can refuse a request below these limits.
+
+### Sealing results from Matrix
+
+Keep Matrix at its default 1 MiB through the Server upgrade. Verify both
+Server seal limits above. Then update Matrix and raise its inline seal
+setting and the query's `limits.maxBytes` together, within the source
+limit. Raising only one leaves the smaller limit in force. The Matrix
+default of 500 rows stays. Matrix sends canonical CSV inline and cannot
+seal a result above 8 MiB. If a Server still refuses, inspect the reported
+limit before submitting a smaller result.
+
+## Report pages
+
+Use a management credential for every page of `GET /v1/reports/{report}`.
+Set `limit` to the number of rows you want. While `next_cursor` is present
+and non-null, send it as `cursor` to the same report with the same filters.
+You can change the page size. On `audit` and `endpoints`, a value below 1
+selects one row. A value above 1,000 selects 1,000 rows. For example,
+`GET /v1/reports/audit?limit=5000` returns up to 1,000 entries and a
+`next_cursor` if more follow. Other paged reports, including
+`console-actions`, return HTTP 400 for a limit outside their range.
+
+Starting in Server 1.8, `audit` and `endpoints` will also return HTTP 400
+for an out-of-range `limit`. Update callers to request 1 to 1,000 rows
+and follow `next_cursor` for the rest.
+
+Omit `order` or use the fixed value below.
+A damaged cursor, a different tenant, filter or order returns
+[invalid-input](errors.md#limit-refusals). A cursor grants no access.
+
+| Report | Default | Maximum requested | Order and unique key |
+|---|---:|---:|---|
+| `endpoints` | 20 | 1,000 | `requests_desc_route` |
+| `console-actions` | 50 | 1,000 | `at_desc_id_desc` |
+| `audit` | 100 | 1,000 | `created_desc_id_desc` |
+| `usage` | 500 | 500 | `interactions_desc_key` |
+| `cost` | all | 1,000 | `tokens_desc_provider_model` |
+| `money` | whole window | 1,000 | `submitted_id` |
+| `budget-usage` | whole day | 1,000 | `reservation_id` |
+| `budgets` | all | 1,000 | `config_tier` within the UTC day |
+| `inference` | all | 1,000 | `provider_config` |
+| `evidence` | all layers | 1,000 | `profile_layer` |
+| `matrix` | all views | 1,000 | `runbook_view` in paged mode |
+| `scale` | all replicas | 1,000 | `instance_replica` within the environment |
+
+Keys ascend unless marked `desc`. Each page starts strictly past the last
+key, even if that row has disappeared. Later inserts cannot shift existing
+rows across a page boundary. For rankings by requests, interactions or
+tokens, Server uses the first page's database visibility for inserts so
+that later traffic cannot change the ranking. Pages read live data. A
+deleted row can disappear, and corrections can change reported values.
+Use `cursor` for tied audit timestamps. The older `before` and `next_before`
+only compare timestamps.
+
+Without paging, `money` and `budget-usage` still refuse more than 10,000
+records. With an explicit page, `totals_scope` is `page` and counts and
+totals cover only the returned attempts or reservations. Evidence totals
+and fleet summaries still describe the whole report. The fixed windows of
+`timeseries` and `sessions` and the state groups in `runbooks` fit one
+response. See the [client examples](../../../clients/docs/guides/tokens-and-reports.md#report-pages).
 
 ## Review queue
 
@@ -616,7 +697,7 @@ stands alone. Budget admission uses the full sum.
 `GET /v1/reports/console-actions` requires a management credential. It lists
 attempts from the caller's tenant, newest first. Filter by exact `operator`
 (subject), `product`, `action`, or `outcome`, and by `from` (inclusive)
-and `to` (exclusive) in RFC 3339. Set `limit` to 1–200 (default 50).
+and `to` (exclusive) in RFC 3339. Set `limit` to 1–1,000 (default 50).
 Pass the returned `next_cursor` as `cursor` with the same filters to read
 the next page. A null cursor marks the last page.
 

@@ -85,6 +85,13 @@ bodies. For a typed session turn, read `TurnResponse.shortened_stages` and
 Field 9 remains `TurnCompletion.multi_collection`.
 An absent `window_tokens` means the window is unknown.
 
+For [report pages](rest.md#report-pages), put `limit` and `cursor` in
+`ServerApiRequest.query_parameters` alongside the filters. Read `next_cursor`
+from the JSON reply. REST and the named RPCs accept each other's cursors.
+`Seal` uses the same [JSON envelope and decoded limits](rest.md#upgrading-request-limits)
+as REST. The gRPC message allows another 65,536 bytes for parameters and
+protobuf framing. This allowance does not increase the JSON limit.
+
 ## Review queue
 
 Use `ServerApiService.ListReviews`, `GetReview` and `ChangeReview` with the

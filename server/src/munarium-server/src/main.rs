@@ -131,6 +131,7 @@ mod providers_api;
 mod query_api;
 mod recovery_epoch;
 mod replica_fleet;
+mod report_page;
 mod reports_api;
 mod rest;
 mod runbooks_api;

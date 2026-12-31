@@ -57,11 +57,28 @@ public class ServerApiTransport implements AutoCloseable {
             try { return new ApiRequest(path, List.of(), JSON.writeValueAsBytes(value), "application/json", Map.of(), null); }
             catch (IOException error) { throw new InvalidInputException("invalid JSON request"); }
         }
+        /** Replace only the page, preserving filters and order on either transport. */
+        public ApiRequest withReportPage(int limit, String cursor) {
+            var copy = new java.util.ArrayList<>(query);
+            copy.removeIf(pair -> pair.getKey().equals("limit") || pair.getKey().equals("cursor"));
+            copy.add(Map.entry("limit", Integer.toString(limit)));
+            if (cursor != null) copy.add(Map.entry("cursor", cursor));
+            return new ApiRequest(path, copy, body, contentType, sourceHeaders, idempotencyKey);
+        }
         public ApiRequest withPath(String name, String value) { var copy = new java.util.HashMap<>(path); copy.put(name, value); return new ApiRequest(copy, query, body, contentType, sourceHeaders, idempotencyKey); }
     }
     public record ApiResponse(int status, String contentType, byte[] body) {
         public ApiResponse { body = body.clone(); }
         @Override public byte[] body() { return body.clone(); }
+        /** Null for the last page or an older Server without continuations. */
+        public String nextReportCursor() {
+            var report = json();
+            if (report == null || !report.isObject()) throw new InvalidInputException("expected a report object");
+            var value = report.get("next_cursor");
+            if (value == null || value.isNull()) return null;
+            if (!value.isTextual()) throw new InvalidInputException("invalid report cursor");
+            return value.textValue();
+        }
         public JsonNode json() { try { return JSON.readTree(body); } catch (IOException error) { throw new InvalidInputException("invalid JSON response"); } }
     }
     private final MunariumClientOptions options;
@@ -96,7 +113,7 @@ public class ServerApiTransport implements AutoCloseable {
     protected <T> CompletableFuture<T> async(Supplier<T> task) { return CompletableFuture.supplyAsync(task, executor); }
     @Override public void close() { if (ownsTransport) { if (channel != null) channel.shutdownNow(); if (http != null) http.shutdownNow(); } executor.shutdownNow(); }
     private static String component(String value) { return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20").replace("%7E", "~").replace("*", "%2A"); }
-    private static String uri(String template, ApiRequest input) {
+    static String uri(String template, ApiRequest input) {
         for (var entry : input.path.entrySet()) {
             String marker = "{" + entry.getKey() + "}", value = entry.getValue();
             if (!template.contains(marker) || value.isEmpty() || value.equals(".") || value.equals("..")) throw new InvalidInputException("invalid path parameter");
@@ -114,7 +131,7 @@ public class ServerApiTransport implements AutoCloseable {
         if (input.idempotencyKey != null || !method.equals("GET")) metadata.put(Metadata.Key.of("idempotency-key", Metadata.ASCII_STRING_MARSHALLER), input.idempotencyKey == null ? UUID.randomUUID().toString() : input.idempotencyKey);
         return ClientInterceptors.intercept(channel, MetadataUtils.newAttachHeadersInterceptor(metadata));
     }
-    private static ServerApi.ServerApiRequest proto(ApiRequest input) {
+    static ServerApi.ServerApiRequest proto(ApiRequest input) {
         if (input.body.length > MAX_BYTES) throw new InvalidInputException("request exceeds payload budget");
         var result = ServerApi.ServerApiRequest.newBuilder().putAllPathParameters(input.path).setBody(ByteString.copyFrom(input.body)).setContentType(input.contentType).putAllSourceHeaders(input.sourceHeaders);
         for (var pair : input.query) result.addQueryParameters(ServerApi.ServerApiParameter.newBuilder().setName(pair.getKey()).setValue(pair.getValue()));

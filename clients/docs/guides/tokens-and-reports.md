@@ -227,6 +227,36 @@ Notes:
 - `audit.next_before` is present only when the page was full — absence
   means the trail is exhausted, not an error.
 
+## Report pages
+
+Use `ServerApiClient` with Server 1.7.1 for [report pages](../../../server/docs/api/rest.md#report-pages)
+over REST or gRPC. The helpers preserve filters and replace the page size
+and cursor. Check the deployed version first. A missing cursor can also
+mean the replica predates paging.
+
+| Language | Request helper | Response helper |
+|---|---|---|
+| Python | `with_report_page(limit, cursor)` | `next_report_cursor()` |
+| Rust | `with_report_page(limit, cursor.as_deref())` | `next_report_cursor()?` |
+| .NET | `WithReportPage(limit, cursor)` | `NextReportCursor()` |
+| Java | `withReportPage(limit, cursor)` | `nextReportCursor()` |
+
+For example, with a Python management client named `admin` and a one-hour window,
+
+```python
+from munarium_client import ApiRequest
+
+request = ApiRequest(query=[("window", "1h")])
+cursor = None
+while True:
+    page = admin.endpoints(request.with_report_page(1000, cursor))
+    for row in page.json()["rows"]:
+        print(row["method"], row["requests"])
+    cursor = page.next_report_cursor()
+    if cursor is None:
+        break
+```
+
 ## Console actions and inference
 
 Use the complete `ServerApiClient` with a management token for the tenant

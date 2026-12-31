@@ -499,7 +499,9 @@ pub(crate) struct ReportQuery {
     pub to: Option<DateTime<Utc>>,
     /// Opaque next_cursor from the preceding page.
     pub cursor: Option<String>,
-    /// Rows to return, 1 through 200. Defaults to 50.
+    /// Fixed order at_desc_id_desc.
+    pub order: Option<String>,
+    /// Rows to return, 1 through 1,000. Defaults to 50.
     pub limit: Option<u16>,
 }
 
@@ -533,31 +535,31 @@ pub(crate) async fn list_matching(
     q: &ReportQuery,
     request_id: Option<Uuid>,
 ) -> Result<Report> {
-    let limit = usize::from(q.limit.unwrap_or(50));
-    if !(1..=200).contains(&limit) || matches!((q.from, q.to), (Some(from), Some(to)) if from >= to)
-    {
+    let bound = munarium_limits::Limit::ConsoleList;
+    if matches!((q.from, q.to), (Some(from), Some(to)) if from >= to) {
         return Err(KernelError::InvalidInput(
-            "console action report requires limit in 1..=200 and from < to".into(),
+            "console action report requires from < to".into(),
         ));
     }
-    let cursor = q
-        .cursor
-        .as_deref()
-        .map(|cursor| {
-            let (time, id) = cursor.split_once('/')?;
-            Some((
-                DateTime::from_timestamp_micros(time.parse().ok()?)?,
-                Uuid::parse_str(id).ok()?,
-            ))
-        })
-        .map(|cursor| {
-            cursor.ok_or_else(|| KernelError::InvalidInput("invalid console action cursor".into()))
-        })
-        .transpose()?;
     let operator = nonempty(&q.operator);
     let product = nonempty(&q.product);
     let action = nonempty(&q.action);
     let outcome = nonempty(&q.outcome);
+    let page = crate::report_page::PageQuery {
+        limit: q.limit.map(i64::from),
+        cursor: q.cursor.clone(),
+        order: q.order.clone(),
+    }
+    .bind::<Key>(
+        tenant,
+        "console-actions",
+        "at_desc_id_desc",
+        (operator, product, action, outcome, q.from, q.to, request_id),
+        bound,
+        Some(bound.default_value()),
+    )?;
+    let cursor = page.after;
+    let limit = page.size.unwrap_or(bound.default_value() as usize);
     let mut rows = if let Some(pool) = state.pg_pool() {
         sqlx::query_as::<_, ConsoleAction>(
             "SELECT tenant_id, id, at, instance_id, session_id,
@@ -601,11 +603,7 @@ pub(crate) async fn list_matching(
             .cloned()
             .collect()
     };
-    let next_cursor = (rows.len() > limit).then(|| {
-        rows.truncate(limit);
-        let (at, id) = rows[limit - 1].key();
-        format!("{}/{id}", at.timestamp_micros())
-    });
+    let next_cursor = page.finish(&mut rows, ConsoleAction::key)?;
     Ok(Report { rows, next_cursor })
 }
 

@@ -68,6 +68,14 @@ impl ServerApiSvc {
             .uri(uri)
             .extension(crate::curation::GrpcRequest);
         if let Some(admitted) = extensions.get::<BridgeAdmission>() {
+            // The decoder gives small bodies room for protobuf parameters.
+            // Once separated, charge the exact body if it crosses SMALL.
+            admitted
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .grow_to(input.body.len())
+                .map_err(|e| refusal(e.into()))?;
             request = request.extension(admitted.clone());
         }
         if let Some(peer) = peer {
@@ -247,7 +255,7 @@ async fn response_status(response: http::Response<Body>) -> Status {
         .headers()
         .get(http::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok()?.parse().ok());
-    match axum::body::to_bytes(response.into_body(), rest::DEFAULT_BODY_LIMIT).await {
+    match axum::body::to_bytes(response.into_body(), crate::body_budget::SMALL).await {
         Ok(body) => problem_status(code, &body, seconds),
         Err(_) => Status::internal("invalid error response"),
     }

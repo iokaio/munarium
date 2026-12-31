@@ -24,8 +24,8 @@ use munarium_api_types as dto;
 
 /// `POST /v1/evidence` — seal an artifact inline, or take an upload grant.
 ///
-/// Inline when `bytes_base64` is present and at or under 1 MiB; otherwise the
-/// response carries a single-use grant for `PUT .../bytes`.
+/// Inline accepts up to 8 MiB after base64 decoding in a JSON envelope of
+/// at most 13,281,964 bytes. Omit the bytes to request an upload grant.
 ///
 /// Idempotent by the domain tuple `(tenant, logical_result_hash,
 /// policy_version, authorization_class)` — a retrying Matrix replica re-seals
@@ -644,9 +644,163 @@ mod tests {
         assert_ne!(a["evidence_id"], b["evidence_id"]);
     }
 
+    async fn full_seal() -> Vec<u8> {
+        let mut csv = CSV.as_bytes().to_vec();
+        csv.splice(14..14, std::iter::repeat_n(b'x', 8_388_608 - CSV.len()));
+        let mut m = manifest(2, &["fin"]);
+        m["bytes_len"] = serde_json::json!(csv.len());
+        m["artifact_hash"] = serde_json::json!(sha(&csv));
+        let mut body = axum::body::to_bytes(seal_body(m, Some(&csv)), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
+        let cap = 13_281_964usize;
+        assert!(body.len() < cap);
+        body.resize(cap, b' ');
+        body
+    }
+    #[tokio::test]
+    async fn full_seal_bridge_charges_wire_decoding_and_storage() {
+        use axum::http::Request;
+        use http_body_util::BodyExt;
+        use munarium_proto::mmp::v1 as pb;
+        use prost::Message;
+        use std::sync::atomic::Ordering;
+        let token = evidence_token(5, &["fin"]);
+        let state = state().await;
+        let cap = 13_281_964usize;
+        let message = pb::ServerApiRequest {
+            body: full_seal().await,
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let mut frame = vec![0];
+        frame.extend_from_slice(&(message.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&message);
+        let req = Request::post("/mmp.v1.ServerApiService/Seal")
+            .header("authorization", format!("Bearer {token}"))
+            .header("munarium-uid", "matrix")
+            .header("content-type", "application/grpc")
+            .header("content-length", frame.len())
+            .body(tonic::body::BoxBody::new(
+                http_body_util::Full::new(bytes::Bytes::from(frame))
+                    .map_err(|never| match never {}),
+            ))
+            .unwrap();
+        let svc = pb::server_api_service_server::ServerApiServiceServer::new(
+            crate::grpc_api::ServerApiSvc::new(state.clone()),
+        )
+        .max_decoding_message_size(crate::rest::MAX_SOURCE_BYTES);
+        let reply = tower::Layer::layer(
+            &crate::middleware::GrpcCaptureLayer {
+                state: state.clone(),
+            },
+            svc,
+        )
+        .oneshot(req)
+        .await
+        .unwrap();
+        let bytes = reply.into_body().collect().await.unwrap().to_bytes();
+        let response = pb::ServerApiResponse::decode(&bytes[5..]).unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&response.body).unwrap()["state"],
+            "committed"
+        );
+        let peak = state.memory.peak.load(Ordering::Relaxed);
+        eprintln!(
+            "full bridge peak {peak}, default pool fits {}",
+            1_073_741_824 / peak.max(1)
+        );
+        assert!(peak >= (message.len() + cap + 2 * cap.div_ceil(4) * 3) as u64);
+        assert_eq!(state.memory.current.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn larger_seal_one_byte_short_of_the_budget_commits_nothing() {
+        let token = evidence_token(5, &["fin"]);
+        let body = full_seal().await;
+        let mut state = Arc::into_inner(state().await).expect("fixture owns the state");
+        let budget = crate::body_budget::Budget::new(None, Some("46486873")).unwrap();
+        assert_eq!(budget.limit, 46_486_873);
+        state.memory = budget.clone();
+        let state = Arc::new(state);
+        let response = crate::rest::router(state.clone())
+            .oneshot(post_seal(&token, body.clone().into()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 503);
+        let result = body_json(response).await;
+        assert!(result["detail"]
+            .as_str()
+            .unwrap()
+            .contains("request.memory_bytes"));
+        assert_eq!(budget.current.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let mut state = Arc::into_inner(state).expect("response released state");
+        state.memory = crate::body_budget::Budget::new(None, Some("46486874")).unwrap();
+        let response = crate::rest::router(Arc::new(state))
+            .oneshot(post_seal(&token, body.into()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(body_json(response).await["created"], true);
+    }
+
+    #[tokio::test]
+    async fn larger_seal_fits_the_wire_envelope_and_charges_live_copies() {
+        use munarium_proto::mmp::v1::{self as pb, server_api_service_server::ServerApiService};
+        use std::sync::atomic::Ordering::Relaxed;
+        let token = evidence_token(5, &["fin"]);
+        let mut body = full_seal().await;
+        let cap = body.len();
+        let state = state().await;
+        let router = crate::rest::router(state.clone());
+        let resp = router
+            .clone()
+            .oneshot(post_seal(&token, body.clone().into()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(body_json(resp).await["state"], "committed");
+        let peak = state.memory.peak.load(Relaxed);
+        eprintln!(
+            "full seal peak {peak}, default pool fits {}",
+            1_073_741_824 / peak.max(1)
+        );
+        assert_eq!(peak, (2 * cap + 2 * cap.div_ceil(4) * 3) as u64);
+        assert_eq!(state.memory.current.load(Relaxed), 0);
+        let rpc = crate::grpc_api::ServerApiSvc::new(state.clone());
+        for n in [cap, cap + 1] {
+            body.resize(n, b' ');
+            let mut req = tonic::Request::new(pb::ServerApiRequest {
+                body: body.clone(),
+                ..Default::default()
+            });
+            req.metadata_mut()
+                .insert("authorization", format!("Bearer {token}").parse().unwrap());
+            req.metadata_mut()
+                .insert("munarium-uid", "matrix".parse().unwrap());
+            let result = rpc.seal(req).await;
+            if n == cap {
+                assert_eq!(result.unwrap().into_inner().status, 200);
+            } else {
+                assert_eq!(result.unwrap_err().code(), tonic::Code::ResourceExhausted);
+            }
+        }
+        let resp = router
+            .oneshot(post_seal(&token, body.into()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 413);
+        assert!(body_json(resp).await["detail"]
+            .as_str()
+            .unwrap()
+            .contains("13281964"));
+    }
+
     #[tokio::test]
     async fn an_oversized_inline_seal_names_the_grant_flow() {
-        let big = vec![b'x'; munarium_core::evidence::INLINE_SEAL_MAX_BYTES + 1];
+        let big = vec![b'x'; 8_388_609];
         let mut m = manifest(2, &["fin"]);
         m["artifact_hash"] = serde_json::Value::String(sha(&big));
         m["bytes_len"] = serde_json::Value::from(big.len());
@@ -663,7 +817,7 @@ mod tests {
             body["detail"].as_str().unwrap().contains("grant flow"),
             "the refusal must say what to do instead: {body}"
         );
-        for expected in ["evidence.seal_bytes", "1048576", "1048577"] {
+        for expected in ["evidence.seal_bytes", "8388608", "8388609"] {
             assert!(
                 body["detail"].as_str().unwrap().contains(expected),
                 "{body}"

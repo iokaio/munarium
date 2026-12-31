@@ -5,6 +5,7 @@
 //! session_turns, access_tokens).
 
 use crate::error::ApiError;
+use crate::report_page::{visible, PageQuery};
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
@@ -12,6 +13,7 @@ use axum::Json;
 use munarium_api_types as dto;
 use munarium_core::budget::{reported_tokens, tokens_left, MAX_TOKEN_ALLOWANCE};
 use munarium_core::{KernelError, Result};
+use munarium_limits::Limit;
 use std::sync::Arc;
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
@@ -85,6 +87,31 @@ pub async fn op_usage(
     from: Option<chrono::DateTime<chrono::Utc>>,
     to: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<Vec<dto::UsageRow>> {
+    Ok(
+        usage_page(state, tenant, group_by, from, to, &PageQuery::default())
+            .await?
+            .0,
+    )
+}
+
+async fn usage_page(
+    state: &AppState,
+    tenant: &str,
+    group_by: &str,
+    from: Option<chrono::DateTime<chrono::Utc>>,
+    to: Option<chrono::DateTime<chrono::Utc>>,
+    q: &PageQuery,
+) -> Result<(Vec<dto::UsageRow>, Option<String>)> {
+    let bound = Limit::UsageRows;
+    let mut page = q.bind::<(i64, String)>(
+        tenant,
+        "usage",
+        "interactions_desc_key",
+        (group_by, from, to),
+        bound,
+        Some(bound.default_value()),
+    )?;
+    let snapshot = page.population(pool(state)?, None).await?.to_string();
     // Two aggregates joined by the grouping key: interaction counts/latency
     // and turn/token spend. Each group_by has its own key expressions.
     let (ikey, tkey_join, tkey) = match group_by {
@@ -104,14 +131,17 @@ pub async fn op_usage(
     };
 
     let sql = if group_by == "collection" {
+        let include = visible("", "$8", "$4");
         // Collections: unnest the interaction's collection list; turns join
         // through the same unnest on session_turns.collections_searched.
-        "WITH i AS (
+        format!(
+            "WITH i AS (
             SELECT unnest(collection_ids) AS key, latency_ms
               FROM interactions
              WHERE tenant_id = $1 AND collection_ids IS NOT NULL
                AND ($2::timestamptz IS NULL OR created_at >= $2)
                AND ($3::timestamptz IS NULL OR created_at <  $3)
+               AND {include}
          ), t AS (
             SELECT unnest(collections_searched) AS key,
                    COALESCE((completion->>'input_tokens')::numeric, 0)  AS itok,
@@ -120,6 +150,7 @@ pub async fn op_usage(
              WHERE tenant_id = $1
                AND ($2::timestamptz IS NULL OR created_at >= $2)
                AND ($3::timestamptz IS NULL OR created_at <  $3)
+               AND {include}
          )
          SELECT COALESCE(i.key, t.key) AS key,
                 COALESCE(i.interactions, 0) AS interactions,
@@ -131,10 +162,11 @@ pub async fn op_usage(
            FULL OUTER JOIN
                 (SELECT key, count(*) AS turns, sum(itok) AS itok, sum(otok) AS otok
                    FROM t GROUP BY key) t USING (key)
-          WHERE $4::text[] IS NULL OR COALESCE(i.key,t.key)=ANY($4)
-          ORDER BY interactions DESC NULLS LAST, key LIMIT 500"
-            .to_string()
+          WHERE $9::text[] IS NULL OR COALESCE(i.key,t.key)=ANY($9)"
+        )
     } else {
+        let interactions = visible("i.", "$8", "$4");
+        let turns = visible("t.", "$8", "$4");
         format!(
             "SELECT COALESCE(i.key, t.key) AS key,
                     COALESCE(i.interactions, 0) AS interactions,
@@ -147,6 +179,7 @@ pub async fn op_usage(
                       WHERE i.tenant_id = $1 AND {ikey} IS NOT NULL
                         AND ($2::timestamptz IS NULL OR i.created_at >= $2)
                         AND ($3::timestamptz IS NULL OR i.created_at <  $3)
+                        AND {interactions}
                       GROUP BY {ikey}) i
                FULL OUTER JOIN
                     (SELECT {tkey} AS key, count(*) AS turns,
@@ -156,12 +189,25 @@ pub async fn op_usage(
                       WHERE t.tenant_id = $1
                         AND ($2::timestamptz IS NULL OR t.created_at >= $2)
                         AND ($3::timestamptz IS NULL OR t.created_at <  $3)
-                      GROUP BY {tkey}) t USING (key)
-              ORDER BY interactions DESC NULLS LAST, key LIMIT 500"
+                        AND {turns}
+                      GROUP BY {tkey}) t USING (key)"
         )
     };
 
-    let mut query = sqlx::query_as(&sql).bind(tenant).bind(from).bind(to);
+    let sql = format!(
+        "SELECT * FROM ({sql}) AS ranked
+        WHERE $5::bigint IS NULL OR interactions < $5 OR (interactions=$5 AND key>$6)
+        ORDER BY interactions DESC, key LIMIT $7"
+    );
+    let mut query = sqlx::query_as(&sql)
+        .bind(tenant)
+        .bind(from)
+        .bind(to)
+        .bind(snapshot)
+        .bind(page.after.as_ref().map(|k| k.0))
+        .bind(page.after.as_ref().map(|k| &k.1))
+        .bind(page.fetch())
+        .bind(page.at);
     if group_by == "collection" {
         // Some historical records use names and others use ids. Apply
         // the policy before the report limit and before MCP pagination.
@@ -181,11 +227,13 @@ pub async fn op_usage(
         };
         query = query.bind(keys);
     }
-    let rows: Vec<(String, i64, i64, String, String, Option<f64>)> = query
+    let mut rows: Vec<(String, i64, i64, String, String, Option<f64>)> = query
         .fetch_all(pool(state)?)
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
-    rows.into_iter()
+    let next = page.finish(&mut rows, |row| (row.1, row.0.clone()))?;
+    let rows = rows
+        .into_iter()
         .map(|(key, interactions, turns, itok, otok, avg_latency)| {
             let (completion_input_tokens, completion_input_tokens_exact) = report_total(itok)?;
             let (completion_output_tokens, completion_output_tokens_exact) = report_total(otok)?;
@@ -200,18 +248,20 @@ pub async fn op_usage(
                 avg_latency_ms: avg_latency,
             })
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((rows, next))
 }
 
 /// GET /v1/reports/usage
 #[utoipa::path(get, path = "/v1/reports/usage",
-    params(("group_by" = Option<String>, Query, description = "uid | session | runbook | collection (default uid)"),
+    params(PageQuery,("group_by" = Option<String>, Query, description = "uid | session | runbook | collection (default uid)"),
            ("from" = Option<String>, Query, description = "RFC 3339 inclusive lower bound"),
            ("to" = Option<String>, Query, description = "RFC 3339 exclusive upper bound")),
     responses((status = 200, body = dto::UsageResponse)), tag = "reports")]
 pub async fn usage(
     State(state): State<Arc<AppState>>,
     Query(q): Query<UsageQuery>,
+    Query(page): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::UsageResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
@@ -219,8 +269,10 @@ pub async fn usage(
     let group_by = q.group_by.as_deref().unwrap_or("uid").to_string();
     let from = parse_ts(&q.from, "from")?;
     let to = parse_ts(&q.to, "to")?;
-    let rows = op_usage(&state, &ctx.tenant_id, &group_by, from, to).await?;
+    let (rows, next_cursor) =
+        usage_page(&state, &ctx.tenant_id, &group_by, from, to, &page).await?;
     Ok(Json(dto::UsageResponse {
+        next_cursor,
         group_by,
         from: q.from,
         to: q.to,
@@ -290,21 +342,22 @@ impl From<AuditQuery> for AuditFilter {
 
 /// GET /v1/reports/audit — the interaction trail, newest first.
 #[utoipa::path(get, path = "/v1/reports/audit",
-    params(("uid" = Option<String>, Query), ("session_id" = Option<String>, Query),
+    params(PageQuery,("uid" = Option<String>, Query), ("session_id" = Option<String>, Query),
            ("runbook" = Option<String>, Query), ("from" = Option<String>, Query),
-           ("to" = Option<String>, Query), ("limit" = Option<i64>, Query, description = "default 100, max 1000"),
+           ("to" = Option<String>, Query),
            ("bodies" = Option<bool>, Query, description = "include captured request/response bodies"),
            ("before" = Option<String>, Query, description = "keyset cursor: entries strictly older than this timestamp (pass the previous page's next_before)")),
     responses((status = 200, body = dto::AuditResponse)), tag = "reports")]
 pub async fn audit(
     State(state): State<Arc<AppState>>,
     Query(q): Query<AuditQuery>,
+    Query(page): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::AuditResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     Ok(Json(
-        op_audit(&state, &ctx.tenant_id, &AuditFilter::from(q)).await?,
+        audit_page(&state, &ctx.tenant_id, &AuditFilter::from(q), &page).await?,
     ))
 }
 
@@ -315,12 +368,46 @@ pub async fn op_audit(
     tenant: &str,
     q: &AuditFilter,
 ) -> Result<dto::AuditResponse> {
+    audit_page(
+        state,
+        tenant,
+        q,
+        &PageQuery {
+            limit: q.limit,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+#[allow(clippy::type_complexity)]
+async fn audit_page(
+    state: &AppState,
+    tenant: &str,
+    q: &AuditFilter,
+    query: &PageQuery,
+) -> Result<dto::AuditResponse> {
     let from = parse_ts(&q.from, "from")?;
     let to = parse_ts(&q.to, "to")?;
-    let limit = q
-        .limit
-        .unwrap_or(munarium_limits::Limit::ReportRows.default_value() as _)
-        .clamp(1, munarium_limits::Limit::ReportRows.max() as _);
+    let before = parse_cursor(&q.before)?;
+    let bound = Limit::ReportRows;
+    let page = query.bind::<(String, String)>(
+        tenant,
+        "audit",
+        "created_desc_id_desc",
+        (
+            &q.uid,
+            &q.session_id,
+            &q.runbook,
+            from,
+            to,
+            before,
+            q.bodies,
+            q.errors_only,
+        ),
+        bound,
+        Some(bound.default_value()),
+    )?;
     let rows: Vec<(
         String,
         String,
@@ -347,7 +434,8 @@ pub async fn op_audit(
             AND ($6::timestamptz IS NULL OR created_at <  $6)
             AND ($8::timestamptz IS NULL OR created_at <  $8)
             AND (NOT $9 OR status >= 400)
-          ORDER BY created_at DESC LIMIT $7",
+            AND ($10::timestamptz IS NULL OR (created_at,id)<($10,$11))
+          ORDER BY created_at DESC,id DESC LIMIT $7",
     )
     .bind(tenant)
     .bind(&q.uid)
@@ -355,13 +443,18 @@ pub async fn op_audit(
     .bind(&q.runbook)
     .bind(from)
     .bind(to)
-    .bind(limit)
-    .bind(parse_cursor(&q.before)?)
+    .bind(page.fetch())
+    .bind(before)
     .bind(q.errors_only)
+    .bind(
+        parse_cursor(&page.after.as_ref().map(|k| k.0.clone()))
+            .map_err(|_| crate::report_page::invalid())?,
+    )
+    .bind(page.after.as_ref().map(|k| &k.1))
     .fetch_all(pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let entries: Vec<dto::AuditEntryDto> = rows
+    let mut entries: Vec<dto::AuditEntryDto> = rows
         .into_iter()
         .map(
             |(
@@ -397,10 +490,12 @@ pub async fn op_audit(
         .collect();
     // A full page implies more may exist; the last row's created_at is the
     // cursor for the next (older) page.
-    let next_before = (entries.len() as i64 == limit)
+    let next_cursor = page.finish(&mut entries, |row| (row.created_at.clone(), row.id.clone()))?;
+    let next_before = (Some(entries.len()) == page.size)
         .then(|| entries.last().map(|e| e.created_at.clone()))
         .flatten();
     Ok(dto::AuditResponse {
+        next_cursor,
         entries,
         next_before,
     })
@@ -424,8 +519,35 @@ pub async fn op_cost(
     from: Option<chrono::DateTime<chrono::Utc>>,
     to: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<Vec<dto::CostRow>> {
-    let rows: Vec<(String, String, i64, i64, String, String)> = sqlx::query_as(
-        "SELECT completion->>'provider' AS provider,
+    Ok(cost_page(state, tenant, from, to, &PageQuery::default())
+        .await?
+        .0)
+}
+
+#[allow(clippy::type_complexity)]
+async fn cost_page(
+    state: &AppState,
+    tenant: &str,
+    from: Option<chrono::DateTime<chrono::Utc>>,
+    to: Option<chrono::DateTime<chrono::Utc>>,
+    q: &PageQuery,
+) -> Result<(Vec<dto::CostRow>, Option<String>)> {
+    let mut page = q.bind::<(String, String, String)>(
+        tenant,
+        "cost",
+        "tokens_desc_provider_model",
+        (from, to),
+        Limit::ReportList,
+        None,
+    )?;
+    let total = page.after.as_ref().map(|k| k.0.clone());
+    let snapshot = page
+        .population(pool(state)?, total.as_deref())
+        .await?
+        .to_string();
+    let include = visible("", "$9", "$4");
+    let mut rows: Vec<(String,String,i64,i64,String,String,String)> = sqlx::query_as(
+        &format!("WITH groups AS (SELECT completion->>'provider' AS provider,
                 completion->>'model' AS model,
                 count(*) AS turns,
                 count(*) FILTER (WHERE (completion->'resolved'->>'was_override')::boolean) AS overridden,
@@ -435,21 +557,29 @@ pub async fn op_cost(
           WHERE tenant_id = $1 AND completion IS NOT NULL
             AND ($2::timestamptz IS NULL OR created_at >= $2)
             AND ($3::timestamptz IS NULL OR created_at <  $3)
-          GROUP BY 1, 2
-          -- ORDER BY cannot use `itok + otok`: Postgres resolves output
-          -- aliases in ORDER BY only as bare column references, never inside
-          -- expressions (found live 2026-08-12 — the alias form 500s).
-          ORDER BY sum(COALESCE((completion->>'input_tokens')::numeric, 0))
-                 + sum(COALESCE((completion->>'output_tokens')::numeric, 0)) DESC",
+            AND {include}
+          GROUP BY 1,2)
+        SELECT *, (itok::numeric+otok::numeric)::text FROM groups
+        WHERE $5::text IS NULL OR itok::numeric+otok::numeric < $5::numeric
+           OR (itok::numeric+otok::numeric = $5::numeric AND (provider,model)>($6,$7))
+        ORDER BY itok::numeric+otok::numeric DESC, provider,model LIMIT $8"),
     )
     .bind(tenant)
     .bind(from)
     .bind(to)
+    .bind(snapshot)
+    .bind(page.after.as_ref().map(|k|&k.0))
+    .bind(page.after.as_ref().map(|k|&k.1))
+    .bind(page.after.as_ref().map(|k|&k.2))
+    .bind(page.fetch())
+    .bind(page.at)
     .fetch_all(pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
-    rows.into_iter()
-        .map(|(provider, model, turns, overridden, itok, otok)| {
+    let next = page.finish(&mut rows, |r| (r.6.clone(), r.0.clone(), r.1.clone()))?;
+    let rows = rows
+        .into_iter()
+        .map(|(provider, model, turns, overridden, itok, otok, _)| {
             let (input_tokens, input_tokens_exact) = report_total(itok)?;
             let (output_tokens, output_tokens_exact) = report_total(otok)?;
             Ok(dto::CostRow {
@@ -463,26 +593,29 @@ pub async fn op_cost(
                 output_tokens_exact,
             })
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((rows, next))
 }
 
 /// GET /v1/reports/cost — completion token spend per resolved provider/model,
 /// native vs overridden. Optional money reporting is a separate scope at
 /// /v1/reports/money; this route retains its token-only meaning.
 #[utoipa::path(get, path = "/v1/reports/cost",
-    params(("from" = Option<String>, Query), ("to" = Option<String>, Query)),
+    params(PageQuery,("from" = Option<String>, Query), ("to" = Option<String>, Query)),
     responses((status = 200, body = dto::CostResponse)), tag = "reports")]
 pub async fn cost(
     State(state): State<Arc<AppState>>,
     Query(q): Query<CostQuery>,
+    Query(page): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::CostResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     let from = parse_ts(&q.from, "from")?;
     let to = parse_ts(&q.to, "to")?;
-    let rows = op_cost(&state, &ctx.tenant_id, from, to).await?;
+    let (rows, next_cursor) = cost_page(&state, &ctx.tenant_id, from, to, &page).await?;
     Ok(Json(dto::CostResponse {
+        next_cursor,
         from: q.from,
         to: q.to,
         rows,
@@ -578,15 +711,26 @@ fn budget_report_integer(value: u64) -> Result<i64> {
 /// × tier beside each scope's configured daily ceiling. Token facts only,
 /// like /v1/reports/cost: monetary reporting is separate at /v1/reports/money.
 #[utoipa::path(get, path = "/v1/reports/budgets",
+    params(PageQuery),
     responses((status = 200, body = dto::BudgetReportResponse)), tag = "reports")]
 pub async fn budgets(
     State(state): State<Arc<AppState>>,
+    Query(query): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::BudgetReportResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let rows = op_budgets(&state, &ctx.tenant_id).await?;
-    Ok(Json(dto::BudgetReportResponse { rows }))
+    let page = query.bind(
+        &ctx.tenant_id,
+        "budgets",
+        "config_tier",
+        chrono::Utc::now().date_naive(),
+        Limit::ReportList,
+        None,
+    )?;
+    let mut rows = op_budgets(&state, &ctx.tenant_id).await?;
+    let next_cursor = page.project(&mut rows, |r| (r.config.clone(), r.tier.clone()))?;
+    Ok(Json(dto::BudgetReportResponse { rows, next_cursor }))
 }
 
 /// Recent runbook runs for the dashboard timeline (SQL stays in this module;
@@ -1033,40 +1177,77 @@ pub async fn timeseries(
 pub struct EndpointsQuery {
     #[serde(default)]
     window: Option<String>,
-    #[serde(default)]
-    limit: Option<i64>,
 }
 
-#[allow(clippy::type_complexity)]
 pub async fn op_endpoints(
     state: &AppState,
     tenant: &str,
     window: &str,
     limit: i64,
 ) -> Result<dto::EndpointsResponse> {
+    endpoints_page(
+        state,
+        tenant,
+        window,
+        &PageQuery {
+            limit: Some(limit),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+#[allow(clippy::type_complexity)]
+async fn endpoints_page(
+    state: &AppState,
+    tenant: &str,
+    window: &str,
+    q: &PageQuery,
+) -> Result<dto::EndpointsResponse> {
     let (window_secs, _) = parse_window(window)?;
+    let bound = Limit::ReportList;
+    let mut page = q.bind::<(i64, String)>(
+        tenant,
+        "endpoints",
+        "requests_desc_route",
+        window,
+        bound,
+        Some(bound.default_value()),
+    )?;
+    let snapshot = page.population(pool(state)?, None).await?.to_string();
     // Group by the REST route template (`GET /v1/sessions/{id}`), so calls
     // to different ids are one row. Rows without one keep their literal
     // `method`: those written before migration 0095, gRPC and MCP calls
     // (already bounded by RPC path and tool) and REST requests that matched
     // no route. The stored `method` is never rewritten.
-    let rows: Vec<(String, i64, f64, Option<f64>, Option<f64>)> = sqlx::query_as(
+    let include = visible("", "$4", "$5");
+    let mut rows: Vec<(String, i64, f64, Option<f64>, Option<f64>)> = sqlx::query_as(&format!(
         "SELECT coalesce(route_template, method) AS route, count(*) AS requests,
                 (count(*) FILTER (WHERE status >= 400))::float8 / count(*)::float8 AS error_rate,
                 avg(latency_ms)::float8 AS avg_ms,
                 percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)::float8 AS p95
            FROM interactions
           WHERE tenant_id = $1
-            AND created_at >= now() - make_interval(secs => $2)
-          GROUP BY route ORDER BY requests DESC, route LIMIT $3",
-    )
+            AND created_at >= $4::timestamptz - make_interval(secs => $2)
+            AND {include}
+          GROUP BY route
+          HAVING $6::bigint IS NULL OR count(*) < $6
+            OR (count(*)=$6 AND coalesce(route_template,method)>$7)
+          ORDER BY requests DESC, route LIMIT $3"
+    ))
     .bind(tenant)
     .bind(window_secs as f64)
-    .bind(limit)
+    .bind(page.fetch())
+    .bind(page.at)
+    .bind(snapshot)
+    .bind(page.after.as_ref().map(|k| k.0))
+    .bind(page.after.as_ref().map(|k| &k.1))
     .fetch_all(pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let next_cursor = page.finish(&mut rows, |r| (r.1, r.0.clone()))?;
     Ok(dto::EndpointsResponse {
+        next_cursor,
         window: window.to_string(),
         rows: rows
             .into_iter()
@@ -1086,23 +1267,19 @@ pub async fn op_endpoints(
 /// GET /v1/reports/endpoints — top endpoints by volume, with error rate and
 /// latency (the slow-endpoint view is the same rows sorted client-side).
 #[utoipa::path(get, path = "/v1/reports/endpoints",
-    params(("window" = Option<String>, Query, description = "1h | 24h | 7d | 30d (default 24h)"),
-           ("limit" = Option<i64>, Query, description = "default 20, max 200")),
+    params(PageQuery,("window" = Option<String>, Query, description = "1h | 24h | 7d | 30d (default 24h)")),
     responses((status = 200, body = dto::EndpointsResponse)), tag = "reports")]
 pub async fn endpoints(
     State(state): State<Arc<AppState>>,
     Query(q): Query<EndpointsQuery>,
+    Query(page): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::EndpointsResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     let window = q.window.as_deref().unwrap_or("24h");
-    let limit = q
-        .limit
-        .unwrap_or(munarium_limits::Limit::ReportList.default_value() as _)
-        .clamp(1, munarium_limits::Limit::ReportList.max() as _);
     Ok(Json(
-        op_endpoints(&state, &ctx.tenant_id, window, limit).await?,
+        endpoints_page(&state, &ctx.tenant_id, window, &page).await?,
     ))
 }
 
@@ -1488,8 +1665,8 @@ pub struct ListPage<T> {
 /// unparsable value is "not given", like the other console form fields.
 pub fn console_page_limit(raw: Option<&str>) -> i64 {
     raw.and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(munarium_limits::Limit::ConsoleList.default_value() as i64)
-        .clamp(1, munarium_limits::Limit::ConsoleList.max() as i64)
+        .unwrap_or(munarium_limits::Limit::ConsoleBrowse.default_value() as i64)
+        .clamp(1, munarium_limits::Limit::ConsoleBrowse.max() as i64)
 }
 
 /// The sort timestamp of a console list row, rendered for its cursor: RFC
@@ -1659,13 +1836,31 @@ pub async fn op_evidence_report(
     tenant: &str,
     window: &str,
 ) -> Result<dto::EvidenceReportResponse> {
+    evidence_page(state, tenant, window, &PageQuery::default()).await
+}
+
+async fn evidence_page(
+    state: &AppState,
+    tenant: &str,
+    window: &str,
+    query: &PageQuery,
+) -> Result<dto::EvidenceReportResponse> {
+    let page = query.bind(
+        tenant,
+        "evidence",
+        "profile_layer",
+        window,
+        Limit::ReportList,
+        None,
+    )?;
     let (window_secs, _) = parse_window(window)?;
     let rows: Vec<(Option<serde_json::Value>,)> = sqlx::query_as(
         "SELECT hierarchy FROM session_turns
-          WHERE tenant_id = $1 AND created_at >= now() - make_interval(secs => $2)",
+          WHERE tenant_id = $1 AND created_at >= $3::timestamptz - make_interval(secs => $2) AND created_at <= $3",
     )
     .bind(tenant)
     .bind(window_secs as f64)
+    .bind(page.at)
     .fetch_all(pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
@@ -1711,7 +1906,7 @@ pub async fn op_evidence_report(
         }
     }
 
-    let layers = by_layer
+    let mut layers = by_layer
         .into_iter()
         .map(
             |((profile, layer), (turns, refusals, complete, codes, mut ms))| {
@@ -1738,7 +1933,11 @@ pub async fn op_evidence_report(
         )
         .collect();
 
+    let next_cursor = page.project(&mut layers, |r: &dto::EvidenceLayerStatsDto| {
+        (r.profile.clone(), r.layer.clone())
+    })?;
     Ok(dto::EvidenceReportResponse {
+        next_cursor,
         window: window.to_string(),
         hierarchy_turns,
         legacy_turns,
@@ -1757,18 +1956,19 @@ fn percentile(sorted: &[i64], p: f64) -> i64 {
 }
 
 #[utoipa::path(get, path = "/v1/reports/evidence",
-    params(("window" = Option<String>, Query, description = "24h (default), 7d, 30d")),
+    params(PageQuery,("window" = Option<String>, Query, description = "24h (default), 7d, 30d")),
     responses((status = 200, body = dto::EvidenceReportResponse)), tag = "reports")]
 pub async fn evidence_report(
     State(state): State<Arc<AppState>>,
     Query(q): Query<WindowQuery>,
+    Query(query): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::EvidenceReportResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     let window = q.window.as_deref().unwrap_or("24h");
     Ok(Json(
-        op_evidence_report(&state, &ctx.tenant_id, window).await?,
+        evidence_page(&state, &ctx.tenant_id, window, &query).await?,
     ))
 }
 
@@ -1812,6 +2012,7 @@ pub async fn op_matrix_report(state: &AppState, tenant: &str) -> Result<dto::Mat
         }
     }
     Ok(dto::MatrixReportResponse {
+        next_cursor: None,
         // Not configured and configured-but-failing must not read the same.
         configured: state.config.matrix_base_url.is_some(),
         circuit_open: state.matrix.breaker.is_open(),
@@ -1821,14 +2022,28 @@ pub async fn op_matrix_report(state: &AppState, tenant: &str) -> Result<dto::Mat
 }
 
 #[utoipa::path(get, path = "/v1/reports/matrix",
+    params(PageQuery),
     responses((status = 200, body = dto::MatrixReportResponse)), tag = "reports")]
 pub async fn matrix_report(
     State(state): State<Arc<AppState>>,
+    Query(query): Query<PageQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::MatrixReportResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(op_matrix_report(&state, &ctx.tenant_id).await?))
+    let page = query.bind(
+        &ctx.tenant_id,
+        "matrix",
+        "runbook_view",
+        (),
+        Limit::ReportList,
+        None,
+    )?;
+    let mut report = op_matrix_report(&state, &ctx.tenant_id).await?;
+    report.next_cursor = page.project(&mut report.data_views, |v| {
+        (v.runbook_ref.clone(), v.name.clone())
+    })?;
+    Ok(Json(report))
 }
 
 #[cfg(test)]
@@ -1980,3 +2195,7 @@ mod endpoint_route_tests {
         assert!(other.rows.is_empty(), "{:?}", other.rows);
     }
 }
+
+#[cfg(test)]
+#[path = "report_pages_tests.rs"]
+mod report_pages_tests;

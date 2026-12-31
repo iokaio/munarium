@@ -713,7 +713,7 @@ async fn form_body(
         if let Err(r) = auth {
             return r;
         }
-        munarium_limits::Limit::RequestBytes
+        munarium_limits::Limit::WorkingBytes
     };
     let declared = match crate::body_budget::declared(&parts.headers, &body) {
         Ok(n) => n,

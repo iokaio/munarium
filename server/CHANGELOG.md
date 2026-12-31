@@ -45,6 +45,17 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.1 (unreleased)
 
+- [Request limits](docs/api/rest.md#upgrading-request-limits) rise from 2 to
+  8 MiB for ordinary JSON, from 1 to 8 MiB decoded for inline seals and
+  from 1 to 4 MiB for MCP input. Seal JSON has its own 13,281,964-byte
+  ceiling. The working allowance stays at 2 MiB. Explicit settings stay.
+- Endpoint and console action [report pages](docs/api/rest.md#report-pages)
+  accept up to 1,000 rows instead of 200. Defaults stay at 20 and 50.
+  Twelve reports support continuations over REST and named gRPC calls.
+  Existing evidence page sizes, MCP replies and grant lifetimes stay unchanged.
+  Audit and endpoints still clamp limits to 1 through 1,000. Server 1.8
+  will return HTTP 400 for limits outside that range.
+
 - [Issue read grants](docs/guides/application-credentials.md#read-grants-for-a-user-or-a-scheduled-service)
   for signed-in users and scheduled services. Applications can list and
   revoke their own grants. Upgrade all replicas through migration 0121

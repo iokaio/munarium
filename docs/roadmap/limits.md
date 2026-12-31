@@ -8,7 +8,11 @@ a release.
 
 This page is a proposal. The "1.6 today" values were read from the source at
 `c6c886f`, which has the same Server code as `476786b`. The proposed values
-are starting points for testing. None has been built or load-tested.
+are starting points for testing. For implemented sizes and upgrade order,
+see the [Server limits guide](../../server/docs/api/rest.md#server-limits).
+In particular, the proposed evidence page sizes below predate the 10,000-row
+ceiling on both REST and MCP. Both still default to 100 rows. The proposed
+MCP reply and grant lifetime increases have not shipped.
 
 This page covers how much one request, document, answer or session may hold.
 [Scaling](scaling.md) covers how many of them a deployment can serve at once.

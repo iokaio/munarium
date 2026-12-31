@@ -298,13 +298,97 @@ async fn default_off_registers_no_route() {
     assert_eq!(counter(&state, "munarium_mcp_requests_total", ""), 0);
 }
 
+#[tokio::test]
+async fn larger_mcp_body_is_authenticated_and_charged_at_the_configured_limit() {
+    let token = token("tenant-m", "u", 0, &["mcp", "query"], None);
+    for (settings, cap) in [
+        (enabled(), 4_194_304usize),
+        (
+            McpSettings {
+                input_max_bytes: 1_048_576,
+                ..enabled()
+            },
+            1_048_576,
+        ),
+    ] {
+        let state = mem_state(settings).await;
+        let router = crate::rest::router(state.clone());
+        let mut headers = JSON_HEADERS.to_vec();
+        headers.extend([
+            ("mcp-protocol-version", MODERN),
+            ("mcp-method", "server/discover"),
+        ]);
+        let mut body = serde_json::to_vec(&modern("server/discover", json!({}))).unwrap();
+        body.resize(cap, b' ');
+        let exactly = send_raw(&router, "POST", Some(&token), &headers, body.clone()).await;
+        assert_eq!(exactly.status, 200, "{}", exactly.body);
+        if cap > crate::body_budget::SMALL {
+            let peak = state.memory.peak.load(std::sync::atomic::Ordering::Relaxed);
+            assert!(
+                peak >= (2 * cap) as u64,
+                "charged {peak} for input and parse of {cap}"
+            );
+        }
+        body.push(b' ');
+        let too_big = send_raw(&router, "POST", Some(&token), &headers, body).await;
+        assert_eq!(too_big.status, 413);
+        let message = too_big.body.to_string();
+        assert!(
+            message.contains("mcp.input_bytes") && message.contains(&cap.to_string()),
+            "{message}"
+        );
+        let _held = state.memory.reserve(state.memory.limit as usize).unwrap();
+        for (auth, status) in [(false, 401), (true, 503)] {
+            if auth && cap <= 2_097_152 {
+                continue;
+            }
+            let mut req = axum::http::Request::post("/mcp").header("content-length", cap);
+            for &(name, value) in &headers {
+                req = req.header(name, value);
+            }
+            if auth {
+                req = req.header("authorization", format!("Bearer {token}"));
+            }
+            let unread = axum::body::Body::from_stream(tokio_stream::iter(std::iter::from_fn(
+                || -> Option<Result<bytes::Bytes, std::io::Error>> {
+                    panic!("MCP read a refused body")
+                },
+            )));
+            assert_eq!(
+                router
+                    .clone()
+                    .oneshot(req.body(unread).unwrap())
+                    .await
+                    .unwrap()
+                    .status(),
+                status
+            );
+        }
+    }
+}
+
 #[test]
 fn settings_default_off_and_validate() {
     let none = McpSettings::from_lookup(|_| None).unwrap();
     assert!(!none.enabled && !none.paid_tools);
     assert_eq!(none.execution, Execution::Enabled);
     assert_eq!(none.result_max_bytes, 262_144);
-    assert_eq!(none.input_max_bytes, 1_048_576);
+    assert_eq!(none.input_max_bytes, 4_194_304);
+    for n in [1024, 1_048_576, 2_097_152, 4_194_304] {
+        let settings = McpSettings::from_lookup(|k| {
+            (k == "MUNARIUM_MCP_INPUT_MAX_BYTES").then(|| n.to_string())
+        })
+        .unwrap();
+        assert_eq!(settings.input_max_bytes, n);
+    }
+    for n in [1023, 4_194_305] {
+        let message = McpSettings::from_lookup(|k| {
+            (k == "MUNARIUM_MCP_INPUT_MAX_BYTES").then(|| n.to_string())
+        })
+        .err()
+        .unwrap();
+        assert!(message.contains("MUNARIUM_MCP_INPUT_MAX_BYTES"));
+    }
     assert!(none.generation.is_empty());
     let bad = |k: &'static str, v: &'static str| {
         McpSettings::from_lookup(move |key| (key == k).then(|| v.to_string())).is_err()

@@ -23,8 +23,7 @@ type ApiResult<T> = Result<T, ApiError>;
 /// Upload ceiling for `PUT /v1/sources` (the handler buffers the body).
 pub const MAX_SOURCE_BYTES: usize = munarium_limits::Limit::UploadBytes.max() as usize;
 
-/// axum's own default body limit (2 MiB), restated so the capture
-/// middleware's buffering ceiling and the extractors' agree by construction.
+/// Ordinary JSON cap shared by capture and the native Axum extractors.
 pub const DEFAULT_BODY_LIMIT: usize = munarium_limits::Limit::RequestBytes.max() as usize;
 
 /// The route TEMPLATES that carry whole documents and therefore declare the
@@ -44,8 +43,12 @@ pub const LARGE_BODY_ROUTES: &[&str] = &[
 pub fn body_limit_for_route(route: &str) -> munarium_limits::Limit {
     if matches!(route, "/v1/application-tokens" | "/v1/application-grants") {
         munarium_limits::Limit::SmallBody
+    } else if route == "/v1/evidence" {
+        munarium_limits::Limit::SealRequest
     } else if LARGE_BODY_ROUTES.contains(&route) {
         munarium_limits::Limit::UploadBytes
+    } else if route == "(unmatched)" {
+        munarium_limits::Limit::WorkingBytes
     } else {
         munarium_limits::Limit::RequestBytes
     }
@@ -1734,8 +1737,13 @@ pub(crate) fn native_routes() -> NativeRoutes {
             post(crate::ingest_api::bulk_complete),
         )
         .route("/v1/sources/{source_id}", get(get_source))
-        // The sealed evidence plane. REST-only in v1.
-        .route("/v1/evidence", post(crate::evidence_routes::seal))
+        // The seal envelope includes the base64 expansion and manifest.
+        .route(
+            "/v1/evidence",
+            post(crate::evidence_routes::seal).layer(DefaultBodyLimit::max(
+                munarium_limits::Limit::SealRequest.max() as usize,
+            )),
+        )
         .route(
             "/v1/evidence/{evidence_id}",
             get(crate::evidence_routes::get_manifest).delete(crate::evidence_routes::purge),
@@ -1958,6 +1966,7 @@ pub(crate) fn native_routes() -> NativeRoutes {
 fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
     let routes = native_routes()
         .router
+        .layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT))
         // /admin operator console — dashboards + control-plane viewers and
         // actions (mgmt-auth HTML; outside /v1 and outside the OpenAPI
         // contract, like /docs).

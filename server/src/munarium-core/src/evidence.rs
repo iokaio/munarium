@@ -64,8 +64,8 @@ pub const EVIDENCE_PATH_PREFIX: &str = "evidence/";
 /// Inline seal ceiling: at or below this, manifest and bytes arrive in one
 /// request and commit atomically. Above it, the grant flow applies.
 ///
-/// 1 MiB is the mode-B contract `maxBytes` ceiling, so the common case — a
-/// query result backing one answer — is always a single round-trip.
+/// Applies to the decoded artifact. A Matrix query or deployment can set
+/// a smaller limit independently of this Server ceiling.
 pub const INLINE_SEAL_MAX_BYTES: usize = munarium_limits::Limit::SealBytes.max() as usize;
 
 /// Hard ceiling on a single artifact, matching the body limit `PUT /v1/sources`
