@@ -2767,6 +2767,175 @@ mod tests {
         task.abort();
     }
 
+    mod lens_wire_cases {
+        include!("../../munarium-providers/tests/lens_wire_cases/mod.rs");
+    }
+
+    /// Every `/readyz` and `/v1/models` case of the vendored Lens wire fixtures,
+    /// and what the status check reports for it: case, state and reason.
+    const STATUS_CASES: &[(&str, &str, Option<&str>)] = &[
+        // routes.json
+        ("readyz_both_stages", "ready", None),
+        ("readyz_authenticated", "ready", None),
+        ("readyz_embedding_only", "ready", None),
+        ("models_both_stages", "ready", None),
+        ("models_authenticated", "ready", None),
+        ("models_embedding_only", "ready", None),
+        ("models_empty_when_none_ready", "ready", None),
+        // refusals.json
+        ("readyz_service_auth_missing", "refused", AUTH),
+        ("readyz_service_auth_wrong", "refused", AUTH),
+        ("readyz_service_auth_repeated", "refused", AUTH),
+        ("readyz_service_auth_other_scheme", "refused", AUTH),
+        ("readyz_service_auth_before_not_ready", "refused", AUTH),
+        ("models_service_auth_missing", "refused", AUTH),
+        ("models_service_auth_wrong", "refused", AUTH),
+        ("models_service_auth_repeated", "refused", AUTH),
+        ("models_service_auth_other_scheme", "refused", AUTH),
+        ("readyz_no_stage_configured", "not_ready", NOT_READY),
+        ("readyz_both_stages_failed", "not_ready", NOT_READY),
+        ("readyz_one_stage_failed", "not_ready", NOT_READY),
+        // consumer-replies.json: discovery. The status check shows the list as
+        // sent and compares it with the configuration separately.
+        ("models_minimal_non_lens_entry", "ready", None),
+        ("models_retrieval_model_false", "ready", None),
+        ("models_wrong_stage", "ready", None),
+        ("models_wrong_dimensions", "ready", None),
+        ("models_missing_data", "error", INVALID),
+        ("models_missing_model_id", "error", INVALID),
+        ("models_malformed_json", "error", INVALID),
+        // consumer-replies.json: readiness
+        ("readyz_without_version_1_5_compat", "ready", None),
+        (
+            "readyz_not_offered_404",
+            "not_offered",
+            Some("readyz_not_offered"),
+        ),
+        ("readyz_503_other_body", "error", Some("endpoint_status")),
+        ("readyz_malformed_json", "error", INVALID),
+        // Recorded difference: the profile says that a ready endpoint sends
+        // `status: "ready"` and at least one stage. Server checks neither.
+        ("readyz_200_non_ready_status", "ready", None),
+        ("readyz_200_other_status_with_stage", "ready", None),
+        ("readyz_200_ready_without_stages", "ready", None),
+        ("readyz_200_without_status", "ready", None),
+        ("readyz_200_empty_body", "error", INVALID),
+    ];
+    const AUTH: Option<&str> = Some("service_auth_required");
+    const NOT_READY: Option<&str> = Some("backend_not_ready");
+    const INVALID: Option<&str> = Some("invalid_reply");
+
+    /// The live status check reads `/readyz` and `/v1/models` replies as the
+    /// vendored Lens wire fixtures define them. The provider crate's
+    /// `lens_wire_fixtures` test checks the copy against its lock and covers
+    /// the inference routes.
+    #[tokio::test]
+    async fn status_reads_the_vendored_lens_wire_fixtures() {
+        use axum::http::{HeaderName, HeaderValue, StatusCode, Uri};
+        use axum::response::IntoResponse;
+        use serde_json::Value;
+
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../munarium-providers/tests/fixtures/lens-wire-v1");
+        lens_wire_cases::assert_exact(&fixtures);
+        let dir = tempfile::Builder::new().prefix("lens-").tempdir().unwrap();
+        let credential = dir.path().join("bearer");
+        std::fs::write(&credential, "fixture-bearer").unwrap();
+        let mut replayed = Vec::new();
+        for file in ["routes.json", "refusals.json", "consumer-replies.json"] {
+            let text = std::fs::read_to_string(fixtures.join(file)).unwrap();
+            let document: Value = serde_json::from_str(&text).unwrap();
+            for case in document["cases"].as_array().unwrap() {
+                let id = case["id"].as_str().unwrap();
+                let path = match (case["request"]["path"].as_str(), case["operation"].as_str()) {
+                    (Some("/readyz"), _) | (_, Some("readyz")) => "/readyz",
+                    (Some("/v1/models"), _) | (_, Some("models")) => "/v1/models",
+                    _ => continue,
+                };
+                let (_, state, reason) = STATUS_CASES
+                    .iter()
+                    .find(|(listed, ..)| *listed == id)
+                    .unwrap_or_else(|| panic!("decide what the status check reports for {id}"));
+                let reply = &case["response"];
+                let status =
+                    StatusCode::from_u16(reply["status"].as_u64().unwrap() as u16).unwrap();
+                let recorded: HeaderMap = reply["headers"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(name, value)| {
+                        (
+                            HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                            HeaderValue::from_str(value.as_str().unwrap()).unwrap(),
+                        )
+                    })
+                    .collect();
+                let body = reply["body"].as_str().unwrap().to_owned();
+                let sent = body.clone();
+                let bearers = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let seen = bearers.clone();
+                let app =
+                    axum::Router::new().fallback(move |uri: Uri, headers: HeaderMap| async move {
+                        seen.lock()
+                            .unwrap()
+                            .push(headers.get("authorization").cloned());
+                        if uri.path() == path {
+                            (status, recorded, sent).into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    });
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let task = tokio::spawn(async move { axum::serve(listener, app).await });
+                let doc = status_doc(&format!("http://{addr}/v1"), &credential);
+                let policy = OutboundPolicy::plaintext_allowed();
+                let value = check_endpoint_status(&policy, &doc, true).await.unwrap();
+                task.abort();
+                let expected = HeaderValue::from_static("Bearer fixture-bearer");
+                assert_eq!(
+                    *bearers.lock().unwrap(),
+                    vec![Some(expected.clone()), Some(expected)],
+                    "{id}: both requests carry the configured bearer"
+                );
+                let value = serde_json::to_value(value).unwrap();
+                let check = if path == "/readyz" {
+                    &value["readiness"]
+                } else {
+                    &value["models"]
+                };
+                assert_eq!(check["state"], *state, "{id}: {check}");
+                assert_eq!(check["reason"].as_str(), *reason, "{id}: {check}");
+                if *state == "ready" {
+                    // Every member Server shows is the one the endpoint sent.
+                    let lens: Value = serde_json::from_str(&body).unwrap();
+                    for (member, shown) in check["data"].as_object().unwrap() {
+                        if member == "version" {
+                            assert_eq!(shown, &lens["version"], "{id}");
+                            continue;
+                        }
+                        let sent = lens[member].as_array().unwrap();
+                        let shown = shown.as_array().unwrap();
+                        assert_eq!(shown.len(), sent.len(), "{id}: {member}");
+                        for (shown, sent) in shown.iter().zip(sent) {
+                            for (name, value) in shown.as_object().unwrap() {
+                                assert_eq!(value, &sent[name], "{id}: {member}.{name}");
+                            }
+                        }
+                    }
+                }
+                replayed.push(id.to_owned());
+            }
+        }
+        let mut listed: Vec<_> = STATUS_CASES.iter().map(|(id, ..)| id.to_string()).collect();
+        listed.sort();
+        replayed.sort();
+        assert_eq!(
+            replayed, listed,
+            "the status cases differ from STATUS_CASES"
+        );
+    }
+
     #[tokio::test]
     async fn status_reports_certificate_failures_before_sending_credentials() {
         use std::sync::atomic::AtomicUsize;

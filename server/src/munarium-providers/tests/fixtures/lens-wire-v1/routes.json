@@ -1,0 +1,454 @@
+{
+  "services": {
+    "both_reference": {
+      "embedding": "reference",
+      "reranking": "reference",
+      "dimensions": 8,
+      "max_body_bytes": 512,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 10,
+      "bearer": false,
+      "capacity": "free"
+    },
+    "both_reference_bearer": {
+      "embedding": "reference",
+      "reranking": "reference",
+      "dimensions": 8,
+      "max_body_bytes": 512,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 10,
+      "bearer": true,
+      "capacity": "free"
+    },
+    "embedding_only": {
+      "embedding": "reference",
+      "reranking": "disabled",
+      "dimensions": 8,
+      "max_body_bytes": 512,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 10,
+      "bearer": false,
+      "capacity": "free"
+    },
+    "none_ready": {
+      "embedding": "disabled",
+      "reranking": "disabled",
+      "dimensions": 8,
+      "max_body_bytes": 512,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 10,
+      "bearer": false,
+      "capacity": "free"
+    }
+  },
+  "cases": [
+    {
+      "id": "healthz_unauthenticated",
+      "service": "both_reference",
+      "request": {
+        "method": "GET",
+        "path": "/healthz",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 204,
+        "headers": {},
+        "body": ""
+      }
+    },
+    {
+      "id": "healthz_open_when_bearer_configured",
+      "service": "both_reference_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/healthz",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 204,
+        "headers": {},
+        "body": ""
+      }
+    },
+    {
+      "id": "readyz_both_stages",
+      "service": "both_reference",
+      "request": {
+        "method": "GET",
+        "path": "/readyz",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"status\":\"ready\",\"version\":\"0.0.0-fixture\",\"stages\":[{\"stage\":\"embedding\",\"model\":\"lens-reference/embedding-v1-8d\",\"backend\":\"reference\",\"retrieval_model\":false,\"dimensions\":8,\"manifest_sha256\":null,\"limits\":{\"max_body_bytes\":512,\"max_items\":3,\"max_input_tokens\":4,\"max_batch_tokens\":10}},{\"stage\":\"reranking\",\"model\":\"lens-reference/rerank-v1\",\"backend\":\"reference\",\"retrieval_model\":false,\"manifest_sha256\":null,\"limits\":{\"max_body_bytes\":512,\"max_items\":3,\"max_input_tokens\":4,\"max_batch_tokens\":10}}]}"
+      }
+    },
+    {
+      "id": "readyz_authenticated",
+      "service": "both_reference_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/readyz",
+        "authorization": "valid",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"status\":\"ready\",\"version\":\"0.0.0-fixture\",\"stages\":[{\"stage\":\"embedding\",\"model\":\"lens-reference/embedding-v1-8d\",\"backend\":\"reference\",\"retrieval_model\":false,\"dimensions\":8,\"manifest_sha256\":null,\"limits\":{\"max_body_bytes\":512,\"max_items\":3,\"max_input_tokens\":4,\"max_batch_tokens\":10}},{\"stage\":\"reranking\",\"model\":\"lens-reference/rerank-v1\",\"backend\":\"reference\",\"retrieval_model\":false,\"manifest_sha256\":null,\"limits\":{\"max_body_bytes\":512,\"max_items\":3,\"max_input_tokens\":4,\"max_batch_tokens\":10}}]}"
+      }
+    },
+    {
+      "id": "readyz_embedding_only",
+      "service": "embedding_only",
+      "request": {
+        "method": "GET",
+        "path": "/readyz",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"status\":\"ready\",\"version\":\"0.0.0-fixture\",\"stages\":[{\"stage\":\"embedding\",\"model\":\"lens-reference/embedding-v1-8d\",\"backend\":\"reference\",\"retrieval_model\":false,\"dimensions\":8,\"manifest_sha256\":null,\"limits\":{\"max_body_bytes\":512,\"max_items\":3,\"max_input_tokens\":4,\"max_batch_tokens\":10}}]}"
+      }
+    },
+    {
+      "id": "models_both_stages",
+      "service": "both_reference",
+      "request": {
+        "method": "GET",
+        "path": "/v1/models",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"data\":[{\"id\":\"lens-reference/embedding-v1-8d\",\"object\":\"model\",\"owned_by\":\"munarium-lens\",\"stage\":\"embedding\",\"backend\":\"reference\",\"retrieval_model\":false,\"dimensions\":8},{\"id\":\"lens-reference/rerank-v1\",\"object\":\"model\",\"owned_by\":\"munarium-lens\",\"stage\":\"reranking\",\"backend\":\"reference\",\"retrieval_model\":false}]}"
+      }
+    },
+    {
+      "id": "models_authenticated",
+      "service": "both_reference_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/v1/models",
+        "authorization": "valid",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"data\":[{\"id\":\"lens-reference/embedding-v1-8d\",\"object\":\"model\",\"owned_by\":\"munarium-lens\",\"stage\":\"embedding\",\"backend\":\"reference\",\"retrieval_model\":false,\"dimensions\":8},{\"id\":\"lens-reference/rerank-v1\",\"object\":\"model\",\"owned_by\":\"munarium-lens\",\"stage\":\"reranking\",\"backend\":\"reference\",\"retrieval_model\":false}]}"
+      }
+    },
+    {
+      "id": "models_embedding_only",
+      "service": "embedding_only",
+      "request": {
+        "method": "GET",
+        "path": "/v1/models",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"data\":[{\"id\":\"lens-reference/embedding-v1-8d\",\"object\":\"model\",\"owned_by\":\"munarium-lens\",\"stage\":\"embedding\",\"backend\":\"reference\",\"retrieval_model\":false,\"dimensions\":8}]}"
+      }
+    },
+    {
+      "id": "models_empty_when_none_ready",
+      "service": "none_ready",
+      "request": {
+        "method": "GET",
+        "path": "/v1/models",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"data\":[]}"
+      }
+    },
+    {
+      "id": "embeddings_basic_with_empty_input",
+      "service": "both_reference",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json",
+          "x-munarium-deadline-ms": "5000"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"A a\",\"\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]},{\"object\":\"embedding\",\"index\":1,\"embedding\":[0.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}"
+      }
+    },
+    {
+      "id": "embeddings_fractional_values",
+      "service": "both_reference",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a b\",\"a a b\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,0.70710677,0.70710677,0.0,0.0]},{\"object\":\"embedding\",\"index\":1,\"embedding\":[0.0,0.0,0.0,0.0,0.8944272,0.4472136,0.0,0.0]}],\"usage\":{\"prompt_tokens\":5,\"total_tokens\":5}}"
+      }
+    },
+    {
+      "id": "embeddings_authenticated",
+      "service": "both_reference_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "valid",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}"
+      }
+    },
+    {
+      "id": "embeddings_at_exact_limits",
+      "service": "both_reference",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a a a a\",\"a a a a\",\"a a\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]},{\"object\":\"embedding\",\"index\":1,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]},{\"object\":\"embedding\",\"index\":2,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":10,\"total_tokens\":10}}"
+      }
+    },
+    {
+      "id": "embeddings_body_at_exact_limit",
+      "service": "both_reference",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,1.0]}],\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}"
+      }
+    },
+    {
+      "id": "embeddings_spent_deadline_ignored",
+      "service": "both_reference",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json",
+          "x-munarium-deadline-ms": "0"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}"
+      }
+    },
+    {
+      "id": "embeddings_unreadable_deadline_ignored",
+      "service": "both_reference",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json",
+          "x-munarium-deadline-ms": "soon"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}"
+      }
+    },
+    {
+      "id": "rerank_ties_at_exact_limits_and_deadline",
+      "service": "both_reference",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json",
+          "x-munarium-deadline-ms": "5000"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha beta\",\"documents\":[\"beta\",\"alpha beta\",\"alpha\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":1,\"relevance_score\":1.0},{\"index\":0,\"relevance_score\":0.5},{\"index\":2,\"relevance_score\":0.5}],\"usage\":{\"prompt_tokens\":10,\"total_tokens\":10}}"
+      }
+    },
+    {
+      "id": "rerank_body_at_exact_limit",
+      "service": "both_reference",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":0,\"relevance_score\":0.0}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}"
+      }
+    },
+    {
+      "id": "rerank_spent_deadline_ignored",
+      "service": "both_reference",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json",
+          "x-munarium-deadline-ms": "0"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":0,\"relevance_score\":0.0}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}"
+      }
+    },
+    {
+      "id": "rerank_unreadable_deadline_ignored",
+      "service": "both_reference",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json",
+          "x-munarium-deadline-ms": "soon"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":0,\"relevance_score\":0.0}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}"
+      }
+    },
+    {
+      "id": "rerank_authenticated_with_empty_document",
+      "service": "both_reference_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "valid",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"\",\"alpha\"]}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":1,\"relevance_score\":1.0},{\"index\":0,\"relevance_score\":0.0}],\"usage\":{\"prompt_tokens\":3,\"total_tokens\":3}}"
+      }
+    }
+  ]
+}

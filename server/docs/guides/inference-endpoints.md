@@ -565,6 +565,20 @@ Server matches the Munarium Lens LENS-1 profile.
 - **Empty query.** Reranking is skipped (`not_applicable`, `empty_query`)
   because the endpoint refuses an empty query.
 
+Server's tests replay a copy of the
+[candidate Lens wire fixtures](../../../lens/fixtures/wire-v1/README.md) for the
+routes Server calls: replies, refusals, and replies that Server must reject. A
+list in Server's tests names every case the copy must hold. That page also lists
+where Server and the Lens profile differ. Three of these differences affect how
+you read a result:
+
+- Server reports `unauthorized` for the Lens code `service_auth_required`. The
+  status check reports `service_auth_required`.
+- The status check treats a 200 `/readyz` reply that it can parse as ready. It
+  does not read the reply's `status` member.
+- Server sorts a score of `0.0` before `-0.0`. Lens treats them as a tie and
+  keeps the original order.
+
 ## Limitations
 
 - Semantic dimensions range from 64 through 4,096. The vector leg performs an

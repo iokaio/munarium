@@ -1,0 +1,12 @@
+{
+  "bundle": "munarium-lens-wire-fixtures",
+  "digest": "8c3523863095a1b21fb8d372bbc36fdf0ae8a2a51f644d0a4e275c76b91b2b95",
+  "files": {
+    "VERSION": "960f0c91f0533cfc886161c9a770af2a24aebb54b54e2fe401b07ea166e2c422",
+    "consumer-replies.json": "c930e746ca9937553778af87d40ae41e5948dc1d5087be7fbc676c23d941067c",
+    "refusals.json": "af6c333d68730440c914eb61d54abfa9b4d789cf791446ca1d694f9aa9a935c8",
+    "routes.json": "cfe849a7c42942424f9d48c335dd7968a014ecd79e2d2cc52bbae069f8ac679e"
+  },
+  "status": "candidate",
+  "version": "0.1.0-candidate.2"
+}

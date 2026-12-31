@@ -97,6 +97,8 @@ file in `docs/design/gte-manifests/`, and it reads
 | Manifest schema and file verification | `src/manifest.rs` |
 | Pinned manifests, compiled into the binary | `docs/design/gte-manifests/*.json` |
 | HTTP behaviour tests | `tests/scaffold.rs`, `tests/reference.rs`, fixtures in `tests/fixtures/` |
+| Wire fixtures shared with Server, and how to change them | [`fixtures/wire-v1/`](../../fixtures/wire-v1/README.md), replayed by `src/wire_fixtures.rs` |
+| Copying the wire fixtures to Server | `scripts/wire_fixtures.py` |
 | TLS tests, with a certificate set generated per run | `tests/tls.rs` |
 | Throwaway certificate set for local stacks and release smoke tests | `scripts/generate_tls.py` |
 | Crate version, features (`gte` default, `cuda`), dependency pins | `Cargo.toml`, `Cargo.lock` |

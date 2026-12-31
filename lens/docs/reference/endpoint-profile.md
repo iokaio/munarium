@@ -47,6 +47,12 @@ that the Server consumer preserves citation identity after reordering. The
 [local walkthrough](../guides/local-development.md) probes discovery, both
 operations and the refusals against the reference backend.
 
+The [candidate wire fixtures](../../fixtures/wire-v1/README.md) hold these cases
+for the implemented profile below. Lens and Server both test against them. They
+contain no citations, so citation identity stays with Server's own tests. The
+fixtures' guide also lists the differences between Lens and Server that need a
+maintainer decision.
+
 ## LENS-1 implemented profile (clarifications, proposed)
 
 > **For Server IR-0/IR-1 implementers.** This section records what the
@@ -146,6 +152,15 @@ many items returns 404 `model_not_found`; a request with too many items and an
 overlong item returns 413 `too_many_items`. Usage for refused work is not
 reported. Lens does not yet read a caller deadline; queue wait is bounded by
 `LENS_QUEUE_TIMEOUT_MS`. Agreeing on a deadline header is open.
+
+**Observed, not yet agreed.** The wire fixtures record these replies as Lens
+sends them today:
+
+- The 401 body has no `stage`, and the reply carries `Cache-Control: no-store`.
+- An unknown route returns 404 without a body, with or without a bearer.
+- A wrong method on a known route returns 405 with `Allow` and no body. When a
+  bearer is configured and missing, it returns 401 `service_auth_required`
+  instead, also with `Allow`. `/healthz` needs no bearer and keeps the 405.
 
 **Limits and admission.** Each stage has its own execution slots
 (`LENS_MAX_IN_FLIGHT`) and queue (`LENS_MAX_QUEUE`). The defaults above are
