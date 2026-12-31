@@ -602,8 +602,17 @@ public sealed record MultiCollection(
     [property: JsonPropertyName("statements")] AttributedStatement[] Statements,
     [property: JsonPropertyName("conflicts")] CollectionConflict[] Conflicts);
 
+public sealed record ModelContext(
+    [property: JsonPropertyName("window")] string Window,
+    [property: JsonPropertyName("window_tokens")] uint? WindowTokens,
+    [property: JsonPropertyName("estimate")] string? Estimate,
+    [property: JsonPropertyName("passages_sent")] uint PassagesSent,
+    [property: JsonPropertyName("passages_omitted")] uint PassagesOmitted,
+    [property: JsonPropertyName("reserved_output_tokens")] uint ReservedOutputTokens);
+
 public sealed record TurnCompletion
 {
+    [JsonPropertyName("model_context")] public ModelContext? ModelContext { get; init; }
     [JsonPropertyName("provider")] public required string Provider { get; init; }
     [JsonPropertyName("model")] public required string Model { get; init; }
     /// <summary>Whether an API model override decided the provider/model.</summary>
@@ -692,6 +701,7 @@ public sealed record EvidenceHierarchyDecision
 
 public sealed record TurnResult
 {
+    [JsonPropertyName("shortened_stages")] public IReadOnlyList<string> ShortenedStages { get; init; } = [];
     [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
     [JsonPropertyName("documents_without_metadata_left_out")] public bool? DocumentsWithoutMetadataLeftOut { get; init; }
     [JsonPropertyName("session_id")] public required string SessionId { get; init; }

@@ -1226,6 +1226,20 @@ Evidence from one completion. The conflict list is never exhaustive.
 | 6 | statements | repeated AttributedStatement |  |
 | 7 | conflicts | repeated CollectionConflict |  |
 
+### message ModelContext
+
+Counts refer to whole evidence entries. The estimate names the fit rule,
+never provider-measured token usage.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | window | string |  |
+| 2 | window_tokens | optional uint32 |  |
+| 3 | estimate | optional string |  |
+| 4 | passages_sent | uint32 |  |
+| 5 | passages_omitted | uint32 |  |
+| 6 | reserved_output_tokens | uint32 |  |
+
 ### message TurnCompletion
 
 | # | Field | Type | Notes |
@@ -1238,6 +1252,7 @@ Evidence from one completion. The conflict list is never exhaustive.
 | 6 | output_tokens | uint64 | for this turn, retries included |
 | 8 | statement_support | StatementSupport | absent when off |
 | 9 | multi_collection | MultiCollection | absent when off |
+| 10 | model_context | ModelContext |  |
 | 7 | verification | TurnVerification | absent when verification not declared |
 
 ### message TurnResponse
@@ -1255,6 +1270,7 @@ Evidence from one completion. The conflict list is never exhaustive.
 | 9 | coverage | TurnCoverage | Present only when the request selected collection_availability. |
 | 10 | filter_json | string |  |
 | 11 | documents_without_metadata_left_out | bool |  |
+| 12 | shortened_stages | repeated string |  |
 
 ### message CollectionOutcome
 

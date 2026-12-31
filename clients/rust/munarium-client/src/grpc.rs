@@ -1864,6 +1864,7 @@ fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(dto::TurnResponse {
+        shortened_stages: resp.shortened_stages,
         session_id: resp.session_id,
         ordinal: resp.ordinal,
         collections_searched: resp.collections_searched,
@@ -1890,6 +1891,14 @@ fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
             text: c.text,
             input_tokens: c.input_tokens,
             output_tokens: c.output_tokens,
+            model_context: c.model_context.map(|r| dto::ModelContextDto {
+                window: r.window,
+                window_tokens: r.window_tokens,
+                estimate: r.estimate,
+                passages_sent: r.passages_sent,
+                passages_omitted: r.passages_omitted,
+                reserved_output_tokens: r.reserved_output_tokens,
+            }),
             statement_support: c.statement_support.map(|s| dto::StatementSupportDto {
                 mode: s.mode,
                 refused: s.refused,
@@ -2559,6 +2568,34 @@ mod clearview_mapping_tests {
         assert_eq!(decoded.conflicts[0].right.quote, "south");
         report.conflicts[0].left = None;
         assert!(super::comparison(report).is_err());
+    }
+
+    #[test]
+    fn model_context_survives_grpc_and_an_old_server_omits_it() {
+        let mut wire = pb::TurnResponse {
+            completion: Some(pb::TurnCompletion::default()),
+            ..Default::default()
+        };
+        assert!(super::turn_response_dto(wire.clone())
+            .unwrap()
+            .completion
+            .unwrap()
+            .model_context
+            .is_none());
+        wire.completion.as_mut().unwrap().model_context = Some(pb::ModelContext {
+            window: "known".into(),
+            window_tokens: Some(8192),
+            estimate: Some("utf8_bytes_plus_32".into()),
+            passages_sent: 2,
+            passages_omitted: 1,
+            reserved_output_tokens: 1024,
+        });
+        wire.shortened_stages.push("lexical".into());
+        let turn = super::turn_response_dto(wire).unwrap();
+        assert_eq!(turn.shortened_stages, ["lexical"]);
+        let receipt = turn.completion.unwrap().model_context.unwrap();
+        assert_eq!(receipt.window_tokens, Some(8192));
+        assert_eq!((receipt.passages_sent, receipt.passages_omitted), (2, 1));
     }
 
     #[test]

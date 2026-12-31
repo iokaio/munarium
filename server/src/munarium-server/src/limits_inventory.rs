@@ -209,3 +209,18 @@ fn frozen_limits_ranges_and_database_checks() {
         assert!(sql.contains(&format!("octet_length({column}) <= {}", id.max())));
     }
 }
+
+#[test]
+fn longer_questions_and_collections_report_the_compiled_bound() {
+    for (id, max) in [
+        (Limit::QuestionBytes, 32_000),
+        (Limit::QueryCollections, 64),
+        (Limit::McpCollections, 64),
+    ] {
+        assert!(id.check(max).is_ok());
+        let err = id.check(max + 1).unwrap_err();
+        assert!(err.contains(id.definition().name));
+        assert!(err.contains(&max.to_string()));
+        assert!(err.contains("fixed in Server"));
+    }
+}

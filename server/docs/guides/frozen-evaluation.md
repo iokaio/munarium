@@ -306,6 +306,16 @@ completed with a rejected usefulness claim and all three paths within their froz
 local latency budgets. Keep that measured rejection; it is not permission to weaken
 the conventional baseline or lower D6 retrospectively.
 
+## Checked answer cases
+
+The fixed replies in `answers_api::tests::checked_answer_frozen_cases` use
+the same citation setting for the instruction and the reply check. They
+cover five and fifty citations, one false quotation among valid ones and
+the supplied text limit. The vocabulary and session tests use loopback
+responders for long questions and known and unknown windows. These cases
+measure acceptance, prompt contents and validation. Answer quality with
+larger settings remains unmeasured.
+
 ## Sentence support
 
 The separate [statement support set](../../../docs/benchmark/README.md#statement-support)

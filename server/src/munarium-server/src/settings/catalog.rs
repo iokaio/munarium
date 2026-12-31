@@ -91,6 +91,10 @@ settings! {
         MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PlaneRequests.default_text(), Value, "Total in-flight request slots per Server plane.";
         CONTROL_RESERVE: UnsignedInteger, munarium_limits::Limit::ControlReserve.default_text(), Value, "Request slots reserved within each plane for designated control operations.";
         HEAVY_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::HeavyRequests.default_text(), Value, "Maximum in-flight heavy requests within each plane's ordinary slots.";
+        ANSWER_MAX_SOURCES: UnsignedInteger, munarium_limits::Limit::AnswerSources.default_text(), Value, "Maximum supplied passages for a checked answer.";
+        ANSWER_MAX_SOURCE_BYTES: Bytes, munarium_limits::Limit::AnswerSourceBytes.default_text(), Value, "Maximum combined UTF-8 bytes of supplied passage text.";
+        ANSWER_MAX_CITATIONS: UnsignedInteger, munarium_limits::Limit::AnswerCitations.default_text(), Value, "Maximum citations requested and checked per stateless answer.";
+        ANSWER_MAX_BYTES: Bytes, munarium_limits::Limit::AnswerBytes.default_text(), Value, "Maximum UTF-8 bytes of checked answer text.";
         CURATION_MAX_RECORDS: UnsignedInteger, munarium_limits::Limit::CurationRecords.default_text(), Value, "Maximum retained feedback and vocabulary proposals combined per tenant and author.";
         CURATION_MAX_TEXT_BYTES: Bytes, munarium_limits::Limit::CurationText.default_text(), Value, "Maximum UTF-8 bytes in one feedback note or proposal reason.";
         CURATION_MAX_RECORD_BYTES: Bytes, munarium_limits::Limit::CurationRecord.default_text(), Value, "Maximum encoded bytes per submission and per stored record, including provenance.";

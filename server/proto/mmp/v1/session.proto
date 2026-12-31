@@ -139,6 +139,17 @@ message MultiCollection {
   repeated CollectionConflict conflicts = 7;
 }
 
+// Counts refer to whole evidence entries. The estimate names the fit rule,
+// never provider-measured token usage.
+message ModelContext {
+  string window = 1;
+  optional uint32 window_tokens = 2;
+  optional string estimate = 3;
+  uint32 passages_sent = 4;
+  uint32 passages_omitted = 5;
+  uint32 reserved_output_tokens = 6;
+}
+
 message TurnCompletion {
   string provider = 1;
   string model = 2;
@@ -148,6 +159,7 @@ message TurnCompletion {
   uint64 output_tokens = 6;           // for this turn, retries included
   StatementSupport statement_support = 8; // absent when off
   MultiCollection multi_collection = 9; // absent when off
+  ModelContext model_context = 10;
   TurnVerification verification = 7;  // absent when verification not declared
 }
 
@@ -165,6 +177,7 @@ message TurnResponse {
   TurnCoverage coverage = 9;
   string filter_json = 10;
   bool documents_without_metadata_left_out = 11;
+  repeated string shortened_stages = 12;
 }
 
 // One visible member of a multi-collection read (ClearView C1).

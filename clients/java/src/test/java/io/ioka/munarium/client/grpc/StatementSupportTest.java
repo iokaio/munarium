@@ -34,6 +34,24 @@ class StatementSupportTest {
     }
 
     @Test
+    void modelContextMatchesRest() throws Exception {
+        var turn = Session.TurnResponse.newBuilder()
+                .setCompletion(Session.TurnCompletion.getDefaultInstance());
+        assertNull(GrpcTransport.turnResult(turn.build()).completion().modelContext());
+        turn.addShortenedStages("lexical");
+        assertEquals(java.util.List.of("lexical"), GrpcTransport.turnResult(turn.build()).shortenedStages());
+        turn.getCompletionBuilder().setModelContext(Session.ModelContext.newBuilder()
+                .setWindow("known").setWindowTokens(8192).setEstimate("utf8_bytes_plus_32")
+                .setPassagesSent(2).setPassagesOmitted(1).setReservedOutputTokens(1024));
+        var rest = Json.MAPPER.readValue("""
+                {"model_context":{"window":"known","window_tokens":8192,
+                "estimate":"utf8_bytes_plus_32","passages_sent":2,"passages_omitted":1,
+                "reserved_output_tokens":1024}}
+                """, SessionsApi.TurnCompletion.class);
+        assertEquals(rest.modelContext(), GrpcTransport.turnResult(turn.build()).completion().modelContext());
+    }
+
+    @Test
     void optionalReceiptMatchesRest() throws Exception {
         var turn = Session.TurnResponse.newBuilder()
                 .setCompletion(Session.TurnCompletion.getDefaultInstance());

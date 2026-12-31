@@ -6363,7 +6363,7 @@ async fn issue_ok(
 }
 
 #[tokio::test]
-async fn research_tool_sets_preserve_1_6_listing_except_for_evidence_row_limit_and_search_filter() {
+async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_filter() {
     use sha2::{Digest, Sha256};
 
     // The evidence page change raised only this maximum from 200 to 10,000.
@@ -6371,7 +6371,8 @@ async fn research_tool_sets_preserve_1_6_listing_except_for_evidence_row_limit_a
     fn baseline_listing(reply: &Reply, scopes: &[&str]) -> String {
         let mut bytes = std::str::from_utf8(&reply.bytes).unwrap().to_owned();
         // This fixture offers search and receipt recovery only for ask.
-        // Verify exactly the new optional property, then check every old byte.
+        // The question limit also raised search.query from 8,000 to 32,000 bytes.
+        // Verify the new limit and filter before comparing every old byte.
         if scopes.contains(&"query") {
             let search = reply.body["result"]["tools"]
                 .as_array()
@@ -6383,6 +6384,11 @@ async fn research_tool_sets_preserve_1_6_listing_except_for_evidence_row_limit_a
                 search["inputSchema"]["properties"]["filter"],
                 json!({"type":"object"})
             );
+            let query = &search["inputSchema"]["properties"]["query"];
+            assert_eq!(query["maxLength"], 32_000);
+            let current = r#""maxLength":32000"#;
+            assert_eq!(bytes.matches(current).count(), 1);
+            bytes = bytes.replacen(current, r#""maxLength":8000"#, 1);
             let property = r#""filter":{"type":"object"},"#;
             assert_eq!(bytes.matches(property).count(), 1);
             bytes = bytes.replacen(property, "", 1);

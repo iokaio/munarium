@@ -320,6 +320,10 @@ Use a new operation key when changing the filter.
 | `close_session` | `query` | Keyed. Closing a closed session reports its state. |
 | `get_evidence` | `evidence_read` | Pass `evidence_id` for the manifest. Include `rows: {}` for the first [CSV row page](../api/rest.md#evidence-row-pages), or set `rows.limit` (1–10,000, default 100). Pass the numeric `next_cursor` as `rows.cursor` for the next page. A null cursor marks the end. |
 
+`ask` accepts up to 32,000 UTF-8 bytes of question text and, for collection
+queries, up to 64 collections. The broker still limits the names in each
+grant. See [Server limits](../api/rest.md#questions-passages-and-citations).
+
 A completing `ask` with `runbook` can return
 [`completion.statement_support`](../guides/statement-support.md). The pinned
 version chooses the mode. `get_session` includes the saved receipt. A strict

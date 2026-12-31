@@ -5,6 +5,11 @@ it cites. This measures relevance. A passage that discusses the right topic can
 still contradict a number, date or conclusion. Accuracy with an enrolled model
 has not been measured.
 
+A session turn has no citation limit of its own. The existing check uses
+the document passages in the prompt. A retrieved passage left out to fit
+the [model window](../tokenbudgets.md#model-context-windows) cannot support
+a statement. `answer.citations` applies only to stateless checked answers.
+
 ## Configure a runbook version
 
 Set `spec.completion.statementSupport` on a new runbook version. For example,

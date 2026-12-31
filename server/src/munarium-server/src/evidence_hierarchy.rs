@@ -580,6 +580,11 @@ where
                 accumulated.skipped.extend(out.skipped);
                 accumulated.members.extend(out.members);
                 accumulated.stages.extend(out.stages);
+                for stage in out.shortened_stages {
+                    if !accumulated.shortened_stages.contains(&stage) {
+                        accumulated.shortened_stages.push(stage);
+                    }
+                }
                 if required_gap {
                     // Names no source: the layer is the runbook author's word.
                     EvidenceBlock::Refusal(munarium_core::hierarchy::EvidenceRefusal {
@@ -1477,6 +1482,7 @@ mod legacy_invariant {
     #[test]
     fn a_legacy_turn_response_grows_no_keys() {
         let resp = dto::TurnResponse {
+            shortened_stages: vec![],
             session_id: "s1".into(),
             ordinal: 1,
             collections_searched: vec!["contracts".into()],

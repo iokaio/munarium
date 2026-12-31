@@ -22,6 +22,7 @@ enum Rerank {
 
 #[derive(Default)]
 struct FanCalls {
+    last_inputs: StdMutex<Vec<String>>,
     embeddings: AtomicUsize,
     rerank_a: AtomicUsize,
     rerank_b: AtomicUsize,
@@ -84,6 +85,7 @@ async fn fan_embeddings(
     let Some(input) = strings(map.get("input")) else {
         return refusal(StatusCode::BAD_REQUEST, "invalid_request", "embedding");
     };
+    stub.calls.last_inputs.lock().unwrap().clone_from(&input);
     let used: usize = input.iter().map(|i| tokens(i).count()).sum();
     let data: Vec<Value> = input
         .iter()
@@ -1393,6 +1395,16 @@ impl std::io::Write for Logs {
 
 // A local completion fixture. The answer is never sent outside this process's loopback listeners.
 async fn support_session(f: &Fan, mode: &str, answer: &str) -> String {
+    support_session_with_window(f, mode, answer, "", 16_000).await
+}
+
+async fn support_session_with_window(
+    f: &Fan,
+    mode: &str,
+    answer: &str,
+    windows: &str,
+    context: usize,
+) -> String {
     let content = answer.to_owned();
     let app = Router::new().route(
         "/api/chat",
@@ -1409,7 +1421,7 @@ async fn support_session(f: &Fan, mode: &str, answer: &str) -> String {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let name = format!("fixture-{mode}");
     f.state.providers.apply(&f.state,&f.tenant,&format!(
-        "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: {name} }}\nspec:\n  provider: ollama\n  endpoint: http://{addr}\n  models: {{ complete: [fixed], fast: fixed }}\n"
+        "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: {name} }}\nspec:\n  provider: ollama\n  endpoint: http://{addr}\n  models: {{ complete: [fixed], fast: fixed }}\n{windows}"
     )).await.unwrap();
     let yaml = format!(
         r#"
@@ -1423,6 +1435,7 @@ spec:
       completion: {{ provider: {name}, model: fixed }}
   completion:
     promptTemplate: "{{query}}\n{{context}}"
+    contextCharBudget: {context}
     statementSupport: {mode}
     verification: {{ quotes: true, citations: true, maxRetries: 0 }}
   steps: [{{ buildIndex: {{}} }}]
@@ -1449,6 +1462,11 @@ async fn statement_support_disclose_and_refuse_before_delivery() {
     let (status, legacy, _) = f.turn(&off, json!({"complete": true})).await;
     assert_eq!(status, 200);
     assert_eq!(legacy["completion"]["text"], text);
+    assert_eq!(legacy["completion"]["model_context"]["window"], "unknown");
+    assert_eq!(
+        legacy["completion"]["model_context"]["passages_sent"],
+        legacy["hits"].as_array().unwrap().len()
+    );
     assert!(legacy["completion"].get("statement_support").is_none());
     let id = support_session(&f, "disclose", text).await;
     let (status, turn, _) = f.turn(&id, json!({"complete":true})).await;
@@ -1698,4 +1716,125 @@ async fn statement_support_uses_enrollment_and_budget_for_cited_passages_only() 
     );
     assert_eq!(permits.available_permits(), capacity);
     assert_eq!(f.stub.reranks().0, before);
+}
+
+#[tokio::test]
+async fn session_window_omits_whole_passages_and_checks_before_inference() {
+    let Some(url) = db_url("session_window") else {
+        return;
+    };
+    let f = fan(url).await;
+    f.enroll("alpha", "Query: ", RERANK_MODEL, "require").await;
+    let id = support_session_with_window(
+        &f,
+        "off",
+        "Ok.",
+        "  contextWindows: {fixed: 2500}\n",
+        16_000,
+    )
+    .await;
+    let before = f.stub.embeddings();
+    let (status, refusal, _) = f
+        .turn(
+            &id,
+            json!({"complete":true, "query": "orchid nebula   ".repeat(2_000)}),
+        )
+        .await;
+    assert_eq!(status, 400);
+    assert!(refusal.to_string().contains("contextWindows"), "{refusal}");
+    assert_eq!(f.stub.embeddings(), before);
+    let (status, turn, _) = f.turn(&id, json!({"complete":true})).await;
+    assert_eq!(status, 200, "{turn}");
+    assert!(!turn["hits"].as_array().unwrap().is_empty());
+    let receipt = &turn["completion"]["model_context"];
+    assert_eq!(receipt["window_tokens"], 2500);
+    assert_eq!(receipt["passages_sent"], 0);
+    assert_eq!(
+        receipt["passages_omitted"],
+        turn["hits"].as_array().unwrap().len()
+    );
+}
+
+#[tokio::test]
+async fn long_queries_fit_the_embedding_request_before_dispatch() {
+    let Some(url) = db_url("long_embedding") else {
+        return;
+    };
+    let f = fan(url).await;
+    f.enroll("alpha", "Query: ", RERANK_MODEL, "require").await;
+    let id = support_session(&f, "off", "Ok.").await;
+    for (question, shorter) in [
+        ("orchid nebula   ".repeat(2_000), false),
+        (format!("orchid nebula {}", "\u{0001}".repeat(31986)), true),
+    ] {
+        assert_eq!(question.len(), 32_000);
+        let (code, turn, _) = f.turn(&id, json!({"query":question})).await;
+        assert_eq!(code, 200, "{turn}");
+        let inputs = f.stub.stub.calls.last_inputs.lock().unwrap();
+        let encoded =
+            munarium_providers::OpenAiCompatibleEndpoint::embed_request_bytes(EMBED_MODEL, &inputs);
+        assert!(encoded <= 65536);
+        assert!(inputs[0].starts_with("Query: orchid nebula"));
+        assert_eq!(inputs[0].ends_with(&question), !shorter);
+        let reported = turn["shortened_stages"]
+            .as_array()
+            .is_some_and(|stages| stages.iter().any(|s| s == "embedding"));
+        assert_eq!(reported, shorter, "{turn}");
+        eprintln!("32,000-byte embedding shortened={shorter} request bytes={encoded}");
+    }
+}
+
+#[tokio::test]
+async fn session_support_keeps_fifty_distinct_citations_in_history() {
+    let Some(url) = db_url("many_citations") else {
+        return;
+    };
+    let f = fan(url).await;
+    let retrieval = f.state.retrieval_for(&f.tenant).unwrap();
+    let id = &f.ids["alpha"];
+    for i in 0..47 {
+        let text = format!("Orchid nebula, fictional record {i}.");
+        let (source, _, _) = retrieval
+            .put_source(
+                "",
+                "text/plain",
+                &format!("notes-{i}.txt"),
+                Some("article@1"),
+                text.as_bytes(),
+            )
+            .await
+            .unwrap();
+        retrieval.bind_source(id, &source, None).await.unwrap();
+    }
+    retrieval
+        .build_collection_index(id, 400, 1, true)
+        .await
+        .unwrap();
+    let session = support_session_with_window(&f, "off", "Ok.", "", 100_000).await;
+    let (_, read, _) = f.turn(&session, json!({"top_k":50})).await;
+    let labels: Vec<_> = order(&read)
+        .into_iter()
+        .map(|(name, chunk)| format!("[{name}/{chunk}]"))
+        .collect();
+    assert_eq!(labels.len(), 50);
+    let answer = format!("Orchid nebula {}.", labels.join(" "));
+    let session = support_session_with_window(&f, "disclose", &answer, "", 100_000).await;
+    let question = "orchid nebula   ".repeat(2_000);
+    let (status, turn, _) = f
+        .turn(
+            &session,
+            json!({"complete":true,"top_k":50,"query":question}),
+        )
+        .await;
+    assert_eq!(status, 200, "{turn}");
+    let receipt = &turn["completion"]["statement_support"];
+    assert_eq!(receipt["results"][0]["passages"], 50);
+    let stored = crate::sessions_api::op_get_session(&f.state, &f.tenant, &session)
+        .await
+        .unwrap();
+    assert_eq!(stored.turns[0].query, question);
+    let record = stored.turns[0].completion.as_ref().unwrap();
+    assert_eq!(record["text"], answer);
+    assert_eq!(record["statement_support"], *receipt);
+    assert_eq!(record["model_context"]["passages_sent"], 50);
 }

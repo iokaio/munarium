@@ -15,6 +15,51 @@ can be set, the API that replaces them, and the client calls. The daily
 `/v1/reports/budgets`) are a different thing — a limit on a day's spend, not
 a per-call ceiling — and are documented with the provider configs.
 
+## Model context windows
+
+A provider administrator can record the total input and output window for
+a model under `spec.contextWindows` in its `ProviderConfig`. For example,
+add this mapping alongside `models`, using the exact resolved model name
+and a positive token capacity confirmed by the provider.
+
+```yaml
+contextWindows:
+  example-model: 32768
+```
+
+For session completions, `/v1.2/query` and `/v1.2/answers`, Server first
+estimates the cost of the whole question with the required instructions,
+template, response schema where used and reserved output. If these alone
+exceed the known window, the request fails before paid retrieval or a model
+reservation. Server fits whole evidence entries in order, removing entries
+from the end. The estimate includes everything rendered into the prompt,
+including any history present. A session does not automatically replay
+previous turns. A reporting turn reserves room for a partial-read warning before
+retrieval. If a list of unavailable collections would overflow the window,
+the model receives the warning without names. The coverage response still
+lists the missing members. A corrective call must also fit.
+
+Server checks every completion on a model with a declared window, including
+calls outside the answer routes. The `utf8_bytes_plus_32` rule allows one
+token per rendered UTF-8 byte plus 32 for message framing, then adds the
+output reservation. This is much stricter than ordinary text requires.
+English often takes about four bytes per token, so declaring a window can
+leave out many passages that would fit. Tokenizers and provider framing
+differ. Use provider usage for actual counts and billing.
+
+Read `model_context` on an answer or inside a turn's `completion`. For
+example, this response means the model received three passages.
+
+```json
+{"window":"known","window_tokens":32768,"estimate":"utf8_bytes_plus_32","passages_sent":3,"passages_omitted":2,"reserved_output_tokens":1024}
+```
+
+With no matching entry, `window` is `unknown`. Server omits the window
+size and estimate, and uses the existing budgets and passage selection.
+The receipt describes the final composition step. Retrieved hits may still
+include passages omitted from the prompt. Raising context limits does not
+increase the output budget or guarantee that a model will accept a request.
+
 ## The eight budgets
 
 | Field | Which call | Built-in | Runbook knob that overrides it |

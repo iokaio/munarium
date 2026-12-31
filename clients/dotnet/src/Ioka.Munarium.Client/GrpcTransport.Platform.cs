@@ -514,6 +514,7 @@ internal sealed partial class GrpcTransport
     internal static TurnResult ToTurnResult(Mmp.V1.TurnResponse resp) => new()
     {
         Filter = JsonOpt(resp.FilterJson),
+        ShortenedStages = resp.ShortenedStages.ToArray(),
         DocumentsWithoutMetadataLeftOut = resp.DocumentsWithoutMetadataLeftOut ? true : null,
         SessionId = resp.SessionId,
         Ordinal = resp.Ordinal,
@@ -562,6 +563,11 @@ internal sealed partial class GrpcTransport
                         )).ToArray(),
                         report.Conflicts.Select(pair => new CollectionConflict(
                             ToConflictSide(pair.Left), ToConflictSide(pair.Right))).ToArray())
+                    : null,
+                ModelContext = c.ModelContext is { } context
+                    ? new ModelContext(context.Window, context.HasWindowTokens ? context.WindowTokens : null,
+                        context.HasEstimate ? context.Estimate : null, context.PassagesSent,
+                        context.PassagesOmitted, context.ReservedOutputTokens)
                     : null,
                 StatementSupport = c.StatementSupport is { } s
                     ? new StatementSupport

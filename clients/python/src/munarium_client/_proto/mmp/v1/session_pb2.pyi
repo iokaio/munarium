@@ -199,8 +199,24 @@ class MultiCollection(_message.Message):
     conflicts: _containers.RepeatedCompositeFieldContainer[CollectionConflict]
     def __init__(self, compared: _Optional[_Iterable[str]] = ..., not_searched: _Optional[_Iterable[str]] = ..., partial: _Optional[bool] = ..., exhaustive: _Optional[bool] = ..., unverified: _Optional[int] = ..., statements: _Optional[_Iterable[_Union[AttributedStatement, _Mapping]]] = ..., conflicts: _Optional[_Iterable[_Union[CollectionConflict, _Mapping]]] = ...) -> None: ...
 
+class ModelContext(_message.Message):
+    __slots__ = ("window", "window_tokens", "estimate", "passages_sent", "passages_omitted", "reserved_output_tokens")
+    WINDOW_FIELD_NUMBER: _ClassVar[int]
+    WINDOW_TOKENS_FIELD_NUMBER: _ClassVar[int]
+    ESTIMATE_FIELD_NUMBER: _ClassVar[int]
+    PASSAGES_SENT_FIELD_NUMBER: _ClassVar[int]
+    PASSAGES_OMITTED_FIELD_NUMBER: _ClassVar[int]
+    RESERVED_OUTPUT_TOKENS_FIELD_NUMBER: _ClassVar[int]
+    window: str
+    window_tokens: int
+    estimate: str
+    passages_sent: int
+    passages_omitted: int
+    reserved_output_tokens: int
+    def __init__(self, window: _Optional[str] = ..., window_tokens: _Optional[int] = ..., estimate: _Optional[str] = ..., passages_sent: _Optional[int] = ..., passages_omitted: _Optional[int] = ..., reserved_output_tokens: _Optional[int] = ...) -> None: ...
+
 class TurnCompletion(_message.Message):
-    __slots__ = ("provider", "model", "was_override", "text", "input_tokens", "output_tokens", "statement_support", "multi_collection", "verification")
+    __slots__ = ("provider", "model", "was_override", "text", "input_tokens", "output_tokens", "statement_support", "multi_collection", "model_context", "verification")
     PROVIDER_FIELD_NUMBER: _ClassVar[int]
     MODEL_FIELD_NUMBER: _ClassVar[int]
     WAS_OVERRIDE_FIELD_NUMBER: _ClassVar[int]
@@ -209,6 +225,7 @@ class TurnCompletion(_message.Message):
     OUTPUT_TOKENS_FIELD_NUMBER: _ClassVar[int]
     STATEMENT_SUPPORT_FIELD_NUMBER: _ClassVar[int]
     MULTI_COLLECTION_FIELD_NUMBER: _ClassVar[int]
+    MODEL_CONTEXT_FIELD_NUMBER: _ClassVar[int]
     VERIFICATION_FIELD_NUMBER: _ClassVar[int]
     provider: str
     model: str
@@ -218,11 +235,12 @@ class TurnCompletion(_message.Message):
     output_tokens: int
     statement_support: StatementSupport
     multi_collection: MultiCollection
+    model_context: ModelContext
     verification: TurnVerification
-    def __init__(self, provider: _Optional[str] = ..., model: _Optional[str] = ..., was_override: _Optional[bool] = ..., text: _Optional[str] = ..., input_tokens: _Optional[int] = ..., output_tokens: _Optional[int] = ..., statement_support: _Optional[_Union[StatementSupport, _Mapping]] = ..., multi_collection: _Optional[_Union[MultiCollection, _Mapping]] = ..., verification: _Optional[_Union[TurnVerification, _Mapping]] = ...) -> None: ...
+    def __init__(self, provider: _Optional[str] = ..., model: _Optional[str] = ..., was_override: _Optional[bool] = ..., text: _Optional[str] = ..., input_tokens: _Optional[int] = ..., output_tokens: _Optional[int] = ..., statement_support: _Optional[_Union[StatementSupport, _Mapping]] = ..., multi_collection: _Optional[_Union[MultiCollection, _Mapping]] = ..., model_context: _Optional[_Union[ModelContext, _Mapping]] = ..., verification: _Optional[_Union[TurnVerification, _Mapping]] = ...) -> None: ...
 
 class TurnResponse(_message.Message):
-    __slots__ = ("session_id", "ordinal", "collections_searched", "skipped", "hits", "envelopes", "completion", "hierarchy", "coverage", "filter_json", "documents_without_metadata_left_out")
+    __slots__ = ("session_id", "ordinal", "collections_searched", "skipped", "hits", "envelopes", "completion", "hierarchy", "coverage", "filter_json", "documents_without_metadata_left_out", "shortened_stages")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     ORDINAL_FIELD_NUMBER: _ClassVar[int]
     COLLECTIONS_SEARCHED_FIELD_NUMBER: _ClassVar[int]
@@ -234,6 +252,7 @@ class TurnResponse(_message.Message):
     COVERAGE_FIELD_NUMBER: _ClassVar[int]
     FILTER_JSON_FIELD_NUMBER: _ClassVar[int]
     DOCUMENTS_WITHOUT_METADATA_LEFT_OUT_FIELD_NUMBER: _ClassVar[int]
+    SHORTENED_STAGES_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     ordinal: int
     collections_searched: _containers.RepeatedScalarFieldContainer[str]
@@ -245,7 +264,8 @@ class TurnResponse(_message.Message):
     coverage: TurnCoverage
     filter_json: str
     documents_without_metadata_left_out: bool
-    def __init__(self, session_id: _Optional[str] = ..., ordinal: _Optional[int] = ..., collections_searched: _Optional[_Iterable[str]] = ..., skipped: _Optional[_Iterable[str]] = ..., hits: _Optional[_Iterable[_Union[TurnHit, _Mapping]]] = ..., envelopes: _Optional[_Iterable[_Union[CollectionEnvelope, _Mapping]]] = ..., completion: _Optional[_Union[TurnCompletion, _Mapping]] = ..., hierarchy: _Optional[_Union[EvidenceHierarchyDecision, _Mapping]] = ..., coverage: _Optional[_Union[TurnCoverage, _Mapping]] = ..., filter_json: _Optional[str] = ..., documents_without_metadata_left_out: _Optional[bool] = ...) -> None: ...
+    shortened_stages: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, session_id: _Optional[str] = ..., ordinal: _Optional[int] = ..., collections_searched: _Optional[_Iterable[str]] = ..., skipped: _Optional[_Iterable[str]] = ..., hits: _Optional[_Iterable[_Union[TurnHit, _Mapping]]] = ..., envelopes: _Optional[_Iterable[_Union[CollectionEnvelope, _Mapping]]] = ..., completion: _Optional[_Union[TurnCompletion, _Mapping]] = ..., hierarchy: _Optional[_Union[EvidenceHierarchyDecision, _Mapping]] = ..., coverage: _Optional[_Union[TurnCoverage, _Mapping]] = ..., filter_json: _Optional[str] = ..., documents_without_metadata_left_out: _Optional[bool] = ..., shortened_stages: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class CollectionOutcome(_message.Message):
     __slots__ = ("collection", "layer", "stage", "outcome", "hits", "reason")

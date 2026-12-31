@@ -93,6 +93,10 @@ public final class SessionsApi {
             List<AttributedStatement> statements,
             List<CollectionConflict> conflicts) {}
 
+    public record ModelContext(
+            String window, Long windowTokens, String estimate, long passagesSent,
+            long passagesOmitted, long reservedOutputTokens) {}
+
     public record TurnCompletion(
             String provider,
             String model,
@@ -102,7 +106,15 @@ public final class SessionsApi {
             long outputTokens,
             TurnVerification verification,
             StatementSupport statementSupport,
-            MultiCollection multiCollection) {
+            MultiCollection multiCollection,
+            ModelContext modelContext) {
+        public TurnCompletion(String provider, String model, boolean wasOverride, String text,
+                long inputTokens, long outputTokens, TurnVerification verification,
+                StatementSupport support, MultiCollection multiCollection) {
+            this(provider, model, wasOverride, text, inputTokens, outputTokens, verification,
+                    support, multiCollection, null);
+        }
+
         public TurnCompletion(String provider, String model, boolean wasOverride, String text,
                 long inputTokens, long outputTokens, TurnVerification verification, StatementSupport support) {
             this(provider, model, wasOverride, text, inputTokens, outputTokens, verification, support, null);
@@ -201,7 +213,17 @@ public final class SessionsApi {
             EvidenceHierarchyDecision hierarchy,
             TurnCoverage coverage,
             Retrieval.ReadExecution execution,
-            JsonNode filter, Boolean documentsWithoutMetadataLeftOut) {
+            JsonNode filter, Boolean documentsWithoutMetadataLeftOut,
+            List<String> shortenedStages) {
+        public TurnResult(
+                String sessionId, int ordinal, List<String> collectionsSearched, List<String> skipped,
+                List<TurnHit> hits, List<CollectionEnvelope> envelopes, TurnCompletion completion,
+                EvidenceHierarchyDecision hierarchy, TurnCoverage coverage, Retrieval.ReadExecution execution,
+                JsonNode filter, Boolean documentsWithoutMetadataLeftOut) {
+            this(sessionId, ordinal, collectionsSearched, skipped, hits, envelopes, completion, hierarchy,
+                    coverage, execution, filter, documentsWithoutMetadataLeftOut, null);
+        }
+
         public TurnResult(
                 String sessionId,
                 int ordinal,

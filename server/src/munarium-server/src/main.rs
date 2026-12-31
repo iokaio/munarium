@@ -107,6 +107,7 @@ mod mcp_tools;
 mod metadata_filter;
 mod metrics;
 mod middleware;
+mod model_context;
 mod models;
 mod money_api;
 mod multi_collection;

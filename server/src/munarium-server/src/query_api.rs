@@ -37,6 +37,9 @@ pub struct CollectionQuery {
 }
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CollectionQueryResponse {
+    /// Retrieval and expansion stages that used a shorter query.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortened_stages: Vec<String>,
     /// The applied restriction. Absent on legacy requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type=Option<Object>)]
@@ -155,6 +158,7 @@ struct Target {
 }
 fn no_answer(status: &str) -> AnswerResponse {
     AnswerResponse {
+        model_context: None,
         api_version: "1.2".into(),
         content: AnswerContent {
             status: status.into(),
@@ -388,10 +392,19 @@ pub async fn query_collections(
         )
         .into());
     };
+    crate::answers_api::preflight(
+        &state,
+        &access.tenant_id,
+        &req.question,
+        Some(&query_policy),
+        decisions_require_review,
+    )
+    .await?;
     // Every pool prepares the request's question; the reranker scores
     // candidates against that original question.
     let rerank_query = pools.first().map(|(_, prepared, _)| prepared.clone());
     let mut results = Vec::new();
+    let mut lexical_shortened = false;
     // One multi-collection read (IR-3): enrolled members' plans, one query
     // embedding per compatible group, and their stage receipts. Inert when
     // no member is enrolled.
@@ -464,13 +477,19 @@ pub async fn query_collections(
                                     && h.source_content_hash == p.source_content_hash
                             });
                         }
-                        Ok::<_, KernelError>((target, result))
+                        Ok::<_, KernelError>((target, result, execution.engine))
                     });
                 }
                 while let Some(result) = tasks.join_next().await {
-                    results.push(result.map_err(|_| {
+                    let (target, result, engine) = result.map_err(|_| {
                         KernelError::Storage("collection query worker failed".into())
-                    })??);
+                    })??;
+                    if engine == "postgresql" && !lexical_shortened {
+                        lexical_shortened = prepared.lexical.as_ref().is_some_and(|plan| {
+                            crate::model_context::lexical_shortened(&plan.expanded)
+                        });
+                    }
+                    results.push((target, result));
                 }
             }
         }
@@ -532,7 +551,9 @@ pub async fn query_collections(
             return Err(group.error.into());
         }
     }
-    let stages: Vec<_> = read.receipts().iter().map(crate::rest::stage_dto).collect();
+    let receipts = read.receipts();
+    let shortened_stages = crate::model_context::shortened_stages(lexical_shortened, &receipts);
+    let stages: Vec<_> = receipts.iter().map(crate::rest::stage_dto).collect();
     let mut sources = Vec::new();
     let mut references = HashMap::new();
     let mut used = HashSet::new();
@@ -632,6 +653,7 @@ pub async fn query_collections(
     };
     recheck(&state, &headers, &uid, &snapshots, &targets).await?;
     Ok(Json(CollectionQueryResponse {
+        shortened_stages,
         documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
         filter: req.filter,
         answer,

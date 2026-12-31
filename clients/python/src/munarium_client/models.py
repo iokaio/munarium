@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 # Reject float/string/bool coercion before an already-rounded number can become
 # an apparently exact pin; Python's int retains the entire unsigned range.
 UInt64 = Annotated[int, Field(strict=True, ge=0, le=2**64 - 1)]
+UInt32 = Annotated[int, Field(strict=True, ge=0, le=2**32 - 1)]
 
 ClaimType = Literal["fact", "update", "correction"]
 
@@ -500,7 +501,17 @@ class MultiCollection(_Model):
     conflicts: list[CollectionConflict]
 
 
+class ModelContext(_Model):
+    window: str
+    window_tokens: UInt32 | None = None
+    estimate: str | None = None
+    passages_sent: UInt32
+    passages_omitted: UInt32
+    reserved_output_tokens: UInt32
+
+
 class TurnCompletion(_Model):
+    model_context: ModelContext | None = None
     provider: str
     model: str
     #: Whether an API model override decided the provider/model.
@@ -600,6 +611,7 @@ class ReadExecution(_Model):
 
 
 class TurnResult(_Model):
+    shortened_stages: list[str] | None = None
     filter: dict[str, Any] | None = None
     documents_without_metadata_left_out: bool | None = None
     session_id: str

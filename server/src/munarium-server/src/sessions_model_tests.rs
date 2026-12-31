@@ -313,6 +313,38 @@ spec:
             "rejected turn spent on a provider"
         );
     }
+    // A window on the expansion model cannot shorten the answering prompt.
+    let question = "orchid nebula   ".repeat(2_000);
+    for bounded in [false, true] {
+        if bounded {
+            state.providers.apply(&state,&tenant,&format!(
+                "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: baseline}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{complete: [baseline-fast, baseline-capable], fast: baseline-fast, capable: baseline-capable}}\n  contextWindows: {{baseline-fast: 1024}}\n"
+            )).await.unwrap();
+        }
+        calls.lock().unwrap().clear();
+        let request = serde_json::from_value(json!({"query":question,"complete":true})).unwrap();
+        let (response, _) = op_turn(&state, &access, &session.session_id, request, None)
+            .await
+            .unwrap();
+        let seen = calls.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        let expansion = seen[0]["messages"][0]["content"].as_str().unwrap();
+        assert_eq!(expansion.ends_with(&question), !bounded);
+        assert_eq!(
+            response
+                .shortened_stages
+                .contains(&"query_expansion".into()),
+            bounded
+        );
+        assert!(seen[1]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with(&question));
+        eprintln!(
+            "32,000-byte expansion bounded={bounded} rendered bytes={}",
+            expansion.len()
+        );
+    }
     // Retrieval-only requests still use the expansion default and generate no answer.
     for selection in [Value::Null, json!({})] {
         calls.lock().unwrap().clear();
@@ -331,7 +363,147 @@ spec:
     provider_task.abort();
 }
 
+#[tokio::test]
+async fn session_window_verifies_only_sealed_rows_sent_to_the_model() {
+    let Ok(database_url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("skipped: requires MUNARIUM_TEST_DATABASE_URL (server/gates.ps1)");
+        return;
+    };
+    const TABLE: &str =
+        include_str!("../../../contract/matrix/examples/evidence-block.complete-table.json");
+    const ROW: &str = "evidence/ev-01a047000000000000000000000000b1#APAC";
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let capture = calls.clone();
+    let app = axum::Router::new()
+        .route(
+            "/v1/contracts/revenue_by_region@2/execute",
+            axum::routing::post(|| async { Json(serde_json::from_str::<Value>(TABLE).unwrap()) }),
+        )
+        .route(
+            "/api/chat",
+            axum::routing::post(move |Json(body): Json<Value>| {
+                let capture = capture.clone();
+                async move {
+                    capture.lock().unwrap().push(body.clone());
+                    let assertions =
+                        json!([{"value":"1180250.50","type":"value","evidence_refs":[ROW]}]);
+                    let answer =
+                        format!("APAC: 1180250.50 [{ROW}]\n\n```assertions\n{assertions}\n```");
+                    Json(json!({
+                        "model": body["model"], "done": true, "done_reason": "stop",
+                        "message": {"role": "assistant", "content": answer},
+                        "prompt_eval_count": 9, "eval_count": 3
+                    }))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = model_test_state_with_matrix(database_url, Some(endpoint.clone())).await;
+    let tenant = format!("sealed-{}", uuid::Uuid::new_v4().simple());
+    state
+        .providers
+        .apply(
+            &state,
+            &tenant,
+            &format!(
+                r#"
+apiVersion: munarium.ioka.io/v1
+kind: ProviderConfig
+metadata: {{ name: fixture }}
+spec:
+  provider: ollama
+  endpoint: {endpoint}
+  models: {{ complete: [wide, narrow], capable: wide }}
+  contextWindows: {{ wide: 8192, narrow: 768 }}
+"#
+            ),
+        )
+        .await
+        .unwrap();
+    let yaml = r#"
+apiVersion: munarium.ioka.io/v1
+kind: Runbook
+metadata: { name: sealed, version: 1 }
+spec:
+  collections: [{ name: articles, shape: article@1 }]
+  dataViews: [{ name: register, contract: revenue_by_region@2, accessLevel: 0 }]
+  retrieval:
+    researchProfiles:
+      - name: table
+        layers:
+          - { name: register, sources: [matrix:register], role: controlling, requirement: required }
+  models:
+    allowOverrides: [fixture]
+    tasks:
+      completion: { provider: fixture, tier: capable }
+  completion:
+    promptTemplate: "{query}\n{context}"
+    maxTokens: 256
+    verification: { quotes: true, citations: true, maxRetries: 1 }
+  steps: [{ buildIndex: {} }]
+"#;
+    state
+        .retrieval_for(&tenant)
+        .unwrap()
+        .ensure_collection("articles", "article@1", 0, &[], None)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO runbooks (tenant_id, runbook_ref, yaml) VALUES ($1,'sealed@1',$2)")
+        .bind(&tenant)
+        .bind(yaml)
+        .execute(state.pg_pool().unwrap())
+        .await
+        .unwrap();
+    let access = AccessCtx::unrestricted("tester", &tenant);
+    let session = op_create_session(&state, &access, "sealed").await.unwrap();
+    for (model, sent) in [("wide", true), ("narrow", false)] {
+        calls.lock().unwrap().clear();
+        let request = serde_json::from_value(json!({
+            "query":"What was the APAC pipeline amount?", "complete":true, "research_profile":"table",
+            "model_override":{"provider":"fixture","model":model}
+        })).unwrap();
+        let (response, _) = op_turn(&state, &access, &session.session_id, request, None)
+            .await
+            .unwrap();
+        let completion = response.completion.unwrap();
+        let receipt = completion.model_context.unwrap();
+        assert_eq!(receipt.window, "known");
+        assert_eq!(receipt.passages_sent, u32::from(sent));
+        assert_eq!(receipt.passages_omitted, u32::from(!sent));
+        let messages = calls.lock().unwrap();
+        assert_eq!(messages[0]["messages"].to_string().contains(ROW), sent);
+        let checks = completion.verification.unwrap();
+        if sent {
+            assert!(checks.checks.iter().any(|c| c == "assertions"));
+            assert!(
+                checks.first_pass_violations.is_empty(),
+                "{:?}",
+                checks.first_pass_violations
+            );
+            assert!(checks.violations.is_empty());
+            assert_eq!(checks.retries, 0);
+            assert_eq!(messages.len(), 1);
+        } else {
+            assert!(checks.violations.contains(&format!("citation: {ROW}")));
+            assert!(checks
+                .violations
+                .iter()
+                .any(|v| v.starts_with("assertion:") && v.contains(ROW)));
+        }
+    }
+    provider.abort();
+}
+
 async fn model_test_state(database_url: String) -> Arc<AppState> {
+    model_test_state_with_matrix(database_url, None).await
+}
+
+async fn model_test_state_with_matrix(
+    database_url: String,
+    matrix_base_url: Option<String>,
+) -> Arc<AppState> {
     AppState::new(Config {
         http_addr: "127.0.0.1:0".into(),
         grpc_addr: None,
@@ -347,7 +519,7 @@ async fn model_test_state(database_url: String) -> Arc<AppState> {
         require_uid: false,
         interaction_body_max: 32768,
         token_revocation_check: false,
-        matrix_base_url: None,
+        matrix_base_url,
         matrix_management: Default::default(),
         matrix_admin_url: None,
         outbound: munarium_providers::outbound::OutboundPolicy::plaintext_allowed(),
@@ -645,4 +817,31 @@ async fn sparse_collection_eligibility_rechecks_policy_and_preserves_old_pins() 
         .await
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn long_expansion_and_candidate_pair_inputs() {
+    use crate::model_context::Window;
+    let query = "é".repeat(16_000);
+    let mut window = Window {
+        tokens: None,
+        output: 512,
+    };
+    assert_eq!(expansion_text(&query, 10, window).unwrap(), query);
+    let fixed = 32 + model_expansion_prompt("", 10).len() as u32 + window.output;
+    window.tokens = Some(fixed + 32_000);
+    assert_eq!(expansion_text("short", 10, window).unwrap(), "short");
+    assert_eq!(expansion_text(&query, 10, window).unwrap(), query);
+    window.tokens = Some(fixed + 31_999);
+    assert_eq!(expansion_text(&query, 10, window).unwrap().len(), 31_998);
+    let mut params = SearchParams {
+        query_lexemes: (1..=470).map(|i| format!("'w{i}'")).collect(),
+        minimum_should_match: 1,
+        ..Default::default()
+    };
+    assert!(!fit_candidate_pairs(&mut params));
+    params.minimum_should_match = 2;
+    assert!(fit_candidate_pairs(&mut params));
+    assert_eq!(params.query_lexemes.len(), 469);
+    assert!(!fit_candidate_pairs(&mut params));
 }

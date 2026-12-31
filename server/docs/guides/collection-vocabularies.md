@@ -155,8 +155,9 @@ The current lookup searches the selected index with the passage and considers up
 100 hits; an unresolvable passage is rejected rather than trusted.
 
 The response has `api_version:"1.2"`, `content:{status,answer,citations}`, `references`,
-provider/model and token usage. A supported answer has a narrative and 1–4 exact
-quotations with citation IDs. The model cannot supply source identities: the server
+provider/model and token usage. A supported answer has a narrative and at least one exact
+quotation with a citation ID. The [operator limit](../api/rest.md#questions-passages-and-citations)
+defaults to four citations and can rise to 50. The model cannot supply source identities: the server
 constructs references from verified hits and includes only cited IDs. It checks current
 capability and collection clearance again after completion. Exact-quote validation
 checks provenance; it does not prove every narrative claim is semantically correct.
@@ -181,7 +182,7 @@ their passages, and returns the same checked narrative/reference envelope, plus
 `effective_on`, `governance_revisions` and `vocabulary_revisions`. Revision maps
 are keyed by parent collection ID.
 
-The question must be nonempty and at most 8,000 UTF-8 bytes; supply 1–32 collection
+The question must be nonempty and at most 32,000 UTF-8 bytes. Supply 1–64 collection
 identifiers. Duplicate IDs/names resolving to the same collection are deduplicated.
 The date defaults to today in UTC; future dates are rejected. Earlier dates require
 the configured historical clearance as well as collection access.
@@ -247,8 +248,8 @@ apply together. `candidates_per_index` remains local to each collection.
 
 Despite its name, `max_context_characters` currently counts UTF-8 bytes in each
 JSON-serialized passage string, including quotes and escapes; it is not a token
-limit or the size of the entire model request. Its allowed range is 2,000–100,000.
-Other ranges are 1–32 passages, 1–64 concurrent retrievals, 1–100 candidates per
+limit or the size of the entire model request. Its allowed range is 2,000–200,000.
+Other ranges are 1–50 passages, 1–64 concurrent retrievals, 1–100 candidates per
 index and 1–100,000 output tokens when specified.
 
 `query.model_routes` optionally overrides provider, tier, context budget, output

@@ -1457,11 +1457,20 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                                                 r.getLimits().getWeak(), r.getLimits().getSupported()) : null))
                                 .toList());
             }
+            SessionsApi.ModelContext context = null;
+            if (c.hasModelContext()) {
+                var r = c.getModelContext();
+                context = new SessionsApi.ModelContext(r.getWindow(),
+                        r.hasWindowTokens() ? Integer.toUnsignedLong(r.getWindowTokens()) : null,
+                        r.hasEstimate() ? r.getEstimate() : null,
+                        Integer.toUnsignedLong(r.getPassagesSent()), Integer.toUnsignedLong(r.getPassagesOmitted()),
+                        Integer.toUnsignedLong(r.getReservedOutputTokens()));
+            }
             completion = new SessionsApi.TurnCompletion(c.getProvider(), c.getModel(),
                     c.getWasOverride(), c.getText(), unsigned("input_tokens", c.getInputTokens()),
                     unsigned("output_tokens", c.getOutputTokens()),
                     verification, support,
-                    c.hasMultiCollection() ? comparison(c.getMultiCollection()) : null);
+                    c.hasMultiCollection() ? comparison(c.getMultiCollection()) : null, context);
         }
         // Present only when a research profile ran; a legacy turn leaves the
         // message unset and the record member null, matching REST.
@@ -1479,7 +1488,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                 resp.hasCoverage() ? coverage(resp.getCoverage()) : null,
                 // The typed gRPC TurnResponse carries no stage receipts
                 // (IR-3 is REST-first), so execution is always absent here.
-                null, jsonOpt(resp.getFilterJson()), resp.getDocumentsWithoutMetadataLeftOut() ? true : null);
+                null, jsonOpt(resp.getFilterJson()), resp.getDocumentsWithoutMetadataLeftOut() ? true : null,
+                resp.getShortenedStagesCount() == 0 ? null : resp.getShortenedStagesList());
     }
 
     private static SessionsApi.TurnCoverage coverage(Session.TurnCoverage c) {

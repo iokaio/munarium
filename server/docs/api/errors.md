@@ -121,6 +121,16 @@ JSON request returns 413 `invalid-input` with `request.bytes` and the 2097152-by
 limit. A stream can exceed its bound before its full size is known. Use
 [the report](rest.md#server-limits) for numeric values.
 
+An overlong question or collection list gives 400 `invalid-input` with
+`question.bytes`, `query.collections` or `mcp.collections` and the fixed
+bound. A supplied passage set over `answer.sources` or `answer.source_bytes`
+also gives 400. The deployment operator sets those bounds. If even the
+question with its required framing and output reservation exceeds a known
+`contextWindows` value, Server returns 400 before model dispatch. Reduce the
+question or ask the provider administrator to verify that model's window.
+A model reply exceeding `answer.citations` or `answer.bytes` fails provider
+validation. A false quotation still fails the entire checked answer.
+
 ## Problem types
 
 Each slug's row carries a stable anchor, `#problem-<slug>`. The operator console

@@ -25,6 +25,9 @@ pub struct VocabularySearchRequest {
 }
 #[derive(Serialize, ToSchema)]
 pub struct VocabularySearchResponse {
+    /// Retrieval and expansion stages that used a shorter query.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortened_stages: Vec<String>,
     /// The applied restriction. Absent on legacy requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type=Option<Object>)]
@@ -100,7 +103,7 @@ pub async fn search(
     };
     let expanded_query = munarium_retrieval::expand_query(&body.query, &params.query_expansions);
     let prepared = retrieval.prepare_query(&body.query, &params);
-    let (result, _) = retrieval
+    let (result, execution) = retrieval
         .search_documents(
             &scopes[0].id,
             &prepared,
@@ -110,6 +113,11 @@ pub async fn search(
         )
         .await?;
     Ok(Json(VocabularySearchResponse {
+        shortened_stages: crate::model_context::shortened_stages(
+            execution.engine == "postgresql"
+                && crate::model_context::lexical_shortened(&expanded_query),
+            &execution.stages,
+        ),
         documents_without_metadata_left_out: body.filter.as_ref().map(|_| true),
         filter: body.filter,
         result: result.convert(),

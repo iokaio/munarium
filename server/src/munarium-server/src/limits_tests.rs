@@ -64,6 +64,26 @@ async fn limits_follow_the_callers_budget() {
         assert_eq!(row("tokens.turn_completion")["value"], expected);
         assert_eq!(row("tokens.turn_completion")["source"], source);
         assert_eq!(row("upload.bytes")["value"], 268435456);
+        for (name, setting, default, maximum) in [
+            ("answer.sources", "MUNARIUM_ANSWER_MAX_SOURCES", 32, 200),
+            (
+                "answer.source_bytes",
+                "MUNARIUM_ANSWER_MAX_SOURCE_BYTES",
+                100_000,
+                1_048_576,
+            ),
+            ("answer.citations", "MUNARIUM_ANSWER_MAX_CITATIONS", 4, 50),
+            ("answer.bytes", "MUNARIUM_ANSWER_MAX_BYTES", 16_000, 64_000),
+        ] {
+            let chosen = std::env::var(setting)
+                .map(|v| v.parse::<u64>().unwrap())
+                .unwrap_or(default);
+            assert_eq!(row(name)["minimum"], 1);
+            assert_eq!(row(name)["value"], chosen);
+            assert_eq!(row(name)["default"], default);
+            assert_eq!(row(name)["maximum"], maximum);
+            assert_eq!(row(name)["scope"], "deployment");
+        }
         assert_eq!(
             row("requests.reserve")["maximum"],
             row("requests.plane")["value"].as_u64().unwrap() - 1

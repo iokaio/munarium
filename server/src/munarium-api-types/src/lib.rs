@@ -2211,6 +2211,8 @@ pub struct TurnCompletionDto {
     /// Only on completing turns whose pinned runbook opts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multi_collection: Option<MultiCollectionDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_context: Option<ModelContextDto>,
 }
 
 /// A document hit in the context, identified by its turn and index pin.
@@ -2256,6 +2258,21 @@ pub struct MultiCollectionDto {
     pub unverified: u32,
     pub statements: Vec<AttributedStatementDto>,
     pub conflicts: Vec<CollectionConflictDto>,
+}
+
+/// Evidence actually offered to the answering model. No measured usage here.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ModelContextDto {
+    /// "unknown" when no window was declared for this model, otherwise "known".
+    pub window: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_tokens: Option<u32>,
+    /// The fit rule, absent when the window was unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<String>,
+    pub passages_sent: u32,
+    pub passages_omitted: u32,
+    pub reserved_output_tokens: u32,
 }
 
 /// Thresholds are inclusive lower bounds for one enrolled reranker identity.
@@ -2312,6 +2329,9 @@ pub struct TurnVerificationDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct TurnResponse {
+    /// Retrieval and expansion stages that used a shorter query.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortened_stages: Vec<String>,
     pub session_id: String,
     pub ordinal: u32,
     /// Collections actually searched (post access filtering; collections

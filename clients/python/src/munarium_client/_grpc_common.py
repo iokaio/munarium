@@ -585,7 +585,22 @@ def parse_turn_response(resp: Any) -> m.TurnResult:
                 first_pass_violations=list(v.first_pass_violations),
                 violations=list(v.violations),
             )
+        context = c.model_context
         completion = m.TurnCompletion(
+            model_context=(
+                m.ModelContext(
+                    window=context.window,
+                    window_tokens=context.window_tokens
+                    if context.HasField("window_tokens")
+                    else None,
+                    estimate=context.estimate if context.HasField("estimate") else None,
+                    passages_sent=context.passages_sent,
+                    passages_omitted=context.passages_omitted,
+                    reserved_output_tokens=context.reserved_output_tokens,
+                )
+                if c.HasField("model_context")
+                else None
+            ),
             provider=c.provider,
             model=c.model,
             was_override=c.was_override,
@@ -601,6 +616,7 @@ def parse_turn_response(resp: Any) -> m.TurnResult:
             ),
         )
     return m.TurnResult(
+        shortened_stages=list(resp.shortened_stages) or None,
         filter=_json_opt(resp.filter_json),
         documents_without_metadata_left_out=resp.documents_without_metadata_left_out or None,
         session_id=resp.session_id,

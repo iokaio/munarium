@@ -2500,3 +2500,29 @@ fn metadata_filter_is_preserved_by_search_and_both_ask_forms() {
         assert_eq!(p.body.unwrap()["filter"], filter);
     }
 }
+
+#[cfg(test)]
+mod ask_limits {
+    use super::*;
+
+    #[test]
+    fn ask_accepts_larger_scopes_and_counts_utf8_bytes() {
+        let ask = find("ask").unwrap();
+        for (count, extra, accepted) in [(64, "", true), (65, "", false), (64, "a", false)] {
+            let names: Vec<_> = (0..count).map(|i| format!("docs{i}")).collect();
+            let args = json!({"collections": names, "question": "é".repeat(16_000) + extra});
+            let outcome = plan(ask, args.as_object().unwrap());
+            assert_eq!(outcome.is_ok(), accepted);
+            if let Err(error) = outcome {
+                let (limit, bound) = if count > 64 {
+                    ("mcp.collections", "64")
+                } else {
+                    ("question.bytes", "32000")
+                };
+                for expected in [limit, bound, "fixed in Server"] {
+                    assert!(error.detail.contains(expected), "{}", error.detail);
+                }
+            }
+        }
+    }
+}

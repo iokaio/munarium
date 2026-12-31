@@ -7961,6 +7961,17 @@
           "model": {
             "type": "string"
           },
+          "model_context": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelContextDto",
+                "description": "Absent when no model was called."
+              }
+            ]
+          },
           "output_tokens": {
             "type": "integer",
             "format": "int64",
@@ -10046,6 +10057,13 @@
                 "propertyNames": {
                   "type": "string"
                 }
+              },
+              "shortened_stages": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Retrieval and expansion stages that used a shorter query."
               },
               "vocabulary_revisions": {
                 "type": "object",
@@ -13663,6 +13681,52 @@
           }
         }
       },
+      "ModelContextDto": {
+        "type": "object",
+        "description": "Evidence actually offered to the answering model. No measured usage here.",
+        "required": [
+          "window",
+          "passages_sent",
+          "passages_omitted",
+          "reserved_output_tokens"
+        ],
+        "properties": {
+          "estimate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The fit rule, absent when the window was unknown."
+          },
+          "passages_omitted": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "passages_sent": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "reserved_output_tokens": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "window": {
+            "type": "string",
+            "description": "\"unknown\" when no window was declared for this model, otherwise \"known\"."
+          },
+          "window_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "ModelOverrideDto": {
         "type": "object",
         "description": "API-level model override (session turns; validate endpoint uses query\nparams of the same shape). Honored only when the runbook's\nmodels.allowOverrides policy permits the provider.",
@@ -17088,6 +17152,16 @@
           "model": {
             "type": "string"
           },
+          "model_context": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelContextDto"
+              }
+            ]
+          },
           "multi_collection": {
             "oneOf": [
               {
@@ -17842,6 +17916,13 @@
           "session_id": {
             "type": "string"
           },
+          "shortened_stages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Retrieval and expansion stages that used a shorter query."
+          },
           "skipped": {
             "type": "array",
             "items": {
@@ -18324,6 +18405,13 @@
                   "null"
                 ],
                 "description": "The applied restriction. Absent on legacy requests."
+              },
+              "shortened_stages": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Retrieval and expansion stages that used a shorter query."
               },
               "vocabulary_revision": {
                 "type": "integer",

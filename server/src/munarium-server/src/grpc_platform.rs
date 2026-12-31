@@ -209,6 +209,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
         .map_err(|e| e.into_status())?;
         let resp = covered.turn;
         let mut response = Response::new(pb::TurnResponse {
+            shortened_stages: resp.shortened_stages,
             filter_json: covered
                 .filter
                 .as_ref()
@@ -336,6 +337,14 @@ impl pb::session_service_server::SessionService for SessionSvc {
                             })
                             .collect(),
                     }
+                }),
+                model_context: c.model_context.map(|r| pb::ModelContext {
+                    window: r.window,
+                    window_tokens: r.window_tokens,
+                    estimate: r.estimate,
+                    passages_sent: r.passages_sent,
+                    passages_omitted: r.passages_omitted,
+                    reserved_output_tokens: r.reserved_output_tokens,
                 }),
                 statement_support: c.statement_support.map(|s| pb::StatementSupport {
                     mode: s.mode,

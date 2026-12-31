@@ -125,6 +125,13 @@ limitations; the complete API client closes those gaps on Server 1.2. Matrix
 client compatibility is recorded in
 [matrix/clients](../matrix/clients/README.md#compatibility).
 
+In the source clients, read `model_context` on the session completion and
+`shortened_stages` on the turn. Java exposes `modelContext` and
+`shortenedStages`, and .NET exposes `ModelContext` and `ShortenedStages`.
+Older servers may omit these fields. The complete API clients carry the
+[answer and search fields](../server/docs/api/rest.md#questions-passages-and-citations)
+in the JSON response.
+
 For Server's [platform authority profile](../server/docs/reference/platform-stage1.md), the
 complete API clients accept application-configured mTLS transports. Use Python's
 `http_client=` or `channel=`, Rust's `rest_with_client` or `grpc_with_channel`, .NET's

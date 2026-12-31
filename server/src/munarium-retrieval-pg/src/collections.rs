@@ -20,6 +20,30 @@ use pgvector::Vector;
 use sqlx::Row;
 use std::collections::HashSet;
 
+/// PostgreSQL ignores words of 2,047 bytes or more. Preserve subsequent
+/// words and whitespace, and never split a UTF-8 character. Apply only to
+/// lexical SQL inputs, never to stored questions, prompts or embeddings.
+pub fn lexical_text(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let mut result = String::new();
+    let mut copied = 0;
+    let mut start = 0;
+    for part in text.split_inclusive(char::is_whitespace) {
+        let word = part.trim_end();
+        if word.len() > 2046 {
+            result.push_str(&text[copied..start + word.floor_char_boundary(2046)]);
+            copied = start + word.len();
+        }
+        start += part.len();
+    }
+    if copied == 0 {
+        Cow::Borrowed(text)
+    } else {
+        result.push_str(&text[copied..]);
+        Cow::Owned(result)
+    }
+}
+
 /// Build the "at least two of these lexemes" tsquery: the OR of every pair
 /// ANDed, over the normalized lexemes of a query (as `plainto_tsquery`
 /// prints them, quotes included). With fewer than two lexemes there is no
@@ -1612,8 +1636,8 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(&index_id)
-        .bind(query)
-        .bind(expanded_query)
+        .bind(lexical_text(query).as_ref())
+        .bind(lexical_text(expanded_query).as_ref())
         .bind(expansion_weight)
         .bind(prepared.lexical_candidates)
         .bind(&demotions_json)
@@ -1785,7 +1809,7 @@ impl PgRetrieval {
             return Ok(Vec::new());
         }
         let printed: String = sqlx::query_scalar("SELECT plainto_tsquery('english', $1)::text")
-            .bind(text)
+            .bind(lexical_text(text).as_ref())
             .fetch_one(&self.pool)
             .await
             .map_err(storage_err)?;
@@ -2464,6 +2488,18 @@ mod tests {
             .unwrap();
         let expected = 0.5 / 61.0 + 1.0 / 80.0;
         assert!((narrative_top - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn long_words_are_shortened_only_in_lexical_text() {
+        let full = "orchid nebula   ".repeat(2_000);
+        assert_eq!(lexical_text(&full), full);
+        assert_eq!(lexical_text(&"a".repeat(2047)), "a".repeat(2046));
+        let text = format!("first  {}\nlast", "é".repeat(15_990));
+        assert_eq!(
+            lexical_text(&text),
+            format!("first  {}\nlast", "é".repeat(1023))
+        );
     }
 
     #[test]

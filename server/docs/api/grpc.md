@@ -76,6 +76,13 @@ as `GET /v1/capabilities`, scoped to the calling tenant and answering replica.
 bearer and user metadata. Decode the body as [GET /v1/limits](rest.md#server-limits)
 JSON. Older replicas can return `UNIMPLEMENTED`.
 
+`QueryCollections`, `ComposeAnswer` and `SearchCollection` carry the
+[REST response fields](rest.md#questions-passages-and-citations) in their JSON
+bodies. For a typed session turn, read `TurnResponse.shortened_stages` and
+`TurnCompletion.model_context` (field 10). Older servers omit this field.
+Field 9 remains `TurnCompletion.multi_collection`.
+An absent `window_tokens` means the window is unknown.
+
 ## Answer feedback and vocabulary proposals
 
 `ServerApiService` exposes `CreateAnswerFeedback`, `ListAnswerFeedback`,

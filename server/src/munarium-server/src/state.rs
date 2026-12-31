@@ -126,6 +126,7 @@ pub(crate) fn compiled_engines() -> Vec<String> {
 pub struct AppState {
     pub config: Config,
     pub installation: crate::recovery_epoch::Installation,
+    pub(crate) answer_limits: crate::answers_api::AnswerLimits,
     pub(crate) curation: crate::curation::Records,
     pub platform: Option<crate::platform_api::PlatformRuntime>,
     stores: StoreRegistry,
@@ -874,6 +875,7 @@ impl AppState {
             matrix_breaker,
             config,
             stores,
+            answer_limits: crate::answers_api::AnswerLimits::from_env()?,
             curation: crate::curation::Records::from_env()?,
             idem: Mutex::new(HashMap::new()),
             shapes: munarium_shapes::ShapeRegistry::default(),

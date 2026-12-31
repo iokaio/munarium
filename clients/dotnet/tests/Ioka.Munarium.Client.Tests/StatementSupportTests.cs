@@ -35,6 +35,27 @@ public class StatementSupportTests
     }
 
     [Fact]
+    public void ModelContextMatchesRest()
+    {
+        var turn = new Mmp.V1.TurnResponse { Completion = new Mmp.V1.TurnCompletion() };
+        Assert.Null(GrpcTransport.ToTurnResult(turn).Completion!.ModelContext);
+        turn.ShortenedStages.Add("lexical");
+        Assert.Equal("lexical", Assert.Single(GrpcTransport.ToTurnResult(turn).ShortenedStages));
+        turn.Completion.ModelContext = new Mmp.V1.ModelContext
+        {
+            Window = "known", WindowTokens = 8192, Estimate = "utf8_bytes_plus_32",
+            PassagesSent = 2, PassagesOmitted = 1, ReservedOutputTokens = 1024,
+        };
+        var rest = JsonSerializer.Deserialize<TurnCompletion>("""
+            {"provider":"fixture","model":"fixed","text":"Example.","model_context":{
+            "window":"known","window_tokens":8192,"estimate":"utf8_bytes_plus_32",
+            "passages_sent":2,"passages_omitted":1,"reserved_output_tokens":1024}}
+            """)!.ModelContext;
+        Assert.NotNull(rest);
+        Assert.Equal(rest, GrpcTransport.ToTurnResult(turn).Completion!.ModelContext);
+    }
+
+    [Fact]
     public void OptionalReceiptMatchesRest()
     {
         var turn = new Mmp.V1.TurnResponse { Completion = new Mmp.V1.TurnCompletion() };

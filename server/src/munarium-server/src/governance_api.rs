@@ -627,3 +627,28 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod larger_queries {
+    use super::*;
+
+    #[test]
+    fn expanded_query_policy_preserves_defaults_and_explicit_values() {
+        let mut policy = CollectionGovernance::default();
+        assert_eq!(policy.query.max_passages, 24);
+        assert_eq!(policy.query.max_context_characters, 60_000);
+        assert_eq!(policy.query.candidates_per_index, 12);
+        for (passages, chars, candidates, accepted) in [
+            (32, 100_000, 50, true),
+            (50, 200_000, 100, true),
+            (51, 200_000, 100, false),
+            (50, 200_001, 100, false),
+            (50, 200_000, 101, false),
+        ] {
+            policy.query.max_passages = passages;
+            policy.query.max_context_characters = chars;
+            policy.query.candidates_per_index = candidates;
+            assert_eq!(validate(&policy, None).is_ok(), accepted);
+        }
+    }
+}

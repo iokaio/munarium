@@ -21,6 +21,14 @@ for registry availability, digests and public signing instructions. The detailed
   read per capability use. Only HS256 accepts `MUNARIUM_TOKEN_REVOCATION_CHECK=false`.
   Keep existing HS256 and static credentials through the 1.7.x rollout. Upgrade
   every serving replica before enabling Ed25519 signing.
+- Query, answers, vocabulary search and MCP accept questions up to 32,000
+  UTF-8 bytes. Query and MCP collection requests accept up to 64 collections.
+  [Higher passage and checked-answer limits](docs/api/rest.md#questions-passages-and-citations)
+  are opt-in. Spending defaults stay the same. An optional model window
+  lets Server omit whole passages and report how many it sent. Session
+  clients also expose the affected retrieval stages.
+- Session verification now accepts valid sealed-row citations and typed
+  assertions, including on models with no declared context window.
 
 - Server validates tokens with `jsonwebtoken` 10.4.0, which refuses a
   wrongly typed `exp` or `nbf`

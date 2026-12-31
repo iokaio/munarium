@@ -351,6 +351,7 @@ impl InferenceRuntime {
             config: config.doc.metadata.name.clone(),
             budgets: config.doc.spec.budgets.clone(),
             max_attempts: profile.max_attempts(),
+            request_bytes: profile.max_request_bytes(),
             purpose,
             caller: caller.to_string(),
             collection_ids: collection_id
@@ -574,6 +575,7 @@ struct Metered {
     config: String,
     budgets: munarium_providers::Budgets,
     max_attempts: u32,
+    request_bytes: usize,
     purpose: Purpose,
     caller: String,
     collection_ids: Vec<String>,
@@ -813,6 +815,10 @@ fn estimate_units(bytes: usize) -> u64 {
 
 #[async_trait::async_trait]
 impl InferenceEndpoint for Metered {
+    fn query_request_bytes(&self) -> Option<usize> {
+        Some(self.request_bytes)
+    }
+
     async fn embed(
         &self,
         call: EmbedCall<'_>,
@@ -862,6 +868,7 @@ impl InferenceEndpoint for Metered {
             config: self.config.clone(),
             budgets: self.budgets.clone(),
             max_attempts: self.max_attempts,
+            request_bytes: self.request_bytes,
             purpose: self.purpose,
             caller: self.caller.clone(),
             collection_ids: collections.to_vec(),

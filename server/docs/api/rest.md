@@ -374,6 +374,52 @@ after resource protections and replica compatibility checks. Spending,
 identity, answer and shared resource changes require review. This report
 changes no settings. See [refusals](errors.md#limit-refusals).
 
+### Questions, passages and citations
+
+Supply a nonempty question of up to 32,000 UTF-8 bytes to the query, answers
+and vocabulary search endpoints or MCP `ask`. Query and collection-based MCP
+requests take up to 64 collections. Each collection still requires access.
+More collections can increase elapsed time. The query still searches 20
+indexes at once by default. The session default remains four.
+
+| Limit | Default | Maximum | Who chooses the value |
+| --- | ---: | ---: | --- |
+| `query.passages` | 24 | 50 | Collection publisher |
+| `query.context_chars` | 60,000 | 200,000 | Collection publisher |
+| `query.candidates` | 12 | 100 | Collection publisher |
+| `answer.sources` | 32 | 200 | Operator via `MUNARIUM_ANSWER_MAX_SOURCES` |
+| `answer.source_bytes` | 100,000 | 1,048,576 | Operator via `MUNARIUM_ANSWER_MAX_SOURCE_BYTES` |
+| `answer.citations` | 4 | 50 | Operator via `MUNARIUM_ANSWER_MAX_CITATIONS` |
+| `answer.bytes` | 16,000 | 64,000 | Operator via `MUNARIUM_ANSWER_MAX_BYTES` |
+
+Each of the four checked-answer settings has a minimum of 1. Server refuses
+to start with a zero limit and names the setting in the error.
+
+The two source limits apply to supplied passages on `/v1.2/answers`. The
+last two rows apply to checked answers on both `/v1.2/query` and
+`/v1.2/answers`. Each quote must occur in the cited passage. Answer bytes
+measure the narrative. Source bytes measure the sum of the passage texts.
+The whole JSON request must also fit `request.bytes`, including escaping
+and metadata. The [query policy](../guides/collection-vocabularies.md)
+measures serialized passage bytes for `query.context_chars`.
+
+A session turn has no citation limit of its own. It keeps its nonempty
+question check and its runbook budgets. See [sentence support](../guides/statement-support.md).
+An answer or session completion includes `model_context` with the numbers
+of passages sent and omitted, the output reservation and the
+[window rule](../tokenbudgets.md#model-context-windows). Retrieval can also
+return `shortened_stages`. See [sizing](../guides/retrieval-sizing.md#long-questions).
+Older responses can omit both fields.
+
+**Rolling upgrade.** Keep requests and configuration within the older
+replicas' limits until every replica has been updated. An older replica
+rejects questions over 8,000 bytes on these routes, more than 32 query
+collections or 16 MCP collections, and policies above 32 passages or 100,000
+context bytes. It still enforces the four checked-answer defaults above
+and cannot honor higher settings. Enable larger values and model windows
+only after the upgrade. Larger requests can cost more. Their effect on
+answer quality has not been measured.
+
 ## Answer feedback and vocabulary proposals
 
 Use these append-only records to report a problem or suggest a change. Both

@@ -107,7 +107,8 @@ pub fn check_quotes(answer: &str, served_texts: &[&str]) -> Vec<String> {
 
 /// `verify_citations`, in the server's own vocabulary: every
 /// bracketed label containing '/' must be a served `collection/chunk_id`
-/// label or a served source path. Returns the unserved citations. Bracketed
+/// label or a served source path. Sealed row identifiers go to
+/// [`check_evidence_citations`] in the same pass. Bracketed
 /// tokens WITHOUT a '/' (e.g. "[sic]", "[1]") are not citations here and
 /// pass — the check never guesses.
 pub fn check_citations(answer: &str, served_labels: &[&str]) -> Vec<String> {
@@ -118,7 +119,7 @@ pub fn check_citations(answer: &str, served_labels: &[&str]) -> Vec<String> {
         let Some(close) = after.find(']') else { break };
         let token = after[..close].trim();
         if token.contains('/')
-            && !token.is_empty()
+            && parse_evidence_ref(token).is_none()
             && !token.contains('\n')
             && !served_labels.contains(&token)
         {
@@ -374,25 +375,29 @@ pub fn check_evidence_citations(answer: &str, served: &[ServedEvidence]) -> Vec<
 /// The fence an assertions block is carried in.
 const ASSERTIONS_FENCE: &str = "```assertions";
 
-/// Extract the assertions block, when the answer carries one.
+/// Separate the prose from a parsed assertions block. JSON strings inside
+/// the block are values and references, not prose quotes or document labels.
 ///
 /// Its own fence, so it never collides with prose or with a JSON answer the
 /// runbook already expects.
 ///
-/// `Ok(empty)` when the answer carries no block; `Err` when it carries one
+/// With no block the entire answer is prose. Return an error for a block
 /// that does not parse. The two used to collapse into "no assertions", which
 /// made the answer most likely to be wrong — the model TRIED to state its
 /// derivations and produced junk — indistinguishable from one that made no
 /// claims, so the corrective retry never fired on it.
-pub fn extract_assertions(answer: &str) -> Result<Vec<TypedAssertion>, String> {
-    let Some(start) = answer.find(ASSERTIONS_FENCE) else {
-        return Ok(Vec::new());
+pub fn extract_assertions(
+    answer: &str,
+) -> Result<(std::borrow::Cow<'_, str>, Vec<TypedAssertion>), String> {
+    let Some((before, body)) = answer.split_once(ASSERTIONS_FENCE) else {
+        return Ok((answer.into(), Vec::new()));
     };
-    let body = &answer[start + ASSERTIONS_FENCE.len()..];
-    let Some(end) = body.find("```") else {
+    let Some((block, after)) = body.split_once("```") else {
         return Err("assertions block is not closed".into());
     };
-    serde_json::from_str(body[..end].trim()).map_err(|e| format!("block does not parse: {e}"))
+    let assertions =
+        serde_json::from_str(block.trim()).map_err(|e| format!("block does not parse: {e}"))?;
+    Ok((format!("{before}\n{after}").into(), assertions))
 }
 
 /// Check every assertion against what was actually served.
@@ -507,7 +512,7 @@ mod s34_tests {
             r#""evidence_refs":["evidence/ev-1#r0001"]}]"#,
             "\n```\n"
         );
-        let a = extract_assertions(answer).expect("a well-formed block parses");
+        let (_, a) = extract_assertions(answer).expect("a well-formed block parses");
         assert_eq!(a.len(), 1);
         assert_eq!(a[0].value, "900000.50");
         assert_eq!(a[0].unit.as_deref(), Some("EUR"));
@@ -560,8 +565,30 @@ mod s34_tests {
     }
 
     #[test]
+    fn prose_on_both_sides_of_assertions_still_needs_support() {
+        let answer = concat!(
+            "[docs/missing] [evidence/ev-1#r0001]\n```assertions\n",
+            r#"[{"value":"900000.50","evidence_refs":["evidence/ev-1#r0001"]}]"#,
+            "\n```\n\"This was never in the documents\" [evidence/ev-1#missing]",
+        );
+        let (prose, assertions) = extract_assertions(answer).unwrap();
+        assert!(check_assertions(&assertions, &served()).is_empty());
+        assert_eq!(check_citations(&prose, &[]), ["docs/missing"]);
+        assert_eq!(
+            check_evidence_citations(&prose, &served()),
+            ["evidence/ev-1#missing"]
+        );
+        assert_eq!(
+            check_quotes(&prose, &[]),
+            ["This was never in the documents"]
+        );
+    }
+
+    #[test]
     fn an_answer_with_no_assertions_block_yields_none_and_passes() {
-        assert!(extract_assertions("just prose").unwrap().is_empty());
+        let (prose, assertions) = extract_assertions("just prose").unwrap();
+        assert_eq!(prose, "just prose");
+        assert!(assertions.is_empty());
         assert!(check_assertions(&[], &served()).is_empty());
     }
 

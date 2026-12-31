@@ -86,7 +86,8 @@ pub use merge::{merge_hits, merge_hits_weighted};
 /// Pure functions with no SQL in them, re-exported here so Server names ONE
 /// retrieval crate rather than two.
 pub use munarium_retrieval_pg::{
-    expand_query, number_query_digits, pairs_tsquery, select_collection_indices, tsquery_lexemes,
+    expand_query, lexical_text, number_query_digits, pairs_tsquery, select_collection_indices,
+    tsquery_lexemes,
 };
 
 /// Which versions a scope must be able to serve, and why. Re-exported so

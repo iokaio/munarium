@@ -223,6 +223,10 @@ pub(crate) mod values {
     }
 
     numbers! {
+        ANSWER_MAX_SOURCES: u64,
+        ANSWER_MAX_SOURCE_BYTES: u64,
+        ANSWER_MAX_CITATIONS: u64,
+        ANSWER_MAX_BYTES: u64,
         CURATION_MAX_RECORDS: usize,
         CURATION_MAX_TEXT_BYTES: usize,
         CURATION_MAX_RECORD_BYTES: usize,

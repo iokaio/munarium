@@ -586,6 +586,13 @@ async fn complete_guarded(
             .unwrap_or_default()
             .prepare(&mut input)?;
     }
+    // Recheck the effective route and every retry before rate or spend reservations.
+    crate::model_context::Window::for_model(&entry.doc.spec, &input.model, input.max_tokens)
+        .check(
+            input.system.as_deref().unwrap_or_default(),
+            &input.prompt,
+            schema.as_ref(),
+        )?;
     let estimate =
         munarium_core::provider::CompletionEstimate::for_request(&input, schema.as_ref())?;
     let estimated_units = estimate.total()?;

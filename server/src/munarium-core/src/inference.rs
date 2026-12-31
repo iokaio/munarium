@@ -235,6 +235,12 @@ pub struct RerankReply {
 /// [`validate_rerank`]; the coordinator trusts nothing else about them.
 #[async_trait::async_trait]
 pub trait InferenceEndpoint: Send + Sync {
+    /// Encoded request bound for retrieval queries. Indexing and statement
+    /// support retain their separate, whole-document admission rules.
+    fn query_request_bytes(&self) -> Option<usize> {
+        None
+    }
+
     async fn embed(&self, call: EmbedCall<'_>) -> Result<EmbedReply, InferenceFailure>;
     async fn rerank(&self, call: RerankCall<'_>) -> Result<RerankReply, InferenceFailure>;
 

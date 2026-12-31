@@ -58,6 +58,12 @@ and a `conflicts` array. Each side names a served `citation_id` and copies a
 `quote`. A plain narrative still gets statement attribution. Server checks
 only the final attempt after retries. No extra search or model call is needed.
 
+With a [declared model window](../tokenbudgets.md#model-context-windows),
+Server includes the comparison instructions when fitting the prompt.
+A retrieved passage omitted from the prompt cannot support a statement,
+a citation or either side of a conflict. Read `completion.model_context`
+to see how many passages reached the model.
+
 Bracketed citation IDs and unambiguous source paths can identify statements.
 A conflict requires the full document citation ID on each side. Server checks
 each quotation as an exact, nonblank substring of that hit at the served pin.

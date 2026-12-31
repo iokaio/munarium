@@ -208,6 +208,21 @@ fn completion_prompt(template: &str, context: &str, query: &str) -> String {
     rendered
 }
 
+fn expansion_text(
+    query: &str,
+    max_terms: usize,
+    window: crate::model_context::Window,
+) -> Result<&str> {
+    let Some(room) = window.prefix_room(&model_expansion_prompt("", max_terms))? else {
+        return Ok(query);
+    };
+    let text = &query[..query.floor_char_boundary(room)];
+    if text.trim().is_empty() {
+        window.check("", &model_expansion_prompt(query, max_terms), None)?;
+    }
+    Ok(text)
+}
+
 fn model_expansion_prompt(query: &str, max_terms: usize) -> String {
     format!(
         "Generate up to {max_terms} generic lexical variants that may occur in documents \
@@ -264,6 +279,7 @@ fn parse_model_expansion(text: &str, query: &str, max_terms: usize) -> Result<Ve
 /// provider/model/token facts the turn reports on its `expansion` progress
 /// event (a paid step must be visible to the caller, not only to the log).
 struct ModelExpansion {
+    shortened: bool,
     terms: Vec<String>,
     provider: String,
     model: String,
@@ -315,13 +331,27 @@ async fn expand_query_with_model(
                 .query_expansion
         }
     };
+    let entry = state
+        .providers
+        .resolve(state, tenant, &resolved.provider_name, None)
+        .await?;
+    let tier = resolved
+        .tier
+        .as_deref()
+        .map(munarium_providers::ModelTier::parse)
+        .transpose()
+        .map_err(KernelError::InvalidInput)?;
+    let model =
+        munarium_providers::resolve_complete_model(&entry.doc.spec, resolved.model.clone(), tier)?;
+    let window = crate::model_context::Window::for_model(&entry.doc.spec, &model, budget);
+    let question = expansion_text(&req.query, spec.max_terms, window)?;
     let response = crate::providers_api::op_complete(
         state,
         tenant,
         store.as_ref(),
         &resolved.provider_name,
         dto::CompleteRequest {
-            prompt: Some(model_expansion_prompt(&req.query, spec.max_terms)),
+            prompt: Some(model_expansion_prompt(question, spec.max_terms)),
             system: None,
             model: resolved.model,
             tier: resolved.tier,
@@ -340,6 +370,7 @@ async fn expand_query_with_model(
         "runbook model query expansion completed"
     );
     Ok(ModelExpansion {
+        shortened: question.len() != req.query.len(),
         terms,
         provider: response.provider,
         model: response.model,
@@ -684,6 +715,11 @@ pub(crate) fn coverage(
     }
 }
 
+// A reporting turn may discover a partial read after paid retrieval.
+// Reserve the mandatory warning in the initial fit, even if there will
+// be no room to list member names alongside it.
+const PARTIAL_NOTICE: &str = "\n[coverage notice] Partial read. Do not claim absence or exhaustive coverage. Say the answer is partial.\n";
+
 /// The coverage notice appended to a completion's context when a member is
 /// unavailable. It names only members the session can see, carries no
 /// content, and states the claims the answer must not make.
@@ -787,6 +823,7 @@ async fn search_collections_bounded(
 /// in their original order.
 #[derive(Default)]
 pub(crate) struct DocumentRetrieval {
+    pub shortened_stages: Vec<String>,
     pub merged: Vec<(String, munarium_core::retrieval::SearchHit)>,
     pub hits: Vec<dto::TurnHitDto>,
     pub envelopes: Vec<dto::CollectionEnvelopeDto>,
@@ -798,6 +835,24 @@ pub(crate) struct DocumentRetrieval {
     /// Enrolled members' inference stage receipts (IR-3), each naming its
     /// collection. Empty when no member is enrolled.
     pub stages: Vec<dto::SearchStageDto>,
+}
+
+// In the pair predicate each operand appears n-1 times. PostgreSQL limits
+// the operand strings to less than 1 MiB. Replace two enclosing quotes
+// with one terminator, counting any escapes conservatively. Ranking still
+// sees all the lexical input.
+fn fit_candidate_pairs(params: &mut SearchParams) -> bool {
+    if params.minimum_should_match >= 2 {
+        let mut bytes = 0;
+        for (i, term) in params.query_lexemes.iter().enumerate() {
+            bytes += term.len().saturating_sub(1);
+            if bytes * i >= 1 << 20 {
+                params.query_lexemes.truncate(i);
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(crate) async fn retrieve_documents(
@@ -827,6 +882,8 @@ pub(crate) async fn retrieve_documents(
             .assert_scope_readable("collection", &info.id)
             .await?;
     }
+    let mut expansion_shortened = false;
+    let mut pairs_shortened = false;
     let final_top_k = req
         .top_k
         .map(|value| value as usize)
@@ -912,6 +969,7 @@ pub(crate) async fn retrieve_documents(
         // probe; each collection derives its own candidate predicate from it.
         probe_params.query_lexemes = retrieval.query_lexemes(&effective_query).await?;
         probe_params.minimum_should_match = retrieval_spec.minimum_should_match;
+        pairs_shortened |= fit_candidate_pairs(&mut probe_params);
         probe_params.stop_term_fraction = retrieval_spec.stop_term_fraction;
         // Bounded fan-out; a `probe` event streams per collection as it
         // completes so the response carries bytes from the first result.
@@ -1046,6 +1104,7 @@ pub(crate) async fn retrieve_documents(
     if let Some(expansion) = &retrieval_spec.model_query_expansion {
         match expand_query_with_model(state, tenant, doc, req, expansion).await {
             Ok(result) => {
+                expansion_shortened = result.shortened;
                 emit(
                     progress,
                     dto::TurnProgressEvent::Expansion {
@@ -1084,13 +1143,11 @@ pub(crate) async fn retrieve_documents(
     // The deep search normalizes the EXPANDED query so the generated variants
     // count toward the two-term requirement; each selected collection then
     // drops its own stop terms and builds its candidate predicate.
-    params.query_lexemes = retrieval
-        .query_lexemes(&munarium_retrieval::expand_query(
-            &effective_query,
-            &params.query_expansions,
-        ))
-        .await?;
+    let lexical_query =
+        munarium_retrieval::expand_query(&effective_query, &params.query_expansions);
+    params.query_lexemes = retrieval.query_lexemes(&lexical_query).await?;
     params.minimum_should_match = retrieval_spec.minimum_should_match;
+    pairs_shortened |= fit_candidate_pairs(&mut params);
     params.stop_term_fraction = retrieval_spec.stop_term_fraction;
 
     // Full per-collection search; collections without an active index are
@@ -1285,8 +1342,18 @@ pub(crate) async fn retrieve_documents(
         .iter()
         .filter_map(|name| members.remove(name))
         .collect();
-    let stages = read
-        .receipts()
+    let receipts = read.receipts();
+    let mut shortened_stages = crate::model_context::shortened_stages(
+        crate::model_context::lexical_shortened(&lexical_query),
+        &receipts,
+    );
+    if expansion_shortened {
+        shortened_stages.push("query_expansion".into());
+    }
+    if pairs_shortened {
+        shortened_stages.push("lexical_pairs".into());
+    }
+    let stages = receipts
         .iter()
         .map(|receipt| {
             let mut stage = crate::rest::stage_dto(receipt);
@@ -1301,6 +1368,7 @@ pub(crate) async fn retrieve_documents(
         })
         .collect();
     Ok(DocumentRetrieval {
+        shortened_stages,
         merged,
         hits,
         envelopes,
@@ -1481,6 +1549,76 @@ pub async fn op_turn_covered(
         }
     }
 
+    // Include the comparison instructions in the same prompt at preflight,
+    // when choosing a coverage notice and when fitting whole passages.
+    let render = |template: &str, context: &str| {
+        let mut prompt = completion_prompt(template, context, &req.query);
+        if multi {
+            prompt.push_str(crate::multi_collection::INSTRUCTIONS);
+        }
+        prompt
+    };
+    // Resolve and check the empty-evidence prompt before model expansion,
+    // intent classification, or any paid retrieval or completion attempt.
+    let completion = if req.complete.unwrap_or(false) {
+        let template = doc
+            .spec
+            .completion
+            .as_ref()
+            .map(|c| c.prompt_template.clone())
+            .ok_or_else(|| {
+                KernelError::InvalidInput(
+                    "this runbook declares no completion step (spec.completion)".into(),
+                )
+            })?;
+        let resolved = resolve_turn_model(&doc, "completion", &req)?;
+        let base_budget = match doc.spec.completion.as_ref().and_then(|c| c.max_tokens) {
+            Some(declared) => declared,
+            // The tenant's replacement over the process defaults
+            // (`/v1/max-tokens`, max_tokens_api.rs).
+            None => {
+                state
+                    .max_tokens
+                    .effective(state, tenant)
+                    .await?
+                    .turn_completion
+            }
+        };
+        let entry = state
+            .providers
+            .resolve(state, tenant, &resolved.provider_name, None)
+            .await?;
+        let tier = resolved
+            .tier
+            .as_deref()
+            .map(munarium_providers::ModelTier::parse)
+            .transpose()
+            .map_err(KernelError::InvalidInput)?;
+        let model = munarium_providers::resolve_complete_model(
+            &entry.doc.spec,
+            resolved.model.clone(),
+            tier,
+        )?;
+        let window = crate::model_context::Window::for_model(&entry.doc.spec, &model, base_budget);
+        if window.tokens.is_some() {
+            window.check(
+                munarium_core::model_evidence::INSTRUCTIONS,
+                &render(
+                    &template,
+                    if req.collection_availability == Some(dto::CollectionAvailabilityDto::Report) {
+                        PARTIAL_NOTICE
+                    } else {
+                        ""
+                    },
+                ),
+                None,
+            )?;
+        }
+        Some((template, resolved, window))
+    } else {
+        None
+    };
+
     let (
         merged,
         hits,
@@ -1489,12 +1627,14 @@ pub async fn op_turn_covered(
         skipped,
         members,
         stages,
+        shortened_stages,
         hierarchy_dto,
         hierarchy_context,
         hierarchy_blocks,
     ) = match profile {
         None => {
             let DocumentRetrieval {
+                shortened_stages,
                 merged,
                 hits,
                 envelopes,
@@ -1524,7 +1664,17 @@ pub async fn op_turn_covered(
                 ));
             }
             (
-                merged, hits, envelopes, searched, skipped, members, stages, None, None, None,
+                merged,
+                hits,
+                envelopes,
+                searched,
+                skipped,
+                members,
+                stages,
+                shortened_stages,
+                None,
+                None,
+                None,
             )
         }
         Some(profile) => {
@@ -1616,6 +1766,7 @@ pub async fn op_turn_covered(
                 docs.skipped,
                 docs.members,
                 docs.stages,
+                docs.shortened_stages,
                 Some(crate::evidence_hierarchy::decision_to_dto(
                     &outcome.decision,
                 )),
@@ -1633,18 +1784,8 @@ pub async fn op_turn_covered(
     let mut completion_dto = None;
     let mut completion_audit = None;
     let mut support_refusal = None;
-    if req.complete.unwrap_or(false) {
-        let template = doc
-            .spec
-            .completion
-            .as_ref()
-            .map(|c| c.prompt_template.clone())
-            .ok_or_else(|| {
-                KernelError::InvalidInput(
-                    "this runbook declares no completion step (spec.completion)".into(),
-                )
-            })?;
-        let resolved = resolve_turn_model(&doc, "completion", &req)?;
+    if let Some((template, resolved, window)) = completion {
+        let base_budget = window.output;
         emit(
             &progress,
             dto::TurnProgressEvent::Model {
@@ -1680,15 +1821,42 @@ pub async fn op_turn_covered(
                 context.push_str(&entry);
             }
         }
-        // C1: a partial read tells the model what it cannot claim. Appended
-        // only when a member is unavailable, so a complete or v1.4 turn's
-        // prompt is unchanged.
-        if let Some(notice) = coverage.as_ref().and_then(coverage_notice) {
-            context.push_str(&notice);
+        // Each document or non-document evidence envelope occupies one
+        // complete JSON line. Keep the coverage warning outside the ranking.
+        let notice = coverage
+            .as_ref()
+            .and_then(coverage_notice)
+            .unwrap_or_default();
+        let notice = if !notice.is_empty()
+            && window.tokens.is_some()
+            && window
+                .check(
+                    munarium_core::model_evidence::INSTRUCTIONS,
+                    &render(&template, &notice),
+                    None,
+                )
+                .is_err()
+        {
+            PARTIAL_NOTICE
+        } else {
+            &notice
+        };
+        let mut ends = vec![0];
+        if template.contains("{context}") {
+            ends.extend(context.match_indices('\n').map(|(offset, _)| offset + 1));
+            if !context.ends_with('\n') && !context.is_empty() {
+                ends.push(context.len());
+            }
         }
-        let mut prompt = completion_prompt(&template, &context, &req.query);
-        if multi {
-            prompt.push_str(crate::multi_collection::INSTRUCTIONS);
+        let (prompt, mut receipt) = window.fit(
+            munarium_core::model_evidence::INSTRUCTIONS,
+            None,
+            ends.len() - 1,
+            |n| render(&template, &format!("{}{notice}", &context[..ends[n]])),
+        )?;
+        context.truncate(ends[receipt.passages_sent as usize]);
+        if hierarchy_context.is_none() {
+            receipt.passages_omitted = (merged.len() as u32).saturating_sub(receipt.passages_sent);
         }
         let store = state.store_for(tenant).await?;
         let complete = |p: String, budget: u32| {
@@ -1697,6 +1865,16 @@ pub async fn op_turn_covered(
             let model = resolved.model.clone();
             let tier = resolved.tier.clone();
             async move {
+                if budget > base_budget
+                    && (crate::model_context::Window {
+                        output: budget,
+                        ..window
+                    })
+                    .check(munarium_core::model_evidence::INSTRUCTIONS, &p, None)
+                    .is_err()
+                {
+                    return Err(KernelError::Provider("completion exhausted its output budget and the retry would exceed the model window".into()));
+                }
                 crate::providers_api::op_complete(
                     state,
                     tenant,
@@ -1716,24 +1894,9 @@ pub async fn op_turn_covered(
                 .await
             }
         };
-        // Runbook override first (`completion.maxTokens`, 2026-09-01 — added
-        // when z-ai/glm-5.3's always-on reasoning exhausted the default AND
-        // its 4x retry on a hard question, returning empty text), engine
-        // default second. The retry below stays 4x whichever won.
-        let base_budget = match doc.spec.completion.as_ref().and_then(|c| c.max_tokens) {
-            Some(declared) => declared,
-            // The tenant's replacement over the process defaults
-            // (`/v1/max-tokens`, max_tokens_api.rs).
-            None => {
-                state
-                    .max_tokens
-                    .effective(state, tenant)
-                    .await?
-                    .turn_completion
-            }
-        };
         let completed = complete_turn_answer(&complete, &prompt, base_budget, &progress).await?;
         let budget = completed.budget;
+        receipt.reserved_output_tokens = budget;
         let mut completion_attempt = completed.attempt;
         let mut total_in = completed.input_tokens;
         let mut total_out = completed.output_tokens;
@@ -1757,33 +1920,56 @@ pub async fn op_turn_covered(
             .as_ref()
             .and_then(|c| c.verification.clone());
         if let Some(vspec) = vspec.filter(|v| v.quotes || v.citations) {
-            let served_texts: Vec<&str> = merged.iter().map(|(_, h)| h.text.as_str()).collect();
-            let mut served_labels: Vec<String> = merged
-                .iter()
+            // Preserve existing verification on an unknown window. When
+            // fitting a known window, omitted evidence cannot support a reply.
+            let sent = window.tokens.map(|_| {
+                context
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .filter_map(|v| v["citation_id"].as_str().map(str::to_owned))
+                    .collect::<std::collections::HashSet<_>>()
+            });
+            let served = merged.iter().filter(|(collection, hit)| {
+                sent.as_ref()
+                    .is_none_or(|ids| ids.contains(&format!("{collection}/{}", hit.chunk_id)))
+            });
+            let served_texts: Vec<&str> = served.clone().map(|(_, h)| h.text.as_str()).collect();
+            let mut served_labels: Vec<String> = served
+                .clone()
                 .map(|(collection, h)| format!("{}/{}", collection, h.chunk_id))
                 .collect();
-            served_labels.extend(merged.iter().map(|(_, h)| h.source_path.clone()));
+            served_labels.extend(served.map(|(_, h)| h.source_path.clone()));
             let label_refs: Vec<&str> = served_labels.iter().map(String::as_str).collect();
             // The sealed rows this turn served, so an
             // `[evidence/<id>#<row>]` citation and a typed assertion can both
             // be checked against what the model actually saw. Empty on a
             // legacy turn, where every check below is a no-op.
-            let served_evidence = hierarchy_blocks
+            let mut served_evidence = hierarchy_blocks
                 .as_ref()
                 .map(|b| crate::evidence_hierarchy::served_evidence(b))
                 .unwrap_or_default();
+            if let Some(ids) = sent {
+                served_evidence.retain(|e| ids.contains(&e.evidence_id));
+            }
             let run_checks = |text: &str| -> Vec<String> {
                 let mut v = Vec::new();
+                let (prose, assertions) = match crate::verification::extract_assertions(text) {
+                    Ok(parts) => parts,
+                    Err(e) => {
+                        v.push(format!("assertion: {e}"));
+                        (text.into(), Vec::new())
+                    }
+                };
                 if vspec.quotes {
                     v.extend(
-                        crate::verification::check_quotes(text, &served_texts)
+                        crate::verification::check_quotes(&prose, &served_texts)
                             .into_iter()
                             .map(|q| format!("quote: {q}")),
                     );
                 }
                 if vspec.citations {
                     v.extend(
-                        crate::verification::check_citations(text, &label_refs)
+                        crate::verification::check_citations(&prose, &label_refs)
                             .into_iter()
                             .map(|c| format!("citation: {c}")),
                     );
@@ -1792,24 +1978,16 @@ pub async fn op_turn_covered(
                     // costs, for a class of error the one corrective re-ask
                     // already covers.
                     v.extend(
-                        crate::verification::check_evidence_citations(text, &served_evidence)
+                        crate::verification::check_evidence_citations(&prose, &served_evidence)
                             .into_iter()
                             .map(|c| format!("citation: {c}")),
                     );
                 }
-                match crate::verification::extract_assertions(text) {
-                    Ok(assertions) if !assertions.is_empty() => {
-                        v.extend(
-                            crate::verification::check_assertions(&assertions, &served_evidence)
-                                .into_iter()
-                                .map(|a| format!("assertion: {a}")),
-                        );
-                    }
-                    Ok(_) => {}
-                    // A block that does not parse is a violation in its own
-                    // right, so the corrective retry fires on it.
-                    Err(e) => v.push(format!("assertion: {e}")),
-                }
+                v.extend(
+                    crate::verification::check_assertions(&assertions, &served_evidence)
+                        .into_iter()
+                        .map(|a| format!("assertion: {a}")),
+                );
                 v
             };
             let checks_ran: Vec<String> = [
@@ -1837,7 +2015,6 @@ pub async fn op_turn_covered(
             let mut violations = first_pass.clone();
             let mut retries = 0u32;
             while !violations.is_empty() && retries < vspec.max_retries.clamp(0, 2) {
-                retries += 1;
                 let quotes: Vec<String> = violations
                     .iter()
                     .filter_map(|v| v.strip_prefix("quote: ").map(String::from))
@@ -1849,11 +2026,23 @@ pub async fn op_turn_covered(
                 // Corrective retries ride the current budget — raised when
                 // the truncation retry fired, so a reasoning model gets the
                 // same headroom for its repaired answer.
-                let mut retry = complete(
-                    crate::verification::corrective_prompt(&prompt, &resp.text, &quotes, &cites),
-                    budget,
+                let correction =
+                    crate::verification::corrective_prompt(&prompt, &resp.text, &quotes, &cites);
+                if (crate::model_context::Window {
+                    output: budget,
+                    ..window
+                })
+                .check(
+                    munarium_core::model_evidence::INSTRUCTIONS,
+                    &correction,
+                    None,
                 )
-                .await?;
+                .is_err()
+                {
+                    break;
+                }
+                retries += 1;
+                let mut retry = complete(correction, budget).await?;
                 completion_attempt += 1;
                 total_in += retry.input_tokens;
                 total_out += retry.output_tokens;
@@ -1946,6 +2135,7 @@ pub async fn op_turn_covered(
             None
         };
         let mut audit = serde_json::json!({
+            "model_context": receipt,
             "resolved": resolved.audit_json(),
             "provider": resp.provider,
             "model": resp.model,
@@ -1955,6 +2145,9 @@ pub async fn op_turn_covered(
             "text": resp.text,
             "verification": verification_dto.clone(),
         });
+        if !shortened_stages.is_empty() {
+            audit["shortened_stages"] = serde_json::json!(shortened_stages);
+        }
         if let Some(receipt) = &statement_support {
             audit["statement_support"] = crate::error::to_json(receipt, "statement support")?;
         }
@@ -1966,6 +2159,7 @@ pub async fn op_turn_covered(
         }
         completion_audit = Some(audit);
         completion_dto = Some(dto::TurnCompletionDto {
+            model_context: Some(receipt),
             provider: resp.provider,
             model: resp.model,
             was_override: resolved.was_override,
@@ -2074,6 +2268,7 @@ pub async fn op_turn_covered(
             documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
             filter: req.filter,
             turn: dto::TurnResponse {
+                shortened_stages,
                 session_id: session_id.to_string(),
                 ordinal: ordinal as u32,
                 collections_searched: searched,

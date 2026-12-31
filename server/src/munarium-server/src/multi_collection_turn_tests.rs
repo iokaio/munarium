@@ -61,6 +61,86 @@ async fn multi_collection_legacy_bytes() {
 }
 
 #[tokio::test]
+async fn multi_collection_window_only_attributes_passages_in_the_prompt() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let f = fixture_with_window(url, Some(1350)).await;
+    indexed(
+        &f.state,
+        &f.tenant,
+        "gamma",
+        0,
+        b"Fictional orchid nebula notes from the gamma archive.",
+    )
+    .await;
+    let id = comparison(
+        &f,
+        "bounded",
+        "alpha,gamma",
+        "multiCollection: true\n    maxTokens: 64",
+    )
+    .await;
+    let (status, read) = f.unary(&id, json!({"query":"orchid nebula"})).await;
+    assert_eq!(status, 200, "{read}");
+    let hits = read["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    let label = |i: usize| {
+        format!(
+            "{}/{}",
+            hits[i]["collection"].as_str().unwrap(),
+            hits[i]["chunk_id"].as_str().unwrap()
+        )
+    };
+    let (first, second) = (label(0), label(1));
+    let quote = |i: usize| {
+        if hits[i]["collection"] == "alpha" {
+            "evidence from the alpha archive"
+        } else {
+            "notes from the gamma archive"
+        }
+    };
+    *f.reply.lock().unwrap() = Some(
+        json!({
+            "answer":format!("First account [{first}]. Second account [{second}]."),
+            "conflicts":[{"left":{"citation_id":first,"quote":quote(0)},
+                          "right":{"citation_id":second,"quote":quote(1)}}]
+        })
+        .to_string(),
+    );
+    let (status, reply) = f.unary(&id, turn(None)).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["hits"].as_array().unwrap().len(), 2);
+    let calls = f.take_prompts();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].contains("Propose a conflict"));
+    assert!(calls[0].contains(&first));
+    assert!(!calls[0].contains(&second));
+    let completion = &reply["completion"];
+    assert_eq!(completion["model_context"]["passages_sent"], 1);
+    assert_eq!(completion["model_context"]["passages_omitted"], 1);
+    let report = &completion["multi_collection"];
+    assert_eq!(report["compared"], json!([hits[0]["collection"]]));
+    assert_eq!(report["not_searched"], json!([]));
+    assert_eq!(
+        report["statements"][0]["citations"][0]["chunk_id"],
+        hits[0]["chunk_id"]
+    );
+    assert_eq!(report["statements"][1]["uncited"], true);
+    assert_eq!(report["statements"][1]["citations"], json!([]));
+    assert_eq!(report["conflicts"], json!([]));
+    assert_eq!(report["unverified"], 1);
+
+    // The question fits without the comparison instructions, but not with them.
+    let (status, refusal) = f
+        .unary(&id, json!({"query":"x".repeat(700),"complete":true}))
+        .await;
+    assert_eq!(status, 400, "{refusal}");
+    assert!(refusal.to_string().contains("contextWindows"), "{refusal}");
+    assert!(f.take_prompts().is_empty());
+}
+
+#[tokio::test]
 async fn multi_collection_turns() {
     let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
         return;

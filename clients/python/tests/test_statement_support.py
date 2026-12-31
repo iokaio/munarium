@@ -36,3 +36,29 @@ def test_statement_support_wire() -> None:
     decoded = _grpc_common.parse_turn_response(turn).completion
     assert decoded is not None
     assert decoded.statement_support == value.statement_support
+
+
+def test_model_context_wire() -> None:
+    fields = session_pb2.TurnCompletion.DESCRIPTOR.fields_by_name
+    assert fields["multi_collection"].number == 9
+    assert fields["model_context"].number == 10
+    turn = session_pb2.TurnResponse()
+    turn.completion.text = "Ok."
+    old = _grpc_common.parse_turn_response(turn).completion
+    assert old is not None and old.model_context is None
+    receipt = models.ModelContext(
+        window="known",
+        window_tokens=8192,
+        estimate="utf8_bytes_plus_32",
+        passages_sent=2,
+        passages_omitted=1,
+        reserved_output_tokens=1024,
+    )
+    turn.shortened_stages.append("lexical")
+    assert _grpc_common.parse_turn_response(turn).shortened_stages == ["lexical"]
+    turn.completion.model_context.CopyFrom(session_pb2.ModelContext(**receipt.model_dump()))
+    turn.completion.multi_collection.compared.append("orchids")
+    decoded = session_pb2.TurnResponse.FromString(turn.SerializeToString())
+    result = _grpc_common.parse_turn_response(decoded).completion
+    assert result is not None and result.model_context == receipt
+    assert result.multi_collection is not None and result.multi_collection.compared == ["orchids"]

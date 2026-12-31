@@ -71,6 +71,13 @@ async fn damage(state: &AppState, tenant: &str, collection_id: &str) {
 }
 
 async fn fixture(url: String) -> Fixture {
+    fixture_with_window(url, None).await
+}
+
+async fn fixture_with_window(url: String, window: Option<u32>) -> Fixture {
+    let window = window
+        .map(|tokens| format!("  contextWindows: {{fixture: {tokens}}}\n"))
+        .unwrap_or_default();
     let tenant = format!("c1-{}", uuid::Uuid::new_v4().simple());
     let state = crate::providers_api::usage_tests::test_state_with_auth(
         Some(url),
@@ -110,7 +117,7 @@ async fn fixture(url: String) -> Fixture {
     state
         .providers
         .apply(&state, &tenant, &format!(
-            "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{ fast: fixture, capable: fixture }}\n"
+            "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{ fast: fixture, capable: fixture }}\n{window}"
         ))
         .await
         .unwrap();
@@ -624,6 +631,7 @@ async fn partial_reads_report_gaps_withhold_claims_and_refuse_missing_evidence()
 #[test]
 fn an_unselected_policy_serializes_the_v14_turn_byte_for_byte() {
     let turn = dto::TurnResponse {
+        shortened_stages: vec![],
         session_id: "ses-fixture".into(),
         ordinal: 3,
         collections_searched: vec!["alpha".into()],
