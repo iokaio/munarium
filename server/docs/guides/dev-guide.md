@@ -374,7 +374,7 @@ both wires and call it proof rather than testing.
 **A kernel that owns the rules.** The governance semantics, including the
 ledger, supersession, gates, pins, composer, promises, and counters, live in one crate
 (`munarium-core`) that is forbidden by CI from depending on the web framework,
-the database driver, or any HTTP client. Storage, retrieval, model providers,
+the database driver, or any HTTP client. Storage, model providers,
 and document stores plug in behind traits. This is why the same kernel
 semantics run in-process in tests and against Postgres in production.
 
@@ -951,10 +951,11 @@ munarium-core v0.1.2 (…\munarium\server\src\munarium-core)
 └── uuid v1.24.0
 ```
 
-There are nine direct dependencies, and none is a framework. This design
+That release had nine direct dependencies, and none is a framework. The
+[crate table](../concepts/architecture.md#3-rust-workspace) has the current list. This design
 supports the testing model. The kernel sees the outside world only through
-its trait seams. These include the `storage`, `retrieval`, `provider`,
-`sources`, and `docintel` modules among the fifteen declared by `lib.rs`.
+its trait seams. These include the `storage`, `provider`,
+`sources`, and `docintel` modules declared by `lib.rs`.
 The same semantics can run in-process against `munarium-store-mem` in a unit
 test or against Postgres in production. This design also made them portable
 from Python.
@@ -2258,12 +2259,13 @@ gate-finding vectors by design, because a policy rejection is payload, not
 an anomaly.
 
 The second group contains the trait seams: `storage`
-(`StorageBackend`), `sources` (`SourceStore`), `retrieval`
-(`RetrievalBackend`), `provider` (`ModelProvider`), `docintel`
-(`DocumentIntelligence`). Every adapter crate in the layers above
+(`StorageBackend`), `sources` (`SourceStore`), `provider`
+(`ModelProvider`), `docintel` (`DocumentIntelligence`). `retrieval` holds
+query and result types, not a seam: `munarium-retrieval` coordinates the two
+engines by name. Every adapter crate in the layers above
 implements exactly one of these, which is why the Cargo description can
-end the way it does: "Pure: storage and retrieval live behind traits; no
-HTTP, no SQL, no provider calls."
+end the way it does: "Pure: storage lives behind a trait; no HTTP, no SQL,
+no provider calls."
 
 You touch this crate to change what the mesh *means*. Examples include a
 gate's behavior, supersession semantics, composer degradation order, or
@@ -2408,8 +2410,7 @@ Three crates take a document from raw bytes to ranked, citable evidence.
 Two of them exist because of a specific, named failure that their headers
 refuse to forget.
 
-**`munarium-retrieval-pg`** implements the kernel's `RetrievalBackend` as
-in-Postgres hybrid retrieval: tsvector lexical plus pgvector HNSW,
+**`munarium-retrieval-pg`** is the in-Postgres hybrid retrieval engine: tsvector lexical plus pgvector HNSW,
 reciprocal-rank fused (k configurable per shape, default 60). Its header
 is a dense statement of retrieval's identity rules. Three of them do the
 most work. A source is identified by its *logical path*. The content hash
@@ -2672,6 +2673,7 @@ violation.
 | `munarium-providers` never depends on a storage crate | this chapter; architecture.md | **CI**: inverted grep — no `munarium-store-*`/`munarium-retrieval-*` in its tree (since 2026-08-17) |
 | `munarium-api-types` depends on no server crate but `munarium-proto` (it ships in the public contract bundle) | api-types header; api-conv header | **CI**: inverted grep over its `--all-features` tree — the only `munarium-*` allowed are itself and `munarium-proto` (since 2026-09-02) |
 | `munarium-datastore` depends on no `munarium-core`, transport or database crate, and stays usable outside this workspace | datastore header; [embedded-support.md](../embedded-support.md) | **CI**: tree grep over its workspace graph, plus the `embedded-datastore` job, which checks a standalone consumer's closure, `serde_json` features and minimum compiler in four feature sets (since P15) |
+| Every crate matches its row in the crate table: direct workspace dependencies, and no forbidden crate anywhere in its graph | [architecture.md](../concepts/architecture.md#3-rust-workspace) | **CI**: the crate boundary check compares the table with `cargo metadata` over all features and targets |
 | Recorded source URIs never carry credentials; Azure URIs stay byte-identical | store-objects header | crate tests |
 | Production code never uses `unwrap` / `expect` / `panic!` / `unreachable!` / `todo!` / `unimplemented!` outside tests (two reasoned `#[expect]` exemptions) | every crate root; [panic-boundaries.md](../panic-boundaries.md) | **CI**: the existing clippy steps deny them per crate, and `panic_policy` fails `cargo test` if a crate root lacks the attribute (since P15) |
 
@@ -6247,8 +6249,10 @@ documented boundaries (§4's boundary table, server-ci.yml:207-235):
 crates (sqlx, axum, tonic, reqwest, utoipa); `munarium-providers` must carry
 no storage crate; and `munarium-api-types`, which ships in the public
 contract bundle, may depend on nothing of the workspace but
-`munarium-proto`. Purity is a build-time property here, not a review
-convention.
+`munarium-proto`. The same step compares every row of the crate table in
+[architecture.md](../concepts/architecture.md#3-rust-workspace) with
+`cargo metadata`, over all features and targets. Purity is a build-time
+property here, not a review convention.
 
 **17. Retrieval boundary check.** Cargo has no notion of "a dependency only
 the composition root may name", so this one is a source-level grep

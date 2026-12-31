@@ -2621,7 +2621,6 @@ version = "1.6.0"
 dependencies = [
  "hex",
  "jsonschema",
- "munarium-core",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -2664,7 +2663,6 @@ dependencies = [
  "base64",
  "chrono",
  "ed25519-dalek",
- "munarium-api-types",
  "munarium-core",
  "munarium-store-mem",
  "serde",

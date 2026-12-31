@@ -14,7 +14,6 @@ munarium-store-pg = { path = "../munarium-store-pg" }
 munarium-extract = { path = "../munarium-extract" }
 tracing = { workspace = true }
 munarium-shapes = { path = "../munarium-shapes" }
-async-trait = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
 pgvector = { workspace = true }

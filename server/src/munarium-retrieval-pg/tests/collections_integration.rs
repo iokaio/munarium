@@ -1072,7 +1072,6 @@ async fn legacy_and_collection_indexes_are_independent() {
 
     // Legacy resolution (index_version by shape) must pick the LEGACY index,
     // never the collection one.
-    use munarium_core::retrieval::RetrievalBackend;
     let resolved = r.index_version(shape).await.expect("legacy resolve");
     assert_eq!(resolved.id, legacy_iv2.id);
     assert_ne!(resolved.id, col_iv.id);

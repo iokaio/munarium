@@ -7,12 +7,12 @@
 //!
 //! # Why a facade at all
 //!
-//! `RetrievalBackend` in `munarium-core` has two methods and covers only the
-//! legacy shape-scoped path. Every collection operation that matters —
-//! searching, building, verifying, activating, retiring — was an inherent method
-//! on the concrete `PgRetrieval`, and `AppState::retrieval_for` returned that
-//! concrete type. So there was no seam: adding a second implementation would
-//! have left PostgreSQL as the real interface (§3.3).
+//! Every collection operation that matters — searching, building, verifying,
+//! activating, retiring — was an inherent method on the concrete `PgRetrieval`,
+//! and `AppState::retrieval_for` returned that concrete type. So there was no
+//! seam: adding a second implementation would have left PostgreSQL as the real
+//! interface (§3.3). This crate is that seam. It is a concrete facade over the
+//! two engines it names, not a trait that other engines can implement.
 //!
 //! # What this is not, yet
 //!
@@ -66,8 +66,8 @@ pub mod shadow_candidate;
 pub mod shadow_exec;
 
 use munarium_core::retrieval::{
-    CollectionInfo, HybridQuery, IndexVersion, PreparedSearchQuery, RetrievalBackend, SearchParams,
-    SearchResult, SourceInfo,
+    CollectionInfo, HybridQuery, IndexVersion, PreparedSearchQuery, SearchParams, SearchResult,
+    SourceInfo,
 };
 use munarium_core::Result;
 use munarium_retrieval_pg::PgRetrieval;
@@ -589,7 +589,7 @@ impl Retrieval {
             .map(|(result, _)| result)
     }
 
-    /// The legacy shape-scoped hybrid search, via `RetrievalBackend`.
+    /// The legacy shape-scoped hybrid search.
     ///
     /// In `datastore` mode the same dispatch as the collection path applies:
     /// the selector routes on scope kind `shape`, a selected shape is served

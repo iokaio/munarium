@@ -198,7 +198,7 @@ Munarium's own store.
    locks, job claims and immutability their own traits with conformance
    tests, so each engine proves the guarantee rather than copying syntax.
 3. **Split retrieval.** Keep lexical and semantic search behind the
-   retrieval traits, so an engine without good vector or keyword search
+   `munarium-retrieval` coordinator, so an engine without good vector or keyword search
    can use the Datastore tier or an external index instead.
 4. **One crate per engine.** For example `munarium-store-mssql`, with its
    own migrations and a CI job against a disposable container. PostgreSQL

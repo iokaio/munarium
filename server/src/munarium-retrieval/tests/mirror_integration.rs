@@ -1843,8 +1843,7 @@ async fn promotion_refuses_a_stale_generation_and_leaves_staged_alone() {
 
 /// The LEGACY shape-scoped path dispatches the same way (stage 6's second
 /// deliverable): mirror the legacy version, promote, select the `shape`
-/// scope, and `hybrid_search` — the `RetrievalBackend` trait's own method —
-/// is answered by the datastore.
+/// scope, and `hybrid_search` is answered by the datastore.
 #[tokio::test]
 async fn a_selected_legacy_shape_serves_from_the_datastore() {
     guard!();

@@ -244,7 +244,7 @@ impl PgStore {
             }
         }
 
-        let policy_meta: Option<sqlx::types::Json<munarium_api_types::json::LiteralValue>> =
+        let policy_meta: Option<sqlx::types::Json<munarium_core::json::LiteralValue>> =
             sqlx::query_scalar(
                 "SELECT metadata FROM memory_versions WHERE tenant_id = $1 AND id = $2",
             )
@@ -414,7 +414,7 @@ impl PgStore {
         }
         let mut chain = Vec::with_capacity(rows.len());
         for r in rows {
-            let meta: Option<sqlx::types::Json<munarium_api_types::json::LiteralValue>> =
+            let meta: Option<sqlx::types::Json<munarium_core::json::LiteralValue>> =
                 r.get("metadata");
             munarium_core::governance::GovernancePolicy::from_stored_metadata(
                 meta.as_ref().map(|m| &m.0 .0),
@@ -539,9 +539,7 @@ fn row_to_claim(row: &sqlx::postgres::PgRow) -> Result<Claim> {
         supersedes_id: row.get("supersedes_id"),
         entity_id: row.get("entity_id"),
         evidence: row
-            .try_get::<Option<sqlx::types::Json<munarium_api_types::json::LiteralValue>>, _>(
-                "evidence",
-            )
+            .try_get::<Option<sqlx::types::Json<munarium_core::json::LiteralValue>>, _>("evidence")
             .map_err(storage_err)?
             .map(|v| v.0 .0),
         confidence: row.get("confidence"),
@@ -604,7 +602,7 @@ impl StorageBackend for PgStore {
             .fetch_one(&mut *tx)
             .await
             .map_err(storage_err)?;
-            let meta: Option<sqlx::types::Json<munarium_api_types::json::LiteralValue>> =
+            let meta: Option<sqlx::types::Json<munarium_core::json::LiteralValue>> =
                 row.get("metadata");
             let (facts, anchors) = if assess {
                 let rows = sqlx::query(
@@ -836,7 +834,7 @@ impl StorageBackend for PgStore {
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
-        let meta: Option<sqlx::types::Json<munarium_api_types::json::LiteralValue>> =
+        let meta: Option<sqlx::types::Json<munarium_core::json::LiteralValue>> =
             sqlx::query_scalar(
                 "SELECT metadata FROM memory_versions WHERE tenant_id = $1 AND id = $2",
             )
@@ -1143,7 +1141,7 @@ impl StorageBackend for PgStore {
     }
 
     async fn version_metadata(&self, version_id: &str) -> Result<Option<serde_json::Value>> {
-        let row: Option<(Option<sqlx::types::Json<munarium_api_types::json::LiteralValue>>,)> =
+        let row: Option<(Option<sqlx::types::Json<munarium_core::json::LiteralValue>>,)> =
             sqlx::query_as("SELECT metadata FROM memory_versions WHERE tenant_id = $1 AND id = $2")
                 .bind(&self.tenant_id)
                 .bind(version_id)

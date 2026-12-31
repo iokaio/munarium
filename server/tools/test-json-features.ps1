@@ -25,7 +25,7 @@ try {
             [IO.File]::WriteAllText((Join-Path $script:Validation.Directory "$configuration-features.txt"), $graph)
         }.GetNewClosure()
         Add-ValidationStep "json.$configuration.graph" $body -Requires cargo
-        $body = { Invoke-ValidationCargoTests (@('test','--locked','--offline','-p','munarium-server','-p','munarium-api-types','json_feature_') + $features) }.GetNewClosure()
+        $body = { Invoke-ValidationCargoTests (@('test','--locked','--offline','-p','munarium-server','-p','munarium-api-types','-p','munarium-core','json_feature_') + $features) }.GetNewClosure()
         Add-ValidationStep "json.$configuration.dto" $body -Requires cargo -DependsOn "json.$configuration.graph"
         $authoringFeatures = if ($configuration -eq 'arbitrary') { @('--features','serde_json/arbitrary_precision') } else { @() }
         $body = {

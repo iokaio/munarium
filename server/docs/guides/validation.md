@@ -64,6 +64,14 @@ of the workflow, preserving triggers, paths, permissions, runner assignments,
 services, independent jobs and their commands. New runner/checker self-tests are
 explicit additions. It also requires byte-identical root agent guidance.
 
+`boundaries.crates` also reads the crate table in
+[architecture.md](../concepts/architecture.md#3-rust-workspace) and compares every
+row with `cargo metadata --locked --all-features`, which covers every feature and
+target. A crate without a row, a stale name, an unlisted workspace dependency and a
+forbidden direct or indirect dependency each fail. To add a workspace dependency,
+change the table in the same commit. The catalog tests check the committed table
+against dependency graphs with one forbidden edge added.
+
 The monorepo baseline replaces push and pull-request path filters (including the
 Python platform paths) with manual dispatch and a call from the
 [full rehearsal](../../../docs/monorepo.md#build-and-test-ci). The caller can
@@ -384,14 +392,17 @@ failures with locked `serde_json` 1.0.151 and `arbitrary_precision`: a literal
 `{"$serde_json::private::Number":"123"}` became the number `123`, and runbook
 JSONB containing a nonnumeric value under that key failed to decode.
 
-The shared `munarium_api_types::json::LiteralValue` adapter now decodes JSON
+The shared `LiteralValue` adapter now decodes JSON
 containers from raw tokens before constructing `Value`. Object keys stay keys,
 including nested marker-like keys. It applies to DTO `Value` fields and the
 ledger metadata/evidence, runbook result, and session JSONB readers. The adapter
 retains scalar decoding for each serde_json configuration, bounds nesting at
 128 levels, and rejects malformed input. It is for JSON boundaries, not a
 general YAML or binary-format deserializer. Scalar precision beyond the declared
-default policy is not an additional API guarantee.
+default policy is not an additional API guarantee. The adapter exists twice:
+`munarium_api_types::json` for the wire types and `munarium_core::json` for the
+stores, because the published wire crate and the kernel may not depend on each
+other. A `munarium-api-conv` test requires the same source text in both.
 
 Both feature configurations pass the qualification, including literal pre-fix
 JSONB fixtures inserted independently of the adapter, read after reopening, and

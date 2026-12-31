@@ -83,14 +83,15 @@ and applications integrate through the wire contract and the client libraries ([
 
 ```
 server/
-├── Cargo.toml                 # workspace — 20 crates + conformance
+├── Cargo.toml                 # workspace — 22 crates + conformance
 ├── src/
 │   ├── munarium-proto/           # generated MMP types + tonic service stubs (wire-only)
 │   ├── munarium-api-types/       # REST DTOs: the single place JSON casing is decided; no server dependency
 │   ├── munarium-api-conv/        # core <-> DTO conversions; keeps api-types server-free
+│   ├── munarium-platform-identity/ # platform root and delegation signatures
 │   ├── munarium-access/          # HS256 capability JWTs + level/compartment permit check
 │   ├── munarium-core/            # ledger, supersession, gates, context composition
-│   │   └── (no HTTP, no provider calls; storage + retrieval behind traits)
+│   │   └── (no HTTP, no provider calls; storage behind a trait)
 │   ├── munarium-store-mem/       # in-memory StorageBackend (conformance target, dev)
 │   ├── munarium-store-pg/        # PostgreSQL StorageBackend (sqlx), partitioning, additive migrations
 │   ├── munarium-azure-auth/      # managed-identity tokens (endpoint/IMDS), expiry-skew cached
@@ -116,19 +117,36 @@ server/
 └── runbooks/                  # sample shapes, pipelines, experiment runbooks, provider configs
 ```
 
-Key crate boundaries:
+Crate boundaries, from the kernel up:
 
 | Crate | Depends on | Must never depend on |
 |---|---|---|
-| `munarium-core` | serde, serde_json, thiserror, uuid, sha2, hex, chrono, regex, async-trait | tokio-postgres/sqlx, axum, reqwest |
-| `munarium-store-pg` | munarium-core, sqlx | provider crates |
-| `munarium-store-objects` | munarium-core, object_store | sqlx, axum, provider crates |
-| `munarium-extract` | munarium-core + pure-Rust parsers (zip/quick-xml/pdf-extract; ocrs behind `ocr`) | network clients, sqlx, axum — no C natives, ever (the musl static link is the enforcement) |
-| `munarium-azure-auth` | munarium-core, reqwest | sqlx, axum, storage crates |
-| `munarium-docintel-az` | munarium-core (DocumentIntelligence trait), munarium-azure-auth, reqwest | storage crates |
-| `munarium-datastore` | serde, serde_json, sha2, hex, thiserror; optional tantivy, rust-stemmers and tempfile (lexical) and diskann (approximate vectors) | munarium-core, axum, tonic, sqlx, reqwest, utoipa — independently usable, and qualified as such from an isolated consumer |
-| `munarium-providers` | munarium-core (types only), reqwest | storage crates |
-| `munarium-server` | everything above | any Matrix crate (ground rule 1); scorers, judges, experiment harnesses |
+| `munarium-limits` | nothing | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
+| `munarium-core` | only `serde`, `serde_json`, `thiserror`, `uuid`, `sha2`, `hex`, `chrono`, `regex`, `async-trait`, `jsonschema`, `base64`, `ed25519-dalek`, `munarium-limits` | `mmp-conformance`, `munarium-access`, `munarium-api-*`, `munarium-authoring`, `munarium-azure-auth`, `munarium-cli`, `munarium-datastore`, `munarium-docintel-az`, `munarium-extract`, `munarium-platform-identity`, `munarium-proto`, `munarium-providers`, `munarium-retrieval*`, `munarium-runbooks`, `munarium-server`, `munarium-shapes`, `munarium-store-*`, `sqlx*`, `tokio-postgres`, `axum`, `tonic`, `reqwest`, `utoipa` |
+| `munarium-platform-identity` | only `serde`, `serde_json`, `sha2`, `base64`, `ed25519-dalek` | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest` |
+| `munarium-access` | only `serde`, `serde_json`, `jsonwebtoken`, `ring`, `base64`, `thiserror` | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
+| `munarium-datastore` | only `serde`, `serde_json`, `sha2`, `hex`, `thiserror`; optional `tantivy`, `rust-stemmers`, `tempfile` (lexical), `diskann`, `diskann-vector` (approximate vectors) | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
+| `munarium-proto` | only `prost`, `prost-types`, `tonic` | `munarium-*`, `sqlx*`, `utoipa` |
+| `munarium-api-types` | only `serde`, `serde_json`, `utoipa`; optional `munarium-proto` | `munarium-core`, `munarium-store-*`, `munarium-server`, `sqlx*`, `reqwest` |
+| `munarium-api-conv` | only `munarium-core`, `munarium-api-types` | `munarium-store-*`, `munarium-retrieval*`, `munarium-server`, `sqlx*`, `reqwest` |
+| `munarium-store-mem` | `munarium-core` | `munarium-api-*`, `munarium-proto`, `munarium-providers`, `sqlx*`, `axum`, `tonic`, `reqwest` |
+| `munarium-store-pg` | `munarium-core`, `sqlx` | `munarium-api-*`, `munarium-proto`, `munarium-providers`, `axum`, `tonic`, `utoipa` |
+| `munarium-store-objects` | `munarium-core`, `munarium-datastore` (for the artifact store trait), `object_store` | `munarium-api-*`, `munarium-proto`, `munarium-providers`, `sqlx*`, `axum` |
+| `munarium-extract` | `munarium-core` and pure-Rust parsers: `zip`, `quick-xml`, `pdf-extract`, `calamine`, `cfb`; optional `ocrs`, `rten`, `image`, `tiff`, `lopdf`, `munarium-limits` | `reqwest`, `hyper*`, `sqlx*`, `axum`, `tonic` |
+| `munarium-azure-auth` | `munarium-core`, `reqwest` | `munarium-store-*`, `munarium-retrieval*`, `sqlx*`, `axum` |
+| `munarium-docintel-az` | `munarium-core` (for the document intelligence trait), `munarium-azure-auth`, `reqwest`, `munarium-limits` | `munarium-store-*`, `munarium-retrieval*`, `sqlx*`, `axum` |
+| `munarium-shapes` | only `serde`, `serde_json`, `serde-saphyr`, `jsonschema`, `sha2`, `hex` | `munarium-*`, `sqlx*`, `axum`, `reqwest` |
+| `munarium-runbooks` | only `serde`, `serde_json`, `serde-saphyr`, `munarium-limits` | `mmp-conformance`, `munarium-access`, `munarium-api-*`, `munarium-authoring`, `munarium-azure-auth`, `munarium-cli`, `munarium-core`, `munarium-datastore`, `munarium-docintel-az`, `munarium-extract`, `munarium-platform-identity`, `munarium-proto`, `munarium-providers`, `munarium-retrieval*`, `munarium-server`, `munarium-shapes`, `munarium-store-*`, `sqlx*`, `axum`, `reqwest` |
+| `munarium-authoring` | `munarium-shapes`, `munarium-runbooks` | `munarium-core`, `munarium-store-*`, `munarium-retrieval*`, `munarium-providers`, `sqlx*`, `axum`, `reqwest` |
+| `munarium-providers` | `munarium-core` (types only), `reqwest` | `munarium-store-*`, `munarium-retrieval*`, `sqlx*` |
+| `munarium-retrieval-pg` | `munarium-core`, `munarium-store-pg`, `munarium-extract`, `munarium-shapes`, `sqlx`, `pgvector`, `munarium-limits` | `munarium-datastore`, `munarium-api-*`, `munarium-proto`, `munarium-providers`, `axum`, `tonic`, `utoipa` |
+| `munarium-retrieval` | `munarium-core`, `munarium-retrieval-pg`, `munarium-datastore`, `munarium-store-pg` | `munarium-api-*`, `munarium-proto`, `munarium-providers`, `axum`, `tonic`, `utoipa` |
+| `munarium-server` | every library crate it wires: `munarium-core`, `munarium-platform-identity`, `munarium-access`, `munarium-datastore`, `munarium-proto`, `munarium-api-types`, `munarium-api-conv`, `munarium-store-mem`, `munarium-store-pg`, `munarium-store-objects`, `munarium-extract`, `munarium-docintel-az`, `munarium-shapes`, `munarium-runbooks`, `munarium-authoring`, `munarium-providers`, `munarium-retrieval-pg` (constructed only in state.rs), `munarium-retrieval`, `munarium-limits` | `munarium-matrix*` (ground rule 1), `munarium-cli`, `mmp-conformance` |
+| `munarium-cli` | `reqwest` | `munarium-*`, `sqlx*`, `axum`, `tonic` |
+
+`boundaries.crates` in [the gate catalog](../guides/validation.md) reads this table and compares it with `cargo metadata`, over all features and all targets. Every crate under `server/src/` needs one row. Names in backticks are Cargo package names, and `*` ends a prefix. The second column lists every workspace crate that the crate depends on directly. It names the external crates that define the layer, or all of them where it says "only". The third column also covers indirect dependencies. Build and development dependencies are not part of the table.
+
+Crate names cannot show two more rules. `munarium-server` contains no scorers, judges or experiment harnesses. `munarium-extract` links no C libraries, which the musl static link enforces.
 
 The trait surface in `munarium-core` is the load-bearing element:
 
@@ -138,11 +156,6 @@ pub trait StorageBackend: Send + Sync {
     async fn slice_facts(&self, q: FactQuery, as_of: Option<Seq>) -> Result<FactSlice>;
     async fn head(&self, stream: StreamId) -> Result<Seq>;
     // supersession, lineage, promises, anchors ...
-}
-
-pub trait RetrievalBackend: Send + Sync {
-    async fn hybrid_search(&self, q: HybridQuery) -> Result<SearchResult>; // always with ProvenanceEnvelope
-    async fn index_version(&self) -> Result<IndexVersion>;
 }
 
 pub trait ModelProvider: Send + Sync {
@@ -213,9 +226,9 @@ Lexical search via `tsvector`/`tsquery` with per-shape text configurations; vect
 
 ### 5.2 The datastore tier: immutable search artifacts
 
-`munarium-datastore` builds **immutable, content-verified search artifacts** from the same logical index version — the `artifact@1` contract in [../contract/datastore/README.md](../../contract/datastore/README.md) fixes how a manifest is canonicalized and hashed, so an `artifact_id` is a content address that a reader built years later can still verify. A collection or shape is **rolled out** to serve from artifacts (`PUT /v1/retrieval-rollout`, gated on every serving-required version being complete) and rolled back to Postgres with the same route, never gated. Direct builds with vectors choose exact search below `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` and DiskANN at or above it when the `vector-diskann` feature is compiled in (on by default in the shipped image); `off` forces exact. The setting does not change existing artifacts or mirror plans. A replica that agreed to serve a scope from the datastore and cannot leaves the traffic pool (`datastore-unavailable`) rather than silently answering from PostgreSQL, so the two engines can never be confused for each other. The `munarium-retrieval` coordinator picks the engine per request; nothing above the trait changes. The [Datastore guide](../guides/datastore.md) covers deployment, all settings, validation and rollback; [ops/mmctl.md](../ops/mmctl.md) is the command reference.
+`munarium-datastore` builds **immutable, content-verified search artifacts** from the same logical index version — the `artifact@1` contract in [../contract/datastore/README.md](../../contract/datastore/README.md) fixes how a manifest is canonicalized and hashed, so an `artifact_id` is a content address that a reader built years later can still verify. A collection or shape is **rolled out** to serve from artifacts (`PUT /v1/retrieval-rollout`, gated on every serving-required version being complete) and rolled back to Postgres with the same route, never gated. Direct builds with vectors choose exact search below `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` and DiskANN at or above it when the `vector-diskann` feature is compiled in (on by default in the shipped image); `off` forces exact. The setting does not change existing artifacts or mirror plans. A replica that agreed to serve a scope from the datastore and cannot leaves the traffic pool (`datastore-unavailable`) rather than silently answering from PostgreSQL, so the two engines can never be confused for each other. The `munarium-retrieval` coordinator picks the engine per request; nothing above the coordinator changes. The [Datastore guide](../guides/datastore.md) covers deployment, all settings, validation and rollback; [ops/mmctl.md](../ops/mmctl.md) is the command reference.
 
-An external search cluster behind the same `RetrievalBackend` trait remains a possible substitution and is not built.
+Retrieval is not pluggable. PostgreSQL and the datastore are the two engines, and the coordinator names both. Another engine, such as an external search cluster, needs work in the coordinator and is not built.
 
 ### 5.3 Index lifecycle
 
@@ -510,6 +523,6 @@ Named here so they are not mistaken for shipped behaviour:
 2. Database-per-tenant placement in cells (§4.1); tenant lifecycle over the API.
 3. A CNPG backup target in the chart (§4.3).
 4. The structured `document:` / `chunking` / `indexing` / `fixtures:` shape blocks (§6) and the `trigger:` / `concurrency:` / `observability:` runbook blocks (§7).
-5. An external search cluster behind `RetrievalBackend` (§5.2).
+5. An external search cluster as a third retrieval engine (§5.2).
 6. OTel export, per-tenant RED metrics, span-per-runbook-step (§12); autoscaling and disruption budgets in the chart (§11).
 7. OIDC/JWKS verification in the server — today capability tokens are HS256 against one server-held secret, by design ([security-posture.md](../security-posture.md)).

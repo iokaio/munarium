@@ -57,6 +57,10 @@ for registry availability, digests and public signing instructions. The detailed
   `vocabulary` and clearance for every searched collection. Migration 0107
   adds storage for these records. Include it in tenant retention procedures.
 
+- The `munarium-core` crate has removed the Rust trait `RetrievalBackend`,
+  retrieval through REST, gRPC and the SDKs is unchanged, and
+  `boundaries.crates` now checks every row of the crate table.
+
 ## 1.7.0 (unreleased)
 
 - Typed gRPC services and the Server API bridge now send `RetryInfo` whenever

@@ -348,7 +348,7 @@ one for databases and another for Confluence, is planned for 1.7.
 
 Crates live in [src/](src/): `munarium-proto` (generated MMP), `munarium-api-types` (REST DTOs — no server dependency, they ship in the public contract bundle), `munarium-api-conv` (the core↔DTO `Convert` conversions),
 `munarium-access` (HS256 capability JWTs + the level/compartment permit check — pure logic),
-`munarium-core` (the pure kernel — ledger, gates, composer; storage/retrieval/provider behind
+`munarium-core` (the pure kernel — ledger, gates, composer; storage and providers behind
 traits), `munarium-store-mem` / `munarium-store-pg`, `munarium-azure-auth` (managed-identity token
 acquisition with expiry-skew caching), `munarium-store-objects` (S3 / Azure Blob / GCS /
 local-file `SourceStore` over the Apache Arrow `object_store` crate — one adapter, four
@@ -364,8 +364,10 @@ embedded library, see [docs/embedded-support.md](docs/embedded-support.md)),
 
 Boundary rules (CI-checked): `munarium-core` never depends on sqlx/axum/tonic/reqwest;
 `munarium-providers` never on storage crates; `munarium-datastore` never on `munarium-core`,
-a transport or a database crate, in the workspace and from its isolated consumer; rustls
-everywhere, openssl banned by `deny.toml`.
+a transport or a database crate, in the workspace and from its isolated consumer. The
+[crate table](docs/concepts/architecture.md#3-rust-workspace) has one row for each crate, and
+CI compares it with the resolved dependency graph. rustls everywhere, openssl banned by
+`deny.toml`.
 
 ## Demo vs production posture
 

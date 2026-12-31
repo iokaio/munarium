@@ -4,7 +4,7 @@ name = "munarium-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The mesh kernel: append-only ledger semantics, supersession, deterministic gates, context composition. Pure: storage and retrieval live behind traits; no HTTP, no SQL, no provider calls."
+description = "The mesh kernel: append-only ledger semantics, supersession, deterministic gates, context composition. Pure: storage lives behind a trait; no HTTP, no SQL, no provider calls."
 
 [dependencies]
 munarium-limits = { path = "../munarium-limits" }
