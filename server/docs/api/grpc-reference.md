@@ -1380,6 +1380,7 @@ no evidence rows appear here.
 | CreateAnswerFeedback | ServerApiRequest | ServerApiResponse | POST /v1/answer-feedback |
 | ExchangeApplicationKey | ServerApiRequest | ServerApiResponse | POST /v1/application-tokens |
 | ManageApplication | ServerApiRequest | ServerApiResponse | POST /v1/applications |
+| TraceAnswer | ServerApiRequest | ServerApiResponse | GET /v1/audit/sessions/{session_id}/turns/{ordinal} |
 | ListDrafts | ServerApiRequest | ServerApiResponse | GET /v1/authoring/drafts |
 | CreateDraft | ServerApiRequest | ServerApiResponse | POST /v1/authoring/drafts |
 | DeleteDraft | ServerApiRequest | ServerApiResponse | DELETE /v1/authoring/drafts/{draft_id} |

@@ -84,6 +84,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/applications */
     public ApiResponse manageApplication(ApiRequest request) { return call("ManageApplication", "POST", "/v1/applications", "application/json", request); }
     public CompletableFuture<ApiResponse> manageApplicationAsync(ApiRequest request) { return async(() -> manageApplication(request)); }
+    /** GET /v1/audit/sessions/{session_id}/turns/{ordinal} */
+    public ApiResponse traceAnswer(ApiRequest request) { return call("TraceAnswer", "GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}", "application/json", request); }
+    public CompletableFuture<ApiResponse> traceAnswerAsync(ApiRequest request) { return async(() -> traceAnswer(request)); }
     /** GET /v1/authoring/drafts */
     public ApiResponse listDrafts(ApiRequest request) { return call("ListDrafts", "GET", "/v1/authoring/drafts", "application/json", request); }
     public CompletableFuture<ApiResponse> listDraftsAsync(ApiRequest request) { return async(() -> listDrafts(request)); }

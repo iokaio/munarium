@@ -54,9 +54,9 @@ impl TestToolSetBackend {
 #[cfg(test)]
 #[derive(Default)]
 struct TestToolSetData {
-    builtin_research: BTreeMap<String, bool>,
+    builtin_enabled: BTreeMap<(String, String), bool>,
     sets: BTreeMap<(String, String), TestOperatorSet>,
-    builtin_actions: BTreeMap<String, Vec<ToolSetActionRow>>,
+    builtin_actions: BTreeMap<(String, String), Vec<ToolSetActionRow>>,
     fail_snapshot: bool,
     fail_resolve: bool,
 }
@@ -136,6 +136,33 @@ impl UnavailableReason {
     }
 }
 
+pub(crate) const AUDIT: &str = "audit";
+pub(crate) const AUDIT_TOOLS: &[&str] = &[
+    "audit_search",
+    "usage_report",
+    "mcp_activity",
+    "list_tokens",
+    "trace_answer",
+    "get_evidence",
+];
+
+pub(crate) fn builtin(name: &str) -> Option<ResolvedToolSet> {
+    match name {
+        DEFAULT_MCP_SET => Some(research_builtin()),
+        AUDIT => Some(audit_builtin()),
+        _ => None,
+    }
+}
+
+pub(crate) fn audit_builtin() -> ResolvedToolSet {
+    ResolvedToolSet {
+        name: AUDIT.into(),
+        version: 1,
+        source: ToolSetSource::Builtin,
+        tools: AUDIT_TOOLS.to_vec(),
+    }
+}
+
 pub(crate) fn research_builtin() -> ResolvedToolSet {
     ResolvedToolSet {
         name: DEFAULT_MCP_SET.to_string(),
@@ -188,6 +215,18 @@ pub(crate) fn resolve_configured(
         return Err(UnavailableReason::ResearchAlias);
     }
 
+    if name == AUDIT && settings.tool_sets_enabled {
+        if matches!(
+            settings
+                .tool_sets_file
+                .as_ref()
+                .and_then(|file| file.get(tenant, name)),
+            Some(FileSet::Builtin { enabled: false })
+        ) {
+            return Err(UnavailableReason::Disabled);
+        }
+        return builtin(name).ok_or(UnavailableReason::Unknown);
+    }
     if let Some(file) = &settings.tool_sets_file {
         return match file.get(tenant, name) {
             None => Err(UnavailableReason::Unknown),
@@ -282,7 +321,7 @@ impl ToolSetsFile {
                 return Err("every entry needs a tenant and a valid set name".into());
             }
             let set = match (version, tools) {
-                (None, None) if name == DEFAULT_MCP_SET => FileSet::Builtin { enabled },
+                (None, None) if builtin(&name).is_some() => FileSet::Builtin { enabled },
                 (Some(version), Some(tools)) if version >= 1 && !is_reserved_mcp_set_name(&name) => {
                     validate_tools(&tools).map_err(|error| format!("set '{name}': {error}"))?;
                     FileSet::Operator { enabled, version, tools }
@@ -931,7 +970,7 @@ async fn retire_operator_set_pg(
 }
 
 /// Enable or disable a compiled built-in tool set for one tenant (in 1.7.0-A2,
-/// `research` only). Records an audited action row in the same transaction.
+/// `research` and `audit`). Records an audited action row in the same transaction.
 #[allow(dead_code)]
 pub(crate) async fn set_builtin_enabled(
     state: &crate::state::AppState,
@@ -961,11 +1000,11 @@ async fn set_builtin_enabled_pg(
             "tenant and actor_uid are required".into(),
         ));
     }
-    if name != DEFAULT_MCP_SET {
-        return Err(ApplyToolSetError::Invalid(format!(
+    let set = builtin(name).ok_or_else(|| {
+        ApplyToolSetError::Invalid(format!(
             "built-in tool set '{name}' is not available in this Server version"
-        )));
-    }
+        ))
+    })?;
     let mut tx = pool
         .begin()
         .await
@@ -995,12 +1034,12 @@ async fn set_builtin_enabled_pg(
         .unwrap_or(true);
         if cur_enabled != *exp_enabled {
             return Err(ApplyToolSetError::Stale(
-                "built-in research enablement changed since review".into(),
+                "built-in set enablement changed since review".into(),
             ));
         }
         if cur_enabled == enabled {
             return Err(ApplyToolSetError::Invalid(
-                "research is already in the requested state".into(),
+                "the built-in set is already in the requested state".into(),
             ));
         }
     }
@@ -1027,7 +1066,7 @@ async fn set_builtin_enabled_pg(
         tenant,
         name,
         action,
-        RESEARCH_VERSION,
+        set.version,
         enabled,
         actor_uid,
         decision_id,
@@ -1093,27 +1132,27 @@ pub(crate) async fn resolve_for_request(
     #[cfg(test)]
     if state.pg_pool().is_none() {
         if let Some(backend) = state.mcp.tool_sets_test_backend.get() {
-            return resolve_from_test_backend(backend, tenant, name, is_named_route);
+            return resolve_from_test_backend(backend, tenant, name);
         }
     }
     let Some(pool) = state.pg_pool() else {
         return resolve_configured(settings, tenant, name, is_named_route)
             .map_err(ResolveError::Unavailable);
     };
-    if !is_named_route {
+    if let Some(set) = builtin(name) {
         let enabled: Option<bool> = sqlx::query_scalar(
             "SELECT enabled
                FROM mcp_builtin_tool_set_states
               WHERE tenant_id = $1 AND name = $2",
         )
         .bind(tenant)
-        .bind(DEFAULT_MCP_SET)
+        .bind(name)
         .fetch_optional(pool)
         .await
         .map_err(|e| ResolveError::Storage(storage_err(e)))?;
         return match enabled {
             Some(false) => Err(ResolveError::Unavailable(UnavailableReason::Disabled)),
-            Some(true) | None => Ok(research_builtin()),
+            Some(true) | None => Ok(set),
         };
     }
 
@@ -1167,6 +1206,7 @@ pub(crate) struct OperatorToolSetRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TenantToolSetsSnapshot {
     pub research_enabled: bool,
+    pub audit_enabled: bool,
     pub operator_sets: Vec<OperatorToolSetRecord>,
 }
 
@@ -1276,7 +1316,14 @@ pub(crate) async fn load_tenant_snapshot(
                     "tenant tool set inventory unavailable".into(),
                 ));
             }
-            let research_enabled = data.builtin_research.get(tenant).copied().unwrap_or(true);
+            let enabled = |name: &str| {
+                data.builtin_enabled
+                    .get(&(tenant.into(), name.into()))
+                    .copied()
+                    .unwrap_or(true)
+            };
+            let research_enabled = enabled(DEFAULT_MCP_SET);
+            let audit_enabled = enabled(AUDIT);
             let mut operator_sets = Vec::new();
             for ((row_tenant, name), set) in &data.sets {
                 if row_tenant != tenant {
@@ -1299,6 +1346,7 @@ pub(crate) async fn load_tenant_snapshot(
             }
             return Ok(TenantToolSetsSnapshot {
                 research_enabled,
+                audit_enabled,
                 operator_sets,
             });
         }
@@ -1309,16 +1357,15 @@ pub(crate) async fn load_tenant_snapshot(
             "MCP tool sets store requires PostgreSQL (MUNARIUM_STORE=postgres)".into(),
         )
     })?;
-    let research_enabled: bool = sqlx::query_scalar(
-        "SELECT enabled FROM mcp_builtin_tool_set_states
-          WHERE tenant_id = $1 AND name = $2",
-    )
-    .bind(tenant)
-    .bind(DEFAULT_MCP_SET)
-    .fetch_optional(pool)
-    .await
-    .map_err(storage_err)?
-    .unwrap_or(true);
+    let states: Vec<(String, bool)> =
+        sqlx::query_as("SELECT name,enabled FROM mcp_builtin_tool_set_states WHERE tenant_id=$1")
+            .bind(tenant)
+            .fetch_all(pool)
+            .await
+            .map_err(storage_err)?;
+    let enabled = |name: &str| !states.iter().any(|(n, on)| n == name && !on);
+    let research_enabled = enabled(DEFAULT_MCP_SET);
+    let audit_enabled = enabled(AUDIT);
 
     type CurrentRow = (String, i64, bool, bool, String, Vec<String>);
     let rows: Vec<CurrentRow> = sqlx::query_as(
@@ -1352,6 +1399,7 @@ pub(crate) async fn load_tenant_snapshot(
 
     Ok(TenantToolSetsSnapshot {
         research_enabled,
+        audit_enabled,
         operator_sets,
     })
 }
@@ -1373,10 +1421,10 @@ pub(crate) async fn load_set_history(
                 .lock()
                 .map_err(|_| munarium_core::KernelError::Storage("test backend lock".into()))?;
             let max = limit as usize;
-            if name == DEFAULT_MCP_SET {
+            if builtin(name).is_some() {
                 let actions = data
                     .builtin_actions
-                    .get(tenant)
+                    .get(&(tenant.into(), name.into()))
                     .map(|rows| rows.iter().take(max).cloned().collect())
                     .unwrap_or_default();
                 return Ok(ToolSetHistory {
@@ -1526,11 +1574,11 @@ async fn apply_reviewed_change_pg(
         }
         ReviewedToolSetAction::Enable | ReviewedToolSetAction::Disable => {
             let target_enabled = change.action == ReviewedToolSetAction::Enable;
-            if change.name == DEFAULT_MCP_SET {
+            if let Some(set) = builtin(&change.name) {
                 let enabled = set_builtin_enabled_pg(
                     pool,
                     tenant,
-                    DEFAULT_MCP_SET,
+                    &change.name,
                     target_enabled,
                     actor_uid,
                     Some(decision_id),
@@ -1539,8 +1587,8 @@ async fn apply_reviewed_change_pg(
                 .await?;
                 Ok(ToolSetHead {
                     tenant_id: tenant.to_string(),
-                    name: DEFAULT_MCP_SET.to_string(),
-                    current_version: RESEARCH_VERSION,
+                    name: set.name,
+                    current_version: set.version,
                     enabled,
                     retired: false,
                     updated_by: actor_uid.to_string(),
@@ -1577,7 +1625,6 @@ fn resolve_from_test_backend(
     backend: &TestToolSetBackend,
     tenant: &str,
     name: &str,
-    is_named_route: bool,
 ) -> Result<ResolvedToolSet, ResolveError> {
     let data = backend
         .inner
@@ -1588,10 +1635,14 @@ fn resolve_from_test_backend(
             "tool set store unavailable".into(),
         )));
     }
-    if !is_named_route {
-        let enabled = data.builtin_research.get(tenant).copied().unwrap_or(true);
+    if let Some(set) = builtin(name) {
+        let enabled = data
+            .builtin_enabled
+            .get(&(tenant.into(), name.into()))
+            .copied()
+            .unwrap_or(true);
         return if enabled {
-            Ok(research_builtin())
+            Ok(set)
         } else {
             Err(ResolveError::Unavailable(UnavailableReason::Disabled))
         };
@@ -1761,7 +1812,7 @@ fn apply_reviewed_change_test(
         ReviewedToolSetAction::Enable | ReviewedToolSetAction::Disable => {
             let target_enabled = change.action == ReviewedToolSetAction::Enable;
             let action_name = if target_enabled { "enable" } else { "disable" };
-            if change.name == DEFAULT_MCP_SET {
+            if let Some(set) = builtin(&change.name) {
                 let ExpectedToolSetState::Builtin {
                     enabled: expected_enabled,
                 } = change.expected
@@ -1770,27 +1821,27 @@ fn apply_reviewed_change_test(
                         "built-in enablement requires a built-in review state".into(),
                     ));
                 };
-                let cur_enabled = data.builtin_research.get(tenant).copied().unwrap_or(true);
+                let key = (tenant.to_string(), change.name.clone());
+                let cur_enabled = data.builtin_enabled.get(&key).copied().unwrap_or(true);
                 if cur_enabled != expected_enabled {
                     return Err(ApplyToolSetError::Stale(
-                        "built-in research enablement changed since review".into(),
+                        "built-in set enablement changed since review".into(),
                     ));
                 }
                 if cur_enabled == target_enabled {
                     return Err(ApplyToolSetError::Invalid(
-                        "research is already in the requested state".into(),
+                        "the built-in set is already in the requested state".into(),
                     ));
                 }
-                data.builtin_research
-                    .insert(tenant.to_string(), target_enabled);
+                data.builtin_enabled.insert(key.clone(), target_enabled);
                 data.builtin_actions
-                    .entry(tenant.to_string())
+                    .entry(key)
                     .or_default()
-                    .insert(0, action_row(action_name, RESEARCH_VERSION, target_enabled));
+                    .insert(0, action_row(action_name, set.version, target_enabled));
                 Ok(ToolSetHead {
                     tenant_id: tenant.to_string(),
-                    name: DEFAULT_MCP_SET.to_string(),
-                    current_version: RESEARCH_VERSION,
+                    name: set.name,
+                    current_version: set.version,
                     enabled: target_enabled,
                     retired: false,
                     updated_by: actor_uid.to_string(),

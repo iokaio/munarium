@@ -23,6 +23,13 @@ pub async fn op_issue_token(
     tenant_id: &str,
     req: dto::IssueTokenRequest,
 ) -> Result<dto::IssueTokenResponse, KernelError> {
+    if munarium_access::requires_named_person(&req.scopes)
+        && matches!(state.config.auth, crate::config::AuthMode::Disabled)
+    {
+        return Err(KernelError::Forbidden(
+            "requested scope requires a management credential".into(),
+        ));
+    }
     let keys = &state.config.token_keys;
     let prefix = if keys.signing_id().is_some() {
         "ed"

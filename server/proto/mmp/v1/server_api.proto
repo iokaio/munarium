@@ -74,6 +74,8 @@ service ServerApiService {
   rpc ExchangeApplicationKey(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/applications
   rpc ManageApplication(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/audit/sessions/{session_id}/turns/{ordinal}
+  rpc TraceAnswer(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/authoring/drafts
   rpc ListDrafts(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/authoring/drafts

@@ -15,9 +15,10 @@ were checked against the linked files. Everything under "Proposal" is new.
 
 ## Summary
 
-- **Today an agent can search, ask and read evidence, and nothing else.**
-  Server's MCP endpoint has six tools. Governed memory, curation, audit and
-  operations are reachable only through the native API or the console.
+- **Server has separate research and audit sets.** The default endpoint
+  keeps its six tools. Named auditors can inspect activity and answer traces
+  through the audit set. Governed memory, curation and operations remain
+  native API or console tasks.
 - **Matrix has its own MCP endpoint** with one tool per reviewed query. It
   uses an older protocol revision than Server and its listing has no size
   bound.
@@ -148,7 +149,7 @@ Lens has no MCP endpoint and needs none. Only Server calls it.
 | Customer support knowledge | Support agents, assistants | Fast answers across products, current content, a way to report a wrong answer. | Runbook sessions over several collections. Document sync through Matrix. | No feedback or review queue. An agent cannot propose a document or a term. |
 | Engineering and IT operations knowledge | Engineers, coding agents | Search from the editor, runbook answers, shared facts about systems. | The six MCP tools work from coding agents. Line-range locators for code. Search and ask accept path prefixes and media types. | No governed memory over MCP or document date filter. |
 | Contract and procurement review | Legal, procurement | Clause citations, obligations as tracked facts, a statement of what was not searched. | Evidence hierarchy, promises in the ledger, paragraph and page locators. | Ledger reads and writes need static native credentials. No review queue for disputed claims. |
-| Regulated research and audit evidence | Researchers, auditors | Reproducible answers, sealed evidence, and proof of who asked what. | Point-in-time reads, sealed evidence, the audit report, evidence packages. | Audit reads need a management credential or the console. No single trace from an answer to its evidence. |
+| Regulated research and audit evidence | Researchers, auditors | Reproducible answers, sealed evidence, and proof of who asked what. | Point-in-time reads, sealed evidence, the audit report, evidence packages. | The audit set and answer trace require a named grant. Client qualification remains in C15. |
 | Analysis over governed structured data | Analysts, analyst agents | Numbers from reviewed queries, cited to sealed rows, joined with document context. | Matrix per-query tools. Data views inside research profiles. | Two endpoints with different protocol revisions. Unbounded Matrix listing. Data view parameters are fixed when the runbook is written. |
 | Knowledge curation and governance | Knowledge owners, stewards | Find stale or disputed content, approve changes, and keep vocabulary current. | Gate findings page, vocabulary API, source denial, cutover approval. | No proposal step for agents. No queue or ownership. Findings are read-only in the console. |
 | Agent memory for multi-agent systems | Agent platforms | Shared, attributable memory with conflict handling and time travel. | The ledger does this natively. | No MCP access. No capability token scoped to a set of lineages. |
@@ -391,13 +392,13 @@ record and no proposal record.
 
 **Size.** M. Priority 2.
 
-### `audit` (new)
+### `audit`
 
 **Purpose.** Let an auditor or a compliance agent answer "who asked what,
 what was it shown, and what did it cost" without the management credential.
 
-**Today.** Reports need a static `mgmt` token, which MCP refuses, or the
-console.
+Use the [audit set](../../server/docs/ops/mcp.md#give-an-auditor-access)
+with a named, expiring credential. Management report routes remain separate.
 
 | Tool | Contract | Kind | Scope | Maps to |
 |---|---|---|---|---|
@@ -405,12 +406,12 @@ console.
 | `usage_report` | Usage, cost or budget report by user, session, runbook or collection. | Read | `audit_read` | `GET /v1/reports/usage`, `/cost`, `/budgets` |
 | `mcp_activity` | List MCP invocations with tool, set, outcome and linkage. | Read | `audit_read` | The data behind `/admin/mcp` |
 | `list_tokens` | List issued tokens with scopes, sets and expiry. No token values. | Read | `audit_read` | `GET /v1/access-tokens` |
-| `trace_answer` | For one turn: citations, index versions, evidence IDs, model, tokens and the admitting invocation. | Read | `audit_read` | New projection over stored turn and invocation records |
+| `trace_answer` | For one turn: citations, index versions, evidence IDs, model, tokens and the admitting invocation. | Read | `audit_read` | [Stored answer trace](../../server/docs/api/rest.md#answer-trace) |
 | `get_evidence` | As in `research`. | Read | `evidence_read` | `GET /v1/evidence/{id}` |
 
 **Governance.**
 
-- `audit_read` is a new read-only capability scope. It is tenant-bound and
+- `audit_read` is a read-only capability scope. It is tenant-bound and
   shows other users' activity within that tenant, so it is issued to named
   auditors only.
 - Each audit read is itself admitted and recorded.

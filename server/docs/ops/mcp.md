@@ -128,6 +128,48 @@ granted set that is unavailable returns 404 `mcp-set-unavailable`. If Server
 cannot read the configured state, it returns 500 `storage-error`. A call for
 a tool outside the set returns the same JSON-RPC `-32602` as an unknown tool.
 
+### Give an auditor access
+
+Only a management credential can issue `audit_read` to a named person.
+[Application registration and key exchange](../guides/application-credentials.md)
+both reject scopes reserved for named people, including `audit_read`.
+
+Enable MCP and named tool sets as above. Use PostgreSQL and enable
+`MUNARIUM_TOKEN_REVOCATION_CHECK=true` on every replica for immediate
+revocation. In the management console, open **Tokens**, issue to a named
+person, clear **query**, and select **mcp** and **audit_read**. Set the
+tool set to **audit**. Choose the shortest lifetime needed and the person's
+level, compartments and permitted runbooks. Review and confirm. Equivalently,
+send this body to `POST /v1/access-tokens` with a management credential.
+
+```json
+{"uid":"alex","access_level":0,"compartments":[],"scopes":["mcp","audit_read"],"mcp_sets":["audit"],"ttl_secs":900}
+```
+
+Use the issued credential at `POST /mcp/audit`. This built-in set starts
+enabled at version 1. Disable it per tenant on **Tool sets** or with a file
+entry containing the tenant, `"name":"audit"` and `"enabled":false`.
+The scope alone also opens the [native trace](../api/rest.md#answer-trace).
+It grants no other scope. Existing report and token management routes still
+require management.
+
+| Tool | Inputs and output |
+|---|---|
+| `audit_search` | Interaction metadata by optional `uid`, numeric `status`, `from` and `to`. Uses route templates and omits bodies. |
+| `usage_report` | Choose `report` of `usage`, `cost` or `budgets`. Usage groups by `group_by` of `uid` (default), `session`, `runbook` or `collection` and covers up to 500 groups. Cost reports token spend per provider and model. Both accept `from` and `to`. Budgets show today's provider limits and balances. |
+| `mcp_activity` | Admissions, client names when supplied, sets, outcomes and recovery links. Optional `uid`. |
+| `list_tokens` | Issuance IDs, subjects, scopes, sets and times. Optional `uid`. No token values or hashes. |
+| `trace_answer` | Required `session_id` and positive integer `ordinal`. See [answer trace](../api/rest.md#answer-trace). |
+| `get_evidence` | The research reader. Requires the separate `evidence_read` scope and checks the artifact's clearance and retention. |
+
+The first five require `audit_read`. The first four return `items` and
+`next_cursor`. Pass a non-null value as `cursor` with the same credential,
+tool and filters. Set `limit` from 1 to 100 (default 25). Times are RFC 3339,
+from inclusive to exclusive. Reports can change between pages. Each call is
+a read with a durable invocation receipt. No operation key is needed.
+A memory store cannot confirm admission. Such calls return
+`mcp-audit-unavailable`. The usual 256 KiB reply limit applies.
+
 ### Manage sets in the console
 
 Open **Access and audit → Tool sets** to inspect your tenant's sets and

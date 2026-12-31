@@ -108,6 +108,13 @@ can select a user to represent. The capability claims have this shape.
   otherwise a low-clearance service could mint high-clearance evidence that
   every later reader would trust.
 
+  **`audit_read`** allows tenant activity reads and the
+  [answer trace](api/rest.md#answer-trace). Issue it only to a named auditor
+  with an expiry. No static data role or other scope includes it. The MCP
+  [audit set](ops/mcp.md#give-an-auditor-access) needs its own entry grant.
+  Text and the stored filter require clearance for every searched collection
+  and each referenced evidence artifact. Retention applies to both.
+
   Two additive scopes (ClearView). **`mcp`** is a transport-entry
   scope for the opt-in MCP endpoint: it admits authenticated discovery and a
   scope-filtered tool listing, and nothing else. Each MCP tool also needs its

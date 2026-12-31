@@ -1466,6 +1466,7 @@ fn issue_form(admin: &super::AdminCtx) -> String {
 <label>compartments <input type="text" name="compartments" placeholder="finance,legal"></label>
 <fieldset><legend>scopes</legend>
 {scopes}
+<p>For an auditor, clear query and choose audit_read. Enter the named auditor’s uid, clearance and lifetime. For MCP also select mcp and enter audit as the tool set. Add evidence_read only for sealed evidence reads.</p>
 </fieldset>
 <label>runbooks <input type="text" name="runbook_refs" placeholder="name allowlist, comma-separated"></label>
 <label>MCP tool sets <input type="text" name="mcp_sets" placeholder="optional set names, comma-separated (blank = research only)"></label>

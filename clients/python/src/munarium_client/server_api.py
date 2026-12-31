@@ -333,6 +333,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def trace_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/audit/sessions/{session_id}/turns/{ordinal}"""
+        return self._call(
+            "TraceAnswer",
+            "GET",
+            "/v1/audit/sessions/{session_id}/turns/{ordinal}",
+            "application/json",
+            request,
+        )
+
     def list_drafts(
         self,
         request: ApiRequest | None = None,
@@ -2412,6 +2425,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "ManageApplication",
             "POST",
             "/v1/applications",
+            "application/json",
+            request,
+        )
+
+    async def trace_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/audit/sessions/{session_id}/turns/{ordinal}"""
+        return await self._call(
+            "TraceAnswer",
+            "GET",
+            "/v1/audit/sessions/{session_id}/turns/{ordinal}",
             "application/json",
             request,
         )

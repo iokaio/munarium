@@ -53,6 +53,8 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ExchangeApplicationKeyAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ExchangeApplicationKey", "POST", "/v1/application-tokens", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/applications</summary>
     public Task<ApiResponse> ManageApplicationAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ManageApplication", "POST", "/v1/applications", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/audit/sessions/{session_id}/turns/{ordinal}</summary>
+    public Task<ApiResponse> TraceAnswerAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("TraceAnswer", "GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/authoring/drafts</summary>
     public Task<ApiResponse> ListDraftsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ListDrafts", "GET", "/v1/authoring/drafts", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/authoring/drafts</summary>

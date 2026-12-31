@@ -14352,6 +14352,7 @@ the problem slugs.
 | `/v1/providers/{name}/inference-status` | GET | providers | [live inference status](inference-endpoints.md#live-status-and-reporting) |
 | `/v1/providers/{name}/health` | GET | providers | §11 (BYOK diagnostic), §17 |
 | `/v1/providers/{name}/diagnostics` | GET | providers | Management-only alias/readiness disclosure; [operator diagnostics](../tokenbudgets.md#operator-diagnostics) |
+| `/v1/audit/sessions/{session_id}/turns/{ordinal}` | GET | reports | [Answer trace](../api/rest.md#answer-trace) |
 | `/v1/reports/audit` | GET | reports | §20; rest.md Reports rows |
 | `/v1/reports/budgets` | GET | reports | §20 (spend governance) |
 | `/v1/reports/budget-usage` | GET | reports | [Token evidence quality](../tokenbudgets.md#late-token-evidence-and-accounting-quality) |

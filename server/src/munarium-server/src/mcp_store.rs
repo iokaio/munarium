@@ -78,6 +78,7 @@ impl AdmissionFailure {
 /// body, no credential, no retrieved text.
 #[derive(Debug, Clone)]
 pub struct Admission {
+    pub client_name: Option<String>,
     pub invocation_id: String,
     pub tenant_id: String,
     pub uid: String,
@@ -184,8 +185,8 @@ async fn insert_admission(
     sqlx::query(
         "INSERT INTO mcp_invocations
             (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
-             form, original_invocation_id, instance_id, tool_set, tool_set_version, tool_set_source)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+             form, original_invocation_id, instance_id, tool_set, tool_set_version, tool_set_source,client_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,$14)",
     )
     .bind(&a.invocation_id)
     .bind(&a.tenant_id)
@@ -200,6 +201,7 @@ async fn insert_admission(
     .bind(&a.tool_set)
     .bind(a.tool_set_version)
     .bind(a.tool_set_source)
+    .bind(&a.client_name)
     .execute(&mut **tx)
     .await
     .map(|_| ())

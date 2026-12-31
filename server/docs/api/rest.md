@@ -291,6 +291,7 @@ current `expected_revision`. [Console collection and token reviews](../guides/co
 | Chronology rules (2026-08-17) | `POST /v1/chronology-rules` (YAML asset, rw) · `GET /v1/chronology-rules/{name}` — the sixth gate's arming surface: a version created with metadata `{"chronology_rules": "<name>"}` runs `check_chronology` on every gated write; certain violations join the findings stream. `mmctl apply -f` kind-sniffs the asset | `ServerApiService` |
 | Ingestion | `POST /v1/ingest` · `POST /v1/ingest/batch` (base64 files; explicit `collections` or declarative runbook matchers; clearance-checked) — capability JWT (`ingest` scope) + uid | `ServerApiService` |
 | Bulk upload sessions (2026-08-19) | `POST /v1/ingest/bulk` (open with a manifest of `{filename, sha256, bytes_len, media_type}`; the server diffs it against `sources` and answers with the `needed` work list) · `POST /v1/ingest/bulk/{id}/chunk` (≤500 files/chunk, same envelope as batch; each file verified against its manifest sha256 — a mismatch fails per-file, never the chunk; storage/binding identical to single ingest) · `GET /v1/ingest/bulk/{id}?include_needed=` (progress + resume work list) · `POST /v1/ingest/bulk/{id}/complete` (finalize: every entry re-verified against `sources`; `incomplete` names what is missing or hash-drifted). Per-document idempotent — re-sending a failed chunk wholesale re-writes nothing already stored; a re-run over an already-loaded corpus needs zero bytes. Sessions expire after 7 days. Same auth as ingest. `mmctl bulk upload --dir <dir> --prefix <p/>` drives the whole flow | `ServerApiService` |
+| Answer trace | `GET /v1/audit/sessions/{session_id}/turns/{ordinal}` ([details](#answer-trace)) | `ServerApiService.TraceAnswer` |
 | Reports | `GET /v1/reports/usage?group_by=uid\|session\|runbook\|collection` · `GET /v1/reports/audit` (keyset pagination via `before` / `next_before`) · `GET /v1/reports/cost` (mgmt role) · `GET /v1/reports/budgets` (2026-09-01, mgmt: today's spending-cap ledger per provider config × tier — held/settled tokens, reservations — beside each scope's configured `spec.budgets.dailyTokens` or opt-in `dailyTotalTokens` (`all` scope) ceiling and the remaining balance; read through the enforcer's own UTC-day window expression so the report and the 429 `daily-cap-reached` refusal cannot disagree about which day it is; a configured cap with no traffic yet still gets a zero row; when a token total is above 9223372036854775807, its integer is that number and `held_tokens_exact` or `settled_tokens_exact` has the exact total as text, see [large totals](../tokenbudgets.md#large-totals)) | `ServerApiService` |
 | Reports, dashboard views (2026-08-17) | `GET /v1/reports/timeseries?window=1h\|24h\|7d\|30d&plane=` (bucketed count/4xx/5xx/p50/p95 over the interactions trail — aggregates across every instance on the shared database; `plane` is `rest`, `grpc` or, from ClearView, `mcp`) · `GET /v1/reports/endpoints?window=&limit=` (from 1.6.0 each REST row is a route template such as `GET /v1/sessions/{id}`; calls recorded before then, calls that matched no route, gRPC calls and MCP calls keep their recorded `method`) · `GET /v1/reports/runbooks?window=` · `GET /v1/reports/sessions?window=` (mgmt role) | `ServerApiService` |
 | Reports, evidence hierarchy (2026-08-28) | `GET /v1/reports/evidence?window=` — per-layer turns/refusals/completeness and p50/p95, read from the `session_turns.hierarchy` decision the turn persists. The operational question it answers is *which layer is quietly refusing*: a layer that refuses on most turns still returns 200, so the answers get thinner while every other dashboard stays green. · `GET /v1/reports/matrix` — whether the structured-evidence plane is configured at all (distinct from configured-and-failing), the **per-instance** circuit-breaker state, and every data view declared across the tenant's applied runbooks (mgmt role) | `ServerApiService` |
@@ -720,3 +721,43 @@ explicit transitions, companion findings, exports and collection rebuilds.
 Unknown profiles, undeclared transitions and external `governance.` findings are
 `invalid-input`; a stale transition head is `head-conflict`. REST and native gRPC
 share the same version creation and command evaluation behavior.
+
+## Answer trace
+
+Use `GET /v1/audit/sessions/{session_id}/turns/{ordinal}` with a one-based
+turn ordinal and a management credential or a named `audit_read` credential.
+`ServerApiService.TraceAnswer` and [MCP trace_answer](../ops/mcp.md#give-an-auditor-access)
+return the same JSON document. A missing turn and a turn in another tenant both
+return 404. PostgreSQL must record the read before it runs. Failure returns
+503 `mcp-audit-unavailable`.
+
+The trace identifies the user, time, runbook revision, collections, index
+versions, source and chunk IDs, source hashes, evidence IDs, model, token
+counts, checks and outcome. Citations describe stored retrieval hits. They
+do not prove that every hit supported a particular sentence. When recorded,
+the invocation identifies the set, protocol and self-reported client name.
+A client may supply the name under `io.modelcontextprotocol/clientInfo` in
+`params._meta`. This label does not establish application identity. Older
+turns can lose the link when their operation receipt expires.
+
+A hierarchy layer records the evidence ID. Its logical result hash is
+`not_recorded`. The trace never opens the current artifact to fill that gap.
+The trace checks the current level, compartments and retention of every
+referenced artifact. A missing, pending, expired or purged artifact withholds
+text across the turn. Expiry takes effect even before a purge.
+
+When present, `statement_support` shows the stored mode, counts and rows
+with UTF-8 byte positions and result labels. A refusal has `outcome`
+`refused`. Cleared readers see the stored empty answer. A stored
+`multi_collection` summary shows only `compared`, `partial`, `unverified`
+and the number of `conflicts`. It omits quotations and unsearched names.
+
+A recorded value appears directly. `{"state":"not_recorded"}` means no value
+was found in the stored records. `{"state":"withheld"}` means the reader
+cannot see it. The stored `filter` can name source paths. It follows the
+same rule as question, answer and passage text. Readers need permission
+for the runbook, every searched collection and every referenced artifact,
+including level and compartments.
+Missing clearance information, inactive collections or a retention refusal
+withhold text across the turn. The trace checks current permissions and
+retention but never fills historical fields from live indexes or models.

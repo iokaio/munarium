@@ -50,6 +50,7 @@ const EVIDENCE_ROWS: Route = ("GET", "/v1/evidence/{evidence_id}/rows");
 
 #[derive(Debug, Clone, Copy)]
 enum Action {
+    Audit(&'static str),
     ListCollections,
     ListRunbooks,
     Search,
@@ -77,6 +78,7 @@ impl Action {
 
     fn audit_name(self) -> &'static str {
         match self {
+            Self::Audit(name) => name,
             Self::ListCollections => "collections",
             Self::ListRunbooks => "runbooks",
             Self::Search => "search",
@@ -122,7 +124,24 @@ impl ToolSpec {
 const Q: &str = munarium_access::SCOPE_QUERY;
 const E: &str = munarium_access::SCOPE_EVIDENCE_READ;
 
-/// The v1.5 catalog, in its fixed listing order.
+const fn audit_tool(
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+) -> ToolSpec {
+    ToolSpec {
+        name,
+        title,
+        description,
+        scopes: &[munarium_access::SCOPE_AUDIT_READ],
+        keyed: false,
+        paid: false,
+        read_only: true,
+        destructive: false,
+    }
+}
+
+/// The compiled catalog, in fixed listing order.
 pub const CATALOG: &[ToolSpec] = &[
     ToolSpec {
         name: "list",
@@ -174,6 +193,11 @@ pub const CATALOG: &[ToolSpec] = &[
         read_only: false,
         destructive: true,
     },
+    audit_tool("audit_search","Search the interaction audit","Page tenant activity by user, time and status. Bodies are withheld. Use the same filters with next_cursor."),
+    audit_tool("usage_report","Read usage, cost or budgets","Page usage by uid, session, runbook or collection, token cost by model, or today's provider budgets."),
+    audit_tool("mcp_activity","Read MCP activity","Page admitted calls with their tool set, outcome and recorded links."),
+    audit_tool("list_tokens","List issued credentials","Page users, scopes, set grants, expiry and revocation. No credential values."),
+    audit_tool("trace_answer","Trace an answer","Read one recorded turn by session_id and ordinal. Text depends on clearance and retention."),
     ToolSpec {
         name: "get_evidence",
         title: "Read sealed evidence",
@@ -251,6 +275,43 @@ fn integer(min: u64, max: u64) -> Value {
 /// (property, schema, required) for a tool's execution arguments.
 fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
     match name {
+        "trace_answer" => vec![
+            ("session_id", string(256), true),
+            ("ordinal", integer(1, i32::MAX as u64), true),
+        ],
+        "audit_search" | "usage_report" | "mcp_activity" | "list_tokens" => {
+            let mut fields = vec![
+                ("cursor", string(1024), false),
+                ("limit", integer(1, MAX_PAGE as u64), false),
+            ];
+            if matches!(name, "audit_search" | "usage_report") {
+                for key in ["from", "to"] {
+                    fields.push((
+                        key,
+                        json!({"type":"string","format":"date-time","maxLength":64}),
+                        false,
+                    ));
+                }
+            }
+            if name == "usage_report" {
+                fields.push((
+                    "report",
+                    json!({"type":"string","enum":["usage","cost","budgets"]}),
+                    true,
+                ));
+                fields.push((
+                    "group_by",
+                    json!({"type":"string","enum":["uid","session","runbook","collection"]}),
+                    false,
+                ));
+            } else {
+                fields.push(("uid", string(256), false));
+            }
+            if name == "audit_search" {
+                fields.push(("status", integer(0, 599), false));
+            }
+            fields
+        }
         "list" => vec![
             (
                 "kind",
@@ -382,6 +443,13 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
             "Recovery only on this deployment: operation_key alone reads the call's receipt."
         );
     }
+    if spec.name == "usage_report" {
+        schema["oneOf"] = json!([
+        {"properties":{"report":{"const":"usage"}}},
+        {"properties":{"report":{"const":"cost"}},"not":{"required":["group_by"]}},
+        {"properties":{"report":{"const":"budgets"}},"propertyNames":{"enum":["report","limit","cursor"]}}
+        ]);
+    }
     schema
 }
 
@@ -500,6 +568,41 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
     let mut body = None;
     let mut resources = json!({});
     let action = match spec.name {
+        "trace_answer" => {
+            get_str(a, "session_id", 256, true)?;
+            get_u64(a, "ordinal", 1, i32::MAX as u64)?.ok_or_else(|| bad("ordinal is required"))?;
+            Action::Audit(spec.name)
+        }
+        "audit_search" | "usage_report" | "mcp_activity" | "list_tokens" => {
+            get_str(a, "cursor", 1024, false)?;
+            get_u64(a, "limit", 1, MAX_PAGE as u64)?;
+            get_str(a, "uid", 256, false)?;
+            get_u64(a, "status", 0, 599)?;
+            for key in ["from", "to"] {
+                if let Some(v) = get_str(a, key, 64, false)? {
+                    chrono::DateTime::parse_from_rfc3339(&v)
+                        .map_err(|_| bad("expected an RFC 3339 timestamp"))?;
+                }
+            }
+            if spec.name == "usage_report" {
+                match a.get("report").and_then(Value::as_str) {
+                    Some("usage") => {
+                        if let Some(group) = a.get("group_by") {
+                            if !matches!(
+                                group.as_str(),
+                                Some("uid" | "session" | "runbook" | "collection")
+                            ) {
+                                return Err(bad("unknown group_by"));
+                            }
+                        }
+                    }
+                    Some("cost") => reject_fields(a, &["group_by"])?,
+                    Some("budgets") => reject_fields(a, &["group_by", "from", "to"])?,
+                    _ => return Err(bad("report must be usage, cost or budgets")),
+                }
+            }
+            Action::Audit(spec.name)
+        }
         "list" => {
             get_str(a, "cursor", 512, false)?;
             page_limit(a, munarium_limits::Limit::McpList)?;
@@ -1084,6 +1187,18 @@ pub async fn call(
     // A6: the durable admission, confirmed before anything else happens.
     let invocation_id = format!("mci-{}", uuid::Uuid::now_v7().simple());
     let admission = mcp_store::Admission {
+        client_name: params
+            .get("_meta")
+            .and_then(|m| m.get("io.modelcontextprotocol/clientInfo"))
+            .and_then(|v| v.get("name"))
+            .and_then(Value::as_str)
+            .filter(|n| {
+                !n.is_empty()
+                    && n.len() <= 128
+                    && n.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c))
+            })
+            .map(str::to_owned),
         invocation_id: invocation_id.clone(),
         tenant_id: caller.access.tenant_id.clone(),
         uid: caller.access.uid.clone(),
@@ -1353,7 +1468,11 @@ async fn execute(
         + std::time::Duration::from_secs(state.mcp.settings.call_deadline_secs);
     // Check the live credential before dispatch. A mismatched runbook uses
     // the same refusal as a session the caller cannot see.
-    if let Some(session_id) = args.get("session_id").and_then(Value::as_str) {
+    if let Some(session_id) = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|_| !matches!(plan.action, Action::Audit(_)))
+    {
         let runbook = args.get("runbook").and_then(Value::as_str);
         let checked = tokio::time::timeout_at(
             deadline,
@@ -1415,6 +1534,7 @@ async fn execute(
     );
     let mut session = args
         .get("session_id")
+        .filter(|_| !matches!(plan.action, Action::Audit(_)))
         .and_then(Value::as_str)
         .map(String::from);
     let dispatch = dispatch_action(service, caller, invocation_id, plan, args, &mut session);
@@ -1437,6 +1557,7 @@ async fn dispatch_action(
     let action = plan.action;
     let Some(route) = action.route() else {
         return match action {
+            Action::Audit(name) => dedicated(crate::audit::read(state, access, name, args).await),
             Action::ListCollections => dedicated(list_collections(state, access, args).await),
             Action::ListRunbooks => dedicated(list_runbooks(state, access, args).await),
             Action::GetSession => dedicated(session_projection(state, access, args).await),
@@ -2084,13 +2205,13 @@ fn fingerprint(access: &munarium_access::AccessCtx, listing: &str) -> String {
     hex::encode(&sha2::Sha256::digest(text.as_bytes())[..8])
 }
 
-fn encode_cursor(fp: &str, after: &(String, String)) -> String {
+pub(crate) fn encode_cursor(fp: &str, after: &(String, String)) -> String {
     use base64::Engine as _;
     let v = json!([fp, after.0, after.1]).to_string();
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v)
 }
 
-fn decode_cursor(
+pub(crate) fn decode_cursor(
     fp: &str,
     cursor: Option<&str>,
 ) -> Result<Option<(String, String)>, crate::error::ApiError> {

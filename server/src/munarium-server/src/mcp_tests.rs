@@ -8231,3 +8231,620 @@ async fn completed_mcp_write_is_delivered_and_recorded() {
     drop(busy);
     assert_eq!(f.a.memory.current.load(Ordering::Relaxed), 0);
 }
+
+#[tokio::test]
+async fn audit_set_memory_requires_its_own_scope_and_durable_admission() {
+    let tenant = "audit-memory";
+    let state = AppState::new_with_mcp(
+        config(None, tenant, "audit-mem"),
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await
+    .unwrap();
+    let router = crate::rest::router(state.clone());
+    let query = token_with_sets(tenant, "reader", &["mcp", "query"], Some(&["audit"]));
+    let path = "/v1/audit/sessions/s1/turns/1";
+    let get = |token: &str| {
+        let t = token.to_owned();
+        let router = router.clone();
+        async move {
+            send_at(&router, path, "GET", Some(&t), &[], vec![])
+                .await
+                .status
+        }
+    };
+    assert_eq!(get(&query).await, 403);
+    assert_eq!(get(RW).await, 403);
+    let list = rpc_on(&router, "/mcp/audit", &query, "tools/list", json!({})).await;
+    assert_eq!(list.status, 200);
+    assert!(tool_names(&list).is_empty());
+    let auditor = token_with_sets(tenant, "auditor", &["mcp", "audit_read"], Some(&["audit"]));
+    let names = tool_names(&rpc_on(&router, "/mcp/audit", &auditor, "tools/list", json!({})).await);
+    assert_eq!(
+        names,
+        [
+            "audit_search",
+            "usage_report",
+            "mcp_activity",
+            "list_tokens",
+            "trace_answer"
+        ]
+    );
+    let both = token_with_sets(
+        tenant,
+        "auditor",
+        &["mcp", "audit_read", "evidence_read"],
+        Some(&["audit", "research"]),
+    );
+    let six = rpc_on(&router, "/mcp/audit", &both, "tools/list", json!({})).await;
+    assert_eq!(tool_names(&six), crate::mcp_tool_sets::AUDIT_TOOLS);
+    let research = rpc_on(&router, "/mcp", &both, "tools/list", json!({})).await;
+    assert_eq!(
+        six.body["result"]["tools"][5],
+        research.body["result"]["tools"][0]
+    );
+    let no_grant = token(tenant, "auditor", 0, &["mcp", "audit_read"], None);
+    assert_eq!(
+        rpc_on(&router, "/mcp/audit", &no_grant, "tools/list", json!({}))
+            .await
+            .status,
+        403
+    );
+    assert!(
+        tool_names(&rpc_on(&router, "/mcp", &no_grant, "tools/list", json!({})).await).is_empty()
+    );
+    assert_eq!(get(&auditor).await, 503);
+    assert_eq!(
+        grpc_audit(&state, &auditor).await.unwrap_err().code(),
+        tonic::Code::Unavailable
+    );
+    for (name, args) in [
+        ("audit_search", json!({"bodies":true})),
+        ("list_tokens", json!({"limit":101})),
+        ("mcp_activity", json!({"cursor":1})),
+        (
+            "usage_report",
+            json!({"report":"budgets","from":"2026-01-01T00:00:00Z"}),
+        ),
+        ("trace_answer", json!({"session_id":"s1","ordinal":0})),
+    ] {
+        let r = rpc_on(
+            &router,
+            "/mcp/audit",
+            &auditor,
+            "tools/call",
+            json!({"name":name,"arguments":args}),
+        )
+        .await;
+        assert_eq!(r.body["result"]["isError"], true);
+        assert_ne!(problem_slug(&r.body["result"]), "mcp-audit-unavailable");
+    }
+    let dispatches = counter(&state, "munarium_mcp_dispatches_total", "");
+    for (caller, name) in [
+        (&auditor, "list_tokens"),
+        (&auditor, "get_evidence"),
+        (&query, "list_tokens"),
+    ] {
+        let reply = rpc_on(
+            &router,
+            "/mcp/audit",
+            caller,
+            "tools/call",
+            json!({"name":name,"arguments":{}}),
+        )
+        .await;
+        let result = &reply.body["result"];
+        assert_eq!(result["isError"], true);
+        if caller == &auditor && name == "list_tokens" {
+            assert_eq!(problem_slug(result), "mcp-audit-unavailable");
+            assert_eq!(result["structuredContent"]["executed"], false);
+        } else {
+            assert_eq!(problem_slug(result), "scope-missing");
+        }
+    }
+    assert_eq!(
+        counter(&state, "munarium_mcp_dispatches_total", ""),
+        dispatches
+    );
+}
+
+#[tokio::test]
+async fn audit_set_management_issue_is_named_and_expires() {
+    use munarium_proto::mmp::v1::admin_service_server::AdminService as _;
+    let state =
+        AppState::new_with_mcp(broker_config(None, "audit-issue", "issue", 3600), enabled())
+            .await
+            .unwrap();
+    let router = crate::rest::router(state.clone());
+    let body =
+        json!({"uid":"alice","scopes":["audit_read"],"access_level":1,"ttl_secs":90}).to_string();
+    assert_eq!(issue_raw(&router, RW, body.clone()).await.0, 403);
+    let (status, v) = issue_raw(&router, MGMT, body.clone()).await;
+    assert_eq!(status, 200);
+    let token = v["token"].as_str().unwrap();
+    assert_ne!(issue_raw(&router, token, body).await.0, 200);
+    let svc = crate::grpc_platform::AdminSvc { state };
+    let mut req = grpc_issue_request(MGMT, 90);
+    req.get_mut().scopes = vec!["audit_read".into()];
+    let grpc = svc.issue_access_token(req).await.unwrap().into_inner();
+    for raw in [token, &grpc.token] {
+        let claims = munarium_access::verify(SECRET, raw).unwrap();
+        assert_eq!(claims.scopes, ["audit_read"]);
+        assert_eq!(claims.exp - claims.iat, 90);
+    }
+}
+
+async fn grpc_audit(state: &Arc<AppState>, token: &str) -> Result<Value, tonic::Status> {
+    use munarium_proto::mmp::v1::{
+        server_api_service_server::ServerApiService as _, ServerApiRequest,
+    };
+    let mut req = tonic::Request::new(ServerApiRequest {
+        path_parameters: [
+            ("session_id".into(), "s1".into()),
+            ("ordinal".into(), "1".into()),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    req.metadata_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let r = crate::grpc_api::ServerApiSvc::new(state.clone())
+        .trace_answer(req)
+        .await?;
+    Ok(serde_json::from_slice(&r.into_inner().body).unwrap())
+}
+
+#[tokio::test]
+async fn audit_set_pg_trace_clearance_and_activity() {
+    let Some(url) = database() else {
+        return;
+    };
+    let tenant = format!("audit-{}", uuid::Uuid::new_v4());
+    let state = AppState::new_with_mcp(
+        broker_config(Some(url), &tenant, "trace", 3600),
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await
+    .unwrap();
+    let router = crate::rest::router(state.clone());
+    let pool = state.pg_pool().unwrap();
+    for (name, level, compartments) in [("a", 1, vec![]), ("b", 2, vec!["green"])] {
+        sqlx::query("INSERT INTO collections(tenant_id,id,name,shape_ref,access_level,compartments) VALUES($1,$2,$3,'sample', $4,$5)")
+            .bind(&tenant).bind(format!("{tenant}-{name}")).bind(name).bind(level).bind(compartments).execute(pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO sessions(tenant_id,id,uid,runbook_ref,access_level,compartments) VALUES($1,'s1','reader','guide@3',2,'{green}')").bind(&tenant).execute(pool).await.unwrap();
+    // Even a reader cleared for every collection needs clearance for
+    // each independently classified artifact in the recorded hierarchy.
+    sqlx::query(
+        "INSERT INTO evidence_artifacts
+         (tenant_id,evidence_id,state,manifest,domain_key,logical_result_hash,artifact_hash,
+          bytes_len,media_type,kind,access_level,compartments,blob_path)
+         VALUES ($1,'historic','committed','{}','one','private-hash','fixture',
+                 20,'text/csv','table',1,'{}','fixture'),
+                ($1,'restricted','committed','{}','two','private-hash','fixture',
+                 20,'text/csv','table',3,'{blue}','fixture')",
+    )
+    .bind(&tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope,completion,hierarchy) VALUES($1,'s1',1,'reader','private question','{a,b}',$2,$3,$4,$5)")
+        .bind(&tenant).bind(json!([{"collection":"a","chunk_id":"chunk","source_id":"s","source_content_hash":"abc","source_path":"private path","score":1.0,"text":"private passage"}]))
+        .bind(json!([{"collection":"a","envelope":{"index_version":"v2","source_ids":["s"]}},{"collection":"b","envelope":{"index_version":"v4","source_ids":[]}}]))
+        .bind(json!({"provider":"demo","model":"fixture","input_tokens":10,"output_tokens":3,"text":"private answer","filter":{"source_path_prefixes":["private/path"]},"verification":{"checks":["quotes"],"violations":["private words"]},
+            "multi_collection":{"compared":["a","b"],"not_searched":["hidden-collection"],"partial":true,
+            "exhaustive":false,"unverified":2,"statements":[{"quote":"hidden-quotation"}],
+            "conflicts":[{"left":"hidden-quotation","right":"hidden-quotation"}]}}))
+        .bind(json!({
+            "profile":"example", "intent_explicit":true, "completeness_available":false,
+            "conflicts_policy":"disclose",
+            "layers":[{"layer":"metrics","role":"supporting","requirement":"optional",
+                       "block":"count","evidence_id":"historic","supports_completeness":false,
+                       "elapsed_ms":1},
+                      {"layer":"table","role":"primary","requirement":"required",
+                       "block":"complete_table","evidence_id":"restricted",
+                       "supports_completeness":true,"elapsed_ms":1}]
+        }))
+        .execute(pool).await.unwrap();
+    let path = "/v1/audit/sessions/s1/turns/1";
+    // Existing operation receipts identify a turn by all of tenant, subject,
+    // session and ordinal. No inference from the last call in a session.
+    let invocation = format!("inv-{tenant}");
+    sqlx::query(
+        "INSERT INTO mcp_invocations (invocation_id,tenant_id,uid,token_jti,request_id,
+             tool,protocol_version,form,instance_id,tool_set,tool_set_version,client_name,outcome)
+         VALUES ($1,$2,'reader','fixture','fixture','ask','2026-07-28','execute',
+             'fixture','research',1,'example-client','completed')",
+    )
+    .bind(&invocation)
+    .bind(&tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO mcp_operations (tenant_id,uid,tool,key_id,expires_at,args_digest,
+             invocation_id,state,deadline_at,session_id,turn_ordinal)
+         VALUES ($1,'reader','ask','fixture',now(),'fixture',$2,'completed',now(),'s1',1)",
+    )
+    .bind(&tenant)
+    .bind(&invocation)
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut tokens = Vec::new();
+    for (level, cmp, clear) in [
+        (2, vec!["green"], false), // both collections, neither evidence requirement
+        (2, vec!["green", "blue"], false), // evidence level
+        (0, vec![], false),
+        (1, vec!["green"], false),
+        (2, vec![], false),
+        (3, vec!["green"], false), // evidence compartment
+        (3, vec!["green", "blue"], true),
+    ] {
+        let (status, creds) = issue_raw(
+            &router,
+            MGMT,
+            json!({
+                "uid":"alice", "access_level":level, "compartments":cmp,
+                "scopes":["mcp","audit_read"], "mcp_sets":["audit"]
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let t = creds["token"].as_str().unwrap();
+        let reply = send_at(&router, path, "GET", Some(t), &[], vec![]).await;
+        assert_eq!(reply.status, 200);
+        let trace = reply.body;
+        assert_eq!(trace["uid"], "reader");
+        assert_eq!(trace["invocation_id"], invocation);
+        assert_eq!(trace["tool_set"], "research");
+        assert_eq!(trace["client"], "example-client");
+        assert_eq!(trace["indexes"][1]["index_version"], "v4");
+        assert_eq!(trace["citations"][0]["source_content_hash"], "abc");
+        assert_eq!(trace["verification"], "failed");
+        assert_eq!(trace["runbook_ref"], "guide@3");
+        assert_eq!(trace["input_tokens"], 10);
+        assert_eq!(trace["application_id"], json!({"state":"not_recorded"}));
+        assert_eq!(trace["evidence"][0]["evidence_id"], "historic");
+        assert_eq!(trace["evidence"][1]["evidence_id"], "restricted");
+        assert_eq!(
+            trace["evidence"][1]["logical_result_hash"]["state"],
+            "not_recorded"
+        );
+        assert!(!trace.to_string().contains("private-hash"));
+        assert_eq!(
+            trace["evidence"][0]["logical_result_hash"]["state"],
+            "not_recorded"
+        );
+        if clear {
+            assert_eq!(trace["question"], "private question");
+            assert_eq!(trace["answer"], "private answer");
+            assert_eq!(trace["filter"]["source_path_prefixes"][0], "private/path");
+            assert_eq!(trace["citations"][0]["text"], "private passage");
+        } else {
+            assert_eq!(trace["question"], json!({"state":"withheld"}));
+            assert_eq!(trace["answer"]["state"], "withheld");
+            assert_eq!(trace["citations"][0]["text"]["state"], "withheld");
+            assert_eq!(trace["filter"]["state"], "withheld");
+            assert!(!trace.to_string().contains("private"));
+        }
+        assert_eq!(
+            trace["multi_collection"],
+            json!({
+                "compared":["a","b"], "partial":true, "unverified":2, "conflicts":1
+            })
+        );
+        assert!(!trace.to_string().contains("hidden-"));
+        let res = rpc_on(
+            &router,
+            "/mcp/audit",
+            t,
+            "tools/call",
+            json!({"name":"trace_answer","arguments":{"session_id":"s1","ordinal":1}}),
+        )
+        .await;
+        assert_eq!(res.body["result"]["structuredContent"], trace);
+        assert_eq!(grpc_audit(&state, t).await.unwrap(), trace);
+        tokens.push(creds);
+    }
+
+    let t = tokens.last().unwrap()["token"].as_str().unwrap();
+    // The missing id exists in a different tenant and must not grant access.
+    sqlx::query(
+        "INSERT INTO evidence_artifacts
+         (tenant_id,evidence_id,state,manifest,domain_key,logical_result_hash,artifact_hash,
+          bytes_len,media_type,kind,access_level,compartments,blob_path)
+         VALUES ($1,'missing','committed','{}','foreign','private-hash','fixture',
+                 20,'text/csv','table',0,'{}','fixture')",
+    )
+    .bind(format!("foreign-{tenant}"))
+    .execute(pool)
+    .await
+    .unwrap();
+    // Retention and existence apply independently of collection access.
+    // New turns reference different artifact states without changing history.
+    for (ordinal, id, status, expiry, purge) in [
+        (3, "missing", None, false, false),
+        (4, "expired", Some("committed"), true, false),
+        (5, "purged", Some("purged"), false, true),
+        (6, "pending", Some("pending"), false, false),
+    ] {
+        if let Some(status) = status {
+            sqlx::query(
+                "INSERT INTO evidence_artifacts
+                 (tenant_id,evidence_id,state,manifest,domain_key,logical_result_hash,artifact_hash,
+                  bytes_len,media_type,kind,access_level,compartments,blob_path,expires_at,purged_at)
+                 VALUES ($1,$2,$3,'{}',$2,'private-hash','fixture',20,'text/csv','table',1,'{}',
+                     'fixture',CASE WHEN $4 THEN now()-interval '1 hour' END,
+                     CASE WHEN $5 THEN now() END)",
+            )
+            .bind(&tenant).bind(id).bind(status).bind(expiry).bind(purge)
+            .execute(pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope,completion,hierarchy)
+             SELECT tenant_id,session_id,$2,uid,query,collections_searched,hits,envelope,completion,
+                    jsonb_set(hierarchy,'{layers,1,evidence_id}',to_jsonb($3::text))
+             FROM session_turns WHERE tenant_id=$1 AND session_id='s1' AND ordinal=1",
+        ).bind(&tenant).bind(ordinal).bind(id).execute(pool).await.unwrap();
+        let page = rpc_on(
+            &router,
+            "/mcp/audit",
+            t,
+            "tools/call",
+            json!({"name":"trace_answer","arguments":{"session_id":"s1","ordinal":ordinal}}),
+        )
+        .await;
+        let trace = &page.body["result"]["structuredContent"];
+        assert_eq!(trace["question"]["state"], "withheld", "{id}");
+        assert_eq!(trace["evidence"][1]["evidence_id"], id);
+        assert_eq!(
+            trace["evidence"][1]["logical_result_hash"]["state"],
+            "not_recorded"
+        );
+        assert!(!trace.to_string().contains("private"));
+    }
+    // The same stored turns remain off limits to a valid application
+    // credential even when its clearance covers the restricted evidence.
+    let (app_state, app_token) = crate::application_tests::query_application(&tenant).await;
+    let app_router = crate::rest::router(app_state.clone());
+    for ordinal in [1, 3, 4, 5, 6] {
+        let url = format!("/v1/audit/sessions/s1/turns/{ordinal}");
+        let reply = send_at(&app_router, &url, "GET", Some(&app_token), &[], vec![]).await;
+        assert_eq!(reply.status, 403, "{url}");
+        assert!(!String::from_utf8_lossy(&reply.bytes).contains("private"));
+    }
+    assert_eq!(
+        grpc_audit(&app_state, &app_token).await.unwrap_err().code(),
+        tonic::Code::PermissionDenied
+    );
+    // Refusals persist the receipt and an empty answer. The filter can
+    // contain a path, so only cleared readers may see the stored value.
+    let receipt = json!({"mode":"refuse","refused":true,"supported":0,"weak":0,
+        "unsupported":1,"not_checked":0,"not_statement":0,
+        "results":[{"start":0,"end":14,"result":"unsupported","passages":1}]});
+    let filter = json!({"source_path_prefixes":["private/path"]});
+    sqlx::query(
+        "INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope,completion)
+         SELECT tenant_id,session_id,7,uid,query,collections_searched,hits,envelope,$2
+         FROM session_turns WHERE tenant_id=$1 AND session_id='s1' AND ordinal=1"
+    )
+    .bind(&tenant)
+    .bind(json!({
+        "provider":"demo","model":"fixture","input_tokens":10,"output_tokens":3,
+        "text":"","filter":filter,"statement_support":receipt
+    }))
+    .execute(pool)
+    .await
+    .unwrap();
+    for (caller, clear) in [(t, true), (tokens[2]["token"].as_str().unwrap(), false)] {
+        let page = rpc_on(
+            &router,
+            "/mcp/audit",
+            caller,
+            "tools/call",
+            json!({"name":"trace_answer","arguments":{"session_id":"s1","ordinal":7}}),
+        )
+        .await;
+        let trace = &page.body["result"]["structuredContent"];
+        assert_eq!(trace["outcome"], "refused");
+        assert_eq!(trace["statement_support"], receipt);
+        assert_eq!(trace["verification"]["state"], "not_recorded");
+        assert_eq!(trace["multi_collection"]["state"], "not_recorded");
+        if clear {
+            assert_eq!(trace["answer"], "");
+            assert_eq!(trace["filter"], filter);
+        } else {
+            assert_eq!(trace["answer"]["state"], "withheld");
+            assert_eq!(trace["filter"]["state"], "withheld");
+            assert!(!trace.to_string().contains("private"));
+        }
+    }
+    // This older turn lacks the hash, completion and invocation. Never fill
+    // them from the other turn, its session or the active index.
+    sqlx::query(
+        "INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope)
+         SELECT tenant_id,session_id,2,uid,repeat('private ',40000),collections_searched,
+                jsonb_build_array((hits->0)-'source_content_hash'),envelope
+           FROM session_turns WHERE tenant_id=$1 AND session_id='s1' AND ordinal=1",
+    )
+    .bind(&tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (caller, cleared) in [(t, true), (tokens[2]["token"].as_str().unwrap(), false)] {
+        let page = rpc_on(
+            &router,
+            "/mcp/audit",
+            caller,
+            "tools/call",
+            json!({"name":"trace_answer","arguments":{"session_id":"s1","ordinal":2}}),
+        )
+        .await;
+        let result = &page.body["result"];
+        assert!(!result.to_string().contains("private"));
+        if cleared {
+            assert_eq!(problem_slug(result), "result-too-large");
+        } else {
+            let trace = &result["structuredContent"];
+            assert_eq!(trace["question"]["state"], "withheld");
+            assert_eq!(
+                trace["citations"][0]["source_content_hash"]["state"],
+                "not_recorded"
+            );
+            for name in [
+                "answer",
+                "model",
+                "input_tokens",
+                "invocation_id",
+                "client",
+                "filter",
+                "statement_support",
+            ] {
+                assert_eq!(trace[name]["state"], "not_recorded");
+            }
+        }
+    }
+    let other = token("elsewhere", "alice", 5, &["audit_read"], None);
+    let foreign = send_at(&router, path, "GET", Some(&other), &[], vec![]).await;
+    let absent = send_at(
+        &router,
+        "/v1/audit/sessions/missing/turns/1",
+        "GET",
+        Some(&other),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(foreign.status, 404);
+    assert_eq!(foreign.body["detail"], absent.body["detail"]);
+    for route in [
+        "/v1/reports/audit",
+        "/v1/reports/usage",
+        "/v1/reports/cost",
+        "/v1/reports/budgets",
+        "/v1/access-tokens",
+    ] {
+        assert_eq!(
+            send_at(&router, route, "GET", Some(t), &[], vec![])
+                .await
+                .status,
+            403
+        );
+        assert_eq!(
+            send_at(&router, route, "GET", Some(MGMT), &[], vec![])
+                .await
+                .status,
+            200,
+            "{route}"
+        );
+    }
+    assert_eq!(
+        send_at(&router, path, "GET", Some(MGMT), &[], vec![])
+            .await
+            .status,
+        200
+    );
+    sqlx::query("INSERT INTO source_retention(tenant_id,source_id,path,denied) VALUES ($1,'s','fixture',true)").bind(&tenant).execute(pool).await.unwrap();
+    let restricted = grpc_audit(&state, t).await.unwrap();
+    assert_eq!(restricted["answer"], json!({"state":"withheld"}));
+    assert!(!restricted.to_string().contains("private"));
+    for (tool, args) in [
+        ("audit_search", json!({"status":200})),
+        ("mcp_activity", json!({})),
+        (
+            "usage_report",
+            json!({"report":"usage","group_by":"collection"}),
+        ),
+        ("usage_report", json!({"report":"cost"})),
+        ("usage_report", json!({"report":"budgets"})),
+        ("list_tokens", json!({"limit":1})),
+    ] {
+        let reply = rpc_on(
+            &router,
+            "/mcp/audit",
+            t,
+            "tools/call",
+            json!({"name":tool,"arguments":args}),
+        )
+        .await;
+        let result = &reply.body["result"];
+        assert_eq!(result["isError"], false, "{tool}");
+        let page = &result["structuredContent"];
+        assert!(page["items"].is_array());
+        assert!(!page.to_string().contains("private"));
+        if tool == "list_tokens" {
+            let first = &page["items"][0];
+            assert!(first["jti"].is_string());
+            assert_eq!(first.as_object().unwrap().len(), 7);
+            assert!(!page.to_string().contains(t));
+            let cursor = page["next_cursor"].as_str().unwrap();
+            for (token, ok) in [(t, true), (tokens[2]["token"].as_str().unwrap(), false)] {
+                let r = rpc_on(
+                    &router,
+                    "/mcp/audit",
+                    token,
+                    "tools/call",
+                    json!({"name":tool,"arguments":{"cursor":cursor}}),
+                )
+                .await;
+                assert_eq!(r.body["result"]["isError"], !ok);
+                if ok {
+                    assert_ne!(
+                        r.body["result"]["structuredContent"]["items"][0]["jti"],
+                        first["jti"]
+                    );
+                }
+            }
+        }
+    }
+    let reads: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_trace_reads WHERE tenant_id=$1 AND uid='alice'",
+    )
+    .bind(&tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(reads, 2 * tokens.len() as i64 + 1);
+    crate::reports_api::op_revoke_token(
+        &state,
+        &tenant,
+        tokens.last().unwrap()["jti"].as_str().unwrap().to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        send_at(&router, path, "GET", Some(t), &[], vec![])
+            .await
+            .status,
+        401
+    );
+    assert_eq!(
+        grpc_audit(&state, t).await.unwrap_err().code(),
+        tonic::Code::Unauthenticated
+    );
+    assert_eq!(
+        rpc_on(&router, "/mcp/audit", t, "tools/list", json!({}))
+            .await
+            .status,
+        401
+    );
+
+    // A management request reaches the insertion even if token revocation
+    // checks also need the database. The failed write must prevent a reply.
+    pool.close().await;
+    let failed = send_at(&router, path, "GET", Some(MGMT), &[], vec![]).await;
+    assert_eq!(failed.status, 503);
+    assert!(!failed.body.to_string().contains("private"));
+    assert_eq!(
+        grpc_audit(&state, MGMT).await.unwrap_err().code(),
+        tonic::Code::Unavailable
+    );
+}

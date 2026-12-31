@@ -1677,6 +1677,25 @@
         "src/munarium-store-pg/migrations/0107_curation_records.sql"
       ]
     },
+    "audit_trace_reads": {
+      "columns": {
+        "tenant_id": "text",
+        "id": "bigint",
+        "uid": "text",
+        "token_jti": "text",
+        "session_id": "text",
+        "ordinal": "integer",
+        "admitted_at": "timestamptz"
+      },
+      "content": "Admission metadata for native answer trace reads. Includes the token identifier, never the token or turn text.",
+      "json_content": {},
+      "owner": "Tenant management and the database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0114_audit_trace.sql",
+        "src/munarium-server/src/audit.rs"
+      ]
+    },
     "session_turns": {
       "columns": {
         "tenant_id": "text",
@@ -1691,7 +1710,8 @@
         "interaction_id": "text",
         "created_at": "timestamptz",
         "hierarchy": "jsonb",
-        "skipped": "jsonb"
+        "skipped": "jsonb",
+        "mcp_invocation_id": "text"
       },
       "content": "Query, hits, envelopes, completion and hierarchy may copy source text/generated answers/sealed evidence.",
       "json_content": {
@@ -1706,7 +1726,8 @@
       "origins": [
         "src/munarium-store-pg/migrations/0013_sessions.sql",
         "src/munarium-store-pg/migrations/0024_turn_hierarchy.sql",
-        "src/munarium-store-pg/migrations/0097_session_turn_skipped.sql"
+        "src/munarium-store-pg/migrations/0097_session_turn_skipped.sql",
+        "src/munarium-store-pg/migrations/0114_audit_trace.sql"
       ]
     },
     "gate_findings": {
@@ -3206,9 +3227,10 @@
         "tool_set": "text",
         "tool_set_version": "bigint",
         "tool_set_source": "text",
-        "evidence_table_rows": "bigint"
+        "evidence_table_rows": "bigint",
+        "client_name": "text"
       },
-      "content": "The A6 durable admission of each MCP tool call: server invocation id, fixed tool name, tenant, uid, token id, request id, protocol revision, form, admitting replica, admission/dispatch/outcome times, outcome and status, tool set name/version/source, optional verified CSV row count for pages within the final reply limit, and the original invocation a duplicate or recovery read links to. Never credentials, arguments, retrieved text or evidence.",
+      "content": "The A6 durable admission of each MCP tool call: server invocation id, fixed tool name, tenant, uid, token id, request id, protocol revision, form, admitting replica, optional self-reported client name, admission/dispatch/outcome times, outcome and status, tool set name/version/source, optional verified CSV row count for pages within the final reply limit, and the original invocation a duplicate or recovery read links to. Never credentials, arguments, retrieved text or evidence.",
       "json_content": {},
       "owner": "Tenant operators (mgmt role) and the database operator, who controls retained copies.",
       "policy": "mcp",
@@ -3216,6 +3238,7 @@
         "src/munarium-store-pg/migrations/0070_mcp_endpoint.sql",
         "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql",
         "src/munarium-store-pg/migrations/0105_evidence_read_measurement.sql",
+        "src/munarium-store-pg/migrations/0114_audit_trace.sql",
         "src/munarium-server/src/mcp_store.rs"
       ]
     },

@@ -2001,11 +2001,11 @@ pub async fn op_turn_covered(
         let inserted: std::result::Result<i32, sqlx::Error> = sqlx::query_scalar(
             "INSERT INTO session_turns
                 (tenant_id, session_id, ordinal, uid, query, collections_searched,
-                 hits, envelope, completion, hierarchy, skipped)
+                 hits, envelope, completion, hierarchy, skipped, mcp_invocation_id)
              VALUES ($1,$2,
                      (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM session_turns
                        WHERE tenant_id = $1 AND session_id = $2),
-                     $3,$4,$5,$6,$7,$8,$9,$10)
+                     $3,$4,$5,$6,$7,$8,$9,$10,$11)
              RETURNING ordinal",
         )
         .bind(tenant)
@@ -2020,6 +2020,7 @@ pub async fn op_turn_covered(
         // hierarchy ran and decided nothing.
         .bind(&hierarchy_json)
         .bind(&skipped_json)
+        .bind(crate::mcp_generation::current().map(|ctx| ctx.invocation_id.clone()))
         .fetch_one(crate::runbooks_api::pool(state)?)
         .await;
         match inserted {

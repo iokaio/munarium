@@ -80,6 +80,20 @@ pub const SCOPE_EVIDENCE_READ: &str = "evidence_read";
 pub const SCOPE_EVIDENCE_CODE: &str = "evidence_code";
 /// Read this replica's capability report. Never implied by a static role.
 pub const SCOPE_CAPABILITIES_READ: &str = "capabilities_read";
+/// Read tenant activity and clearance-filtered answer traces.
+pub const SCOPE_AUDIT_READ: &str = "audit_read";
+
+/// Management may issue these scopes only to named people. Add future
+/// person-only scopes here as well as in KNOWN_SCOPES.
+pub const NAMED_PERSON_SCOPES: &[&str] = &[SCOPE_AUDIT_READ];
+
+/// Does any requested scope require management issuance to a named person?
+pub fn requires_named_person(scopes: &[String]) -> bool {
+    scopes
+        .iter()
+        .any(|scope| NAMED_PERSON_SCOPES.contains(&scope.as_str()))
+}
+
 /// Every scope `issue` accepts, in the order error messages list them.
 pub const KNOWN_SCOPES: &[&str] = &[
     SCOPE_QUERY,
@@ -91,6 +105,7 @@ pub const KNOWN_SCOPES: &[&str] = &[
     SCOPE_EVIDENCE_READ,
     SCOPE_EVIDENCE_CODE,
     SCOPE_CAPABILITIES_READ,
+    SCOPE_AUDIT_READ,
 ];
 /// The built-in MCP tool set served at `POST /mcp` and granted when `mcp_sets`
 /// is absent, null, or empty.
@@ -432,6 +447,15 @@ pub fn prepare_claims(
     if uid.trim().is_empty() {
         return Err(AccessError::Invalid("uid is required".into()));
     }
+    if requires_named_person(&scopes)
+        && (uid.trim().eq_ignore_ascii_case("anonymous")
+            || tenant_id.trim().is_empty()
+            || jti.trim().is_empty())
+    {
+        return Err(AccessError::Invalid(
+            "requested scope requires a named user, tenant and token id".into(),
+        ));
+    }
     if scopes.is_empty() {
         return Err(AccessError::Invalid(format!(
             "at least one scope ({}) is required",
@@ -724,8 +748,39 @@ mod tests {
     }
 
     #[test]
+    fn audit_read_is_a_named_expiring_independent_scope() {
+        let mint_for = |uid: &str, tenant: &str| {
+            issue(
+                b"audit-fixture-key-0123456789abcdef",
+                uid,
+                tenant,
+                0,
+                vec![],
+                vec!["audit_read".into()],
+                None,
+                90,
+                "fixture".into(),
+            )
+        };
+        let (_, claims) = mint_for("alice", "tenant").unwrap();
+        assert_eq!(claims.exp - claims.iat, 90);
+        let ctx = AccessCtx::from(claims);
+        assert!(ctx.has_scope("audit_read"));
+        assert!(!AccessCtx::unrestricted("alice", "tenant").has_scope("audit_read"));
+        for scope in KNOWN_SCOPES {
+            if *scope != "audit_read" {
+                assert!(!ctx.has_scope(scope));
+            }
+        }
+        for uid in [" ", "anonymous"] {
+            assert!(mint_for(uid, "tenant").is_err());
+        }
+        assert!(mint_for("alice", " ").is_err());
+    }
+
+    #[test]
     fn later_tool_set_scopes_remain_refused_at_issue() {
-        for deferred in ["memory_read", "memory_write", "audit_read", "ops_read"] {
+        for deferred in ["memory_read", "memory_write", "ops_read"] {
             assert!(
                 issue(
                     SECRET,

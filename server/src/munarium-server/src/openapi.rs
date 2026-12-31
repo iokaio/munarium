@@ -211,6 +211,7 @@ impl Modify for SecurityAddon {
         crate::applications::manage_application,
         crate::tokens_api::issue_access_token,
         crate::reports_api::usage,
+        crate::audit::trace_answer,
         crate::reports_api::audit,
         crate::reports_api::cost,
         crate::money_api::monetary_report,

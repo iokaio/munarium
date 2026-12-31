@@ -1141,6 +1141,67 @@
         }
       }
     },
+    "/v1/audit/sessions/{session_id}/turns/{ordinal}": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "operationId": "trace_answer",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "description": "Stored session id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ordinal",
+            "in": "path",
+            "description": "One-based turn ordinal",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored answer trace. Absent fields carry state not_recorded and protected fields carry state withheld.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires audit_read or management"
+          },
+          "404": {
+            "description": "Unknown turn"
+          },
+          "503": {
+            "description": "Audit admission unavailable"
+          }
+        }
+      }
+    },
     "/v1/authoring/drafts": {
       "parameters": [
         {

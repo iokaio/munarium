@@ -79,6 +79,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn manage_application(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/applications", "application/json").await
     }
+    async fn trace_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}", "application/json").await
+    }
     async fn list_drafts(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/authoring/drafts", "application/json").await
     }
@@ -513,6 +516,7 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "CreateAnswerFeedback" => Some(("POST", "/v1/answer-feedback")),
         "ExchangeApplicationKey" => Some(("POST", "/v1/application-tokens")),
         "ManageApplication" => Some(("POST", "/v1/applications")),
+        "TraceAnswer" => Some(("GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}")),
         "ListDrafts" => Some(("GET", "/v1/authoring/drafts")),
         "CreateDraft" => Some(("POST", "/v1/authoring/drafts")),
         "DeleteDraft" => Some(("DELETE", "/v1/authoring/drafts/{draft_id}")),

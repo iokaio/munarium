@@ -45,11 +45,18 @@ impl Registration {
             seconds: self.max_ttl_secs,
         }
     }
+    // Check the current scope policy even for registrations stored before
+    // a scope became restricted to named people.
+    fn permits(&self, requested: &Rights<'_>) -> bool {
+        !munarium_access::requires_named_person(requested.scopes)
+            && self.rights().permits(requested)
+    }
     fn validate(&self) -> Result<()> {
         if !text(&self.name)
             || !text(&self.owner)
             || self.access_level < 0
             || self.scopes.is_empty()
+            || munarium_access::requires_named_person(&self.scopes)
             || !self
                 .scopes
                 .iter()
@@ -633,7 +640,7 @@ pub async fn exchange_application_key(
         seconds: req.ttl_secs,
     };
     let issue_time = chrono::Utc::now().timestamp();
-    if !row.registration.rights().permits(&rights)
+    if !row.registration.permits(&rights)
         || issue_time + req.ttl_secs as i64 > row.registration.expires_at
     {
         op.audit(
@@ -789,7 +796,7 @@ pub(crate) async fn check_live(
         .map_err(storage("decode_live_grant"))?
     {
         (expired(), "token_refused_expired")
-    } else if !registration.rights().permits(&rights) {
+    } else if !registration.permits(&rights) {
         (
             KernelError::Forbidden("issued rights exceed the application registration".into()),
             "token_refused_rights",

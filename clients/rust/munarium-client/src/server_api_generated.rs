@@ -102,6 +102,10 @@ impl ServerApiClient {
     pub async fn manage_application(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ManageApplication", "POST", "/v1/applications", "application/json", request).await
     }
+    /// GET /v1/audit/sessions/{session_id}/turns/{ordinal}
+    pub async fn trace_answer(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("TraceAnswer", "GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}", "application/json", request).await
+    }
     /// GET /v1/authoring/drafts
     pub async fn list_drafts(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ListDrafts", "GET", "/v1/authoring/drafts", "application/json", request).await

@@ -45,6 +45,7 @@ pub(crate) enum Rule {
     Health,
     Data(&'static str),
     Exchange,
+    Audit,
     Feedback,
     Proposal,
     EvidenceWrite,
@@ -59,6 +60,7 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
     use Rule::*;
     let method = if method == "HEAD" { "GET" } else { method };
     Some(match (method, path) {
+        ("GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}") => Audit,
         ("POST", "/v1/applications") => Management,
         ("POST", "/v1/application-tokens") => Exchange,
         ("GET", "/healthai") | ("GET", "/v1/providers/{name}/health") => Health,
@@ -229,6 +231,9 @@ pub async fn route(
     match rule(method, path) {
         // Only the exchange handler can authenticate an application key.
         Some(Rule::Exchange) => (),
+        Some(Rule::Audit) => {
+            crate::audit::trace_access(state, headers, uid).await?;
+        }
         Some(Rule::Data(scope)) => {
             rest::data_plane_access(state, headers, uid, scope).await?;
         }

@@ -76,6 +76,10 @@ already passed a check may have sent data to a provider or caller before a
 concurrent denial: drain in-flight work when a strict cutover is required.
 Delivered copies cannot be recalled.
 
+An [answer trace](../api/rest.md#answer-trace) keeps activity metadata
+when a cited source is denied. It marks the stored question, answer and
+passages as withheld even for a reader with collection clearance.
+
 ## Cleanup, shared ownership and holds
 
 Denial and `pending` cleanup commit before deletion. Each PostgreSQL-backed

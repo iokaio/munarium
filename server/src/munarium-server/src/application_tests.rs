@@ -55,6 +55,17 @@ async fn post(
     body: &Value,
     expected: u16,
 ) -> Value {
+    let (status, body) = post_result(state, path, bearer, body).await;
+    assert_eq!(status, expected, "{path}");
+    body
+}
+
+async fn post_result(
+    state: &Arc<AppState>,
+    path: &str,
+    bearer: &str,
+    body: &Value,
+) -> (u16, Value) {
     let response = crate::rest::router(state.clone())
         .oneshot(
             Request::post(path)
@@ -66,8 +77,10 @@ async fn post(
         )
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), expected, "{path}");
-    serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap()
+    let status = response.status().as_u16();
+    let body =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+    (status, body)
 }
 
 fn future() -> i64 {
@@ -79,6 +92,84 @@ fn registration() -> Value {
       "name":"reader","owner":"records team","scopes":["query"],"access_level":2,
       "compartments":["manuals"],"runbooks":["support"],"max_ttl_secs":300,"expires_at":future()
     }})
+}
+
+/// A real exchange for the audit fixture, with clearance for both the
+/// collections and evidence, but only the query scope.
+pub(crate) async fn query_application(tenant: &str) -> (Arc<AppState>, String) {
+    let state = AppState::new(configuration(tenant).expect("requires PostgreSQL"))
+        .await
+        .unwrap();
+    let mut request = registration();
+    request["registration"]["access_level"] = json!(3);
+    request["registration"]["compartments"] = json!(["green", "blue"]);
+    request["registration"]["runbooks"] = json!(["guide"]);
+    let created = post(&state, MANAGE, "admin", &request, 200).await;
+    let app = created["application_id"].as_str().unwrap();
+    let key_request = json!({"action":"issue_key","operation_id":"trace-key","application_id":app,"expires_at":future()-60});
+    let issued = post(&state, MANAGE, "admin", &key_request, 200).await;
+    let exchange = json!({"operation_id":"trace-token","tenant":tenant,"application_id":app,
+        "scopes":["query"],"access_level":3,"compartments":["green","blue"],
+        "runbooks":["guide"],"ttl_secs":120});
+    let issued = post(
+        &state,
+        EXCHANGE,
+        issued["key"].as_str().unwrap(),
+        &exchange,
+        200,
+    )
+    .await;
+    let bearer = issued["token"].as_str().unwrap();
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {bearer}").parse().unwrap());
+    assert!(
+        crate::rest::data_plane_access(&state, &headers, app, "query")
+            .await
+            .is_ok()
+    );
+    (state, bearer.to_owned())
+}
+
+#[tokio::test]
+async fn applications_refuse_every_named_person_scope() {
+    let tenant = format!("person-{}", uuid::Uuid::new_v4());
+    let Some(config) = configuration(&tenant) else {
+        return;
+    };
+    let state = AppState::new(config).await.unwrap();
+    let created = post(&state, MANAGE, "admin", &registration(), 200).await;
+    let app = created["application_id"].as_str().unwrap();
+    let key_request = json!({"action":"issue_key","operation_id":"issue","application_id":app,"expires_at":future()-60});
+    let issued = post(&state, MANAGE, "admin", &key_request, 200).await;
+    let key = issued["key"].as_str().unwrap();
+    assert!(munarium_access::NAMED_PERSON_SCOPES.contains(&munarium_access::SCOPE_AUDIT_READ));
+    for scope in munarium_access::NAMED_PERSON_SCOPES {
+        assert!(munarium_access::KNOWN_SCOPES.contains(scope));
+        let scopes = json!(["query", scope]);
+        let mut request = registration();
+        request["operation_id"] = json!(format!("register-{scope}"));
+        request["registration"]["scopes"] = scopes.clone();
+        let (register_status, _) = post_result(&state, MANAGE, "admin", &request).await;
+
+        // A pre-existing registration must not grant a person-only scope,
+        // even when the requested rights fit its stored ceiling.
+        sqlx::query("UPDATE application_registrations SET registration=jsonb_set(registration,'{scopes}',$3)
+                     WHERE tenant_id=$1 AND application_id=$2")
+            .bind(&tenant).bind(app).bind(&scopes)
+            .execute(state.pg_pool().unwrap()).await.unwrap();
+        let exchange = json!({"operation_id":format!("exchange-{scope}"),"tenant":tenant,
+            "application_id":app,"scopes":scopes,"access_level":2,
+            "compartments":["manuals"],"runbooks":["support"],"ttl_secs":120});
+        let (exchange_status, result) = post_result(&state, EXCHANGE, key, &exchange).await;
+        assert_eq!((register_status, exchange_status), (400, 403), "{scope}");
+        assert!(result.get("token").is_none());
+
+        // An older registration can still exchange its ordinary rights.
+        let mut ordinary = exchange;
+        ordinary["operation_id"] = json!(format!("ordinary-{scope}"));
+        ordinary["scopes"] = json!(["query"]);
+        assert!(post(&state, EXCHANGE, key, &ordinary, 200).await["token"].is_string());
+    }
 }
 
 #[tokio::test]

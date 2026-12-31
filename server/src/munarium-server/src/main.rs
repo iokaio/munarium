@@ -41,6 +41,7 @@ mod applications;
 mod artifact_damage;
 #[cfg(test)]
 mod artifact_damage_tests;
+mod audit;
 mod authoring_api;
 mod body_access;
 mod body_budget;

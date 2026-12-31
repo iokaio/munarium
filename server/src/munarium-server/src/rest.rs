@@ -1794,6 +1794,10 @@ pub(crate) fn native_routes() -> NativeRoutes {
             post(crate::reports_api::revoke_token),
         )
         .route("/v1/reports/usage", get(crate::reports_api::usage))
+        .route(
+            "/v1/audit/sessions/{session_id}/turns/{ordinal}",
+            get(crate::audit::trace_answer),
+        )
         .route("/v1/reports/audit", get(crate::reports_api::audit))
         .route("/v1/reports/cost", get(crate::reports_api::cost))
         .route("/v1/reports/money", get(crate::money_api::monetary_report))
