@@ -14,6 +14,10 @@
   Rust returns `Overloaded` directly and does not expose the overload delay
   on the error. The complete Server API still sends each call once.
 
+- Rust, Python, .NET and Java can create and list answer feedback and
+  vocabulary proposals through `ServerApiClient` over REST and gRPC.
+  Older Servers that lack these routes produce a clear server error.
+
 - Read or count a whole sealed evidence table in one call: Rust
   `all_evidence_rows` / `count_evidence_rows`, Python `all_rows` / `count_rows`
   (sync and async), .NET `AllRowsAsync` / `CountRowsAsync`, Java

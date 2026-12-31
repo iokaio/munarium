@@ -951,6 +951,99 @@
         }
       }
     },
+    "/v1/answer-feedback": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "curation"
+        ],
+        "summary": "List answer feedback in increasing record id order.",
+        "description": "With `query` alone, only your own flags count toward the page and cursor.\nReading another author's flags also requires `vocabulary` and current\nclearance for every searched collection. Only the author can read flags\nwith no searched collections. Runbook and retention checks always apply.",
+        "operationId": "list_answer_feedback",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurationPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "curation"
+        ],
+        "summary": "Flag a turn in your own session.",
+        "description": "Requires `query` and access to every searched collection. The Server\ntakes the runbook, indexes and citation identities from the stored turn.",
+        "operationId": "create_answer_feedback",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerFeedback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurationRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/authoring/drafts": {
       "parameters": [
         {
@@ -7339,6 +7432,95 @@
         }
       }
     },
+    "/v1/vocabulary-proposals": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "curation"
+        ],
+        "operationId": "list_vocabulary_proposals",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurationPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "curation"
+        ],
+        "operationId": "create_vocabulary_proposal",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VocabularyProposal"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurationRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/version": {
       "get": {
         "tags": [
@@ -7518,6 +7700,43 @@
             }
           },
           "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnswerFeedback": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "ordinal",
+          "category"
+        ],
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/FeedbackCategory"
+          },
+          "link": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RecordLink"
+              }
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ordinal": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "session_id": {
             "type": "string"
           }
         },
@@ -8746,6 +8965,33 @@
           "unavailable"
         ]
       },
+      "CitationIdentity": {
+        "type": "object",
+        "required": [
+          "collection",
+          "chunk_id",
+          "source_id",
+          "source_path",
+          "source_content_hash"
+        ],
+        "properties": {
+          "chunk_id": {
+            "type": "string"
+          },
+          "collection": {
+            "type": "string"
+          },
+          "source_content_hash": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "source_path": {
+            "type": "string"
+          }
+        }
+      },
       "ClaimDto": {
         "type": "object",
         "required": [
@@ -9906,6 +10152,51 @@
           }
         }
       },
+      "CurationPage": {
+        "type": "object",
+        "required": [
+          "records"
+        ],
+        "properties": {
+          "next_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CurationRecord"
+            }
+          }
+        }
+      },
+      "CurationRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "author",
+          "created_at",
+          "content"
+        ],
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "content": {
+            "$ref": "#/components/schemas/RecordContent"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "DbPoolUsage": {
         "type": "object",
         "description": "The SQL connection pool of this process (PostgreSQL store only).",
@@ -10795,6 +11086,57 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "FeedbackCategory": {
+        "type": "string",
+        "enum": [
+          "wrong",
+          "outdated",
+          "unsupported"
+        ]
+      },
+      "FeedbackSnapshot": {
+        "type": "object",
+        "required": [
+          "feedback",
+          "runbook_ref",
+          "collections_searched",
+          "source_ids",
+          "indexes",
+          "citations"
+        ],
+        "properties": {
+          "citations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CitationIdentity"
+            }
+          },
+          "collections_searched": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "feedback": {
+            "$ref": "#/components/schemas/AnswerFeedback"
+          },
+          "indexes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TurnIndex"
+            }
+          },
+          "runbook_ref": {
+            "type": "string"
+          },
+          "source_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -14086,6 +14428,32 @@
           }
         }
       },
+      "RecordContent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "answer"
+            ],
+            "properties": {
+              "answer": {
+                "$ref": "#/components/schemas/FeedbackSnapshot"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "vocabulary"
+            ],
+            "properties": {
+              "vocabulary": {
+                "$ref": "#/components/schemas/VocabularyProposal"
+              }
+            }
+          }
+        ]
+      },
       "RecordCountsRequest": {
         "type": "object",
         "required": [
@@ -14187,6 +14555,34 @@
             "minimum": 0
           }
         }
+      },
+      "RecordLink": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "corrects"
+            ],
+            "properties": {
+              "corrects": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "withdraws"
+            ],
+            "properties": {
+              "withdraws": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          }
+        ]
       },
       "RemovalConfirmRequest": {
         "type": "object",
@@ -15990,6 +16386,21 @@
           }
         }
       },
+      "TurnIndex": {
+        "type": "object",
+        "required": [
+          "collection",
+          "index_version"
+        ],
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "index_version": {
+            "type": "string"
+          }
+        }
+      },
       "TurnProgressEvent": {
         "oneOf": [
           {
@@ -16916,6 +17327,47 @@
                 "type": "string"
               }
             }
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "VocabularyProposal": {
+        "type": "object",
+        "required": [
+          "collection_id",
+          "revision",
+          "groups",
+          "reason"
+        ],
+        "properties": {
+          "collection_id": {
+            "type": "string"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "link": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RecordLink"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
           },
           "revision": {
             "type": "integer",

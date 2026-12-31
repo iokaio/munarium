@@ -92,6 +92,9 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_MAX_CONCURRENCY` | unsigned integer | 512 | no | yes | Total in-flight request slots per Server plane. |
 | `MUNARIUM_CONTROL_RESERVE` | unsigned integer | 0 | no | yes | Request slots reserved within each plane for designated control operations. |
 | `MUNARIUM_HEAVY_CONCURRENCY` | unsigned integer | 0 | no | yes | Maximum in-flight heavy requests within each plane's ordinary slots. |
+| `MUNARIUM_CURATION_MAX_RECORDS` | unsigned integer | 1000 | no | yes | Maximum retained feedback and vocabulary proposals combined per tenant and author. |
+| `MUNARIUM_CURATION_MAX_TEXT_BYTES` | bytes | 2048 | no | yes | Maximum UTF-8 bytes in one feedback note or proposal reason. |
+| `MUNARIUM_CURATION_MAX_RECORD_BYTES` | bytes | 32768 | no | yes | Maximum encoded bytes per submission and per stored record, including provenance. |
 | `MUNARIUM_INTERACTION_BODY_MAX` | bytes | 32768 | no | yes | Maximum interaction body stored verbatim before Server stores a summary. |
 | `MUNARIUM_IDEMPOTENCY_TTL_SECS` | seconds | 86400 | no | yes | Retention period for idempotency records. Zero keeps them indefinitely. |
 | `MUNARIUM_REGISTRY_TTL_SECS` | seconds | 15 | no | yes | Refresh interval for shared registries. Zero loads them once. |

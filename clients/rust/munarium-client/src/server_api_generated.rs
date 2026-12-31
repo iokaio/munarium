@@ -86,6 +86,14 @@ impl ServerApiClient {
     pub async fn revoke_token(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("RevokeToken", "POST", "/v1/access-tokens/{jti}/revoke", "application/json", request).await
     }
+    /// GET /v1/answer-feedback
+    pub async fn list_answer_feedback(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListAnswerFeedback", "GET", "/v1/answer-feedback", "application/json", request).await
+    }
+    /// POST /v1/answer-feedback
+    pub async fn create_answer_feedback(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("CreateAnswerFeedback", "POST", "/v1/answer-feedback", "application/json", request).await
+    }
     /// GET /v1/authoring/drafts
     pub async fn list_drafts(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ListDrafts", "GET", "/v1/authoring/drafts", "application/json", request).await
@@ -613,6 +621,14 @@ impl ServerApiClient {
     /// POST /v1/versions/{version_id}/promises/{key}/fulfill
     pub async fn fulfill_promise(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("FulfillPromise", "POST", "/v1/versions/{version_id}/promises/{key}/fulfill", "application/json", request).await
+    }
+    /// GET /v1/vocabulary-proposals
+    pub async fn list_vocabulary_proposals(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListVocabularyProposals", "GET", "/v1/vocabulary-proposals", "application/json", request).await
+    }
+    /// POST /v1/vocabulary-proposals
+    pub async fn create_vocabulary_proposal(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("CreateVocabularyProposal", "POST", "/v1/vocabulary-proposals", "application/json", request).await
     }
     /// GET /version
     pub async fn version_info(&self, request: ApiRequest) -> Result<ApiResponse> {

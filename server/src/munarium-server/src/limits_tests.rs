@@ -262,6 +262,19 @@ async fn changed_admission_bounds_move_the_report_and_the_refusal_together() {
         assert_eq!(row("mcp.whole_table_reads_timeout_secs")["default"], 15);
         assert_eq!(row("mcp.whole_table_totals")["value"], 1);
         assert_eq!(row("mcp.whole_table_totals")["fixed"], true);
+        assert_eq!(row("curation.records")["value"], state.curation.max_records);
+        assert_eq!(
+            row("curation.text_bytes")["value"],
+            state.curation.text_bytes
+        );
+        assert_eq!(
+            row("curation.text_bytes")["maximum"],
+            state.curation.record_bytes
+        );
+        assert_eq!(
+            row("curation.record_bytes")["value"],
+            state.curation.record_bytes
+        );
         for (name, class, cap) in [
             ("requests.heavy", WorkClass::Heavy, heavy),
             ("requests.ordinary", WorkClass::Ordinary, ceiling - reserve),

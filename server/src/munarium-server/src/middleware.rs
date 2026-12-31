@@ -411,13 +411,19 @@ pub async fn capture(
             .unwrap_or(axum::http::HeaderValue::from_static("req-invalid")),
     );
 
+    // These bodies contain tenant-authored text, including on failed requests.
+    // Keep attribution, route, outcome and latency without a second content copy.
+    let private = matches!(
+        route.as_str(),
+        "/v1/answer-feedback" | "/v1/vocabulary-proposals"
+    );
     let response_json = if res_parts
         .extensions
         .get::<crate::capabilities::OmitReportBody>()
         .is_some()
     {
         None
-    } else if meta.redact_response {
+    } else if private || meta.redact_response {
         Some(interactions::redacted())
     } else {
         interactions::body_json(&res_bytes, cap)
@@ -445,7 +451,11 @@ pub async fn capture(
             runbook_ref: meta.runbook_ref,
             collection_ids: meta.collection_ids,
             token_jti,
-            request: interactions::body_json(&req_bytes, cap),
+            request: if private {
+                Some(interactions::redacted())
+            } else {
+                interactions::body_json(&req_bytes, cap)
+            },
             response: response_json,
             status: Some(res_parts.status.as_u16() as i32),
             latency_ms,

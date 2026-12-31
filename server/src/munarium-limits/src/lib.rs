@@ -276,6 +276,9 @@ limits! {
     McpRequests, "mcp.requests", "requests", SharedResource, Deployment, 0, 0, Some(100_000), "MCP concurrent requests, by default half of ordinary slots";
     WholeTableTimeout, "mcp.whole_table_reads_timeout_secs", "seconds", SharedResource, Deployment, 1, 15, Some(300), "Time limit for an exact whole-table total";
     WholeTableQueries, "mcp.whole_table_totals", "queries", SharedResource, Fixed, 0, 1, Some(1), "Concurrent exact totals queries per Server process";
+    CurationRecords, "curation.records", "records", SharedResource, Deployment, 1, 1000, None, "Retained feedback and vocabulary proposals per tenant and author";
+    CurationText, "curation.text_bytes", "bytes", Acceptance, Deployment, 1, 2048, Some(Self::RequestBytes.max()), "Feedback note or proposal reason in UTF-8";
+    CurationRecord, "curation.record_bytes", "bytes", Acceptance, Deployment, 1, 32768, Some(Self::RequestBytes.max()), "Encoded submission or stored record including provenance";
     DatabaseConnections, "database.connections", "connections", SharedResource, Deployment, 2, 10, None, "PostgreSQL connections per process";
     FindingRead, "findings.dedup", "entries", SharedResource, Fixed, 0, 50_000, Some(50_000), "Findings read for duplicate detection";
     RegateAttempts, "ledger.attempts", "attempts", SharedResource, Fixed, 1, 3, Some(3), "Attempts after simultaneous writes including the first attempt";

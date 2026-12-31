@@ -1611,6 +1611,27 @@
         "src/munarium-store-pg/migrations/0013_sessions.sql"
       ]
     },
+    "curation_records": {
+      "columns": {
+        "tenant_id": "text",
+        "id": "bigint",
+        "author": "text",
+        "kind": "text",
+        "session_id": "text",
+        "ordinal": "integer",
+        "collection_id": "text",
+        "record": "jsonb"
+      },
+      "content": "Feedback, pinned identities and vocabulary proposals with author text.",
+      "json_content": {
+        "record": "Customer note or reason, proposed groups, turn provenance, author, time and optional link."
+      },
+      "owner": "Tenant audit and collection owners. Session and collection authority govern access.",
+      "policy": "sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0107_curation_records.sql"
+      ]
+    },
     "session_turns": {
       "columns": {
         "tenant_id": "text",

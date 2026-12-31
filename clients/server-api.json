@@ -170,6 +170,22 @@
       "streaming": false
     },
     {
+      "name": "list_answer_feedback",
+      "rpc": "ListAnswerFeedback",
+      "method": "GET",
+      "path": "/v1/answer-feedback",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "create_answer_feedback",
+      "rpc": "CreateAnswerFeedback",
+      "method": "POST",
+      "path": "/v1/answer-feedback",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "list_drafts",
       "rpc": "ListDrafts",
       "method": "GET",
@@ -1222,6 +1238,22 @@
       "rpc": "FulfillPromise",
       "method": "POST",
       "path": "/v1/versions/{version_id}/promises/{key}/fulfill",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "list_vocabulary_proposals",
+      "rpc": "ListVocabularyProposals",
+      "method": "GET",
+      "path": "/v1/vocabulary-proposals",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "create_vocabulary_proposal",
+      "rpc": "CreateVocabularyProposal",
+      "method": "POST",
+      "path": "/v1/vocabulary-proposals",
       "content_type": "application/json",
       "streaming": false
     },

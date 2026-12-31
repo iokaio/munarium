@@ -281,6 +281,32 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def list_answer_feedback(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/answer-feedback"""
+        return self._call(
+            "ListAnswerFeedback",
+            "GET",
+            "/v1/answer-feedback",
+            "application/json",
+            request,
+        )
+
+    def create_answer_feedback(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/answer-feedback"""
+        return self._call(
+            "CreateAnswerFeedback",
+            "POST",
+            "/v1/answer-feedback",
+            "application/json",
+            request,
+        )
+
     def list_drafts(
         self,
         request: ApiRequest | None = None,
@@ -1997,6 +2023,32 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def list_vocabulary_proposals(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/vocabulary-proposals"""
+        return self._call(
+            "ListVocabularyProposals",
+            "GET",
+            "/v1/vocabulary-proposals",
+            "application/json",
+            request,
+        )
+
+    def create_vocabulary_proposal(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/vocabulary-proposals"""
+        return self._call(
+            "CreateVocabularyProposal",
+            "POST",
+            "/v1/vocabulary-proposals",
+            "application/json",
+            request,
+        )
+
     def version_info(
         self,
         request: ApiRequest | None = None,
@@ -2282,6 +2334,32 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "RevokeToken",
             "POST",
             "/v1/access-tokens/{jti}/revoke",
+            "application/json",
+            request,
+        )
+
+    async def list_answer_feedback(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/answer-feedback"""
+        return await self._call(
+            "ListAnswerFeedback",
+            "GET",
+            "/v1/answer-feedback",
+            "application/json",
+            request,
+        )
+
+    async def create_answer_feedback(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/answer-feedback"""
+        return await self._call(
+            "CreateAnswerFeedback",
+            "POST",
+            "/v1/answer-feedback",
             "application/json",
             request,
         )
@@ -3999,6 +4077,32 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "FulfillPromise",
             "POST",
             "/v1/versions/{version_id}/promises/{key}/fulfill",
+            "application/json",
+            request,
+        )
+
+    async def list_vocabulary_proposals(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/vocabulary-proposals"""
+        return await self._call(
+            "ListVocabularyProposals",
+            "GET",
+            "/v1/vocabulary-proposals",
+            "application/json",
+            request,
+        )
+
+    async def create_vocabulary_proposal(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/vocabulary-proposals"""
+        return await self._call(
+            "CreateVocabularyProposal",
+            "POST",
+            "/v1/vocabulary-proposals",
             "application/json",
             request,
         )

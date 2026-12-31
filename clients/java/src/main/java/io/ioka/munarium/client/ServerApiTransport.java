@@ -17,6 +17,7 @@ import io.grpc.stub.ClientCalls;
 import io.grpc.stub.MetadataUtils;
 import io.ioka.munarium.client.errors.InvalidInputException;
 import io.ioka.munarium.client.errors.MunariumTransportException;
+import io.ioka.munarium.client.errors.UnexpectedServerException;
 import io.ioka.munarium.client.errors.Problems;
 import io.ioka.munarium.client.grpc.GrpcTransport;
 import io.ioka.munarium.client.internal.ClientTls;
@@ -126,6 +127,9 @@ public class ServerApiTransport implements AutoCloseable {
             .setRequestMarshaller(ProtoUtils.marshaller(ServerApi.ServerApiRequest.getDefaultInstance()))
             .setResponseMarshaller(ProtoUtils.marshaller(ServerApi.ServerApiResponse.getDefaultInstance())).build();
     }
+    private static boolean recordRoute(String path) {
+        return path.equals("/v1/answer-feedback") || path.equals("/v1/vocabulary-proposals");
+    }
     private HttpResponse<InputStream> http(String method, String path, String media, ApiRequest input) throws IOException, InterruptedException {
         var request = HttpRequest.newBuilder(URI.create(endpoint.toString().replaceAll("/$", "") + uri(path, input)))
             .method(method, HttpRequest.BodyPublishers.ofByteArray(input.body)).header("content-type", input.contentType.isEmpty() ? media : input.contentType);
@@ -143,6 +147,9 @@ public class ServerApiTransport implements AutoCloseable {
                 byte[] problem = readBounded(stream);
                 if (path.contains("/originals/") && response.statusCode() == 404 && problem.length == 0)
                     throw new MunariumTransportException("original download unavailable on this older Server", true);
+                if (recordRoute(path) && response.statusCode() == 404 && problem.length == 0) {
+                    throw new UnexpectedServerException("Server does not provide this route: " + path, 404);
+                }
                 throw Problems.fromProblemJson(response.statusCode(), JSON.readTree(problem), io.ioka.munarium.client.rest.RestTransport.retryAfter(response));
             }
         }
@@ -160,7 +167,12 @@ public class ServerApiTransport implements AutoCloseable {
             try { var opts = method.equals("GET") ? CallOptions.DEFAULT.withDeadlineAfter(options.requestTimeout().toMillis(), TimeUnit.MILLISECONDS) : CallOptions.DEFAULT;
                 var response = ClientCalls.blockingUnaryCall(authenticated(input, method), rpc(name, false), opts, proto(input));
                 return new ApiResponse(response.getStatus(), response.getContentType(), response.getBody().toByteArray()); }
-            catch (StatusRuntimeException error) { throw GrpcTransport.decode(error); }
+            catch (StatusRuntimeException error) {
+                if (recordRoute(path) && error.getStatus().getCode() == io.grpc.Status.Code.UNIMPLEMENTED) {
+                    throw new UnexpectedServerException("Server does not provide this route: " + path, null);
+                }
+                throw GrpcTransport.decode(error);
+            }
         }
         try { var response = http(method, path, media, input); try (var body = response.body()) { return new ApiResponse(response.statusCode(), response.headers().firstValue("content-type").orElse(""), readBounded(body)); } }
         catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new MunariumTransportException("request interrupted", true); }

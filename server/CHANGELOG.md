@@ -47,6 +47,12 @@ for registry availability, digests and public signing instructions. The detailed
   Migration 0108 records original reads. Checked references include known
   page numbers and identify governed publications.
 
+- Record [answer feedback and vocabulary proposals](docs/api/rest.md#answer-feedback-and-vocabulary-proposals)
+  through REST or gRPC, then page through authorized history. With `query`
+  alone you see only your own flags. Reading others' flags also requires
+  `vocabulary` and clearance for every searched collection. Migration 0107
+  adds storage for these records. Include it in tenant retention procedures.
+
 ## 1.7.0 (unreleased)
 
 - Typed gRPC services and the Server API bridge now send `RetryInfo` whenever

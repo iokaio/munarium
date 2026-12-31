@@ -57,6 +57,16 @@ as `GET /v1/capabilities`, scoped to the calling tenant and answering replica.
 bearer and user metadata. Decode the body as [GET /v1/limits](rest.md#server-limits)
 JSON. Older replicas can return `UNIMPLEMENTED`.
 
+## Answer feedback and vocabulary proposals
+
+`ServerApiService` exposes `CreateAnswerFeedback`, `ListAnswerFeedback`,
+`CreateVocabularyProposal` and `ListVocabularyProposals`. Use the
+[REST record bodies, permissions and pagination rules](rest.md#answer-feedback-and-vocabulary-proposals).
+Set `idempotency-key` metadata for both creates, with a distinct key per
+protocol. List requests send `after` and `limit` as query parameters. A key
+conflict returns `INVALID_ARGUMENT` with reason `idempotency-mismatch`.
+An older Server can return `UNIMPLEMENTED` before dispatch.
+
 ## Evidence row pages
 
 `ServerApiService/DownloadOriginal` streams the [original attachment](rest.md#download-an-original)
@@ -134,7 +144,7 @@ reaches gRPC through the 443 gateway plane instead.
 | Key | Applies to | Semantics |
 |---|---|---|
 | `authorization` | all | `Bearer <token>`; tenant scope derives from the token |
-| `idempotency-key` | all Command RPCs | required; replay-same-request returns the recorded outcome; replay-different-request fails `INVALID_ARGUMENT` (mmp:idempotency-mismatch) |
+| `idempotency-key` | all Command RPCs and both record creates | required; replay-same-request returns the recorded outcome; replay-different-request fails `INVALID_ARGUMENT` (mmp:idempotency-mismatch) |
 | `munarium-uid` | all `mmp.v1.*` RPCs | required end-user id asserted by the API-management layer; missing → `INVALID_ARGUMENT` (mmp:uid-required) unless the bearer is a capability JWT, whose `sub` then supplies the uid; when present it must equal that `sub` → `PERMISSION_DENIED` (mmp:uid-mismatch). gRPC interaction rows record the call envelope (method, uid, tenant, latency) — full body capture is the REST plane. |
 
 Set appropriate deadlines on bounded reads (`grpcurl -max-time`, tonic
@@ -200,7 +210,7 @@ command → `PERMISSION_DENIED`.
 
 ## Retry contract
 
-Idempotency keys are recorded **after** a command completes, so there is no
+For legacy Command RPCs, idempotency keys are recorded **after** a command completes, so there is no
 in-flight reservation: re-sending a command whose request may already have
 been delivered can execute it twice. `UNAVAILABLE` on an established stream
 does not tell the client whether the Server is still executing the call.

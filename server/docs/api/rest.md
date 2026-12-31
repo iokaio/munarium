@@ -147,7 +147,8 @@ never a cross-format replay. The un-keyed writes (shapes, sources,
 ingests, index build, providers, runbooks, approve) take no key — repeating a
 source upload with the same tenant, path and bytes preserves the current source —
 and `PUT /v1/versions/{id}/digests` (an upsert by definition) is exempt.
-Full scope table: [errors.md](errors.md#idempotency-scope).
+The [feedback and proposal](#answer-feedback-and-vocabulary-proposals)
+POSTs also require a key. See [idempotency scope](errors.md#idempotency-scope).
 
 ## Optimistic concurrency
 
@@ -214,6 +215,7 @@ current `expected_revision`. [Console collection and token reviews](../guides/co
 | Datastore plane (2026-08-30/31; Postgres store only — the memory store answers 400 `invalid-input`) | The derived-index tier beside PostgreSQL (operator commands: [../ops/mmctl.md](../ops/mmctl.md) "`mmctl datastore`"; artifact contract: [../../contract/datastore/README.md](../../contract/datastore/README.md)). Every operation names a LOGICAL version; an `artifact_id` (sha256 of the manifest) appears only in answers, never as a parameter that grants access. `GET /v1/index-artifacts/{index_version_id}` (rw: the version's catalogued artifacts — `sealed \| verified \| failed \| retired` — and its `staged \| shadow \| serving` bindings with generations) · `POST /v1/index-artifacts/{index_version_id}/verify` (rw: re-read the stored bytes, re-verify manifest and components; `verified: false` carries a bounded `detail`) · `POST /v1/index-artifacts/{index_version_id}/rebuild` (rw: build the version again; outcome `published \| converged \| already_built \| deferred`, the last meaning another node holds the build) · `POST /v1/index-artifacts/backfill` `{collection_id}` (rw: build every serving-required version of a collection — `active` and `within_horizon` — answering `complete` only when EVERY required version has a verified artifact) · `POST /v1/index-artifacts/{index_version_id}/bind` `{slot: staged \| shadow, artifact_id, expected_generation?, reason?}` (rw: `serving` is deliberately not bindable here) · `POST /v1/index-artifacts/{index_version_id}/promote` `{expected_staged_generation, expected_serving_generation, reason?}` (rw: staged → serving as a CAS against BOTH generations; refused unless a fleet gate reads every node's heartbeat and staged-open residency) · `POST /v1/index-build-jobs` `{kind: backfill \| rebuild \| direct, collection_id \| index_version_id, max_chars?, watermark_seq?, correlation_id?}` (rw: the durable request — the request path never builds; a process with `MUNARIUM_DATASTORE_BUILDER=enabled` claims it, SKIP-LOCKED, lease-lapsed re-offer, attempt ceiling) · `GET /v1/index-build-jobs` · `GET /v1/index-build-jobs/{job_id}` (any role: `pending \| running \| succeeded \| failed \| cancelled \| superseded`, attempts, `claimed_by`, bounded `result`, a safe `error` and, for a classified failure, a stable `error_code` from the [build-job failure codes](errors.md#build-job-failure-codes)) · `POST /v1/index-build-jobs/{job_id}/cancel` (rw: commits `cancelled` at once and frees the target; the worker stops at its next safe boundary) · `GET /v1/index-build-jobs/{job_id}/versions?cursor=&limit=` (any role, tenant-scoped: one page of the job's per-version outcomes, `history: recorded \| partial \| unavailable`, where `unavailable` marks a v1.4 job whose empty page means unknown) · `GET /v1/index-build-jobs/{job_id}/progress` (any role, tenant-scoped: the current claim's fenced `phase`, `units_done`, `units_total` (absent when unknown) and `last_advance_at`) · `GET /v1/index-build-jobs/{job_id}/events?cursor=&limit=` (any role, tenant-scoped: the job's trigger-recorded transitions oldest first, `gap: true` when retention pruned history after the cursor, and a `next_cursor` bound to the tenant and job; a cursor for another tenant or job is 400 `invalid-input`; on these three reads a `job_id` or version cursor outside `^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$` is 400 `invalid-input` before any work) · `GET /v1/retrieval-rollout/{scope_kind}/{scope_id}` (any role: which engine serves a `collection` or `shape` — `serving: postgres \| datastore`, `prewarm_staged`, `required_versions_policy`, `generation`) · `PUT /v1/retrieval-rollout` (rw: create or CAS-change a scope's selector; selecting `datastore` is gated on serving-required completeness, selecting `postgres` — the rollback — never is). Serving refusals are 503 `datastore-unavailable` (no fallback past selection). CLI: `mmctl datastore status\|verify\|rebuild\|backfill\|bind\|promote\|rollout\|jobs` ([../ops/mmctl.md](../ops/mmctl.md)); a whole-corpus cutover, and its rollback, is `rollout set` over each of the corpus's scopes | `ServerApiService` |
 | Runbooks v2 | `GET /v1/runbooks?include_removed=` (per-collection access requirements) · `GET /v1/runbooks/{name}` (info + versions + model defaults) · `POST /v1/runbooks/validate?suggest=&provider=&model=&tier=` · `POST /v1/runbooks/{ref}/remove-request` → `POST /v1/runbooks/{ref}/remove-confirm` (double-pass soft removal) | `ServerApiService` |
 | Guided authoring (2026-08-19) | `GET /v1/authoring/patterns` · `GET /v1/authoring/patterns/{id}` (the dev-guide §19 catalog with embedded exemplars; any role) · `POST/GET /v1/authoring/drafts` · `GET/DELETE /v1/authoring/drafts/{id}` · `PUT /v1/authoring/drafts/{id}/answers` (§16-ordered interview → deterministic materialization) · `POST /v1/authoring/drafts/{id}/validate` (per-document + `set.*` cross-document findings) · `POST /v1/authoring/drafts/{id}/assist` (BYOK drafting; degrades to `assist_note` keyless) · `POST /v1/authoring/drafts/{id}/export` (hash-manifested bundle; 409 `authoring-draft-invalid` on error findings) · `POST /v1/authoring/drafts/{id}/apply` — drafts are rw + postgres-store only; deploy to prod with `mmctl bundle apply -f bundle.json` through the existing shapes/runbooks routes | `ServerApiService` |
+| [Feedback and proposals](#answer-feedback-and-vocabulary-proposals) | `GET/POST /v1/answer-feedback` · `GET/POST /v1/vocabulary-proposals` | `ServerApiService` |
 | Sessions | `POST /v1/runbooks/{name}/sessions` · `POST /v1/sessions/{id}/turns` (multi-collection access-filtered retrieval + optional completion with policy-gated `model_override`) · `POST /v1/sessions/{id}/turns/stream` (2026-08-23: the same turn as SSE — `progress` events at the real stage boundaries (per-collection retrieval, merge, model resolution, each paid completion with token counts, each verification pass), terminated by exactly one `done` (the full TurnResponse) or `error` (problem+json); auth/refusals before the stream starts answer plain problem+json; delivered live — the capture middleware passes `text/event-stream` through unbuffered (same-day fix: it buffered every /v1 body at first, so the sequence arrived in one burst) and records the interaction at END of stream with the turn's session/runbook attribution and the terminal event's status via the handler's `StreamOutcome` slot; `ServerApiService/TurnStream` gRPC twin) · optional **`research_profile`** on the turn body: runs the turn through a named evidence hierarchy from the runbook's `retrieval.researchProfiles`, layering documents, Matrix data views (a `dataViews` entry with `kind: metric_view` or `data_view` is asked with a **semantic intent** the runbook's `intent` model task composes from the view's declared measures and dimensions — names, never SQL — and refuses `intent-unresolved` as a block when none was produced; `kind: contract`, the default, posts the structured query exactly as before) and pinned ledger facts in declared trust order, and returns an `EvidenceHierarchyDecision` on the response plus `profile`/`layer_start`/`layer_source`/`layer_complete`/`coverage`/`compose` SSE stages. Absent — and with no `retrieval.defaultResearchProfile` — the turn executes and serializes **exactly** as before, which is the invariant the whole feature is built around. A named-but-undeclared profile is 400 `unknown-research-profile`; a REQUIRED layer producing nothing is 424 `required-evidence-unavailable`, naming the layer and never its sources · `GET /v1/sessions/{id}` · `POST /v1/sessions/{id}/close` (2026-08-17: idempotent lifecycle end — owner or rw/mgmt; further turns answer 409 `session-not-open`) — capability JWT (`query` scope) + uid | `SessionService`; `ServerApiService` includes streaming |
 | Governance reads (2026-08-17; findings write 2026-08-28) | `GET /v1/versions/{id}/findings?severity=&rule_id=&rule_prefix=&as_of_seq=&limit=` (the persisted gate findings — until now findings rode only the write response; `rule_prefix=gate.` or `matrix.` selects a family) · **`POST /v1/versions/{id}/findings`** (file findings computed outside the gates — Munarium Matrix's `matrix.discrepancy-candidate`; warn/info only, a `block` is 400; stamped at the current head seq; idempotent by content `(rule_id, detail.evidence_ref, detail.claim_id)`, no `Idempotency-Key`; static rw or a capability token with the new `findings` scope) · `GET /v1/versions/{id}/promises?overdue_scope=&final=` (adds kernel-computed `gate.promise-unfulfilled` warn findings to the response) | `ServerApiService` |
 | Sealed evidence (2026-08-28) | `POST /v1/evidence` — seal an artifact **inline** (manifest + `bytes_base64` in one round-trip, at or under the 1 MiB cap) or take a single-use upload **grant** (omit the bytes) · `PUT /v1/evidence/{id}/bytes?grant=` · `POST /v1/evidence/{id}/commit` (re-reads and re-verifies both hashes; commit is the moment the artifact becomes citable, so it is the moment the claim must be true) · `GET /v1/evidence/{id}` (the manifest itself, **unwrapped** — the contract says this route returns an `EvidenceManifest`, so it does; a 200 already means `committed`, since pending answers 409 and purged 410 — access-checked, audited) · `GET /v1/evidence/{id}/rows?from=&limit=` ([audited CSV pages](#evidence-row-pages); Parquet artifacts can be sealed and replayed) · `GET /v1/evidence/{id}/accesses?limit=` (**mgmt**: who resolved it and how it went, never what was read) · **`DELETE /v1/evidence/{id}`** (**mgmt**: purge the bytes now; refuses `evidence-on-hold` under a legal hold, which is what makes a hold mean anything; the metadata row survives with `purged_at` so every citation keeps resolving as `evidence-expired` rather than `not-found`) · **`POST /v1/evidence/{id}/legal-hold`** (**mgmt**, `{hold: bool}`: a hold blocks deletion and never reading, and survives the artifact's own expiry indefinitely). A retention **janitor** sweeps expired, unheld artifacts on `MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS` (0 = disabled, the default: a janitor nobody configured, deleting regulated data on a schedule nobody chose, is worse than one that never runs); it deletes bytes BEFORE marking the row, so a failure is self-healing rather than a row that claims to be purged while its bytes remain. The manifest is the vendored contract's `EvidenceManifest` (`contract/matrix/evidence-manifest.schema.json`), carried verbatim. Auth: static rw, or a capability token with the new `evidence` scope — which must additionally **dominate** the class the manifest declares, so a principal cannot seal evidence it could not itself read. Idempotent by the domain tuple `(tenant, logical_result_hash, policy_version, authorization_class)` — note `artifact_hash` is absent from it, so re-serializing one logical result does not mint a second artifact; the seal route deliberately does not consult the header-keyed `Idempotency-Key` store the other commands use, because the domain key is the stronger guarantee (it holds across replicas and across headers) (corrected 2026-09-02; the earlier "idempotent twice over" wording described a header layer the route never had). Named `ServerApiService` RPCs in Server 1.2 | `ServerApiService` |
@@ -291,6 +293,88 @@ Only request acceptance limits qualify for future automatic increases
 after resource protections and replica compatibility checks. Spending,
 identity, answer and shared resource changes require review. This report
 changes no settings. See [refusals](errors.md#limit-refusals).
+
+## Answer feedback and vocabulary proposals
+
+Use these append-only records to report a problem or suggest a change. Both
+POSTs require a named uid and a fresh `Idempotency-Key` (1–256 bytes). The
+Server supplies the author and UTC timestamp. A successful POST returns 200
+with `id`, `author`, `created_at` and `content`. A record never changes an
+answer, document, index or vocabulary.
+
+### Flag a turn
+
+`POST /v1/answer-feedback` takes the session id, the positive turn ordinal,
+one category (`wrong`, `outdated` or `unsupported`) and an optional note.
+
+```json
+{"session_id":"ses-example","ordinal":1,"category":"outdated","note":"The dates changed in March."}
+```
+
+Use the session's `query` scope. Only the owner of the stored session and
+turn can flag it. `content.answer` includes the submitted `feedback`, pinned
+`runbook_ref`, `collections_searched`, `indexes` by collection, envelope
+`source_ids` and hit `citations` (collection, chunk id, source id, path and
+content hash). Server takes these identities from the stored turn. It omits
+passages, scores and generated text. An empty note is treated as absent.
+
+### Propose vocabulary groups
+
+`POST /v1/vocabulary-proposals` uses the `vocabulary` scope because the
+proposal describes a replacement for the collection's term groups. Send
+the collection id, current revision (zero before the first vocabulary),
+proposed groups and a nonblank reason.
+
+```json
+{"collection_id":"col-example","revision":7,"groups":[["car","automobile"]],"reason":"Both terms occur in the manual."}
+```
+
+`content.vocabulary` holds the proposal. The same group rules apply as for
+the vocabulary PUT. A stale revision fails with `invalid-input`. To apply a
+proposal, a person reviews the current vocabulary and uses the existing
+revision-checked `PUT /v1.2/collections/{id}/vocabulary` with the desired
+settings and groups.
+
+### Read and correct records
+
+`GET /v1/answer-feedback` requires `query`. With that scope alone, you see
+only your own flags. The Server selects your rows before paging, so other
+authors' flags cannot cause a continuation. Reading a colleague's flags
+also requires `vocabulary`, the scope for maintaining collection vocabulary.
+`GET /v1/vocabulary-proposals` still requires `vocabulary`.
+
+Read `records` in increasing id order. Pass `limit` (1–100,
+default 25) and the preceding page's `next_after` as `after`. Stop when
+`next_after` is null. A page can be short or empty with a continuation when
+the scan or byte limit is reached. New records receive later ids.
+
+To correct or withdraw an entry, submit another complete record with a
+fresh key and one optional `link`, for example `"link":{"corrects":42}` or
+`"link":{"withdraws":42}`. The earlier id must have the same author, kind and
+target. The page retains both records.
+
+For a new entry the caller must currently be able to read every collection
+involved. Authors can read their own history after a clearance change.
+Other readers need current clearance for all searched collections or the
+proposal's collection. Only the author can read a flag with no searched
+collection. Feedback also requires permission for the pinned runbook name.
+The Server rechecks tenant, scope, token and retention on every call. A
+missing turn or a withheld source prevents reading or replaying its flag.
+
+An identical retry on the same protocol returns the stored record while
+the receipt is retained. A different valid request, author, operation or
+protocol under the same tenant key returns `idempotency-mismatch`. Use the
+same key and body after an uncertain outcome. The key store holds only the
+request digest and record id. No interaction body is captured on these routes.
+
+The startup [settings](../reference/settings.md#limits) default to 1,000
+retained records per tenant and uid across both kinds, 2,048 UTF-8 bytes per
+note or reason, and 32,768 bytes each for the encoded submission including
+author and the stored record including provenance. A full allowance returns
+`rate-limited`. Tenant owners manage retained history as described in the
+[retention inventory](../ops/retention-inventory.md). Session close and expiry
+preserve history. Live sessions and collection vocabularies require PostgreSQL.
+A memory Server has no live catalog and cannot accept a missing target.
 
 ## Evidence row pages
 

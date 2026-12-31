@@ -85,6 +85,9 @@ settings! {
         MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PlaneRequests.default_text(), Value, "Total in-flight request slots per Server plane.";
         CONTROL_RESERVE: UnsignedInteger, munarium_limits::Limit::ControlReserve.default_text(), Value, "Request slots reserved within each plane for designated control operations.";
         HEAVY_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::HeavyRequests.default_text(), Value, "Maximum in-flight heavy requests within each plane's ordinary slots.";
+        CURATION_MAX_RECORDS: UnsignedInteger, munarium_limits::Limit::CurationRecords.default_text(), Value, "Maximum retained feedback and vocabulary proposals combined per tenant and author.";
+        CURATION_MAX_TEXT_BYTES: Bytes, munarium_limits::Limit::CurationText.default_text(), Value, "Maximum UTF-8 bytes in one feedback note or proposal reason.";
+        CURATION_MAX_RECORD_BYTES: Bytes, munarium_limits::Limit::CurationRecord.default_text(), Value, "Maximum encoded bytes per submission and per stored record, including provenance.";
         INTERACTION_BODY_MAX: Bytes, "32768", Value, "Maximum interaction body stored verbatim before Server stores a summary.";
         IDEMPOTENCY_TTL_SECS: Seconds, "86400", Value, "Retention period for idempotency records. Zero keeps them indefinitely.";
         REGISTRY_TTL_SECS: Seconds, "15", Value, "Refresh interval for shared registries. Zero loads them once.";

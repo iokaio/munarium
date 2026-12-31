@@ -38,7 +38,10 @@ impl ServerApiSvc {
         let peer = crate::platform_tls::grpc_peer(&self.state, &request)?;
         let (metadata, _, input) = request.into_parts();
         let uri = request_uri(template, &input)?;
-        let mut request = http::Request::builder().method(method).uri(uri);
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .extension(crate::curation::GrpcRequest);
         if let Some(peer) = peer {
             request = request.extension(peer);
         }

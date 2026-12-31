@@ -1279,6 +1279,8 @@ no evidence rows appear here.
 | ListTokens | ServerApiRequest | ServerApiResponse | GET /v1/access-tokens |
 | IssueAccessToken | ServerApiRequest | ServerApiResponse | POST /v1/access-tokens |
 | RevokeToken | ServerApiRequest | ServerApiResponse | POST /v1/access-tokens/{jti}/revoke |
+| ListAnswerFeedback | ServerApiRequest | ServerApiResponse | GET /v1/answer-feedback |
+| CreateAnswerFeedback | ServerApiRequest | ServerApiResponse | POST /v1/answer-feedback |
 | ListDrafts | ServerApiRequest | ServerApiResponse | GET /v1/authoring/drafts |
 | CreateDraft | ServerApiRequest | ServerApiResponse | POST /v1/authoring/drafts |
 | DeleteDraft | ServerApiRequest | ServerApiResponse | DELETE /v1/authoring/drafts/{draft_id} |
@@ -1411,6 +1413,8 @@ no evidence rows appear here.
 | GetPromises | ServerApiRequest | ServerApiResponse | GET /v1/versions/{version_id}/promises |
 | OpenPromise | ServerApiRequest | ServerApiResponse | POST /v1/versions/{version_id}/promises |
 | FulfillPromise | ServerApiRequest | ServerApiResponse | POST /v1/versions/{version_id}/promises/{key}/fulfill |
+| ListVocabularyProposals | ServerApiRequest | ServerApiResponse | GET /v1/vocabulary-proposals |
+| CreateVocabularyProposal | ServerApiRequest | ServerApiResponse | POST /v1/vocabulary-proposals |
 | VersionInfo | ServerApiRequest | ServerApiResponse | GET /version |
 
 ### message ServerApiRequest

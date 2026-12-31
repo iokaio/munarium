@@ -131,11 +131,16 @@ public sealed partial class ServerApiClient : IAsyncDisposable
     private async Task<ApiResponse> CallAsync(string rpc, string method, string path, string media, ApiRequest input, CancellationToken ct)
     {
         if (input.Body.Length > MaxBytes) throw new InvalidInputException("request exceeds payload budget");
+        bool records = path is "/v1/answer-feedback" or "/v1/vocabulary-proposals";
         var refusal = _refusals?.Begin();
         if (_channel != null)
         {
             try { using var call = _channel.CreateCallInvoker().AsyncUnaryCall(Rpc(rpc, MethodType.Unary), null, Options(input, method, ct), Proto(input));
                 var response = await call.ResponseAsync.ConfigureAwait(false); return new((int)response.Status, response.ContentType, response.Body.ToByteArray()); }
+            catch (RpcException error) when (records && error.StatusCode == StatusCode.Unimplemented)
+            {
+                throw new UnexpectedServerException($"Server does not provide this route: {path}");
+            }
             catch (RpcException error) { throw Errors.FromRpc(error, refusal); }
         }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -143,6 +148,8 @@ public sealed partial class ServerApiClient : IAsyncDisposable
         try { using var request = HttpRequest(method, path, media, input);
             using var response = await _http!.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
             var body = await ReadBounded(response.Content, deadline.Token).ConfigureAwait(false);
+            if (records && (int)response.StatusCode == 404 && body.Length == 0)
+                throw new UnexpectedServerException($"Server does not provide this route: {path}", 404);
             if (!response.IsSuccessStatusCode) throw Errors.FromProblem((int)response.StatusCode, System.Text.Encoding.UTF8.GetString(body), RestTransport.RetryAfter(response));
             return new((int)response.StatusCode, response.Content.Headers.ContentType?.ToString() ?? "", body); }
         catch (Exception error) when (error is HttpRequestException or IOException) { throw new MunariumTransportException(CertificateFailure.WireDetail(error, refusal)); }

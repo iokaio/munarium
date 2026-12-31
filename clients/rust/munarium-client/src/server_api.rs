@@ -154,6 +154,19 @@ fn uri(template: &str, input: &ApiRequest) -> Result<String> {
     }
     Ok(result)
 }
+fn record_route(path: &str) -> bool {
+    matches!(path, "/v1/answer-feedback" | "/v1/vocabulary-proposals")
+}
+
+fn missing_route(path: &str, status: Option<u16>) -> MunariumError {
+    MunariumError::Unexpected {
+        status,
+        detail: format!("Server does not provide this route: {path}"),
+        retryable: None,
+        retry_action: None,
+    }
+}
+
 impl ServerApiClient {
     /// Use an application-configured HTTP transport, including a private CA and
     /// client certificate. Keep certificate validation enabled and redirects disabled.
@@ -309,6 +322,9 @@ impl ServerApiClient {
                     "original download unavailable on this older Server",
                 ));
             }
+            if status == 404 && body.is_empty() && record_route(path) {
+                return Err(missing_route(path, Some(status)));
+            }
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
             return Err(MunariumError::from_problem(status, delay, &body));
         }
@@ -372,7 +388,13 @@ impl ServerApiClient {
                         tonic::codec::ProstCodec::default(),
                     )
                     .await
-                    .map_err(crate::error::from_status)?;
+                    .map_err(|status| {
+                        if status.code() == tonic::Code::Unimplemented && record_route(path) {
+                            missing_route(path, None)
+                        } else {
+                            crate::error::from_status(status)
+                        }
+                    })?;
                 let response = response.into_inner();
                 Ok(ApiResponse {
                     status: response.status as u16,
@@ -568,6 +590,29 @@ mod tests {
                 assert_eq!(collected.is_ok(), body == "ab");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn older_server_has_no_feedback_route() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", socket.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut conn, _) = socket.accept().await.unwrap();
+            let mut buf = [0; 2048];
+            let n = conn.read(&mut buf).await.unwrap();
+            assert!(buf[..n].starts_with(b"GET /v1/answer-feedback "));
+            conn.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let client = ServerApiClient::rest(MunariumClientOptions::new(endpoint)).unwrap();
+        let result = client.list_answer_feedback(ApiRequest::default()).await;
+        task.await.unwrap();
+        assert!(
+            matches!(result, Err(MunariumError::Unexpected{status:Some(404),detail,..})
+            if detail.contains("Server does not provide this route"))
+        );
     }
 
     #[tokio::test]

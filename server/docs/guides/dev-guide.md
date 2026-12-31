@@ -14312,6 +14312,7 @@ route family needs one rule there.
 | `/v1.2/vocabulary-settings` | GET · PUT | vocabulary | rest.md |
 | `/v1/access-tokens` | GET · POST | access-tokens | §20 |
 | `/v1/access-tokens/{jti}/revoke` | POST | access-tokens | §20 |
+| `/v1/answer-feedback` | GET · POST | curation | rest.md |
 | `/v1/authoring/drafts` | GET · POST | authoring | §21B |
 | `/v1/authoring/drafts/{draft_id}` | GET · DELETE | authoring | §21B |
 | `/v1/authoring/drafts/{draft_id}/answers` | PUT | authoring | §21B |
@@ -14419,4 +14420,5 @@ route family needs one rule there.
 | `/v1/versions/{version_id}/lineage` | GET | query | §5, §6 (recipes), §18 |
 | `/v1/versions/{version_id}/promises` | GET · POST | command, query | §5, §6 (recipes), §18 |
 | `/v1/versions/{version_id}/promises/{key}/fulfill` | POST | command | §5, §6 (recipes), §18 |
+| `/v1/vocabulary-proposals` | GET · POST | curation | rest.md |
 | `/version` | GET | meta | §5 |

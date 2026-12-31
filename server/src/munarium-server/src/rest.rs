@@ -1647,6 +1647,16 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             "/v1/runbooks/{name}/sessions",
             post(crate::sessions_api::create_session),
         )
+        .route(
+            "/v1/answer-feedback",
+            get(crate::curation::list_answer_feedback)
+                .post(crate::curation::create_answer_feedback),
+        )
+        .route(
+            "/v1/vocabulary-proposals",
+            get(crate::curation::list_vocabulary_proposals)
+                .post(crate::curation::create_vocabulary_proposal),
+        )
         .route("/v1/sessions/{id}/turns", post(crate::sessions_api::turn))
         .route(
             "/v1/sessions/{id}/turns/stream",

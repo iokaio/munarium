@@ -123,6 +123,9 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 McpOutput => Some(mcp.settings.result_max_bytes as u64),
                 McpInput => Some(mcp.settings.input_max_bytes as u64),
                 WholeTableTimeout => Some(mcp.settings.whole_table_reads_timeout_secs),
+                CurationRecords => Some(state.curation.max_records as u64),
+                CurationText => Some(state.curation.text_bytes as u64),
+                CurationRecord => Some(state.curation.record_bytes as u64),
                 McpRequests => {
                     if mcp.settings.max_concurrency == 0 {
                         source = "ordinary_slots";
@@ -160,6 +163,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                     _ => d.minimum,
                 },
                 maximum: match id {
+                    CurationText => Some(state.curation.record_bytes as u64),
                     ControlReserve => Some((state.admission.rest.config.ceiling - 1) as u64),
                     HeavyRequests => Some(state.admission.rest.config.ordinary() as u64),
                     _ => d.maximum,

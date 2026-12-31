@@ -67,6 +67,12 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn revoke_token(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/access-tokens/{jti}/revoke", "application/json").await
     }
+    async fn list_answer_feedback(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/answer-feedback", "application/json").await
+    }
+    async fn create_answer_feedback(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/answer-feedback", "application/json").await
+    }
     async fn list_drafts(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/authoring/drafts", "application/json").await
     }
@@ -463,6 +469,12 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     }
     async fn fulfill_promise(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/versions/{version_id}/promises/{key}/fulfill", "application/json").await
+    }
+    async fn list_vocabulary_proposals(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/vocabulary-proposals", "application/json").await
+    }
+    async fn create_vocabulary_proposal(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/vocabulary-proposals", "application/json").await
     }
     async fn version_info(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/version", "application/json").await

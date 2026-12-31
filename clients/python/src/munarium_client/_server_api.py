@@ -19,7 +19,7 @@ import grpc
 import httpx
 
 from . import _grpc_common as gc
-from ._errors import InvalidInputError, TransportError, error_from_problem
+from ._errors import InvalidInputError, TransportError, UnexpectedError, error_from_problem
 from ._options import ClientOptions
 from ._proto.mmp.v1 import server_api_pb2 as pb
 from ._proto.mmp.v1 import server_api_pb2_grpc as stubs
@@ -27,6 +27,11 @@ from ._tls import grpc_roots, normalize_endpoint, rest_verify, wire_detail
 from .rest import _retry_after_seconds
 
 MAX_BYTES = 256 * 1024 * 1024
+
+
+def _check_route(path: str, status: int | None = None) -> None:
+    if path in {"/v1/answer-feedback", "/v1/vocabulary-proposals"}:
+        raise UnexpectedError(f"Server does not provide this route: {path}", status)
 
 
 @dataclass
@@ -210,6 +215,8 @@ class BaseServerApi(_Base):
                 )
                 return ApiResponse(response.status, response.content_type, response.body)
             except grpc.RpcError as error:
+                if error.code() == grpc.StatusCode.UNIMPLEMENTED:
+                    _check_route(path)
                 raise gc.decode_error(error) from None
         assert self.http is not None
         try:
@@ -225,6 +232,8 @@ class BaseServerApi(_Base):
                     if len(body) + len(part) > MAX_BYTES:
                         raise TransportError("response exceeds payload budget")
                     body.extend(part)
+                if response.status_code == 404 and not body:
+                    _check_route(path, 404)
                 if response.status_code >= 400:
                     raise error_from_problem(
                         response.status_code, json.loads(body), _retry_after_seconds(response)
@@ -365,6 +374,8 @@ class BaseAsyncServerApi(_Base):
                 )
                 return ApiResponse(response.status, response.content_type, response.body)
             except grpc.RpcError as error:
+                if error.code() == grpc.StatusCode.UNIMPLEMENTED:
+                    _check_route(path)
                 raise gc.decode_error(error) from None
         assert self.http is not None
         try:
@@ -380,6 +391,8 @@ class BaseAsyncServerApi(_Base):
                     if len(body) + len(part) > MAX_BYTES:
                         raise TransportError("response exceeds payload budget")
                     body.extend(part)
+                if response.status_code == 404 and not body:
+                    _check_route(path, 404)
                 if response.status_code >= 400:
                     raise error_from_problem(
                         response.status_code, json.loads(body), _retry_after_seconds(response)

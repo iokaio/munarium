@@ -392,6 +392,26 @@ Per-plane usage guides with snippets in all four languages live under
 - [authoring.md](docs/guides/authoring.md) — guided runbook authoring, from
   pattern to hosted
 
+## Answer feedback and vocabulary proposals
+
+Use the complete `ServerApiClient` on REST or gRPC with a named uid. The
+[Server contract](../server/docs/api/rest.md#answer-feedback-and-vocabulary-proposals)
+defines request bodies, collection access, limits, corrections and withdrawals.
+
+| Operation | Rust and Python | .NET | Java |
+|---|---|---|---|
+| Flag a turn | `create_answer_feedback` | `CreateAnswerFeedbackAsync` | `createAnswerFeedback` |
+| Read flags | `list_answer_feedback` | `ListAnswerFeedbackAsync` | `listAnswerFeedback` |
+| Suggest vocabulary | `create_vocabulary_proposal` | `CreateVocabularyProposalAsync` | `createVocabularyProposal` |
+| Read proposals | `list_vocabulary_proposals` | `ListVocabularyProposalsAsync` | `listVocabularyProposals` |
+
+Supply a stable idempotency key on the request when retrying a create.
+Reuse it only with the same body, uid and protocol. For lists, pass the
+returned `next_after` as `after` until it is null. A bare HTTP 404 or gRPC
+`UNIMPLEMENTED` from an older Server produces an unexpected-server error
+with the detail “Server does not provide this route”. A Server problem
+with type `not-found` still identifies a missing or unavailable target.
+
 ## Existing typed-facade transport limitations
 
 The documented Server operations are available through `ServerApiClient`

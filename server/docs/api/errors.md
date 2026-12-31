@@ -164,11 +164,11 @@ overload from other failures.
 
 | Slug | HTTP | gRPC code | Meaning |
 |---|---|---|---|
-| `uid-required`<a id="problem-uid-required"></a> | 400 | `INVALID_ARGUMENT` | `X-Munarium-Uid` header (REST) / `munarium-uid` metadata (gRPC) missing on a `/v1` / `mmp.v1` call while `MUNARIUM_REQUIRE_UID=true` (the default) **and** the bearer is not a capability JWT — when it is, the token's `sub` supplies the uid and the call proceeds. |
+| `uid-required`<a id="problem-uid-required"></a> | 400 | `INVALID_ARGUMENT` | `X-Munarium-Uid` header (REST) / `munarium-uid` metadata (gRPC) missing on a `/v1` / `mmp.v1` call while `MUNARIUM_REQUIRE_UID=true` (the default) **and** the bearer is not a capability JWT — when it is, the token's `sub` supplies the uid and the call proceeds. Feedback and proposals always require a named uid. |
 | `uid-mismatch`<a id="problem-uid-mismatch"></a> | 403 | `PERMISSION_DENIED` | the asserted uid differs from the capability token's `sub` claim. |
 | `token-expired`<a id="problem-token-expired"></a> | 401 | `UNAUTHENTICATED` | the capability JWT's `exp` has passed (30 s leeway); request a new token from the management plane. |
 | `token-revoked`<a id="problem-token-revoked"></a> | 401 | `UNAUTHENTICATED` | the capability JWT's `jti` is revoked (only when `MUNARIUM_TOKEN_REVOCATION_CHECK=true`). |
-| `scope-missing`<a id="problem-scope-missing"></a> | 403 | `PERMISSION_DENIED` | the capability token lacks the scope the endpoint requires (`query` for sessions/turns, `ingest` for file ingestion, `findings` for filing findings, `evidence` for the evidence plane). |
+| `scope-missing`<a id="problem-scope-missing"></a> | 403 | `PERMISSION_DENIED` | the capability token lacks the scope the endpoint requires (`query` for sessions, turns and answer feedback, `vocabulary` for proposals, `ingest` for file ingestion, `findings` for filing findings, `evidence` for the evidence plane). |
 | `override-not-allowed`<a id="problem-override-not-allowed"></a> | 403 | `PERMISSION_DENIED` | an API model override named a provider the runbook's `models.allowOverrides` policy does not permit. |
 | `removal-not-confirmed`<a id="problem-removal-not-confirmed"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | runbook removal is double-pass: no pending request, wrong `removal_id`, or the 15-minute confirmation window expired. |
 | `authoring-draft-invalid`<a id="problem-authoring-draft-invalid"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | an authoring draft cannot export/apply while error-severity findings exist (or it has no documents yet) — export and apply re-validate inline; the detail lists the finding codes. |
@@ -224,8 +224,8 @@ and HTTP statuses, with a `Bearer` challenge on 401.
 ## Idempotency scope
 
 The `Idempotency-Key` header (REST) / `idempotency-key` metadata (gRPC) is
-required on the command operations only — and the two planes differ by exactly
-one operation. **gRPC: all eight `CommandService` RPCs** — CreateVersion,
+required for both [record creates](rest.md#answer-feedback-and-vocabulary-proposals)
+and the command operations. The two command planes differ by one operation. **gRPC: all eight `CommandService` RPCs** — CreateVersion,
 ProposeClaim, AppendEvents, OpenPromise, FulfillPromise, LockAnchor,
 RecordCounts, UpsertDigest. **REST: the seven twins under `/v1/versions...`**
 — `PUT /v1/versions/{id}/digests` (an upsert by definition) takes no key,
@@ -242,6 +242,25 @@ Idempotency is **not** enforced on the un-keyed writes
 (shapes, sources, ingests, index build, providers, runbooks, approve) — source
 repeating a source upload at the same path with the same bytes preserves the
 same current source instead.
+
+### Feedback and proposal errors
+
+For the record creates, use a 1–256 byte nonblank key. A replay checks the
+tenant, uid, protocol, operation and decoded request, then reads the original
+record under current authority. An identical retry uses no further allowance.
+A conflicting request returns `idempotency-mismatch` (422). Receipt retention
+uses the normal key policy. The record and receipt are written together.
+
+Missing keys, invalid categories or links, malformed bodies, stale vocabulary
+revisions, oversized records and bad page limits return `invalid-input` (400).
+A missing identity returns `uid-required` (400). Missing the route's required
+scope returns `scope-missing` (403). A caller with `query` alone can list
+their own answer feedback. The Server omits other authors' flags without
+an error or a continuation for those flags.
+A missing or unreadable target, another person's turn,
+or a link outside the author's target returns `not-found` (404). The combined
+per-author record ceiling returns `rate-limited` (429). Retrying cannot free
+a slot. The tenant owner must review retention or the configured limit.
 
 ## Content-hash inputs
 

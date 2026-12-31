@@ -55,6 +55,7 @@ mod console_oidc;
 mod console_sessions;
 #[cfg(test)]
 mod crash_recovery;
+mod curation;
 mod dashboard;
 mod datastore_builds;
 mod datastore_jobs;

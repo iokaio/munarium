@@ -66,6 +66,10 @@ service ServerApiService {
   rpc IssueAccessToken(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/access-tokens/{jti}/revoke
   rpc RevokeToken(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/answer-feedback
+  rpc ListAnswerFeedback(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/answer-feedback
+  rpc CreateAnswerFeedback(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/authoring/drafts
   rpc ListDrafts(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/authoring/drafts
@@ -330,6 +334,10 @@ service ServerApiService {
   rpc OpenPromise(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/versions/{version_id}/promises/{key}/fulfill
   rpc FulfillPromise(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/vocabulary-proposals
+  rpc ListVocabularyProposals(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/vocabulary-proposals
+  rpc CreateVocabularyProposal(ServerApiRequest) returns (ServerApiResponse);
   // GET /version
   rpc VersionInfo(ServerApiRequest) returns (ServerApiResponse);
 }

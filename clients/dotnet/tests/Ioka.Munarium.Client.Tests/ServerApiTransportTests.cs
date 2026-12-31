@@ -118,6 +118,22 @@ public class ServerApiTransportTests
         Assert.IsType<MunariumStorageException>(Errors.FromRpc(serverFailure));
     }
 
+    private sealed class MissingRoute : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+    }
+
+    [Fact]
+    public async Task OlderServerReportsMissingFeedbackRoute()
+    {
+        using var http = new HttpClient(new MissingRoute());
+        await using var client = ServerApiClient.Rest(new MunariumClientOptions { Endpoint = "https://fixture.invalid" }, http);
+        var error = await Assert.ThrowsAsync<UnexpectedServerException>(() => client.ListAnswerFeedbackAsync());
+        Assert.Equal(404, error.Status);
+        Assert.Contains("Server does not provide this route", error.Message);
+    }
+
     private sealed class Handler : HttpMessageHandler
     {
         public bool Disposed { get; private set; }
