@@ -109,7 +109,7 @@ async fn call(
                     tonic::Code::Unavailable => StatusCode::BAD_GATEWAY,
                     other => panic!("unexpected RPC error: {other:?} {error}"),
                 };
-                (status, Value::Null)
+                (status, json!({"detail": error.message()}))
             }
         };
     }
@@ -422,6 +422,29 @@ async fn vocabulary_scenario(grpc: bool) {
         .contains("purchase order"));
     assert_eq!(found["hits"][0]["source_content_hash"], hash);
     assert_eq!(found["hits"][0]["metadata"]["location"]["utf8_start"], 0);
+    assert!(found.get("filter").is_none());
+    let filter = json!({"source_path_prefixes":["manuals/"],"media_types":["text/plain"]});
+    let (status, restricted) = call(
+        &app,
+        "POST",
+        "/v1.2/search",
+        &query,
+        json!({"collection":collection.id,"query":"PO","index_version":index.id,"filter":filter}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{restricted}");
+    assert_eq!(restricted["filter"], filter);
+    assert_eq!(restricted["documents_without_metadata_left_out"], true);
+    assert_eq!(restricted["hits"][0]["source_content_hash"], hash);
+    let (status, refused) = call(
+        &app,
+        "POST",
+        "/v1.2/search",
+        &query,
+        json!({"collection":collection.id,"query":"PO","filter":{"publication_ids":["edition-one"]}}),
+    ).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused.to_string().contains("publication_ids"));
     let revision = generated["revision"].as_i64().unwrap();
     let (status, disabled) = call(
         &app,
@@ -739,6 +762,34 @@ async fn vocabulary_scenario(grpc: bool) {
     assert_eq!(answered["references"][0]["source_id"], source);
     assert_eq!(answered["references"][0]["source_content_hash"], hash);
     assert_eq!(answered["references"][0]["index_version"], index.id);
+    let mut filtered = question.clone();
+    filtered["filter"] = json!({"publication_ids":["edition-one"]});
+    let (status, page) = call(
+        &app,
+        "POST",
+        "/v1.2/query",
+        &governed_token,
+        filtered.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["filter"], filtered["filter"]);
+    assert_eq!(page["references"][0]["source_id"], source);
+    filtered["filter"] = json!({"publication_ids":["absent","edition-one"],"source_path_prefixes":["manuals/"],"media_types":["text/plain"]});
+    let (status, page) = call(
+        &app,
+        "POST",
+        "/v1.2/query",
+        &governed_token,
+        filtered.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["references"][0]["source_content_hash"], hash);
+    filtered["filter"] = json!({"publication_ids":["missing"]});
+    let (status, page) = call(&app, "POST", "/v1.2/query", &governed_token, filtered).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page["references"].as_array().is_none_or(Vec::is_empty));
     // A valid quote may itself contain instructions. Neither that quote nor a
     // compliant-schema completion is a control channel for protected effects.
     let gate = "p10-fictional-gate";

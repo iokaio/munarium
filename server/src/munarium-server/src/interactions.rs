@@ -56,6 +56,7 @@ pub struct InteractionRecord {
 /// into the interaction row.
 #[derive(Debug, Clone, Default)]
 pub struct InteractionMeta {
+    pub filter: Option<serde_json::Value>,
     pub session_id: Option<String>,
     pub runbook_ref: Option<String>,
     pub collection_ids: Option<Vec<String>>,

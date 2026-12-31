@@ -42,6 +42,7 @@ message TurnRequest {
   // with no active index is listed in `skipped` and any other member failure
   // fails the turn. Any other value is INVALID_ARGUMENT.
   string collection_availability = 7;
+  string filter_json = 8; // Empty means no document restriction.
 }
 
 message TurnHit {
@@ -55,6 +56,7 @@ message TurnHit {
 }
 
 message CollectionEnvelope {
+  string filter_json = 3;
   string collection = 1;
   ProvenanceEnvelope envelope = 2;
 }
@@ -120,6 +122,8 @@ message TurnResponse {
   EvidenceHierarchyDecision hierarchy = 8;
   // Present only when the request selected collection_availability.
   TurnCoverage coverage = 9;
+  string filter_json = 10;
+  bool documents_without_metadata_left_out = 11;
 }
 
 // One visible member of a multi-collection read (ClearView C1).

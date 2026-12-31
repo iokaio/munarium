@@ -21,6 +21,12 @@
 - Rust, Python, .NET and Java read optional statement support receipts on
   completing runbook turns over REST and gRPC. Older Servers omit the field.
 
+- Rust, Python, .NET and Java clients carry optional
+  [document filters](../server/docs/api/rest.md#document-filters) on turns
+  and expose the applied filter on search and turn results. In Rust use
+  `search_disclosed`, `turn_covered` or `turn_stream_covered`. Upgrade Server
+  before using this option. Older servers may ignore new turn fields.
+
 - Read or count a whole sealed evidence table in one call: Rust
   `all_evidence_rows` / `count_evidence_rows`, Python `all_rows` / `count_rows`
   (sync and async), .NET `AllRowsAsync` / `CountRowsAsync`, Java

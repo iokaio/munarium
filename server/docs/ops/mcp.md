@@ -263,6 +263,12 @@ it expires. The MCP console page states which applies.
 
 ## Tools
 
+`search` and both forms of `ask` take an optional
+[document filter](../api/rest.md#document-filters). For example,
+`"filter": {"source_path_prefixes": ["notes/"]}` restricts retrieval
+to that directory. Only collection `ask` accepts `publication_ids`.
+Use a new operation key when changing the filter.
+
 | Tool | Scope | Arguments and result |
 |---|---|---|
 | `list` | `query` | Set `kind` to `collections` or `runbooks`. Collections must be active and visible. Runbooks must be allowed by the token and have a visible collection. Runbook results show the latest available version and only visible collection names. Both kinds filter before ordering, counting and paging. Use `limit` up to 100 and reuse `next_cursor` with the same kind and authority. |

@@ -543,7 +543,7 @@ _(no fields)_
 | 1 | query | string |  |
 | 2 | shape_ref | string | which shape's index to search |
 | 3 | top_k | uint32 | default 10 |
-| 4 | filter_json | string | shape-defined metadata filters |
+| 4 | filter_json | string | one collection and optional document metadata |
 | 5 | index_version | string | empty = active index |
 | 6 | disclose_execution | bool | ClearView R1: true adds `execution` to the response. False (the proto3 default, and every older client) = the v1.4 response. |
 
@@ -591,6 +591,8 @@ How one search actually executed (ClearView R1).
 | 1 | hits | repeated SearchHit |  |
 | 2 | envelope | ProvenanceEnvelope |  |
 | 3 | execution | SearchExecution | Present only when the request set disclose_execution. |
+| 4 | filter_json | string |  |
+| 5 | documents_without_metadata_left_out | bool |  |
 
 ### message GetIndexVersionRequest
 
@@ -1099,6 +1101,7 @@ models.allowOverrides policy. Empty strings mean "not set".
 | 5 | model_override | SessionModelOverride |  |
 | 6 | research_profile | string | Run this turn through a named research profile (an evidence hierarchy). Empty = the legacy single-layer document path, byte-identical. |
 | 7 | collection_availability | string | ClearView C1: "report" \| "require". Empty = v1.4: a member with no active index is listed in `skipped` and any other member failure fails the turn. Any other value is INVALID_ARGUMENT. |
+| 8 | filter_json | string | Empty means no document restriction. |
 
 ### message TurnHit
 
@@ -1116,6 +1119,7 @@ models.allowOverrides policy. Empty strings mean "not set".
 
 | # | Field | Type | Notes |
 |---|---|---|---|
+| 3 | filter_json | string |  |
 | 1 | collection | string |  |
 | 2 | envelope | ProvenanceEnvelope |  |
 
@@ -1193,6 +1197,8 @@ Inclusive minima for this reranker revision.
 | 7 | completion | TurnCompletion | absent when no completion ran |
 | 8 | hierarchy | EvidenceHierarchyDecision | Present only when a research profile ran. |
 | 9 | coverage | TurnCoverage | Present only when the request selected collection_availability. |
+| 10 | filter_json | string |  |
+| 11 | documents_without_metadata_left_out | bool |  |
 
 ### message CollectionOutcome
 

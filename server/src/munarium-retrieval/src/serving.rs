@@ -96,6 +96,19 @@ impl ServingPlane {
         watermark: u64,
         prepared: &Arc<PreparedSearchQuery>,
     ) -> Result<(SearchResult, crate::shadow::PhaseLatency)> {
+        self.search_in(pg, scope, index_version_id, watermark, prepared, None)
+            .await
+    }
+
+    pub(crate) async fn search_in(
+        &self,
+        pg: &PgRetrieval,
+        scope: (&str, &str),
+        index_version_id: &str,
+        watermark: u64,
+        prepared: &Arc<PreparedSearchQuery>,
+        sources: Option<&[String]>,
+    ) -> Result<(SearchResult, crate::shadow::PhaseLatency)> {
         let unavailable = |reason: &str| {
             KernelError::DatastoreUnavailable(format!(
                 "{} {} (version {index_version_id}): {reason}",
@@ -105,12 +118,13 @@ impl ServingPlane {
 
         let mut execution = match self
             .executor
-            .execute(
+            .execute_in(
                 index_version_id,
                 BindingSlot::Serving,
                 Residency::ServingRequired,
                 TextPayload::Served,
                 prepared,
+                sources,
             )
             .await
         {

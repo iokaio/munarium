@@ -182,6 +182,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
             ),
         };
         let dto_req = munarium_api_types::TurnRequest {
+            filter: crate::metadata_filter::wire(&inner.filter_json).map_err(|e| to_status(&e))?,
             collection_availability,
             // gRPC carries the profile too; None on an older client,
             // which is exactly the legacy path.
@@ -208,6 +209,12 @@ impl pb::session_service_server::SessionService for SessionSvc {
         .map_err(|e| e.into_status())?;
         let resp = covered.turn;
         let mut response = Response::new(pb::TurnResponse {
+            filter_json: covered
+                .filter
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            documents_without_metadata_left_out: covered.filter.is_some(),
             // Fresh tag 9, absent unless the request selected a policy.
             coverage: covered.coverage.map(|c| pb::TurnCoverage {
                 policy: c.policy.as_str().to_string(),
@@ -271,6 +278,11 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 .envelopes
                 .into_iter()
                 .map(|e| pb::CollectionEnvelope {
+                    filter_json: e
+                        .filter
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
                     collection: e.collection,
                     envelope: Some(e.envelope.into()),
                 })

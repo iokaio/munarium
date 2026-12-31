@@ -591,13 +591,20 @@ def parse_turn_response(resp: Any) -> m.TurnResult:
             ),
         )
     return m.TurnResult(
+        filter=_json_opt(resp.filter_json),
+        documents_without_metadata_left_out=resp.documents_without_metadata_left_out or None,
         session_id=resp.session_id,
         ordinal=resp.ordinal,
         collections_searched=list(resp.collections_searched),
         skipped=list(resp.skipped),
         hits=[m.TurnHit(collection=h.collection, **_hit_fields(h)) for h in resp.hits],
         envelopes=[
-            m.CollectionEnvelope(collection=e.collection, envelope=parse_envelope(e.envelope))
+            m.CollectionEnvelope(
+                collection=e.collection,
+                envelope=parse_envelope(e.envelope),
+                filter=_json_opt(e.filter_json),
+                documents_without_metadata_left_out=True if e.filter_json else None,
+            )
             for e in resp.envelopes
         ],
         completion=completion,

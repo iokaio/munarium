@@ -93,6 +93,62 @@ async fn search_execution_is_disclosed_only_on_request() {
         .await
         .unwrap();
     let router = router(state.clone());
+    // Shape builds and GetIndexVersion share a shape with a collection but
+    // expose only the legacy manifest, including in the full-body audit.
+    let response = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/v1/indexes/article@1/build")
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .header("x-munarium-uid", "r1-builder")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1_000_000).await.unwrap()).unwrap();
+    assert!(body["manifest"].is_object());
+    assert!(!body.to_string().contains("filter_sources"));
+    let mut get = tonic::Request::new(pb::GetIndexVersionRequest {
+        shape_ref: "article@1".into(),
+    });
+    get.metadata_mut()
+        .insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    let version = crate::grpc_data::RetrievalSvc {
+        state: state.clone(),
+    }
+    .get_index_version(get)
+    .await
+    .unwrap()
+    .into_inner();
+    assert_eq!(version.index_version, body["index_version"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&version.manifest_json).unwrap(),
+        body["manifest"]
+    );
+    let filter = crate::reports_api::AuditFilter {
+        uid: Some("r1-builder".into()),
+        bodies: true,
+        ..Default::default()
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let audit = crate::reports_api::op_audit(&state, &tenant, &filter)
+                .await
+                .unwrap();
+            if let Some(entry) = audit.entries.first() {
+                assert_eq!(entry.response.as_ref(), Some(&body));
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     let default_pool = munarium_core::retrieval::SearchParams::default().candidate_n as u64;
 
     for base in [
@@ -234,6 +290,8 @@ fn the_disclosure_wrapper_adds_no_bytes_when_absent() {
         },
     };
     let wrapped = dto::DisclosedSearchResponse {
+        filter: None,
+        documents_without_metadata_left_out: None,
         result: result.clone(),
         execution: None,
     };
@@ -247,4 +305,196 @@ fn the_disclosure_wrapper_adds_no_bytes_when_absent() {
         .unwrap()
         .get("disclose_execution")
         .is_none());
+}
+
+#[tokio::test]
+async fn metadata_filter_precedes_limits_and_preserves_version() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let tenant = format!("filter-{}", uuid::Uuid::new_v4().simple());
+    let state = crate::providers_api::usage_tests::test_state_with_auth(
+        Some(url),
+        AuthMode::Static(vec![(
+            TOKEN.into(),
+            tenant.clone(),
+            crate::config::StaticRole::Rw,
+        )]),
+    )
+    .await;
+    let retrieval = state.retrieval_for(&tenant).unwrap();
+    let col = retrieval
+        .ensure_collection("alpha", "article@1", 0, &[], None)
+        .await
+        .unwrap();
+    let target = "notes/é/%_report.md";
+    for i in 0..55 {
+        let (path, media, text) = if i == 0 {
+            (target.to_owned(), "text/markdown", "galaxy")
+        } else {
+            (format!("é/xy{i}.txt"), "text/plain", "orchid nebula")
+        };
+        let (source, _, _) = retrieval
+            .put_source("", media, &path, Some("article@1"), text.as_bytes())
+            .await
+            .unwrap();
+        retrieval.bind_source(&col.id, &source, None).await.unwrap();
+    }
+    let pin = retrieval
+        .build_collection_index(&col.id, 400, 1, true)
+        .await
+        .unwrap()
+        .id;
+    let history = crate::collections_api::op_collection_indexes(&state, &tenant, &col.id)
+        .await
+        .unwrap();
+    assert_eq!(history[0].id, pin);
+    assert!(history[0].manifest.get("filter_sources").is_none());
+    assert!(!history[0].manifest.to_string().contains(target));
+    let router = router(state.clone());
+    let query = |filter: Value| json!({"query":"orchid nebula","filter":filter,"index_version":pin,"top_k":1});
+    let (_, raw) = post(&router, query(json!({"collections":["alpha"]}))).await;
+    assert_ne!(
+        serde_json::from_slice::<Value>(&raw).unwrap()["hits"][0]["source_path"],
+        target
+    );
+    retrieval
+        .put_source("", "text/plain", target, Some("article@1"), b"changed")
+        .await
+        .unwrap();
+    let svc = crate::grpc_data::RetrievalSvc {
+        state: state.clone(),
+    };
+    let mut old = tonic::Request::new(pb::HybridSearchRequest {
+        query: "orchid nebula".into(),
+        filter_json: json!({"collections":["alpha"]}).to_string(),
+        ..Default::default()
+    });
+    old.metadata_mut()
+        .insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    let status = svc.hybrid_search(old).await.unwrap_err();
+    assert_eq!(status.code(), tonic::Code::InvalidArgument);
+    assert!(status
+        .message()
+        .contains("search filter is REST-only today"));
+    for filter in [
+        json!({"collections":["alpha"],"source_path_prefixes":["notes/"]}),
+        json!({"collections":["alpha"],"source_path_prefixes":["notes/é/%_"]}),
+        json!({"collections":["alpha"],"media_types":["text/markdown"]}),
+        json!({"collections":["alpha"],"source_path_prefixes":["missing","notes/é/%_"],"media_types":["image/png","text/markdown"]}),
+    ] {
+        let (status, raw) = post(&router, query(filter.clone())).await;
+        let out: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(status, 200, "{out}");
+        assert_eq!(out["filter"], filter);
+        assert_eq!(out["documents_without_metadata_left_out"], true);
+        assert_eq!(out["hits"][0]["source_path"], target);
+        let mut request = tonic::Request::new(pb::HybridSearchRequest {
+            query: "orchid nebula".into(),
+            top_k: 1,
+            index_version: pin.clone(),
+            filter_json: filter.to_string(),
+            ..Default::default()
+        });
+        request
+            .metadata_mut()
+            .insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+        let grpc = svc.hybrid_search(request).await.unwrap().into_inner();
+        assert_eq!(grpc.hits[0].source_path, target);
+        assert!(grpc.documents_without_metadata_left_out);
+        assert_eq!(
+            serde_json::from_str::<Value>(&grpc.filter_json).unwrap(),
+            filter
+        );
+    }
+    let (status,raw) = post(&router,query(json!({"collections":["alpha"],"source_path_prefixes":["notes/é/%_"],"media_types":["text/plain"]}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw).unwrap()["hits"],
+        json!([])
+    );
+    let pool = state.pg_pool().unwrap();
+    let other = state.retrieval_for(&format!("{tenant}-other")).unwrap();
+    let foreign = other
+        .ensure_collection("foreign", "article@1", 0, &[], None)
+        .await
+        .unwrap();
+    let (source, _, _) = other
+        .put_source("", "text/plain", target, None, b"foreign document")
+        .await
+        .unwrap();
+    other.bind_source(&foreign.id, &source, None).await.unwrap();
+    other
+        .build_collection_index(&foreign.id, 400, 1, true)
+        .await
+        .unwrap();
+    let (code,raw)=post(&router,json!({"query":"orchid","filter":{"collections":[foreign.id],"source_path_prefixes":["notes/"]}})).await;
+    assert_eq!(code, 404);
+    assert!(!String::from_utf8(raw).unwrap().contains("foreign document"));
+    // Model a retained, pre-snapshot version in this isolated fixture.
+    sqlx::query(
+        "WITH removed AS (DELETE FROM index_filter_sources WHERE tenant_id=$1 AND index_version_id=$2) UPDATE index_versions SET filter_sources_sha256=NULL WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(&tenant)
+    .bind(&pin)
+    .execute(pool)
+    .await
+    .unwrap();
+    let prefix = query(json!({"collections":["alpha"],"source_path_prefixes":["notes/"]}));
+    let (code, raw) = post(&router, prefix.clone()).await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw).unwrap()["hits"][0]["source_path"],
+        target
+    );
+    let (code, raw) = post(
+        &router,
+        query(json!({"collections":["alpha"],"media_types":["text/plain"]})),
+    )
+    .await;
+    assert_eq!(code, 400);
+    assert!(String::from_utf8(raw).unwrap().contains("media type"));
+    sqlx::query("DELETE FROM chunk_provenance WHERE tenant_id=$1 AND index_version_id=$2 AND source_path=$3")
+        .bind(&tenant).bind(&pin).bind(target).execute(pool).await.unwrap();
+    let (code, raw) = post(&router, prefix.clone()).await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw).unwrap()["hits"],
+        json!([])
+    );
+    sqlx::query("DELETE FROM chunk_provenance WHERE tenant_id=$1 AND index_version_id=$2")
+        .bind(&tenant)
+        .bind(&pin)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (code, raw) = post(&router, prefix).await;
+    assert_eq!(code, 400);
+    assert!(String::from_utf8(raw).unwrap().contains(&pin));
+    assert_eq!(
+        post(&router, query(json!({"collections":["alpha"]})))
+            .await
+            .0,
+        200
+    );
+}
+
+#[tokio::test]
+async fn metadata_filter_unknown_member_is_refused() {
+    let state = crate::providers_api::usage_tests::test_state_with_auth(
+        None,
+        AuthMode::Static(vec![(
+            TOKEN.into(),
+            "filter-test".into(),
+            crate::config::StaticRole::Rw,
+        )]),
+    )
+    .await;
+    let (status, raw) = post(
+        &router(state),
+        json!({"query":"orchid","filter":{"collections":["alpha"],"not_a_filter":["x"]}}),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(String::from_utf8(raw).unwrap().contains("not_a_filter"));
 }

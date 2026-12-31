@@ -261,6 +261,7 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
             ("limit", integer(1, MAX_PAGE as u64), false),
         ],
         "search" => vec![
+            ("filter", json!({"type":"object"}), false),
             (
                 "query",
                 string(munarium_limits::Limit::QuestionBytes.max() as _),
@@ -271,6 +272,7 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
             ("index_version", string(256), false),
         ],
         "ask" => vec![
+            ("filter", json!({"type":"object"}), false),
             (
                 "question",
                 string(munarium_limits::Limit::QuestionBytes.max() as _),
@@ -355,11 +357,11 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
             {"maxProperties": 1},
             {
                 "required": ["collections", "question"],
-                "propertyNames": {"enum": ["operation_key", "collections", "question", "effective_on"]}
+                "propertyNames": {"enum": ["operation_key", "collections", "question", "effective_on", "filter"]}
             },
             {
                 "required": ["runbook", "query"],
-                "propertyNames": {"enum": ["operation_key", "runbook", "query", "session_id", "top_k", "complete", "research_profile"]}
+                "propertyNames": {"enum": ["operation_key", "runbook", "query", "filter", "session_id", "top_k", "complete", "research_profile"]}
             }
         ]);
         schema["description"] = json!(
@@ -625,6 +627,15 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
         }
         _ => return Err(bad("unknown tool")),
     };
+    if let (Some(filter), Some(request)) = (a.get("filter"), &mut body) {
+        let scope = if matches!(action, Action::AskCollections) {
+            crate::metadata_filter::Scope::Governed
+        } else {
+            crate::metadata_filter::Scope::Documents
+        };
+        crate::metadata_filter::parse(Some(filter), scope).map_err(|e| bad(e.to_string()))?;
+        request["filter"] = filter.clone();
+    }
     Ok(Plan {
         action,
         path,
@@ -2347,4 +2358,23 @@ pub(crate) async fn session_projection(
         "turns": turns,
         "page": {"next_after_ordinal": next},
     }))
+}
+
+#[test]
+fn metadata_filter_is_preserved_by_search_and_both_ask_forms() {
+    let filter = json!({"media_types":["text/plain"]});
+    for (name, args) in [
+        (
+            "search",
+            json!({"collection":"a","query":"q","filter":filter}),
+        ),
+        (
+            "ask",
+            json!({"collections":["a"],"question":"q","filter":filter}),
+        ),
+        ("ask", json!({"runbook":"r","query":"q","filter":filter})),
+    ] {
+        let p = plan(find(name).unwrap(), args.as_object().unwrap()).unwrap();
+        assert_eq!(p.body.unwrap()["filter"], filter);
+    }
 }

@@ -467,6 +467,7 @@ class RestSessions:
         model_override: m.ModelOverride | dict[str, Any] | None = None,
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
+        filter: dict[str, Any] | None = None,
     ) -> m.TurnResult:
         """One retrieval turn (+ optional completion when the runbook
         declares one). ``model_override`` is honored only under the
@@ -497,6 +498,7 @@ class RestSessions:
                 model_override,
                 research_profile,
                 collection_availability,
+                filter,
             )
         )
 
@@ -510,6 +512,7 @@ class RestSessions:
         model_override: m.ModelOverride | dict[str, Any] | None = None,
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
+        filter: dict[str, Any] | None = None,
     ) -> Iterator[m.TurnStreamEvent]:
         """The same turn, streamed over SSE: N :class:`models.TurnProgress`
         events at real stage boundaries, then exactly one
@@ -531,6 +534,7 @@ class RestSessions:
                 model_override,
                 research_profile,
                 collection_availability,
+                filter,
             ),
         )
 
@@ -1159,6 +1163,7 @@ class AsyncRestSessions:
         model_override: m.ModelOverride | dict[str, Any] | None = None,
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
+        filter: dict[str, Any] | None = None,
     ) -> m.TurnResult:
         return await self._t.run(
             s.turn(
@@ -1169,6 +1174,7 @@ class AsyncRestSessions:
                 model_override,
                 research_profile,
                 collection_availability,
+                filter,
             )
         )
 
@@ -1182,6 +1188,7 @@ class AsyncRestSessions:
         model_override: m.ModelOverride | dict[str, Any] | None = None,
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
+        filter: dict[str, Any] | None = None,
     ) -> AsyncIterator[m.TurnStreamEvent]:
         """The streamed turn as an async iterator: N TurnProgress events,
         then exactly one TurnResult — always the LAST item yielded. Typed
@@ -1195,6 +1202,7 @@ class AsyncRestSessions:
                 model_override,
                 research_profile,
                 collection_availability,
+                filter,
             ),
         )
 

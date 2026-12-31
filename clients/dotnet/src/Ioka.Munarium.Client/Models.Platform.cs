@@ -469,6 +469,7 @@ public sealed record ModelOverride
 /// <summary>One retrieval turn's request.</summary>
 public sealed record TurnRequest
 {
+    [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
     [JsonPropertyName("query")] public required string Query { get; init; }
     /// <summary>Null = runbook default.</summary>
     [JsonPropertyName("top_k")] public uint? TopK { get; init; }
@@ -550,6 +551,8 @@ public sealed record TurnHit
 
 public sealed record CollectionEnvelope
 {
+    [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
+    [JsonPropertyName("documents_without_metadata_left_out")] public bool? DocumentsWithoutMetadataLeftOut { get; init; }
     [JsonPropertyName("collection")] public required string Collection { get; init; }
     [JsonPropertyName("envelope")] public required ProvenanceEnvelope Envelope { get; init; }
 }
@@ -656,6 +659,8 @@ public sealed record EvidenceHierarchyDecision
 
 public sealed record TurnResult
 {
+    [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
+    [JsonPropertyName("documents_without_metadata_left_out")] public bool? DocumentsWithoutMetadataLeftOut { get; init; }
     [JsonPropertyName("session_id")] public required string SessionId { get; init; }
     [JsonPropertyName("ordinal")] public uint Ordinal { get; init; }
     /// <summary>Collections actually searched (post access filtering).</summary>

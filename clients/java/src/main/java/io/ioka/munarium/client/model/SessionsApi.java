@@ -37,7 +37,13 @@ public final class SessionsApi {
             String text,
             double score) {}
 
-    public record CollectionEnvelope(String collection, Retrieval.ProvenanceEnvelope envelope) {}
+    public record CollectionEnvelope(String collection, Retrieval.ProvenanceEnvelope envelope,
+            JsonNode filter, Boolean documentsWithoutMetadataLeftOut) {
+        public CollectionEnvelope(
+                String collection, Retrieval.ProvenanceEnvelope envelope) {
+            this(collection, envelope, null, null);
+        }
+    }
 
     /** Deterministic turn-verification outcome (empty violations = verified). */
     public record TurnVerification(
@@ -158,7 +164,22 @@ public final class SessionsApi {
             TurnCompletion completion,
             EvidenceHierarchyDecision hierarchy,
             TurnCoverage coverage,
-            Retrieval.ReadExecution execution) {
+            Retrieval.ReadExecution execution,
+            JsonNode filter, Boolean documentsWithoutMetadataLeftOut) {
+        public TurnResult(
+                String sessionId,
+                int ordinal,
+                List<String> collectionsSearched,
+                List<String> skipped,
+                List<TurnHit> hits,
+                List<CollectionEnvelope> envelopes,
+                TurnCompletion completion,
+                EvidenceHierarchyDecision hierarchy,
+                TurnCoverage coverage,
+                Retrieval.ReadExecution execution) {
+            this(sessionId, ordinal, collectionsSearched, skipped, hits, envelopes, completion, hierarchy, coverage, execution, null, null);
+        }
+
         /** The component list with coverage and no execution. */
         public TurnResult(
                 String sessionId,

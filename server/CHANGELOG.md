@@ -61,6 +61,11 @@ for registry availability, digests and public signing instructions. The detailed
   retrieval through REST, gRPC and the SDKs is unchanged, and
   `boundaries.crates` now checks every row of the crate table.
 
+- [Document filters](docs/api/rest.md#document-filters) restrict search and
+  session turns by source path prefix or media type. Governed questions also
+  accept publication IDs. Responses and turn records include the applied
+  filter. Document dates remain unavailable.
+
 ## 1.7.0 (unreleased)
 
 - Typed gRPC services and the Server API bridge now send `RetryInfo` whenever

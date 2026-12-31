@@ -795,6 +795,8 @@ internal sealed partial class GrpcTransport : ITransport
             ?? throw new UnexpectedServerException("HybridSearchResponse without ProvenanceEnvelope");
         return new SearchResult
         {
+            Filter = JsonOpt(resp.FilterJson),
+            DocumentsWithoutMetadataLeftOut = resp.DocumentsWithoutMetadataLeftOut ? true : null,
             Hits = resp.Hits
                 .Select(h => new SearchHit
                 {

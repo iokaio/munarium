@@ -525,6 +525,21 @@ impl LexicalIndex for TantivyLexicalIndex {
         plan: &LexicalPlan,
         limit: usize,
     ) -> Result<Vec<Candidate>, Error> {
+        self.lexical_candidates_in(plan, limit, None)
+    }
+
+    fn num_docs(&self) -> u64 {
+        self.reader.searcher().num_docs()
+    }
+}
+
+impl TantivyLexicalIndex {
+    pub(crate) fn lexical_candidates_in(
+        &self,
+        plan: &LexicalPlan,
+        limit: usize,
+        allowed: Option<&std::collections::HashSet<&str>>,
+    ) -> Result<Vec<Candidate>, Error> {
         if plan.terms.is_empty() && plan.phrases.is_empty() {
             // A stop-only or empty query matches nothing. Returning an empty
             // list rather than an error mirrors what an empty tsquery does, so
@@ -583,7 +598,20 @@ impl LexicalIndex for TantivyLexicalIndex {
                 .collect();
             clauses.push((Occur::Should, Box::new(PhraseQuery::new(terms))));
         }
-        let query = BooleanQuery::new(clauses);
+        let mut query = BooleanQuery::new(clauses);
+        if let Some(ids) = allowed {
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            // The id constraint is mandatory but contributes no BM25 score.
+            let terms = ids.iter().map(|id| Term::from_field_text(self.f_chunk, id));
+            let selected = tantivy::query::TermSetQuery::new(terms);
+            let filter = tantivy::query::ConstScoreQuery::new(Box::new(selected), 0.0);
+            query = BooleanQuery::new(vec![
+                (Occur::Must, Box::new(query)),
+                (Occur::Must, Box::new(filter)),
+            ]);
+        }
 
         let searcher = self.reader.searcher();
         // Exactly `limit` from the engine. The over-fetch that demotion needs
@@ -626,10 +654,6 @@ impl LexicalIndex for TantivyLexicalIndex {
         });
         out.truncate(limit);
         Ok(out)
-    }
-
-    fn num_docs(&self) -> u64 {
-        self.reader.searcher().num_docs()
     }
 }
 

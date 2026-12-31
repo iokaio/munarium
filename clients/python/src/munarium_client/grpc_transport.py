@@ -220,6 +220,8 @@ def _parse_search(resp: Any) -> m.SearchResult:
     if not resp.HasField("envelope"):
         raise UnexpectedError("HybridSearchResponse without ProvenanceEnvelope")
     return m.SearchResult(
+        filter=json.loads(resp.filter_json) if resp.filter_json else None,
+        documents_without_metadata_left_out=resp.documents_without_metadata_left_out or None,
         hits=[gc.parse_search_hit(h) for h in resp.hits],
         envelope=gc.parse_envelope(resp.envelope),
         execution=gc.parse_search_execution(resp.execution) if resp.HasField("execution") else None,
@@ -1004,6 +1006,7 @@ class SyncGrpcSessions:
         model_override: m.ModelOverride | dict[str, Any] | None = None,
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
+        filter: dict[str, Any] | None = None,
     ) -> m.TurnResult:
         gc.reject_zero("top_k", top_k)
         override = None
@@ -1024,6 +1027,7 @@ class SyncGrpcSessions:
             research_profile=research_profile or "",
             # ClearView C1: "" is the v1.4 behavior (no policy selected).
             collection_availability=collection_availability or "",
+            filter_json=json.dumps(filter) if filter is not None else "",
         )
         # A turn spends provider tokens — send once, never auto-retried,
         # and DEADLINE-EXEMPT like the REST twin: aborting client-side does
@@ -1041,6 +1045,7 @@ class SyncGrpcSessions:
         model_override: m.ModelOverride | dict[str, Any] | None = None,
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
+        filter: dict[str, Any] | None = None,
     ) -> Iterator[m.TurnStreamEvent]:
         raise UnsupportedError(
             "streaming turns have no gRPC RPC today — use the REST client "

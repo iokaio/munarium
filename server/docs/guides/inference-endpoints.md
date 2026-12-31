@@ -589,6 +589,11 @@ list in Server's tests names every case the copy must hold.
 
 ## Limitations
 
+[Document filters](../api/rest.md#document-filters) apply to both candidate
+queries on an enrolled index. Only matching passages reach the reranker.
+A filtered read skips the shadow comparison because the shadow index can
+hold a different set of source versions.
+
 - Semantic dimensions range from 64 through 4,096. The vector leg performs an
   exact scan of one index version; cost grows with dimension and chunk count.
   An approximate index awaits I3 measurements.

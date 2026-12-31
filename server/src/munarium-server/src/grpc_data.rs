@@ -191,45 +191,80 @@ impl pb::retrieval_service_server::RetrievalService for RetrievalSvc {
         &self,
         req: Request<pb::HybridSearchRequest>,
     ) -> Result<Response<pb::HybridSearchResponse>, Status> {
-        let ctx = auth_ctx(&self.state, &req).await?;
-        let inner = req.into_inner();
-        if !inner.filter_json.is_empty() {
-            // The collection filter ({"collections":[...]}) is REST-first,
-            // like index builds and /healthai — it is an access-controlled
-            // data-plane read that rides the capability-token planes, which
-            // the gRPC services do not expose yet (docs/api/grpc.md transport
-            // gap). Until the gRPC data-plane twins land, gRPC rejects every
-            // filter rather than serve one without the access check.
-            return Err(to_status(&munarium_core::KernelError::InvalidInput(
-                "search filter is REST-only today; use POST /v1/search (see docs/api/grpc.md)"
-                    .into(),
-            )));
-        }
-        let retrieval = self
-            .state
-            .retrieval_for(&ctx.tenant_id)
+        let disclose = req.get_ref().disclose_execution;
+        let mut applied = None;
+        let (result, execution) = if !req.get_ref().filter_json.is_empty() {
+            let access = crate::grpc_platform::data_plane_access(
+                &self.state,
+                req.metadata(),
+                munarium_access::SCOPE_QUERY,
+            )
+            .await?;
+            let inner = req.into_inner();
+            let filter =
+                crate::metadata_filter::wire(&inner.filter_json).map_err(|e| to_status(&e))?;
+            let parsed = crate::metadata_filter::parse(
+                filter.as_ref(),
+                crate::metadata_filter::Scope::Search,
+            )
             .map_err(|e| to_status(&e))?;
-        let disclose = inner.disclose_execution;
-        let (result, execution) = retrieval
-            .hybrid_search_disclosed(munarium_core::retrieval::HybridQuery {
-                query: inner.query,
-                shape_ref: inner.shape_ref,
-                top_k: if inner.top_k == 0 {
+            // Collections alone were never a supported typed RPC. Preserve the
+            // previous response for callers that supplied no new keys.
+            if parsed.documents.is_none() {
+                return Err(to_status(&munarium_core::KernelError::InvalidInput(
+                    "search filter is REST-only today; use POST /v1/search (see docs/api/grpc.md)"
+                        .into(),
+                )));
+            }
+            applied = filter;
+            crate::rest::collection_search(
+                &self.state,
+                &access,
+                parsed.collection.as_deref().unwrap_or_default(),
+                &inner.query,
+                if inner.top_k == 0 {
                     10
                 } else {
                     inner.top_k as usize
                 },
-                filter: None,
-                index_version: if inner.index_version.is_empty() {
-                    None
-                } else {
-                    Some(inner.index_version)
-                },
-            })
+                crate::grpc::none_if_empty(&inner.index_version).as_deref(),
+                parsed.documents.as_ref(),
+            )
             .await
-            .map_err(|e| to_status(&e))?;
+            .map_err(|e| e.into_status())?
+        } else {
+            let ctx = auth_ctx(&self.state, &req).await?;
+            let inner = req.into_inner();
+            let retrieval = self
+                .state
+                .retrieval_for(&ctx.tenant_id)
+                .map_err(|e| to_status(&e))?;
+            retrieval
+                .hybrid_search_disclosed(munarium_core::retrieval::HybridQuery {
+                    query: inner.query,
+                    shape_ref: inner.shape_ref,
+                    top_k: if inner.top_k == 0 {
+                        10
+                    } else {
+                        inner.top_k as usize
+                    },
+                    filter: None,
+                    index_version: if inner.index_version.is_empty() {
+                        None
+                    } else {
+                        Some(inner.index_version)
+                    },
+                })
+                .await
+                .map_err(|e| to_status(&e))?
+        };
         let out: munarium_api_types::SearchResponse = result.convert();
-        Ok(Response::new(pb::HybridSearchResponse {
+        let mut response = Response::new(pb::HybridSearchResponse {
+            filter_json: applied
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            documents_without_metadata_left_out: applied.is_some(),
             // Present only when requested (fresh tag 3): an older client, or
             // one that leaves `disclose_execution` false, sees no new field.
             execution: disclose.then(|| {
@@ -266,7 +301,16 @@ impl pb::retrieval_service_server::RetrievalService for RetrievalSvc {
                 })
                 .collect(),
             envelope: Some(out.envelope.into()),
-        }))
+        });
+        if applied.is_some() {
+            response
+                .extensions_mut()
+                .insert(crate::interactions::InteractionMeta {
+                    filter: applied,
+                    ..Default::default()
+                });
+        }
+        Ok(response)
     }
 
     async fn get_index_version(

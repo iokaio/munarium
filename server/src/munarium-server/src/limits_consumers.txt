@@ -20,6 +20,7 @@ server/inference.rs RerankCandidates RerankBytes InferenceCalls
 core/evidence.rs SealBytes ArtifactBytes UploadGrant EvidenceRows EvidenceAccess
 server/mcp.rs McpOutput McpInput McpRequests WholeTableTimeout
 server/evidence_reads.rs WholeTableQueries
+server/metadata_filter.rs FilterValues FilterValueBytes
 server/curation.rs CurationRecords CurationText CurationRecord
 server/mcp_tools.rs McpCollections McpList McpTurns QuestionBytes
 server/reports_api.rs ReportRows ReportList ConsoleList

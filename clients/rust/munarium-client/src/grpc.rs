@@ -1617,6 +1617,11 @@ impl SessionsPlane for GrpcTransport {
     ) -> Result<dto::CoveredTurnResponse> {
         reject_zero("top_k", req.top_k.map(u64::from))?;
         let msg = pb::TurnRequest {
+            filter_json: req
+                .filter
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
             session_id: session_id.to_string(),
             query: req.query,
             top_k: req.top_k.unwrap_or(0),
@@ -1704,6 +1709,9 @@ fn disclosed_search_dto(resp: pb::HybridSearchResponse) -> Result<dto::Disclosed
         detail: "HybridSearchResponse without ProvenanceEnvelope".into(),
     })?;
     Ok(dto::DisclosedSearchResponse {
+        filter: json_opt(&resp.filter_json),
+        documents_without_metadata_left_out: (resp.documents_without_metadata_left_out)
+            .then_some(true),
         result: dto::SearchResponse {
             hits: resp.hits.into_iter().map(Into::into).collect(),
             envelope: envelope.into(),
@@ -1766,6 +1774,9 @@ fn covered_turn_response_dto(mut resp: pb::TurnResponse) -> Result<dto::CoveredT
     // The typed gRPC TurnResponse carries no stage receipts (REST-first,
     // see wire-compatibility.md), so `execution` is always absent here.
     Ok(dto::CoveredTurnResponse {
+        filter: json_opt(&resp.filter_json),
+        documents_without_metadata_left_out: (resp.documents_without_metadata_left_out)
+            .then_some(true),
         turn: turn_response_dto(resp)?,
         coverage,
         execution: None,
@@ -1787,6 +1798,8 @@ fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
                 ),
             })?;
             Ok(dto::CollectionEnvelopeDto {
+                filter: json_opt(&e.filter_json),
+                documents_without_metadata_left_out: (!e.filter_json.is_empty()).then_some(true),
                 collection: e.collection,
                 envelope: envelope.into(),
             })
@@ -2500,6 +2513,8 @@ mod clearview_mapping_tests {
             ..Default::default()
         };
         let resp = pb::HybridSearchResponse {
+            filter_json: r#"{"media_types":["text/plain"]}"#.into(),
+            documents_without_metadata_left_out: true,
             hits: vec![],
             envelope: Some(envelope.clone()),
             execution: Some(pb::SearchExecution {
@@ -2520,10 +2535,10 @@ mod clearview_mapping_tests {
                 ],
             }),
         };
-        let e = disclosed_search_dto(resp)
-            .expect("maps")
-            .execution
-            .expect("execution");
+        let mapped = disclosed_search_dto(resp).expect("maps");
+        assert_eq!(mapped.filter.unwrap()["media_types"][0], "text/plain");
+        assert_eq!(mapped.documents_without_metadata_left_out, Some(true));
+        let e = mapped.execution.expect("execution");
         // A measured zero stays zero; an unset optional stays unknown.
         assert_eq!(
             (
@@ -2540,11 +2555,12 @@ mod clearview_mapping_tests {
             hits: vec![],
             envelope: Some(envelope),
             execution: None,
+            ..Default::default()
         };
-        assert!(disclosed_search_dto(plain)
-            .expect("maps")
-            .execution
-            .is_none());
+        let mapped = disclosed_search_dto(plain).expect("maps");
+        assert!(mapped.filter.is_none());
+        assert!(mapped.documents_without_metadata_left_out.is_none());
+        assert!(mapped.execution.is_none());
     }
 
     #[test]

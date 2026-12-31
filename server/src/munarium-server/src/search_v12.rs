@@ -11,6 +11,10 @@ use utoipa::ToSchema;
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VocabularySearchRequest {
+    /// Optional source_path_prefixes and media_types, with OR inside lists and AND across fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
     pub query: String,
     pub collection: String,
     pub index_version: Option<String>,
@@ -21,6 +25,13 @@ pub struct VocabularySearchRequest {
 }
 #[derive(Serialize, ToSchema)]
 pub struct VocabularySearchResponse {
+    /// The applied restriction. Absent on legacy requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
+    /// Missing values cannot match. This describes the rule without a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_without_metadata_left_out: Option<bool>,
     #[serde(flatten)]
     pub result: munarium_api_types::SearchResponse,
     pub vocabulary_revision: i64,
@@ -65,6 +76,10 @@ pub async fn search(
         }
         scopes.push(info);
     }
+    let filter = crate::metadata_filter::parse(
+        body.filter.as_ref(),
+        crate::metadata_filter::Scope::Documents,
+    )?;
     let vocabulary = crate::vocabulary_api::load(&state, &access.tenant_id, &scopes[1].id).await?;
     let rules = if vocabulary.enabled {
         vocabulary
@@ -84,15 +99,19 @@ pub async fn search(
         ..Default::default()
     };
     let expanded_query = munarium_retrieval::expand_query(&body.query, &params.query_expansions);
-    let result = retrieval
-        .search_collection(
+    let prepared = retrieval.prepare_query(&body.query, &params);
+    let (result, _) = retrieval
+        .search_documents(
             &scopes[0].id,
-            &body.query,
-            params,
+            &prepared,
             body.index_version.as_deref(),
+            None,
+            filter.documents.as_ref(),
         )
         .await?;
     Ok(Json(VocabularySearchResponse {
+        documents_without_metadata_left_out: body.filter.as_ref().map(|_| true),
+        filter: body.filter,
         result: result.convert(),
         vocabulary_revision: vocabulary.revision,
         expanded_query,

@@ -9222,8 +9222,22 @@
           "collection": {
             "type": "string"
           },
+          "documents_without_metadata_left_out": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Missing values cannot match. This describes the rule without a count."
+          },
           "envelope": {
             "$ref": "#/components/schemas/ProvenanceEnvelopeDto"
+          },
+          "filter": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The applied restriction. Absent on legacy requests."
           }
         }
       },
@@ -9507,6 +9521,13 @@
             ],
             "description": "Governing business date; defaults to today. It is not a caller version pin."
           },
+          "filter": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Optional publication_ids, source_path_prefixes and media_types. Match any value in each list and all supplied keys."
+          },
           "question": {
             "type": "string"
           }
@@ -9526,6 +9547,13 @@
               "effective_on"
             ],
             "properties": {
+              "documents_without_metadata_left_out": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Missing values cannot match. This describes the rule without a count."
+              },
               "effective_on": {
                 "type": "string"
               },
@@ -9539,6 +9567,13 @@
                     "description": "ClearView IR-3: the enrolled members' inference stage receipts, each\nnaming its collection id. Present only when an enrolled collection\nwas searched, so a query of unenrolled collections is unchanged."
                   }
                 ]
+              },
+              "filter": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The applied restriction. Absent on legacy requests."
               },
               "governance_revisions": {
                 "type": "object",
@@ -10048,6 +10083,13 @@
                   }
                 ]
               },
+              "documents_without_metadata_left_out": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Missing values cannot match. This describes the rule without a count."
+              },
               "execution": {
                 "oneOf": [
                   {
@@ -10058,6 +10100,13 @@
                     "description": "ClearView IR-3: the enrolled members' inference stage receipts.\nPresent only when a searched member is enrolled."
                   }
                 ]
+              },
+              "filter": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The applied restriction. Absent on legacy requests."
               }
             }
           }
@@ -10307,6 +10356,13 @@
           {
             "type": "object",
             "properties": {
+              "documents_without_metadata_left_out": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Missing values cannot match. This describes the rule without a count."
+              },
               "execution": {
                 "oneOf": [
                   {
@@ -10316,6 +10372,13 @@
                     "$ref": "#/components/schemas/SearchExecutionDto"
                   }
                 ]
+              },
+              "filter": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The applied restriction. Absent on legacy requests."
               }
             }
           }
@@ -15447,7 +15510,7 @@
               "object",
               "null"
             ],
-            "description": "`{\"collections\": [\"<name-or-id>\"]}` routes the search to that\ncollection's partitioned index (exactly one). Any other filter shape\nis rejected as invalid-input."
+            "description": "`{\"collections\": [\"<name-or-id>\"]}` routes the search to that\ncollection's partitioned index (exactly one). Optional source_path_prefixes\nand media_types restrict both search legs before ranking."
           },
           "index_version": {
             "type": [
@@ -17082,6 +17145,13 @@
             ],
             "description": "Run the runbook's completion step (when the spec declares one)."
           },
+          "filter": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Optional source_path_prefixes and media_types, with OR inside lists and AND across fields."
+          },
           "model_override": {
             "oneOf": [
               {
@@ -17591,6 +17661,13 @@
           "collection": {
             "type": "string"
           },
+          "filter": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Optional source_path_prefixes and media_types, with OR inside lists and AND across fields."
+          },
           "index_version": {
             "type": [
               "string",
@@ -17630,8 +17707,22 @@
               "expanded_query"
             ],
             "properties": {
+              "documents_without_metadata_left_out": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Missing values cannot match. This describes the rule without a count."
+              },
               "expanded_query": {
                 "type": "string"
+              },
+              "filter": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The applied restriction. Absent on legacy requests."
               },
               "vocabulary_revision": {
                 "type": "integer",

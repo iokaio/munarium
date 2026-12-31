@@ -293,6 +293,8 @@ class SearchExecution(_Model):
 
 
 class SearchResult(_Model):
+    filter: dict[str, Any] | None = None
+    documents_without_metadata_left_out: bool | None = None
     hits: list[SearchHit]
     envelope: ProvenanceEnvelope
     #: ClearView R1: present only when the server disclosed execution
@@ -415,6 +417,8 @@ class TurnHit(_Model):
 
 
 class CollectionEnvelope(_Model):
+    filter: dict[str, Any] | None = None
+    documents_without_metadata_left_out: bool | None = None
     collection: str
     envelope: ProvenanceEnvelope
 
@@ -560,6 +564,8 @@ class ReadExecution(_Model):
 
 
 class TurnResult(_Model):
+    filter: dict[str, Any] | None = None
+    documents_without_metadata_left_out: bool | None = None
     session_id: str
     ordinal: int
     #: Collections actually searched (post access filtering).

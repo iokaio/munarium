@@ -1062,6 +1062,10 @@ mod tests {
         let built = DiskAnnVectorIndex::build(dims, &entries, GraphParams::default()).unwrap();
         let bytes = built.to_bytes().unwrap();
         let opened = DiskAnnVectorIndex::from_bytes(&bytes).unwrap();
+        assert!(matches!(
+            opened.vector_candidates_in(&synth(3, dims), 1, &Default::default()),
+            Err(Error::Unsupported(reason)) if reason.contains("exact metadata filters")
+        ));
         assert_eq!(opened.len(), 500);
         assert_eq!(opened.dimensions(), dims);
         assert_eq!(opened.params(), built.params());

@@ -199,7 +199,18 @@ public final class Params {
             Boolean complete,
             ModelOverride modelOverride,
             String researchProfile,
-            String collectionAvailability) {
+            String collectionAvailability,
+            JsonNode filter) {
+        public TurnOptions(String query, Integer topK, Boolean complete, ModelOverride modelOverride,
+                String researchProfile, String collectionAvailability) {
+            this(query, topK, complete, modelOverride, researchProfile, collectionAvailability, null);
+        }
+
+        public TurnOptions withFilter(JsonNode restriction) {
+            return new TurnOptions(query, topK, complete, modelOverride, researchProfile,
+                    collectionAvailability, restriction);
+        }
+
         /** {@code collectionAvailability}: return what completed, report the rest. */
         public static final String COLLECTION_AVAILABILITY_REPORT = "report";
         /** {@code collectionAvailability}: refuse when any member is unavailable. */
@@ -222,18 +233,18 @@ public final class Params {
         /** Run the runbook's completion step under an optional override. */
         public TurnOptions withCompletion(ModelOverride override) {
             return new TurnOptions(
-                    query, topK, true, override, researchProfile, collectionAvailability);
+                    query, topK, true, override, researchProfile, collectionAvailability, filter);
         }
 
         /** Route this turn through a named research profile. */
         public TurnOptions withResearchProfile(String profile) {
             return new TurnOptions(
-                    query, topK, complete, modelOverride, profile, collectionAvailability);
+                    query, topK, complete, modelOverride, profile, collectionAvailability, filter);
         }
 
         /** Select the C1 availability policy: {@code report} or {@code require}. */
         public TurnOptions withCollectionAvailability(String policy) {
-            return new TurnOptions(query, topK, complete, modelOverride, researchProfile, policy);
+            return new TurnOptions(query, topK, complete, modelOverride, researchProfile, policy, filter);
         }
     }
 

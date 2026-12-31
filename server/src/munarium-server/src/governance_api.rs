@@ -485,6 +485,28 @@ mod tests {
         }
     }
     #[test]
+    fn metadata_filter_governing_boundaries_compare_publication_instants_in_utc() {
+        let mut older = publication("first", "2025-01-01");
+        older.published_at = "2025-01-01T09:00:00+09:00".into();
+        let mut later = publication("second", "2025-01-01");
+        later.published_at = "2024-12-31T19:01:00-05:00".into();
+        later.effective_until = Some("2025-02-01".into());
+        let p = policy(vec![older, later]);
+        let ids = |at: &str| {
+            governing(&p, date(at).unwrap())
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .map(|p| p.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(ids("2024-12-31").is_empty());
+        assert_eq!(ids("2025-01-01"), ["second"]);
+        assert_eq!(ids("2025-01-31"), ["second"]);
+        assert!(ids("2025-02-01").is_empty());
+    }
+
+    #[test]
     fn withdrawals_and_expiry_do_not_resurrect_earlier_publications() {
         let mut p = policy(vec![
             publication("one", "2025-01-01"),

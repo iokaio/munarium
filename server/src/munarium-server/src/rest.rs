@@ -1208,6 +1208,8 @@ pub(crate) fn disclose(
     requested: Option<bool>,
 ) -> dto::DisclosedSearchResponse {
     dto::DisclosedSearchResponse {
+        filter: None,
+        documents_without_metadata_left_out: None,
         result: result.convert(),
         // An enrolled collection's stage receipts are always returned: its
         // read is not a v1.4 read, and a fallback must be disclosed.
@@ -1252,6 +1254,49 @@ pub(crate) fn stage_dto(s: &munarium_retrieval::inference::StageReceipt) -> dto:
     }
 }
 
+/// Both transports authorize collection reads before resolving index metadata.
+pub(crate) async fn collection_search(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    name: &str,
+    query: &str,
+    top_k: usize,
+    pin: Option<&str>,
+    filter: Option<&munarium_retrieval::inference::DocumentFilter>,
+) -> ApiResult<(
+    munarium_core::retrieval::SearchResult,
+    munarium_retrieval::SearchExecution,
+)> {
+    let retrieval = state
+        .retrieval_for(&access.tenant_id)?
+        .with_caller(&access.uid);
+    let info = match retrieval.collection_by_id(name).await {
+        Ok(info) => info,
+        Err(KernelError::NotFound { .. }) => retrieval.collection_by_name(name).await?,
+        Err(e) => return Err(e.into()),
+    };
+    if info.status != "active" || !access.permits(info.access_level, &info.compartments) {
+        // Same shape as a real miss: never reveal that a collection the
+        // caller cannot clear exists.
+        return Err(ApiError::Mesh(KernelError::NotFound {
+            kind: "collection",
+            id: name.to_owned(),
+        }));
+    }
+    let params = munarium_core::retrieval::SearchParams {
+        top_k,
+        query_expansions: crate::vocabulary_api::rules(state, &access.tenant_id, &info.id).await?,
+        ..Default::default()
+    };
+    // The same prepared query and dispatch `search_collection` uses; the
+    // disclosed variant only keeps the observations.
+    let prepared = retrieval.prepare_query(query, &params);
+    let (result, execution) = retrieval
+        .search_documents(&info.id, &prepared, pin, None, filter)
+        .await?;
+    Ok((result, execution))
+}
+
 #[utoipa::path(post, path = "/v1/search",
     request_body = dto::SearchRequest,
     responses((status = 200, body = dto::DisclosedSearchResponse)), tag = "retrieval")]
@@ -1261,68 +1306,30 @@ async fn hybrid_search(
     uid: Option<axum::Extension<crate::middleware::Uid>>,
     ProblemJson(req): ProblemJson<dto::SearchRequest>,
 ) -> ApiResult<Json<dto::DisclosedSearchResponse>> {
-    // the one implemented filter is {"collections": ["<name-or-id>"]} —
-    // route the search to that collection's partitioned index. One collection
-    // per search so the single ProvenanceEnvelope stays truthful; merged
-    // multi-collection retrieval rides the session plane. The filtered
-    // path is a DATA-plane read: it enforces the collection's access level and
-    // compartments (query scope), so a collection filter cannot read past a
-    // caller's clearance. The unfiltered legacy shape-scoped path below stays
-    // a control-plane read (static rw/ro).
     if let Some(filter) = &req.filter {
-        let names = filter
-            .as_object()
-            .filter(|o| o.len() == 1)
-            .and_then(|o| o.get("collections"))
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect::<Vec<_>>()
-            })
-            .ok_or_else(|| {
-                KernelError::InvalidInput(
-                    "the only supported filter is {\"collections\": [\"<name-or-id>\"]}".into(),
-                )
-            })?;
-        let [name] = names.as_slice() else {
-            return Err(ApiError::Mesh(KernelError::InvalidInput(
-                "exactly one collection per search (multi-collection retrieval is the session plane)"
-                    .into(),
-            )));
-        };
+        let parsed =
+            crate::metadata_filter::parse(Some(filter), crate::metadata_filter::Scope::Search)?;
         let uid = uid
             .map(|axum::Extension(u)| u.0)
             .unwrap_or_else(|| "anonymous".to_string());
         let access =
             data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY).await?;
-        let retrieval = state.retrieval_for(&access.tenant_id)?.with_caller(&uid);
-        let info = match retrieval.collection_by_id(name).await {
-            Ok(info) => info,
-            Err(KernelError::NotFound { .. }) => retrieval.collection_by_name(name).await?,
-            Err(e) => return Err(e.into()),
-        };
-        if info.status != "active" || !access.permits(info.access_level, &info.compartments) {
-            // Same shape as a real miss: never reveal that a collection the
-            // caller cannot clear exists.
-            return Err(ApiError::Mesh(KernelError::NotFound {
-                kind: "collection",
-                id: name.clone(),
-            }));
+        let (result, execution) = collection_search(
+            &state,
+            &access,
+            parsed.collection.as_deref().unwrap_or_default(),
+            req.query.as_deref().unwrap_or_default(),
+            req.top_k.unwrap_or(10) as usize,
+            req.index_version.as_deref(),
+            parsed.documents.as_ref(),
+        )
+        .await?;
+        let mut response = disclose(result, execution, req.disclose_execution);
+        if parsed.documents.is_some() {
+            response.filter = req.filter;
+            response.documents_without_metadata_left_out = Some(true);
         }
-        let params = munarium_core::retrieval::SearchParams {
-            top_k: req.top_k.map(|k| k as usize).unwrap_or(10),
-            query_expansions: crate::vocabulary_api::rules(&state, &access.tenant_id, &info.id)
-                .await?,
-            ..Default::default()
-        };
-        // The same prepared query and dispatch `search_collection` uses; the
-        // disclosed variant only keeps the observations.
-        let prepared = retrieval.prepare_query(req.query.as_deref().unwrap_or_default(), &params);
-        let (result, execution) = retrieval
-            .search_collection_disclosed(&info.id, &prepared, req.index_version.as_deref())
-            .await?;
-        return Ok(Json(disclose(result, execution, req.disclose_execution)));
+        return Ok(Json(response));
     }
     let ctx = auth_ctx(&state, &headers)?;
     let retrieval = state.retrieval_for(&ctx.tenant_id)?;

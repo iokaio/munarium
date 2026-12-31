@@ -144,9 +144,9 @@ Lens has no MCP endpoint and needs none. Only Server calls it.
 
 | Use case | Users | What they need | Today | Gaps |
 |---|---|---|---|---|
-| Policy and compliance questions | Employees, compliance staff | Answers with exact citations, the version in force on a date, and no access beyond clearance. | `ask` with checked quotations and `effective_on`. Access levels and compartments. | Stateless collection questions lack sentence checks. No feedback route. No metadata filters. |
+| Policy and compliance questions | Employees, compliance staff | Answers with exact citations, the version in force on a date, and no access beyond clearance. | `ask` with checked quotations, `effective_on` and governed publication IDs. Access levels and compartments. | Stateless collection questions lack sentence checks and answer feedback. No document date filter. |
 | Customer support knowledge | Support agents, assistants | Fast answers across products, current content, a way to report a wrong answer. | Runbook sessions over several collections. Document sync through Matrix. | No feedback or review queue. An agent cannot propose a document or a term. |
-| Engineering and IT operations knowledge | Engineers, coding agents | Search from the editor, runbook answers, shared facts about systems. | The six MCP tools work from coding agents. Line-range locators for code. | No governed memory over MCP. No metadata filters. |
+| Engineering and IT operations knowledge | Engineers, coding agents | Search from the editor, runbook answers, shared facts about systems. | The six MCP tools work from coding agents. Line-range locators for code. Search and ask accept path prefixes and media types. | No governed memory over MCP or document date filter. |
 | Contract and procurement review | Legal, procurement | Clause citations, obligations as tracked facts, a statement of what was not searched. | Evidence hierarchy, promises in the ledger, paragraph and page locators. | Ledger reads and writes need static native credentials. No review queue for disputed claims. |
 | Regulated research and audit evidence | Researchers, auditors | Reproducible answers, sealed evidence, and proof of who asked what. | Point-in-time reads, sealed evidence, the audit report, evidence packages. | Audit reads need a management credential or the console. No single trace from an answer to its evidence. |
 | Analysis over governed structured data | Analysts, analyst agents | Numbers from reviewed queries, cited to sealed rows, joined with document context. | Matrix per-query tools. Data views inside research profiles. | Two endpoints with different protocol revisions. Unbounded Matrix listing. Data view parameters are fixed when the runbook is written. |
@@ -278,12 +278,12 @@ shared decision record and a contract export before implementation, as
 
 **Purpose.** Search and cited answers for a user's assistant.
 
-**Tools.** The six in the table above, with the same names, schemas and
-receipts. One slot stays free.
+**Tools.** The six in the table above keep their names and receipts.
+`search` and `ask` accept optional source path prefixes and media types.
+Governed collection questions also accept publication IDs. One slot stays free.
 
-**Proposal (S).** No change to the catalog. Additive changes arrive through
-other items on this page: optional metadata filters on `search` and `ask`,
-and statement support results in `ask` responses.
+**Proposal (S).** Keep the catalog and add statement support results in
+`ask` responses.
 
 ### `memory` (new)
 
@@ -522,15 +522,17 @@ rates and refusals by evidence layer under the caller's scope.
 
 ### Retrieval filters and scale
 
-**Today.** The `filter` member of `POST /v1/search` is not implemented
-beyond collection selection. The semantic leg is an exact scan, and
+**Today.** [Document filters](../../server/docs/api/rest.md#document-filters)
+restrict search and ask by source path prefix and media type. Governed
+questions can select publication IDs. Document dates are still unavailable.
+The semantic leg is an exact scan, and
 semantic indexes are not served in datastore mode
 ([limitations](../../server/docs/guides/inference-endpoints.md#limitations)).
 
 **Proposal.**
 
-- Metadata filters on search and ask: source path prefix, media type,
-  document date and publication (M, priority 1).
+- Complete metadata filters on search and ask by storing and filtering
+  document dates (M, priority 1).
 - An approximate semantic index once the pending measurements allow it
   (L, priority 2).
 - Semantic indexes in datastore mode (L, priority 3).

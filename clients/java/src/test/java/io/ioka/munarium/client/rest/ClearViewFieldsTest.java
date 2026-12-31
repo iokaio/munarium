@@ -68,6 +68,19 @@ class ClearViewFieldsTest {
             + "\"stages\":[{\"stage\":\"reranking\",\"policy\":\"prefer\",\"policy_revision\":4,"
             + "\"applied\":false,\"state\":\"unavailable\",\"fallback\":\"fused_order\"}]}}";
 
+    @Test
+    void turnPreservesDocumentFilter() throws Exception {
+        var filter = Json.MAPPER.readTree("{\"source_path_prefixes\":[\"notes/\"]}");
+        String reply = LEGACY_TURN.substring(0, LEGACY_TURN.length() - 1)
+                + ",\"filter\":" + filter + ",\"documents_without_metadata_left_out\":true}";
+        try (var server = new Recorder(reply); var transport = transport(server)) {
+            var result = transport.turn("s-1", Params.TurnOptions.of("q").withFilter(filter));
+            assertEquals(filter, Json.MAPPER.readTree(server.body()).get("filter"));
+            assertEquals(filter, result.filter());
+            assertTrue(result.documentsWithoutMetadataLeftOut());
+        }
+    }
+
     // -- C1: the request option ----------------------------------------------
 
     @Test

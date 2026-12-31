@@ -50,6 +50,8 @@ mod collections;
 pub mod direct;
 pub mod export;
 mod extraction_cache;
+mod filter_sources;
+pub use filter_sources::SourceFilter;
 pub mod index_build_metrics;
 pub mod provenance;
 pub mod required;

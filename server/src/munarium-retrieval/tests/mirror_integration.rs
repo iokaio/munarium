@@ -1232,6 +1232,10 @@ async fn source_denial_allows_prefix_rebuild_and_blocks_warm_cold_old_pins() {
     let cold = tempfile::tempdir().unwrap();
     let reopened_cache = h.serving_retrieval(cache.path());
     let cold_cache = h.serving_retrieval(cold.path());
+    let documents = munarium_retrieval::inference::DocumentFilter {
+        prefixes: vec!["corpus/".into()],
+        ..Default::default()
+    };
     for retrieval in [&warm, &reopened_cache, &cold_cache] {
         for pin in [
             None,
@@ -1243,6 +1247,11 @@ async fn source_denial_allows_prefix_rebuild_and_blocks_warm_cold_old_pins() {
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("source-denied"));
+            let denied = retrieval
+                .search_documents(&h.collection_id, &prepared, pin, None, Some(&documents))
+                .await
+                .unwrap_err();
+            assert!(denied.to_string().contains("source-denied"));
         }
     }
     let reopened = PgStore::connect(&url().unwrap(), &h.tenant).await.unwrap();
@@ -1351,6 +1360,12 @@ async fn source_denial_allows_prefix_rebuild_and_blocks_warm_cold_old_pins() {
             .unwrap();
         assert!(!result.hits.is_empty());
         assert!(result.hits.iter().all(|h| h.source_id == permitted));
+        let (filtered, _) = retrieval
+            .search_documents(&h.collection_id, &prepared, None, None, Some(&documents))
+            .await
+            .unwrap();
+        assert_eq!(filtered.hits.len(), 1);
+        assert_eq!(filtered.hits[0].source_id, permitted);
         for pin in [&old_version, &denied_active] {
             assert!(retrieval
                 .search_collection_prepared(&h.collection_id, &prepared, Some(pin))
@@ -2465,4 +2480,119 @@ async fn an_engine_upgrade_promotes_staged_to_serving_with_pins_intact() {
         }
         other => panic!("expected an execution, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn metadata_filter_rebuilds_upgrade_and_preserve_pinned_types() {
+    guard!();
+    for mode in ["ordinary", "semantic", "direct"] {
+        check_metadata_rebuild(mode, false).await;
+    }
+}
+
+#[tokio::test]
+async fn metadata_filter_changed_type_forks_only_when_needed() {
+    guard!();
+    for mode in ["ordinary", "semantic", "direct"] {
+        check_metadata_rebuild(mode, true).await;
+    }
+}
+
+async fn check_metadata_rebuild(mode: &str, change: bool) {
+    let tenant = unique("rebuild");
+    let h = direct_harness(&tenant, 0).await;
+    let col = &h.collection_id;
+    let pg = &h.pg;
+    let path = "notes/é/%_file.md";
+    let (source, _, _) = pg
+        .put_source("", "text/markdown", path, Some("para"), b"orchid")
+        .await
+        .unwrap();
+    pg.bind_source(col, &source, None).await.unwrap();
+    // Neither wildcard-looking character in the prefix is a SQL pattern.
+    for other in ["notes/é/%xfile.md", "notes/é/ax_file.md"] {
+        let (decoy, _, _) = pg
+            .put_source("", "text/markdown", other, Some("para"), b"orchid")
+            .await
+            .unwrap();
+        pg.bind_source(col, &decoy, None).await.unwrap();
+    }
+    let build = || async {
+        match mode {
+            "ordinary" => {
+                pg.build_collection_index(col, 400, 7, false)
+                    .await
+                    .unwrap()
+                    .id
+            }
+            "semantic" => {
+                let space = munarium_retrieval_pg::semantic::SemanticSpace::from_descriptor(
+                    serde_json::json!({"fixture":true}),
+                    64,
+                )
+                .unwrap();
+                pg.build_semantic_index(col, 400, 7, &space)
+                    .await
+                    .unwrap()
+                    .id
+            }
+            _ => {
+                build_collection_direct(&h.ctx, pg, col, 400, 7)
+                    .await
+                    .unwrap()
+                    .index_version_id
+            }
+        }
+    };
+    let pin = build().await;
+    async fn selected(
+        pg: &PgRetrieval,
+        col: &str,
+        pin: &str,
+        media: &[String],
+    ) -> munarium_core::Result<Vec<String>> {
+        let filter = pg
+            .source_filter(col, pin, &["notes/é/%_".into()], media, None)
+            .await?;
+        pg.matching_sources(col, pin, &filter).await
+    }
+    let original = ["text/markdown".to_owned()];
+    let changed = ["text/plain".to_owned()];
+    if !change {
+        sqlx::query("WITH removed AS (DELETE FROM index_filter_sources WHERE tenant_id=$1 AND index_version_id=$2) UPDATE index_versions SET filter_sources_sha256=NULL WHERE tenant_id=$1 AND id=$2")
+            .bind(&tenant).bind(&pin).execute(pg.pool()).await.unwrap();
+        let err = selected(pg, col, &pin, &original).await.unwrap_err();
+        assert!(err.to_string().contains("media type"));
+        let (left, right) = tokio::join!(build(), build());
+        assert_eq!(left, pin);
+        assert_eq!(right, pin);
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM index_filter_sources WHERE tenant_id=$1 AND index_version_id=$2",
+        )
+        .bind(&tenant)
+        .bind(&pin)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(count, 3);
+    } else {
+        let (same, _, _) = pg
+            .put_source("", "text/plain", path, Some("para"), b"orchid")
+            .await
+            .unwrap();
+        assert_eq!(same, source);
+        let next = build().await;
+        assert_ne!(next, pin, "{mode}");
+        assert_eq!(next, build().await);
+        assert_eq!(
+            selected(pg, col, &next, &changed).await.unwrap(),
+            std::slice::from_ref(&source)
+        );
+        assert!(selected(pg, col, &next, &original)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    assert_eq!(selected(pg, col, &pin, &original).await.unwrap(), [source]);
+    assert!(selected(pg, col, &pin, &changed).await.unwrap().is_empty());
 }

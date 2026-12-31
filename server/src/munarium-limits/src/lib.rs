@@ -276,6 +276,8 @@ limits! {
     McpRequests, "mcp.requests", "requests", SharedResource, Deployment, 0, 0, Some(100_000), "MCP concurrent requests, by default half of ordinary slots";
     WholeTableTimeout, "mcp.whole_table_reads_timeout_secs", "seconds", SharedResource, Deployment, 1, 15, Some(300), "Time limit for an exact whole-table total";
     WholeTableQueries, "mcp.whole_table_totals", "queries", SharedResource, Fixed, 0, 1, Some(1), "Concurrent exact totals queries per Server process";
+    FilterValues, "metadata_filter.values", "values", Acceptance, Deployment, 1, 16, None, "Entries per path, media type or publication ID filter list";
+    FilterValueBytes, "metadata_filter.value_bytes", "bytes", Acceptance, Deployment, 1, 1024, None, "UTF-8 bytes per path, media type or publication ID filter value";
     CurationRecords, "curation.records", "records", SharedResource, Deployment, 1, 1000, None, "Retained feedback and vocabulary proposals per tenant and author";
     CurationText, "curation.text_bytes", "bytes", Acceptance, Deployment, 1, 2048, Some(Self::RequestBytes.max()), "Feedback note or proposal reason in UTF-8";
     CurationRecord, "curation.record_bytes", "bytes", Acceptance, Deployment, 1, 32768, Some(Self::RequestBytes.max()), "Encoded submission or stored record including provenance";

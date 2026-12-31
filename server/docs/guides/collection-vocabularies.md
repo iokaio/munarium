@@ -186,6 +186,16 @@ identifiers. Duplicate IDs/names resolving to the same collection are deduplicat
 The date defaults to today in UTC; future dates are rejected. Earlier dates require
 the configured historical clearance as well as collection access.
 
+To narrow a question to particular publications, add a
+[document filter](../api/rest.md#document-filters) such as
+`"filter": {"publication_ids": ["manual-2026"], "source_path_prefixes": ["notes/"], "media_types": ["text/markdown"]}`.
+Server selects the governing records on `effective_on` first. It then matches
+the publication ID and restricts retrieval to the pinned source and content
+hash in that record. An unknown or out-of-scope ID adds no passages. A
+collection with no governance snapshot supplies no matches for publication
+IDs. A publication's effective interval says when it governs a question.
+It does not establish the date of the source document.
+
 Without a stored governance snapshot, a query searches the collection's own active
 index using the default query policy. Once a snapshot is saved, its publications
 define the scope: an empty publication list supplies no files. `GET` returns revision

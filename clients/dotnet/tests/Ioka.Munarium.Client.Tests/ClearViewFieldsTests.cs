@@ -75,6 +75,22 @@ public class ClearViewFieldsTests
              "applied":false,"state":"unavailable","fallback":"fused_order"}]}}
         """;
 
+    [Fact]
+    public async Task TurnPreservesDocumentFilterOnBothTransports()
+    {
+        const string filter = """{"source_path_prefixes":["notes/"]}""";
+        var handler = new CannedHandler(LegacyTurn[..^1]
+            + $$""","filter":{{filter}},"documents_without_metadata_left_out":true}""");
+        await using var client = RestOver(handler);
+        var request = new TurnRequest { Query = "q", Filter = JsonSerializer.Deserialize<JsonElement>(filter) };
+        var result = await client.Sessions.TurnAsync("s-1", request);
+        Assert.Equal(filter, GrpcTransport.ToPbTurnRequest("s-1", request).FilterJson);
+        using var body = JsonDocument.Parse(handler.Bodies[0]!);
+        Assert.Equal(filter, body.RootElement.GetProperty("filter").GetRawText());
+        Assert.Equal(filter, result.Filter?.GetRawText());
+        Assert.True(result.DocumentsWithoutMetadataLeftOut);
+    }
+
     // -- C1: the request option ---------------------------------------------
 
     [Fact]

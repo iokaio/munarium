@@ -449,6 +449,7 @@ internal sealed partial class GrpcTransport
             ResearchProfile = request.ResearchProfile ?? "",
             // ClearView C1: "" is the v1.4 behavior, as the REST twin's
             // omitted key is.
+            FilterJson = request.Filter?.GetRawText() ?? "",
             CollectionAvailability = request.CollectionAvailability ?? "",
         };
         if (request.ModelOverride is { } o)
@@ -507,6 +508,8 @@ internal sealed partial class GrpcTransport
 
     internal static TurnResult ToTurnResult(Mmp.V1.TurnResponse resp) => new()
     {
+        Filter = JsonOpt(resp.FilterJson),
+        DocumentsWithoutMetadataLeftOut = resp.DocumentsWithoutMetadataLeftOut ? true : null,
         SessionId = resp.SessionId,
         Ordinal = resp.Ordinal,
         CollectionsSearched = resp.CollectionsSearched.ToArray(),
@@ -526,6 +529,8 @@ internal sealed partial class GrpcTransport
         Envelopes = resp.Envelopes
             .Select(e => new CollectionEnvelope
             {
+                Filter = JsonOpt(e.FilterJson),
+                DocumentsWithoutMetadataLeftOut = e.FilterJson.Length > 0 ? true : null,
                 Collection = e.Collection,
                 Envelope = e.Envelope is { } env
                     ? ToEnvelope(env)

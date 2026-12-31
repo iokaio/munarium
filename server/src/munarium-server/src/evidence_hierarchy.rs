@@ -1408,6 +1408,8 @@ mod tests {
                 Ok(DocumentRetrieval {
                     merged: vec![(layer.name.clone(), hit.clone())],
                     envelopes: vec![dto::CollectionEnvelopeDto {
+                        filter: None,
+                        documents_without_metadata_left_out: None,
                         collection: layer.name.clone(),
                         envelope: dto::ProvenanceEnvelopeDto {
                             chunk_ids: vec![hit.chunk_id],

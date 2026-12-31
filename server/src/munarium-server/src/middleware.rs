@@ -747,7 +747,9 @@ where
                 runbook_ref: meta.runbook_ref,
                 collection_ids: meta.collection_ids,
                 token_jti,
-                request: None,
+                request: meta
+                    .filter
+                    .map(|filter| serde_json::json!({"filter":filter})),
                 response: None,
                 status: header_status,
                 latency_ms: 0, // measured at stream end by the wrapper

@@ -713,6 +713,7 @@ async fn search_collections_bounded(
     read: &munarium_retrieval::inference::FanOutRead,
     infos: &[munarium_core::retrieval::CollectionInfo],
     prepared: &munarium_core::retrieval::PreparedSearchQuery,
+    filter: Option<&munarium_retrieval::inference::DocumentFilter>,
     params_for: &(dyn Fn(&munarium_core::retrieval::CollectionInfo) -> SearchParams + Sync),
     concurrency: usize,
     mut on_done: impl FnMut(&munarium_core::retrieval::CollectionInfo, &Result<SearchResult>) + Send,
@@ -734,6 +735,7 @@ async fn search_collections_bounded(
     for ((index, info), prepared) in infos.iter().enumerate().zip(scoped) {
         let retrieval = retrieval.clone();
         let read = read.clone();
+        let filter = filter.cloned();
         let collection_id = info.id.clone();
         let semaphore = semaphore.clone();
         tasks.spawn(async move {
@@ -742,7 +744,13 @@ async fn search_collections_bounded(
             // reference's real latency rather than a fan-out average.
             let started = std::time::Instant::now();
             let result = retrieval
-                .search_fan_out(&read, &collection_id, &prepared, None)
+                .search_documents(
+                    &collection_id,
+                    &prepared,
+                    None,
+                    Some(&read),
+                    filter.as_ref(),
+                )
                 .await
                 .map(|(result, _)| result);
             (index, result, started.elapsed())
@@ -800,6 +808,10 @@ pub(crate) async fn retrieve_documents(
     progress: &Option<TurnProgressTx>,
     caller: &str,
 ) -> ApiResult<DocumentRetrieval> {
+    let filter = crate::metadata_filter::parse(
+        req.filter.as_ref(),
+        crate::metadata_filter::Scope::Documents,
+    )?;
     let retrieval_spec = doc.spec.retrieval.clone().unwrap_or_default();
     let permitted = route_collections(&req.query, &retrieval_spec.collection_routes, permitted);
     // C1. `None` is the v1.4 path, and every C1 branch below is conditional
@@ -912,6 +924,7 @@ pub(crate) async fn retrieve_documents(
             &read,
             &permitted,
             &probe_prepared,
+            filter.documents.as_ref(),
             &|info| scoped_params(&probe_params, &retrieval_spec, &info.name),
             retrieval_spec.search_concurrency,
             |info, result| {
@@ -1090,6 +1103,7 @@ pub(crate) async fn retrieve_documents(
         &read,
         &selected,
         &deep_prepared,
+        filter.documents.as_ref(),
         &|info| scoped_params(&params, &retrieval_spec, &info.name),
         retrieval_spec.search_concurrency,
         |info, result| {
@@ -1122,7 +1136,7 @@ pub(crate) async fn retrieve_documents(
                 // costs one branch. The candidate gets the SAME per-collection
                 // prepared variant the reference searched with, rebuilt
                 // through the one shared `scoped_prepared`.
-                if let Some(plane) = state.shadow_plane() {
+                if let Some(plane) = state.shadow_plane().filter(|_| req.filter.is_none()) {
                     if let Some(pool) = state.pg_pool() {
                         let scoped = std::sync::Arc::new(scoped_prepared(
                             &deep_prepared,
@@ -1256,6 +1270,8 @@ pub(crate) async fn retrieve_documents(
     let envelopes: Vec<dto::CollectionEnvelopeDto> = results
         .iter()
         .map(|r| dto::CollectionEnvelopeDto {
+            filter: req.filter.clone(),
+            documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
             collection: r.collection_name.clone(),
             envelope: r.result.envelope.clone().convert(),
         })
@@ -1405,6 +1421,24 @@ pub async fn op_turn_covered(
     // its SSE sequence are unchanged by construction rather than by testing.
     let profile =
         crate::evidence_hierarchy::resolve_profile(&doc, req.research_profile.as_deref())?;
+    if let Some(profile) = profile.filter(|_| req.filter.is_some()) {
+        // Validate before resolving intent, which may invoke a model.
+        crate::metadata_filter::parse(
+            req.filter.as_ref(),
+            crate::metadata_filter::Scope::Documents,
+        )?;
+        if profile
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.sources)
+            .any(|name| name.starts_with("matrix:") || name.starts_with("facts:"))
+        {
+            return Err(KernelError::InvalidInput(
+                "filter cannot restrict non-document research layers".into(),
+            )
+            .into());
+        }
+    }
 
     let (
         merged,
@@ -1847,6 +1881,9 @@ pub async fn op_turn_covered(
         if let Some(receipt) = &statement_support {
             audit["statement_support"] = crate::error::to_json(receipt, "statement support")?;
         }
+        if let Some(filter) = &req.filter {
+            audit["filter"] = filter.clone();
+        }
         completion_audit = Some(audit);
         completion_dto = Some(dto::TurnCompletionDto {
             provider: resp.provider,
@@ -1938,6 +1975,7 @@ pub async fn op_turn_covered(
     // Names, not ids: session_turns.collections_searched uses names, so the
     // collection-grouped usage report keys stay consistent across both tables.
     let meta = InteractionMeta {
+        filter: req.filter.clone(),
         session_id: Some(session_id.to_string()),
         runbook_ref: Some(session.runbook_ref.clone()),
         // Identical to the old `results.iter().map(collection_name)`: that IS
@@ -1951,6 +1989,8 @@ pub async fn op_turn_covered(
         .await?;
     Ok((
         dto::CoveredTurnResponse {
+            documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
+            filter: req.filter,
             turn: dto::TurnResponse {
                 session_id: session_id.to_string(),
                 ordinal: ordinal as u32,

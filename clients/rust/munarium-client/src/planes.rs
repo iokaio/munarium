@@ -307,12 +307,19 @@ pub trait RetrievalPlane: Send + Sync {
         &self,
         req: dto::SearchRequest,
     ) -> Result<dto::DisclosedSearchResponse> {
+        if needs_filter_echo(&req) {
+            return Err(crate::MunariumError::Unsupported {
+                detail: "this RetrievalPlane does not return the applied filter".into(),
+            });
+        }
         if req.disclose_execution == Some(true) {
             return Err(crate::MunariumError::Unsupported {
                 detail: "this RetrievalPlane does not return the execution disclosure".into(),
             });
         }
         Ok(dto::DisclosedSearchResponse {
+            filter: None,
+            documents_without_metadata_left_out: None,
             result: self.search(req).await?,
             execution: None,
         })
@@ -495,12 +502,24 @@ pub enum CoveredTurnStreamEvent {
 /// The stream `sessions.turn_stream_covered` yields.
 pub type CoveredTurnStream = BoxStream<'static, Result<CoveredTurnStreamEvent>>;
 
+fn needs_filter_echo(req: &dto::SearchRequest) -> bool {
+    req.filter
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|filter| filter.keys().any(|key| key != "collections"))
+}
+
 /// The refusal [`SessionsPlane::turn`] and [`SessionsPlane::turn_stream`]
 /// give a request that selects a ClearView C1 policy: their response type
 /// has no `coverage` member, and a partial read without its coverage report
 /// would read as a complete one.
 #[cfg(any(feature = "rest", feature = "grpc"))]
 pub(crate) fn reject_collection_availability(req: &dto::TurnRequest) -> Result<()> {
+    if req.filter.is_some() {
+        return Err(crate::MunariumError::InvalidInput {
+            detail: "to see the applied filter, use turn_covered or turn_stream_covered".into(),
+        });
+    }
     if req.collection_availability.is_some() {
         return Err(crate::MunariumError::InvalidInput {
             detail: "collection_availability needs the coverage report: use \
@@ -515,6 +534,11 @@ pub(crate) fn reject_collection_availability(req: &dto::TurnRequest) -> Result<(
 /// ClearView R1 disclosure its response type cannot carry.
 #[cfg(any(feature = "rest", feature = "grpc"))]
 pub(crate) fn reject_disclose_execution(req: &dto::SearchRequest) -> Result<()> {
+    if needs_filter_echo(req) {
+        return Err(crate::MunariumError::InvalidInput {
+            detail: "to see the applied filter, use search_disclosed".into(),
+        });
+    }
     if req.disclose_execution == Some(true) {
         return Err(crate::MunariumError::InvalidInput {
             detail: "disclose_execution needs the execution member: use search_disclosed".into(),
@@ -581,12 +605,19 @@ pub trait SessionsPlane: Send + Sync {
         session_id: &str,
         req: dto::TurnRequest,
     ) -> Result<dto::CoveredTurnResponse> {
+        if req.filter.is_some() {
+            return Err(crate::MunariumError::Unsupported {
+                detail: "this SessionsPlane does not return the applied filter".into(),
+            });
+        }
         if req.collection_availability.is_some() {
             return Err(crate::MunariumError::Unsupported {
                 detail: "this SessionsPlane does not return turn coverage".into(),
             });
         }
         Ok(dto::CoveredTurnResponse {
+            filter: None,
+            documents_without_metadata_left_out: None,
             turn: self.turn(session_id, req).await?,
             coverage: None,
             execution: None,
@@ -617,6 +648,11 @@ pub trait SessionsPlane: Send + Sync {
         req: dto::TurnRequest,
     ) -> Result<CoveredTurnStream> {
         use futures_util::StreamExt as _;
+        if req.filter.is_some() {
+            return Err(crate::MunariumError::Unsupported {
+                detail: "this SessionsPlane does not return the applied filter".into(),
+            });
+        }
         if req.collection_availability.is_some() {
             return Err(crate::MunariumError::Unsupported {
                 detail: "this SessionsPlane does not return turn coverage".into(),
@@ -629,6 +665,8 @@ pub trait SessionsPlane: Send + Sync {
                     TurnStreamEvent::Progress(p) => CoveredTurnStreamEvent::Progress(p),
                     TurnStreamEvent::Done(turn) => {
                         CoveredTurnStreamEvent::Done(Box::new(dto::CoveredTurnResponse {
+                            filter: None,
+                            documents_without_metadata_left_out: None,
                             turn: *turn,
                             coverage: None,
                             execution: None,

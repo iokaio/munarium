@@ -170,12 +170,68 @@ Ledger query routes accept `?as_of_seq=N`.
 One pin bounds everything: facts, anchors, promises (a promise fulfilled after the pin reads back
 **open**), counters — and digests are rebuilt deterministically at the pin, never served stored.
 `as_of_date=YYYY-MM-DD` on ComposeContext is declared in the contract but **not yet implemented**
-— the server rejects it explicitly (`invalid-input`) rather than silently ignoring it. The same
-applies to the retrieval `filter` member on `POST /v1/search`.
+— the server rejects it explicitly (`invalid-input`).
 
 Collection queries use `effective_on` to select business-effective publications;
 this is separate from a ledger sequence pin. See the
 [collection query contract](../guides/collection-vocabularies.md#collection-queries-and-publication-governance-121).
+
+## Document filters
+
+To search Markdown files under `notes/` in the collection `manuals`, send this
+body to `POST /v1/search`.
+
+```json
+{
+  "query": "pump calibration",
+  "filter": {
+    "collections": ["manuals"],
+    "source_path_prefixes": ["notes/"],
+    "media_types": ["text/markdown"]
+  }
+}
+```
+
+Use exactly one collection name or ID in a `/v1/search` filter. On
+`POST /v1.2/search`, `POST /v1.2/query` and session turns (including streams),
+keep the existing collection selection and omit `collections` **inside** the
+filter. Session creation binds the runbook. Supply the restriction on each
+turn. Document-only research profiles support filters. Profiles that also
+select Matrix data views or ledger facts refuse them.
+
+Each metadata key takes a nonempty array of nonblank strings. Any value in
+one list may match. Every supplied key must match the same source.
+
+| Key | Match |
+|---|---|
+| `source_path_prefixes` | Literal, case-sensitive start of the stored relative source path. Use a trailing slash for a directory. No absolute paths, empty components, backslashes or traversal. Characters such as `%`, `_` and `*` stand for themselves. |
+| `media_types` | Exact media type supplied at ingest. |
+| `publication_ids` | Only on a [governed collection query](../guides/collection-vocabularies.md#collection-queries-and-publication-governance-121). Only publications in scope on `effective_on` qualify. |
+
+The settings `MUNARIUM_METADATA_FILTER_MAX_VALUES` and
+`MUNARIUM_METADATA_FILTER_MAX_VALUE_BYTES` default to 16 entries per metadata
+key and 1024 UTF-8 bytes per entry. Unsupported keys, malformed paths, invalid
+lists and invalid combinations return [invalid-input](errors.md#problem-invalid-input).
+Document dates are unavailable. Neither upload time nor publication dates
+establish a document date, so document date ranges are refused.
+
+Server checks access first and limits both lexical and vector candidates
+before ranking, fusion and reranking. Filters use the selected index version's
+path and media type even after a replacement upload. Older indexes may supply
+paths from stored chunk provenance. When the index lacks the requested kind
+of metadata, Server refuses the read. Rebuild the collection to add metadata
+to an older version with unchanged sources. The rebuild keeps its index ID.
+Once recorded, metadata stays fixed. A later build with a changed media type
+creates a different version even when the path and bytes are unchanged.
+Server never substitutes the current source catalog.
+
+A filtered response echoes `filter`. The flag
+`documents_without_metadata_left_out: true` describes the rule that a missing
+value cannot match. It does not count exclusions or disclose whether such
+documents exist. Turn envelopes record the restriction even for retrieval
+without completion. Omitting the new keys preserves the old response shape.
+Earlier servers can reject new search keys or silently ignore a turn filter.
+Upgrade Server first and check the echo before relying on a filtered result.
 
 ## Route map
 

@@ -948,7 +948,17 @@ impl PgRetrieval {
             identity.push_str("|retention-exclusions:");
             identity.push_str(&manifest["retention_exclusions"].to_string());
         }
-        let (index_id, exists) = self.resolve_recipe_version(&identity).await?;
+        let snapshot: Vec<_> = sources
+            .iter()
+            .map(|s| {
+                [
+                    s.get::<&str, _>("source_id"),
+                    s.get("filename"),
+                    s.get("media_type"),
+                    s.get("content_hash"),
+                ]
+            })
+            .collect();
         if self.exact_max_chars.is_some() {
             manifest["location_coverage_sources"] = serde_json::json!(sources.len());
         }
@@ -956,27 +966,48 @@ impl PgRetrieval {
             object.insert("semantic".into(), space.manifest());
         }
 
-        let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
+        // Preserve the recipe ID unless its immutable snapshot differs. A
+        // racing insert may also have skipped deferred documents, so resolve
+        // again after a conflict instead of assuming it is a usable version.
+        let (index_id, exists, mut tx) = loop {
+            let (id, exists) = self.resolve_recipe_version(&identity).await?;
+            let mut tx = self.pool.begin().await.map_err(storage_err)?;
+            if !exists {
+                timer.phase(IndexBuildPhase::Write);
+                let inserted = sqlx::query(
+                    "INSERT INTO index_versions
+                        (tenant_id, id, shape_ref, collection_id, manifest, watermark_seq, active)
+                     VALUES ($1, $2, $3, $4, $5, $6, false)
+                     ON CONFLICT (tenant_id, id) DO NOTHING",
+                )
+                .bind(&self.tenant_id)
+                .bind(&id)
+                .bind(&info.shape_ref)
+                .bind(collection_id)
+                .bind(&manifest)
+                .bind(watermark_seq)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage_err)?;
+                if inserted.rows_affected() == 0 {
+                    continue;
+                }
+            }
+            if self
+                .record_filter_sources(&mut tx, collection_id, &id, &snapshot)
+                .await?
+            {
+                break (id, exists, tx);
+            }
+            identity = format!("{identity}|after-metadata:{id}");
+        };
         if exists {
+            self.assert_build_retention(&mut tx, collection_id, &exclusions)
+                .await?;
+            tx.commit().await.map_err(storage_err)?;
             timer.reuse_sources();
         } else {
-            timer.phase(IndexBuildPhase::Write);
-            let mut tx = self.pool.begin().await.map_err(storage_err)?;
-            sqlx::query(
-                "INSERT INTO index_versions
-                    (tenant_id, id, shape_ref, collection_id, manifest, watermark_seq, active)
-                 VALUES ($1, $2, $3, $4, $5, $6, false)",
-            )
-            .bind(&self.tenant_id)
-            .bind(&index_id)
-            .bind(&info.shape_ref)
-            .bind(collection_id)
-            .bind(&manifest)
-            .bind(watermark_seq)
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-
+            let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
             let mut batch = ChunkBatch::default();
             for row in &sources {
                 timer.begin_source();
@@ -1454,7 +1485,7 @@ impl PgRetrieval {
         prepared: &PreparedSearchQuery,
         index_version: Option<&str>,
     ) -> Result<SearchResult> {
-        self.search_collection_leg(collection_id, prepared, index_version, None)
+        self.search_collection_leg(collection_id, prepared, index_version, None, None)
             .await
     }
 
@@ -1468,6 +1499,7 @@ impl PgRetrieval {
         prepared: &PreparedSearchQuery,
         index_version: Option<&str>,
         semantic: Option<&crate::semantic::SemanticQuery>,
+        sources: Option<&crate::SourceFilter>,
     ) -> Result<SearchResult> {
         // A prepared query with no lexical plan still has to name the text it
         // came from; an empty plan is the caller asking for the vector leg
@@ -1573,6 +1605,7 @@ impl PgRetrieval {
                         ), 1.0::double precision))::real AS rank
                    FROM collection_chunks c, q
                   WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
+                    AND ($10::jsonb IS NULL OR c.source_id IN (SELECT matching_index_sources($1,$2,$3,$10)))
                     AND c.ts @@ q.candidates
                   ORDER BY rank DESC, c.chunk_id LIMIT $7",
         )
@@ -1585,6 +1618,7 @@ impl PgRetrieval {
         .bind(prepared.lexical_candidates)
         .bind(&demotions_json)
         .bind(&candidates)
+        .bind(sources.map(|filter| &filter.0))
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
@@ -1627,13 +1661,14 @@ impl PgRetrieval {
                     semantic,
                     prepared.vector_candidates,
                     &demotions_json,
+                    sources,
                 )
                 .await?
             }
             (None, None) => Vec::new(),
             (None, Some(qvec)) => {
                 let mut tx = self.pool.begin().await.map_err(storage_err)?;
-                let order = if exact_hash {
+                let order = if exact_hash || sources.is_some() {
                     // The expression prevents use of the partition-wide HNSW
                     // graph. Break ties before LIMIT so replay selects the same
                     // candidate set even when adjacent versions change.
@@ -1687,6 +1722,7 @@ impl PgRetrieval {
                               FROM collection_chunks
                              WHERE tenant_id = $1 AND collection_id = $2
                                AND index_version_id = $3
+                               AND ($7::jsonb IS NULL OR source_id IN (SELECT matching_index_sources($1,$2,$3,$7)))
                              ORDER BY {order}
                              LIMIT $5
                        ) AS candidates
@@ -1699,6 +1735,7 @@ impl PgRetrieval {
                     .bind(&qvec)
                     .bind(prepared.vector_candidates)
                     .bind(&demotions_json)
+                    .bind(sources.map(|filter| &filter.0))
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(storage_err)?;

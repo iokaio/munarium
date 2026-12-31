@@ -134,6 +134,11 @@ it is sent, an out-of-range value is the server's `InvalidInputError`, the
 replace needs the static **rw** role (`ForbiddenError` otherwise), and both
 are REST-only (`UnsupportedError` on gRPC).
 
+With a Server supporting [document filters](../../server/docs/api/rest.md#document-filters),
+pass `filter={"source_path_prefixes": ["notes/"]}` to `sessions.turn` or
+`sessions.turn_stream` for each document-only turn. Check the returned
+`filter` before using the result. Earlier servers may ignore this option.
+
 `sessions.turn`/`turn_stream` take an optional `research_profile=`: the
 turn runs through a named evidence hierarchy and `TurnResult.hierarchy`
 carries the decision — which layers ran, which refused, whether a

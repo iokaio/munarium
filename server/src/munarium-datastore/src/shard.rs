@@ -1362,7 +1362,17 @@ impl OpenShard {
         plan: &crate::lexical::LexicalPlan,
         limit: usize,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
-        use crate::lexical::LexicalIndex as _;
+        self.lexical_candidates_in(plan, limit, None)
+    }
+
+    /// Restrict the engine query to eligible chunk IDs before its candidate cut.
+    #[cfg(feature = "lexical-tantivy")]
+    pub fn lexical_candidates_in(
+        &self,
+        plan: &crate::lexical::LexicalPlan,
+        limit: usize,
+        allowed: Option<&std::collections::HashSet<&str>>,
+    ) -> Result<crate::diagnostics::CandidateBatch, Error> {
         let Some(ix) = self.lexical.as_ref() else {
             return Err(Error::Unsupported(
                 "this artifact carries no lexical index".into(),
@@ -1381,7 +1391,16 @@ impl OpenShard {
         } else {
             limit.saturating_mul(4).max(10)
         };
-        let mut candidates = ix.lexical_candidates(plan, fetch)?;
+        let fetch = if let Some(ids) = allowed {
+            if plan.demotions.is_empty() {
+                limit
+            } else {
+                ids.len()
+            }
+        } else {
+            fetch
+        };
+        let mut candidates = ix.lexical_candidates_in(plan, fetch, allowed)?;
         if !plan.demotions.is_empty() {
             crate::lexical::apply_demotions(&mut candidates, plan, &|id| {
                 self.record(id).map(|r| r.text.clone())
@@ -1454,6 +1473,16 @@ impl OpenShard {
         embedding: &[f32],
         limit: usize,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
+        self.vector_candidates_in(embedding, limit, None)
+    }
+
+    /// Exact restricted scan, or an explicit refusal from the physical engine.
+    pub fn vector_candidates_in(
+        &self,
+        embedding: &[f32],
+        limit: usize,
+        allowed: Option<&std::collections::HashSet<&str>>,
+    ) -> Result<crate::diagnostics::CandidateBatch, Error> {
         match &self.vectors {
             None => Ok(crate::diagnostics::CandidateBatch {
                 candidates: Vec::new(),
@@ -1471,7 +1500,10 @@ impl OpenShard {
                         "query embedding holds a non-finite value".into(),
                     ));
                 }
-                ix.vector_candidates_diagnosed(embedding, limit)
+                match allowed {
+                    Some(ids) => ix.vector_candidates_in(embedding, limit, ids),
+                    None => ix.vector_candidates_diagnosed(embedding, limit),
+                }
             }
         }
     }

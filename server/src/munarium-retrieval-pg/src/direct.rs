@@ -1279,6 +1279,18 @@ impl PgRetrieval {
         // commit does — where a separate SELECT-then-INSERT turned the race
         // into a primary-key violation for a build that had in fact converged.
         let mut manifest = manifest.clone();
+        let snapshot: Vec<_> = build
+            .sources
+            .iter()
+            .map(|s| {
+                [
+                    s.source_id.as_str(),
+                    s.filename.as_str(),
+                    s.media_type.as_str(),
+                    s.content_hash.as_str(),
+                ]
+            })
+            .collect();
         if !build.exclusions.is_empty() {
             manifest["retention_exclusions"] = serde_json::json!(build.exclusions);
         }
@@ -1303,10 +1315,21 @@ impl PgRetrieval {
         .await
         .map_err(storage_err)?
         .rows_affected();
+        // The direct spec already includes both path and media type. A
+        // different snapshot under this same spec ID cannot be a replay.
+        if !self
+            .record_filter_sources(&mut tx, collection_id, index_id, &snapshot)
+            .await?
+        {
+            return Err(KernelError::InvalidInput(
+                "direct source metadata differs from the recorded spec".into(),
+            ));
+        }
         if inserted == 0 {
             self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
                 .await?;
-            // Dropping `tx` rolls the (empty) transaction back.
+            // A replay can have attached metadata to a pre-upgrade version.
+            tx.commit().await.map_err(storage_err)?;
             timer.converged();
             return Ok(false);
         }

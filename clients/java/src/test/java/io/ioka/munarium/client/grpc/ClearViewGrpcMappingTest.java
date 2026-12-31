@@ -30,6 +30,15 @@ class ClearViewGrpcMappingTest {
             + "\"withheld_claims\":[\"absence\",\"exhaustive_coverage\"]}";
 
     @Test
+    void filteredTurnCarriesTheSameRestrictionAsRest() throws Exception {
+        String filter = "{\"media_types\":[\"text/plain\"]}";
+        var result = GrpcTransport.turnResult(Session.TurnResponse.newBuilder()
+                .setFilterJson(filter).setDocumentsWithoutMetadataLeftOut(true).build());
+        assertEquals(Json.MAPPER.readTree(filter), result.filter());
+        assertEquals(Boolean.TRUE, result.documentsWithoutMetadataLeftOut());
+    }
+
+    @Test
     void coverageMapsLikeTheRestTwin() throws Exception {
         var resp = Session.TurnResponse.newBuilder()
                 .setSessionId("s-1")

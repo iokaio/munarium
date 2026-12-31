@@ -277,9 +277,17 @@ as `query_parameters` and send the management bearer and uid as metadata.
 - `GetRunResponse.version_id` and `CompleteRequest`/`EmbedRequest.version_id` exist as of the
   client program's C5 pass: run-lineage attribution and invocation provenance are now identical
   on both planes (both run the shared `op_get_run` / `op_complete` / `op_embed` implementations).
-- `ComposeContextRequest.as_of_date` and `HybridSearchRequest.filter_json` are declared but not
-  yet implemented — the server rejects them explicitly (`INVALID_ARGUMENT`) instead of silently
-  ignoring them.
+- `ComposeContextRequest.as_of_date` is unsupported and returns `INVALID_ARGUMENT`.
+- For [document filters](rest.md#document-filters), encode the REST filter
+  object in `HybridSearchRequest.filter_json` (field 4) or
+  `TurnRequest.filter_json` (field 8). An empty string leaves retrieval
+  unrestricted by metadata. The typed search RPC requires a metadata
+  key alongside the collection. For the older collection-only filter use
+  the JSON RPC or REST. Filtered responses return `filter_json` and
+  `documents_without_metadata_left_out` on fields 4 and 5 for search and
+  10 and 11 for turns. Each turn collection envelope carries `filter_json`
+  on field 3. JSON request RPCs accept the REST `filter` member. Older
+  servers can ignore unknown protobuf fields. Verify the response echo.
 
 Server 1.2 vocabulary CRUD/settings/refresh, explicit vocabulary-scoped search and
 checked narrative answers under `/v1.2/` have native RPCs and methods in all four

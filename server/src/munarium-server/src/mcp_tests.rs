@@ -2480,6 +2480,18 @@ async fn a5_the_six_tools_with_native_parity() {
         serde_json::from_str::<Value>(mcp["content"][0]["text"].as_str().unwrap()).unwrap(),
         mcp["structuredContent"]
     );
+    let filter = json!({"source_path_prefixes":["beta"]});
+    let restricted = tool(
+        r,
+        &tok,
+        "search",
+        json!({
+            "operation_key": fresh_key(), "query":"orchid", "collection":"alpha", "filter":filter
+        }),
+    )
+    .await;
+    assert_eq!(restricted["structuredContent"]["hits"], json!([]));
+    assert_eq!(restricted["structuredContent"]["filter"], filter);
     // A hidden collection is refused exactly as natively (no disclosure).
     let hidden = tool(
         r,
@@ -2489,6 +2501,18 @@ async fn a5_the_six_tools_with_native_parity() {
     )
     .await;
     assert_eq!(problem_slug(&hidden), "not-found");
+    let hidden_match = tool(
+        r,
+        &tok,
+        "search",
+        json!({
+            "operation_key": fresh_key(), "query":"orchid", "collection":"hidden",
+            "filter":{"source_path_prefixes":["hidden"]}
+        }),
+    )
+    .await;
+    assert_eq!(problem_slug(&hidden_match), "not-found");
+    assert!(!hidden_match.to_string().contains("restricted."));
     let (status, native) = f
         .native(
             "POST",
@@ -6093,15 +6117,32 @@ async fn issue_ok(
 }
 
 #[tokio::test]
-async fn research_tool_sets_preserve_1_6_listing_except_for_evidence_row_limit() {
+async fn research_tool_sets_preserve_1_6_listing_except_for_evidence_row_limit_and_search_filter() {
     use sha2::{Digest, Sha256};
 
     // The evidence page change raised only this maximum from 200 to 10,000.
     // Check the new value before comparing the original bytes with the 1.6 fixtures.
     fn baseline_listing(reply: &Reply, scopes: &[&str]) -> String {
-        let bytes = std::str::from_utf8(&reply.bytes).unwrap();
+        let mut bytes = std::str::from_utf8(&reply.bytes).unwrap().to_owned();
+        // This fixture offers search and receipt recovery only for ask.
+        // Verify exactly the new optional property, then check every old byte.
+        if scopes.contains(&"query") {
+            let search = reply.body["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == "search")
+                .unwrap();
+            assert_eq!(
+                search["inputSchema"]["properties"]["filter"],
+                json!({"type":"object"})
+            );
+            let property = r#""filter":{"type":"object"},"#;
+            assert_eq!(bytes.matches(property).count(), 1);
+            bytes = bytes.replacen(property, "", 1);
+        }
         if !scopes.contains(&"evidence_read") {
-            return bytes.to_owned();
+            return bytes;
         }
         let evidence = reply.body["result"]["tools"]
             .as_array()

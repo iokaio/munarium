@@ -82,6 +82,8 @@ settings! {
         MATRIX_CONSOLE_TOKEN_REF: CredentialReference, UNSET, Secret, "Reference to the Matrix credential used by the Server console.";
     }
     "Limits" => {
+        METADATA_FILTER_MAX_VALUES: UnsignedInteger, munarium_limits::Limit::FilterValues.default_text(), Value, "Maximum entries per metadata filter list.";
+        METADATA_FILTER_MAX_VALUE_BYTES: Bytes, munarium_limits::Limit::FilterValueBytes.default_text(), Value, "Maximum UTF-8 bytes per metadata filter value.";
         MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PlaneRequests.default_text(), Value, "Total in-flight request slots per Server plane.";
         CONTROL_RESERVE: UnsignedInteger, munarium_limits::Limit::ControlReserve.default_text(), Value, "Request slots reserved within each plane for designated control operations.";
         HEAVY_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::HeavyRequests.default_text(), Value, "Maximum in-flight heavy requests within each plane's ordinary slots.";

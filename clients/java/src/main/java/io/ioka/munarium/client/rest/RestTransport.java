@@ -1045,6 +1045,7 @@ public final class RestTransport implements Transport {
         // not use a research profile must send the bytes it always sent.
         member(body, "research_profile", o.researchProfile());
         // ClearView C1: sent only when a policy was selected.
+        member(body, "filter", o.filter());
         member(body, "collection_availability", o.collectionAvailability());
         return body;
     }

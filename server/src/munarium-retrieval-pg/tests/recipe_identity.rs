@@ -113,7 +113,7 @@ impl Corpus {
 }
 
 #[tokio::test]
-async fn characterizes_media_type_omission_from_the_current_recipe() {
+async fn changed_media_type_preserves_old_chunks_and_rebuilds_both_recipes() {
     let Some(corpus) = Corpus::new("text/plain", b"Fictional harbor notes.".as_slice()).await
     else {
         return;
@@ -140,11 +140,27 @@ async fn characterizes_media_type_omission_from_the_current_recipe() {
     );
 
     for (original, rebuilt) in first.iter().zip(corpus.build_both(&corpus.pg).await) {
-        assert_eq!(
-            rebuilt.id, original.id,
-            "current recipe omits the media type"
+        assert_ne!(rebuilt.id, original.id);
+        assert!(corpus
+            .pg
+            .exported_sources(&corpus.collection, &rebuilt.id)
+            .await
+            .unwrap()
+            .is_empty());
+        let err = corpus
+            .pg
+            .export_collection_chunks(&corpus.collection, &rebuilt.id, |_| {
+                panic!("unexpected rebuilt chunk")
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err,KernelError::InvalidInput(message) if message.contains("no committed chunks"))
         );
-        assert_eq!(corpus.texts(&rebuilt.id).await, ["Fictional harbor notes."]);
+        assert_eq!(
+            corpus.texts(&original.id).await,
+            ["Fictional harbor notes."]
+        );
     }
 }
 

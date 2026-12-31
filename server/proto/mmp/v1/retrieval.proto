@@ -11,7 +11,7 @@ message HybridSearchRequest {
   string query = 1;
   string shape_ref = 2;        // which shape's index to search
   uint32 top_k = 3;            // default 10
-  string filter_json = 4;      // shape-defined metadata filters
+  string filter_json = 4;      // one collection and optional document metadata
   string index_version = 5;    // empty = active index
   // ClearView R1: true adds `execution` to the response.
   // False (the proto3 default, and every older client) = the v1.4 response.
@@ -52,6 +52,8 @@ message HybridSearchResponse {
   ProvenanceEnvelope envelope = 2;
   // Present only when the request set disclose_execution.
   SearchExecution execution = 3;
+  string filter_json = 4;
+  bool documents_without_metadata_left_out = 5;
 }
 
 message GetIndexVersionRequest {

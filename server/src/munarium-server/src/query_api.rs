@@ -26,6 +26,10 @@ use utoipa::ToSchema;
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CollectionQuery {
+    /// Optional publication_ids, source_path_prefixes and media_types. Match any value in each list and all supplied keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
     pub question: String,
     pub collections: Vec<String>,
     /// Governing business date; defaults to today. It is not a caller version pin.
@@ -33,6 +37,13 @@ pub struct CollectionQuery {
 }
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CollectionQueryResponse {
+    /// The applied restriction. Absent on legacy requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
+    /// Missing values cannot match. This describes the rule without a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_without_metadata_left_out: Option<bool>,
     #[serde(flatten)]
     pub answer: AnswerResponse,
     pub governance_revisions: BTreeMap<String, i64>,
@@ -219,6 +230,10 @@ pub async fn query_collections(
     let access =
         crate::rest::data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY)
             .await?;
+    let filter = crate::metadata_filter::parse(
+        req.filter.as_ref(),
+        crate::metadata_filter::Scope::Governed,
+    )?;
     let today = Utc::now().date_naive();
     let at = req
         .effective_on
@@ -322,6 +337,11 @@ pub async fn query_collections(
                 None => decisions_require_review = true,
                 Some(publications) => {
                     for publication in publications {
+                        if !filter.publications.is_empty()
+                            && !filter.publications.contains(&publication.id)
+                        {
+                            continue;
+                        }
                         let member = governance_api::collection(
                             &state,
                             &access.tenant_id,
@@ -343,7 +363,7 @@ pub async fn query_collections(
                     }
                 }
             }
-        } else {
+        } else if filter.publications.is_empty() {
             members.push(Target {
                 info: info.clone(),
                 parent: info.id.clone(),
@@ -398,14 +418,30 @@ pub async fn query_collections(
                     let retrieval = retrieval.clone();
                     let prepared = prepared.clone();
                     let read = read.clone();
+                    let mut documents = filter.documents.clone();
+                    if let (Some(restriction), Some(publication)) =
+                        (&mut documents, &target.publication)
+                    {
+                        restriction.publication = Some((
+                            publication.source_id.clone(),
+                            publication.source_content_hash.clone(),
+                        ));
+                    }
                     tasks.spawn(async move {
                         let pin = target
                             .publication
                             .as_ref()
                             .map(|p| p.index_version.as_str());
-                        let (mut result, domain) = retrieval
-                            .search_fan_out(&read, &target.info.id, &prepared, pin)
+                        let (mut result, execution) = retrieval
+                            .search_documents(
+                                &target.info.id,
+                                &prepared,
+                                pin,
+                                Some(&read),
+                                documents.as_ref(),
+                            )
                             .await?;
+                        let domain = execution.lexical_domain;
                         // BM25 depends on the corpus statistics of its index;
                         // separate indexes and different expanded queries are
                         // separate lexical comparability domains.
@@ -596,6 +632,8 @@ pub async fn query_collections(
     };
     recheck(&state, &headers, &uid, &snapshots, &targets).await?;
     Ok(Json(CollectionQueryResponse {
+        documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
+        filter: req.filter,
         answer,
         governance_revisions: snapshots
             .iter()

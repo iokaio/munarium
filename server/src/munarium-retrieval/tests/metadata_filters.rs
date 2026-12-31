@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Exercise one immutable version under both rollout choices.
+use munarium_datastore::{
+    hydrate::{CacheBudget, L1Cache},
+    verify::{Limits, ReaderCapabilities},
+};
+use munarium_retrieval::{
+    backfill::backfill_one,
+    executor::{ArtifactExecutor, L0Cache},
+    inference::DocumentFilter,
+    mirror::{LocalStoreFactory, MirrorContext, MirrorTarget, VectorPolicy},
+    serving::ServingPlane,
+    Retrieval, RetrievalMode,
+};
+use munarium_retrieval_pg::PgRetrieval;
+use munarium_store_pg::{
+    artifacts::{ArtifactCatalog, BindingSlot},
+    attempts::BuildAttempts,
+    rollout::{RolloutChange, RolloutSelector},
+    PgStore,
+};
+use std::sync::Arc;
+
+#[tokio::test]
+async fn metadata_filters_preserve_the_same_source_before_both_candidate_limits() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("PostgreSQL URL unset, skipped");
+        return;
+    };
+    let tenant = format!("filters-{}", uuid::Uuid::new_v4().simple());
+    let store = PgStore::connect(&url, &tenant).await.unwrap();
+    let pool = store.pool();
+    let pg = PgRetrieval::new(pool.clone(), &tenant);
+    let collection = pg
+        .ensure_collection("letters", "article@1", 0, &[], None)
+        .await
+        .unwrap()
+        .id;
+    for (path, body) in [
+        ("notes/entry.md", "orchid"),
+        ("other/entry.md", "orchid nebula travel"),
+    ] {
+        let (source, _, _) = pg
+            .put_source(
+                "",
+                "text/markdown",
+                path,
+                Some("article@1"),
+                body.as_bytes(),
+            )
+            .await
+            .unwrap();
+        pg.bind_source(&collection, &source, None).await.unwrap();
+    }
+    let built = pg
+        .build_collection_index(&collection, 400, 1, true)
+        .await
+        .unwrap();
+    assert!(built.manifest.get("filter_sources").is_none());
+    let pin = built.id;
+    let fetched = pg.index_version_by_id(&pin).await.unwrap();
+    assert_eq!(fetched.manifest, built.manifest);
+    let facts = pg.version_facts(&pin).await.unwrap();
+    let sources = pg.exported_sources(&collection, &pin).await.unwrap();
+    assert_eq!(sources.len(), 2);
+    assert!(!format!("{facts:?}{sources:?}").contains("filter_sources"));
+    let artifacts = tempfile::tempdir().unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let ctx = MirrorContext {
+        catalog: ArtifactCatalog::new(pool.clone(), &tenant),
+        attempts: BuildAttempts::new(pool.clone(), &tenant),
+        stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
+        node_id: "filters".into(),
+        staging_root: staging.path().to_owned(),
+        artifact_prefix: "v1".into(),
+        tenant_path_hash: "t0000".into(),
+        faults: None,
+        observer: None,
+        vector_policy: VectorPolicy {
+            approx_threshold: None,
+        },
+        job_fence: None,
+        job_signal: None,
+        publication_damage: None,
+    };
+    backfill_one(
+        &ctx,
+        &pg,
+        MirrorTarget::Collection {
+            collection_id: &collection,
+        },
+        &pin,
+    )
+    .await
+    .unwrap();
+    let staged = ctx
+        .catalog
+        .binding(&pin, BindingSlot::Staged)
+        .await
+        .unwrap()
+        .unwrap();
+    ctx.catalog
+        .promote_staged(&pin, staged.generation, 0, "fixture", None)
+        .await
+        .unwrap();
+    let selector = RolloutSelector::new(pool.clone(), &tenant);
+    selector
+        .create(
+            "collection",
+            &collection,
+            RolloutChange {
+                serving: "datastore",
+                prewarm_staged: false,
+                changed_by: "fixture",
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+    let plane = Arc::new(ServingPlane {
+        selector,
+        executor: Arc::new(ArtifactExecutor {
+            catalog: ctx.catalog,
+            stores: ctx.stores,
+            l0: Arc::new(L0Cache::new(1)),
+            cache: Arc::new(
+                L1Cache::new(
+                    cache.path(),
+                    CacheBudget::new(512 * 1024 * 1024, 256 * 1024 * 1024).unwrap(),
+                )
+                .unwrap(),
+            ),
+            reader: ReaderCapabilities::v1(),
+            limits: Limits::default(),
+            isolation_domain: "t0000".into(),
+            damage: None,
+        }),
+    });
+    let filter = DocumentFilter {
+        prefixes: vec!["notes/".into()],
+        media_types: vec!["text/markdown".into()],
+        publication: None,
+    };
+    for (engine, service) in [
+        (
+            "postgresql",
+            Retrieval::new(pg.clone(), RetrievalMode::Postgres),
+        ),
+        (
+            "datastore",
+            Retrieval::new(pg.clone(), RetrievalMode::Datastore).with_serving(plane),
+        ),
+    ] {
+        let mut prepared = service.prepare_query("orchid nebula travel", &Default::default());
+        prepared.lexical_candidates = 1;
+        prepared.vector_candidates = 1;
+        prepared.top_k = 1;
+        let (found, execution) = service
+            .search_documents(&collection, &prepared, Some(&pin), None, Some(&filter))
+            .await
+            .unwrap();
+        assert_eq!(execution.engine, engine);
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].source_path, "notes/entry.md");
+        assert_eq!(found.hits[0].lexical_rank, Some(1));
+        assert_eq!(found.hits[0].vector_rank, Some(1));
+    }
+}

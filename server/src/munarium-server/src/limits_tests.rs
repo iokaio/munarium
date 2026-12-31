@@ -262,6 +262,11 @@ async fn changed_admission_bounds_move_the_report_and_the_refusal_together() {
         assert_eq!(row("mcp.whole_table_reads_timeout_secs")["default"], 15);
         assert_eq!(row("mcp.whole_table_totals")["value"], 1);
         assert_eq!(row("mcp.whole_table_totals")["fixed"], true);
+        let (entries, bytes) = crate::metadata_filter::limits().unwrap();
+        assert_eq!(row("metadata_filter.values")["value"], entries);
+        assert_eq!(row("metadata_filter.value_bytes")["value"], bytes);
+        assert_eq!(row("metadata_filter.values")["default"], 16);
+        assert_eq!(row("metadata_filter.value_bytes")["default"], 1024);
         assert_eq!(row("curation.records")["value"], state.curation.max_records);
         assert_eq!(
             row("curation.text_bytes")["value"],

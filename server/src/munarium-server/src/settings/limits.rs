@@ -68,6 +68,8 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
     let spool = state.spool_limits.get();
     let mcp = &state.mcp;
     let cfg = &state.config;
+    let (filter_values, filter_bytes) =
+        crate::metadata_filter::limits().map_err(KernelError::InvalidInput)?;
     let limits = Limit::ALL
         .iter()
         .map(|&id| {
@@ -123,6 +125,8 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 McpOutput => Some(mcp.settings.result_max_bytes as u64),
                 McpInput => Some(mcp.settings.input_max_bytes as u64),
                 WholeTableTimeout => Some(mcp.settings.whole_table_reads_timeout_secs),
+                FilterValues => Some(filter_values as u64),
+                FilterValueBytes => Some(filter_bytes as u64),
                 CurationRecords => Some(state.curation.max_records as u64),
                 CurationText => Some(state.curation.text_bytes as u64),
                 CurationRecord => Some(state.curation.record_bytes as u64),

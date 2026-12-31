@@ -473,6 +473,7 @@ impl Config {
     }
 
     pub fn from_env() -> Result<Self, String> {
+        crate::metadata_filter::limits()?;
         let store = match settings::STORE.text().as_str() {
             "postgres" => StoreKind::Postgres,
             "memory" => StoreKind::Memory,

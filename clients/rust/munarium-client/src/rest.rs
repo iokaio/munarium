@@ -2226,6 +2226,18 @@ mod clearview_wire_tests {
         serde_json::from_slice(body).expect("json request body")
     }
 
+    #[test]
+    fn metadata_filters_require_results_that_can_show_the_applied_restriction() {
+        let mut turn = turn_request(None);
+        turn.filter = Some(serde_json::json!({"source_path_prefixes":["notes/"]}));
+        assert!(reject_collection_availability(&turn).is_err());
+        let mut search = search_request(None);
+        search.filter = Some(serde_json::json!({"collections":["a"]}));
+        assert!(reject_disclose_execution(&search).is_ok());
+        search.filter = Some(serde_json::json!({"collections":["a"],"media_types":["text/plain"]}));
+        assert!(reject_disclose_execution(&search).is_err());
+    }
+
     #[tokio::test]
     async fn turn_covered_sends_the_policy_and_decodes_coverage() {
         let (base, seen) =

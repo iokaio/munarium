@@ -233,6 +233,8 @@ pub(crate) mod values {
         IDEMPOTENCY_TTL_SECS: u64,
         INTERACTION_BODY_MAX: usize,
         MAX_CONCURRENCY: usize,
+        METADATA_FILTER_MAX_VALUES: usize,
+        METADATA_FILTER_MAX_VALUE_BYTES: usize,
         REGISTRY_TTL_SECS: u64,
         REPLICA_COUNT: u32,
         SESSION_IDLE_TTL_SECS: u64,

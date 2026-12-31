@@ -1055,7 +1055,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                                 jsonOpt(h.getMetadataJson())))
                         .toList(),
                 envelope(resp.getEnvelope()),
-                resp.hasExecution() ? execution(resp.getExecution()) : null);
+                resp.hasExecution() ? execution(resp.getExecution()) : null,
+                jsonOpt(resp.getFilterJson()), resp.getDocumentsWithoutMetadataLeftOut() ? true : null);
     }
 
     /** R1 disclosure. Unset optional leg fields stay null (not measured); the
@@ -1391,6 +1392,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
         // legacy document path — no presence wrapper needed.
         b.setResearchProfile(orEmpty(o.researchProfile()));
         // ClearView C1: "" is the v1.4 behavior (no policy).
+        b.setFilterJson(o.filter() == null ? "" : o.filter().toString());
         b.setCollectionAvailability(orEmpty(o.collectionAvailability()));
         var req = b.build();
         // Send-once, never auto-retried, and DEADLINE-EXEMPT like the REST
@@ -1408,7 +1410,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                                 + "' without ProvenanceEnvelope", null);
             }
             envelopes.add(new SessionsApi.CollectionEnvelope(
-                    e.getCollection(), envelope(e.getEnvelope())));
+                    e.getCollection(), envelope(e.getEnvelope()), jsonOpt(e.getFilterJson()),
+                    e.getFilterJson().isEmpty() ? null : true));
         }
         SessionsApi.TurnCompletion completion = null;
         if (resp.hasCompletion()) {
@@ -1454,7 +1457,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                 resp.hasCoverage() ? coverage(resp.getCoverage()) : null,
                 // The typed gRPC TurnResponse carries no stage receipts
                 // (IR-3 is REST-first), so execution is always absent here.
-                null);
+                null, jsonOpt(resp.getFilterJson()), resp.getDocumentsWithoutMetadataLeftOut() ? true : null);
     }
 
     private static SessionsApi.TurnCoverage coverage(Session.TurnCoverage c) {

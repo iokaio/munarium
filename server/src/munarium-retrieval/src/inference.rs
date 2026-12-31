@@ -430,7 +430,113 @@ fn fingerprint(query: &str) -> String {
     hex::encode(&sha2::Sha256::digest(query.as_bytes())[..16])
 }
 
+/// A validated request restriction. Publication identity is supplied only by
+/// the authorized governance snapshot, never by an untrusted source selector.
+#[derive(Clone, Default, Debug)]
+pub struct DocumentFilter {
+    pub prefixes: Vec<String>,
+    pub media_types: Vec<String>,
+    pub publication: Option<(String, String)>,
+}
+
 impl crate::Retrieval {
+    /// Resolve metadata once against the exact version used by every leg.
+    pub async fn search_documents(
+        &self,
+        collection: &str,
+        prepared: &PreparedSearchQuery,
+        pin: Option<&str>,
+        read: Option<&FanOutRead>,
+        filter: Option<&DocumentFilter>,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
+        let kind = if read.is_some() {
+            ReadKind::FanOut
+        } else {
+            ReadKind::Single
+        };
+        let Some(filter) = filter else {
+            return self
+                .search_governed(collection, prepared, pin, kind, read)
+                .await;
+        };
+        if pin.is_none() {
+            self.pg
+                .assert_scope_readable("collection", collection)
+                .await?;
+        }
+        let (version, _) = self.pg.resolve_index_version(collection, pin).await?;
+        let sources = self
+            .pg
+            .source_filter(
+                collection,
+                &version,
+                &filter.prefixes,
+                &filter.media_types,
+                filter
+                    .publication
+                    .as_ref()
+                    .map(|(id, hash)| (id.as_str(), hash.as_str())),
+            )
+            .await?;
+        self.search_scoped(
+            collection,
+            prepared,
+            Some(&version),
+            kind,
+            read,
+            Some(&sources),
+        )
+        .await
+    }
+
+    async fn dispatch_documents(
+        &self,
+        collection: &str,
+        prepared: &PreparedSearchQuery,
+        pin: Option<&str>,
+        sources: Option<&munarium_retrieval_pg::SourceFilter>,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
+        let (Some(version), Some(sources)) = (pin, sources) else {
+            return self
+                .search_collection_dispatch(collection, prepared, pin)
+                .await;
+        };
+        if self.mode == crate::RetrievalMode::Datastore {
+            let plane = self.serving.as_ref().ok_or_else(|| {
+                munarium_core::KernelError::DatastoreUnavailable(
+                    "no datastore serving plane".into(),
+                )
+            })?;
+            if plane.routes_to_datastore("collection", collection).await? {
+                let (_, watermark) = self
+                    .pg
+                    .resolve_index_version(collection, Some(version))
+                    .await?;
+                let sources = self
+                    .pg
+                    .matching_sources(collection, version, sources)
+                    .await?;
+                let prepared = Arc::new(prepared.clone());
+                return plane
+                    .search_in(
+                        &self.pg,
+                        ("collection", collection),
+                        version,
+                        watermark as u64,
+                        &prepared,
+                        Some(&sources),
+                    )
+                    .await
+                    .map(|(result, work)| (result, crate::SearchExecution::datastore(&work)));
+            }
+        }
+        let result = self
+            .pg
+            .search_restricted(collection, prepared, version, None, Some(sources))
+            .await?;
+        Ok((result, crate::SearchExecution::postgres(prepared)))
+    }
+
     /// Attach the governor that supplies enrolled collections' plans.
     pub fn with_inference(mut self, governor: Arc<dyn InferenceGovernor>) -> Self {
         self.governor = Some(governor);
@@ -453,6 +559,19 @@ impl crate::Retrieval {
         kind: ReadKind,
         read: Option<&FanOutRead>,
     ) -> Result<(SearchResult, crate::SearchExecution)> {
+        self.search_scoped(collection_id, prepared, index_version, kind, read, None)
+            .await
+    }
+
+    async fn search_scoped(
+        &self,
+        collection_id: &str,
+        prepared: &PreparedSearchQuery,
+        index_version: Option<&str>,
+        kind: ReadKind,
+        read: Option<&FanOutRead>,
+        sources: Option<&munarium_retrieval_pg::SourceFilter>,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
         let caller = self.caller.as_deref().unwrap_or("unattributed");
         // A fan-out member keeps the plan (and the deadline) its read
         // prepared, so the post-merge stage uses the same binding revision.
@@ -473,7 +592,7 @@ impl crate::Retrieval {
         };
         let Some(plan) = plan else {
             return self
-                .search_collection_dispatch(collection_id, prepared, index_version)
+                .dispatch_documents(collection_id, prepared, index_version, sources)
                 .await;
         };
         let revision = plan.policy_revision;
@@ -496,7 +615,7 @@ impl crate::Retrieval {
                         "hash_index",
                     ));
                 }
-                self.search_collection_dispatch(collection_id, prepared, Some(&index_id))
+                self.dispatch_documents(collection_id, prepared, Some(&index_id), sources)
                     .await?
             }
             Some((identity, dims)) => {
@@ -538,7 +657,13 @@ impl crate::Retrieval {
                         };
                         let result = self
                             .pg
-                            .search_collection_semantic(collection_id, prepared, &index_id, &query)
+                            .search_restricted(
+                                collection_id,
+                                prepared,
+                                &index_id,
+                                Some(&query),
+                                sources,
+                            )
                             .await?;
                         stages.push(StageReceipt {
                             stage: Stage::Embedding,
@@ -569,7 +694,7 @@ impl crate::Retrieval {
                         lexical.embedding = None;
                         let result = self
                             .pg
-                            .search_collection_prepared(collection_id, &lexical, Some(&index_id))
+                            .search_restricted(collection_id, &lexical, &index_id, None, sources)
                             .await?;
                         stages.push(StageReceipt {
                             stage: Stage::Embedding,
@@ -669,7 +794,10 @@ impl crate::Retrieval {
             }
         }
 
-        self.spawn_shadow(&plan, collection_id, prepared, &result, kind, reranked);
+        // Shadow requests cannot represent a source restriction.
+        if sources.is_none() {
+            self.spawn_shadow(&plan, collection_id, prepared, &result, kind, reranked);
+        }
         if let Some(read) = read {
             read.served(collection_id, &result.envelope.index_version);
             for receipt in &stages {

@@ -216,6 +216,19 @@ impl ArtifactExecutor {
         payload: TextPayload,
         prepared: &Arc<PreparedSearchQuery>,
     ) -> ExecutionOutcome {
+        self.execute_in(index_version_id, slot, residency, payload, prepared, None)
+            .await
+    }
+
+    pub(crate) async fn execute_in(
+        &self,
+        index_version_id: &str,
+        slot: BindingSlot,
+        residency: Residency,
+        payload: TextPayload,
+        prepared: &Arc<PreparedSearchQuery>,
+        sources: Option<&[String]>,
+    ) -> ExecutionOutcome {
         let total = Instant::now();
 
         let binding = match self.catalog.binding(index_version_id, slot).await {
@@ -307,6 +320,11 @@ impl ArtifactExecutor {
         let engine = row.engine_id.clone();
         let artifact_id = row.artifact_id.clone();
         let prepared = Arc::clone(prepared);
+        let sources = sources.map(|ids| {
+            ids.iter()
+                .cloned()
+                .collect::<std::collections::HashSet<_>>()
+        });
 
         let joined = tokio::task::spawn_blocking(move || {
             let mut site = None;
@@ -318,6 +336,7 @@ impl ArtifactExecutor {
                 &reader,
                 &limits,
                 &prepared,
+                sources.as_ref(),
                 engine,
                 artifact_id,
                 residency,
@@ -373,6 +392,7 @@ fn run_blocking(
     reader: &ReaderCapabilities,
     limits: &Limits,
     prepared: &PreparedSearchQuery,
+    sources: Option<&std::collections::HashSet<String>>,
     engine: String,
     artifact_id: String,
     residency: Residency,
@@ -430,6 +450,15 @@ fn run_blocking(
         }
     };
 
+    let allowed = sources.map(|ids| {
+        let ids: std::collections::HashSet<_> = ids.iter().map(String::as_str).collect();
+        shard
+            .records()
+            .iter()
+            .filter(|r| ids.contains(r.source_id.as_str()))
+            .map(|r| r.chunk_id.as_str())
+            .collect::<std::collections::HashSet<_>>()
+    });
     // The lexical leg: plan terms come from analyzing the prepared EXPANDED
     // query through this artifact's own analyzer (module header). Selection
     // always uses the expanded formulation, mirroring the reference.
@@ -475,9 +504,11 @@ fn run_blocking(
                     .collect(),
                 minimum_should_match: plan.minimum_should_match,
             };
-            match shard
-                .lexical_candidates_diagnosed(&ds_plan, prepared.lexical_candidates.max(0) as usize)
-            {
+            match shard.lexical_candidates_in(
+                &ds_plan,
+                prepared.lexical_candidates.max(0) as usize,
+                allowed.as_ref(),
+            ) {
                 Ok(batch) => {
                     lexical_work = Some(batch.diagnostics);
                     batch.candidates
@@ -493,9 +524,11 @@ fn run_blocking(
     let vector = match prepared.embedding.as_deref() {
         None => Vec::new(),
         Some(embedding) => {
-            match shard
-                .vector_candidates_diagnosed(embedding, prepared.vector_candidates.max(0) as usize)
-            {
+            match shard.vector_candidates_in(
+                embedding,
+                prepared.vector_candidates.max(0) as usize,
+                allowed.as_ref(),
+            ) {
                 Ok(batch) => {
                     vector_work = Some(batch.diagnostics);
                     batch.candidates

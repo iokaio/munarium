@@ -981,8 +981,8 @@ pub struct SearchRequest {
     #[serde(default)]
     pub index_version: Option<String>,
     /// `{"collections": ["<name-or-id>"]}` routes the search to that
-    /// collection's partitioned index (exactly one). Any other filter shape
-    /// is rejected as invalid-input.
+    /// collection's partitioned index (exactly one). Optional source_path_prefixes
+    /// and media_types restrict both search legs before ranking.
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     #[serde(deserialize_with = "json::optional")]
@@ -1147,6 +1147,13 @@ pub struct SearchLegDto {
 /// exact JSON readers.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct DisclosedSearchResponse {
+    /// The applied restriction. Absent on legacy requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
+    /// Missing values cannot match. This describes the rule without a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_without_metadata_left_out: Option<bool>,
     #[serde(flatten)]
     pub result: SearchResponse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2010,6 +2017,10 @@ pub struct CreateSessionResponse {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct TurnRequest {
+    /// Optional source_path_prefixes and media_types, with OR inside lists and AND across fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
     pub query: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
@@ -2166,6 +2177,13 @@ pub struct TurnHitDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CollectionEnvelopeDto {
+    /// The applied restriction. Absent on legacy requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
+    /// Missing values cannot match. This describes the rule without a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_without_metadata_left_out: Option<bool>,
     pub collection: String,
     pub envelope: ProvenanceEnvelopeDto,
 }
@@ -2269,6 +2287,13 @@ pub struct TurnResponse {
 /// one the bytes are exactly the v1.4 response's.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct CoveredTurnResponse {
+    /// The applied restriction. Absent on legacy requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
+    /// Missing values cannot match. This describes the rule without a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_without_metadata_left_out: Option<bool>,
     #[serde(flatten)]
     pub turn: TurnResponse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2304,9 +2329,18 @@ impl<'de> Deserialize<'de> for DisclosedSearchResponse {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
         let mut members = response_members(deserializer)?;
+        let filter = response_extension(&mut members, "filter").map_err(D::Error::custom)?;
+        let documents_without_metadata_left_out =
+            response_extension(&mut members, "documents_without_metadata_left_out")
+                .map_err(D::Error::custom)?;
         let execution = response_extension(&mut members, "execution").map_err(D::Error::custom)?;
         let result = serde_json::from_value(members.into()).map_err(D::Error::custom)?;
-        Ok(Self { result, execution })
+        Ok(Self {
+            result,
+            execution,
+            filter,
+            documents_without_metadata_left_out,
+        })
     }
 }
 
@@ -2314,6 +2348,10 @@ impl<'de> Deserialize<'de> for CoveredTurnResponse {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
         let mut members = response_members(deserializer)?;
+        let filter = response_extension(&mut members, "filter").map_err(D::Error::custom)?;
+        let documents_without_metadata_left_out =
+            response_extension(&mut members, "documents_without_metadata_left_out")
+                .map_err(D::Error::custom)?;
         let execution = response_extension(&mut members, "execution").map_err(D::Error::custom)?;
         let coverage = response_extension(&mut members, "coverage").map_err(D::Error::custom)?;
         let turn = serde_json::from_value(members.into()).map_err(D::Error::custom)?;
@@ -2321,6 +2359,8 @@ impl<'de> Deserialize<'de> for CoveredTurnResponse {
             turn,
             coverage,
             execution,
+            filter,
+            documents_without_metadata_left_out,
         })
     }
 }

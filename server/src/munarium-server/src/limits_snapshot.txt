@@ -74,6 +74,8 @@ requests.plane requests 1 512 none
 mcp.requests requests 0 0 100000
 mcp.whole_table_reads_timeout_secs seconds 1 15 300
 mcp.whole_table_totals queries 0 1 1
+metadata_filter.values values 1 16 none
+metadata_filter.value_bytes bytes 1 1024 none
 curation.records records 1 1000 none
 curation.text_bytes bytes 1 2048 2097152
 curation.record_bytes bytes 1 32768 2097152
