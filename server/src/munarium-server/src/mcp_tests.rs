@@ -319,6 +319,9 @@ fn settings_default_off_and_validate() {
         "/nonexistent/policy.json"
     ));
     assert!(bad("MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS", "60"));
+    for value in ["0", "301", "-1", "15s"] {
+        assert!(bad("MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS", value));
+    }
     let on = McpSettings::from_lookup(|k| match k {
         "MUNARIUM_MCP" => Some("enabled".into()),
         "MUNARIUM_MCP_EXECUTION" => Some("recovery-only".into()),
@@ -2075,6 +2078,12 @@ fn database() -> Option<String> {
     }
 }
 
+/// The database of a test that is ignored when it is built without one. Built
+/// with one and run without it, the test fails: it checked nothing.
+fn required_database() -> String {
+    database().expect("MUNARIUM_TEST_DATABASE_URL must be set to run this test")
+}
+
 fn session_of(result: &Value) -> String {
     result["structuredContent"]["session_id"]
         .as_str()
@@ -2571,6 +2580,12 @@ async fn a5_the_six_tools_with_native_parity() {
 const CSV: &str = "region,amount\nEMEA,2770001.00\nAMER,900000.50\n";
 
 async fn seal(f: &Fixture) -> String {
+    seal_table(f, CSV, '2', 0).await
+}
+
+/// Seal `csv` as its own table. A different `result` digit gives a different
+/// logical result, so the seal is not a replay of an earlier one.
+async fn seal_table(f: &Fixture, csv: &str, result: char, access_level: i32) -> String {
     use base64::Engine as _;
     use sha2::Digest as _;
     let sha = |b: &[u8]| format!("sha256:{}", hex::encode(sha2::Sha256::digest(b)));
@@ -2579,9 +2594,9 @@ async fn seal(f: &Fixture) -> String {
         "canon": "canon@1",
         "tenant": f.tenant,
         "kind": "table",
-        "logical_result_hash": format!("sha256:{}", "2".repeat(64)),
-        "artifact_hash": sha(CSV.as_bytes()),
-        "bytes_len": CSV.len(),
+        "logical_result_hash": format!("sha256:{}", result.to_string().repeat(64)),
+        "artifact_hash": sha(csv.as_bytes()),
+        "bytes_len": csv.len(),
         "media_type": "text/csv; charset=utf-8",
         "source": { "source_id": "fiction", "source_version": 1, "adapter": "postgres" },
         "versions": { "policy": "policy@1" },
@@ -2589,15 +2604,15 @@ async fn seal(f: &Fixture) -> String {
             {"id": "c1", "name": "region", "type": "string", "nullable": false, "key": true},
             {"id": "c2", "name": "amount", "type": "decimal", "nullable": false, "scale": 2}
         ]},
-        "identity": { "row_id_rule": "keys", "rows": 2 },
+        "identity": { "row_id_rule": "keys", "rows": csv.lines().count() - 1 },
         "completeness": { "truncated": false },
         "snapshot_vector": [{ "source_id": "fiction", "replay_level": "sealed_result" }],
         "execution": { "started_at": "2026-11-20T10:00:00Z", "ended_at": "2026-11-20T10:00:01Z" },
-        "authorization_class": { "access_level": 0, "compartments": [] }
+        "authorization_class": { "access_level": access_level, "compartments": [] }
     });
     let body = json!({
         "manifest": manifest,
-        "bytes_base64": base64::engine::general_purpose::STANDARD.encode(CSV.as_bytes()),
+        "bytes_base64": base64::engine::general_purpose::STANDARD.encode(csv.as_bytes()),
     });
     let (status, out) = f
         .native("POST", "/v1/evidence", RW, "sealer", Some(body))
@@ -2695,6 +2710,1635 @@ async fn a4_the_read_only_evidence_grant() {
         .native("GET", &format!("/v1/evidence/{id}"), &v14, "matrix", None)
         .await;
     assert_eq!(status, 200);
+}
+
+/// Two tokens each read both pages of the same two-row table. A third reads
+/// only one page. Expect two whole-table reads in size class 1-100 and one
+/// unlinked native read. Another tenant sees all zeros.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_whole_table_read_summary_is_tenant_scoped_over_postgres() {
+    let url = required_database();
+    let f = fixture(url, enabled()).await;
+    let id = seal(&f).await;
+
+    let reader_a = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    let reader_b = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    let partial_reader = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    // With cursor ordering alone, at most one reader's pages can be adjacent
+    // across the boundary between page 0 and page 1. Both need token grouping.
+    for (reader, cursor) in [
+        (&reader_a, 1),
+        (&reader_b, 1),
+        (&partial_reader, 0),
+        (&reader_a, 0),
+        (&reader_b, 0),
+    ] {
+        let res = tool(
+            &f.ra,
+            reader,
+            "get_evidence",
+            json!({"evidence_id": id, "rows": {"cursor": cursor, "limit": 1}}),
+        )
+        .await;
+        assert_eq!(res["isError"], false, "page {cursor}: {res}");
+    }
+
+    let native_reader = f.tok("auditor", 0, &["evidence_read"]);
+    let (status, _) = f
+        .native(
+            "GET",
+            &format!("/v1/evidence/{id}/rows?from=0&limit=2"),
+            &native_reader,
+            "auditor",
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let summary = crate::evidence_reads::summary_for_tenant(&f.a, &f.tenant)
+        .await
+        .unwrap();
+    assert_eq!(summary.total, 2, "{summary:?}");
+    assert_eq!(
+        summary.count_for(crate::evidence_reads::TableSizeClass::UpTo100),
+        2,
+        "{summary:?}"
+    );
+    for class in crate::evidence_reads::TableSizeClass::ALL {
+        if class != crate::evidence_reads::TableSizeClass::UpTo100 {
+            assert_eq!(summary.count_for(class), 0, "{class:?}: {summary:?}");
+        }
+    }
+    assert_eq!(summary.unlinked_row_reads, 1, "{summary:?}");
+
+    let other_tenant = format!("other-{}", uuid::Uuid::new_v4().simple());
+    let other = crate::evidence_reads::summary_for_tenant(&f.a, &other_tenant)
+        .await
+        .unwrap();
+    assert_eq!(
+        other,
+        crate::evidence_reads::WholeTableReadSummary::default()
+    );
+}
+
+/// UX13 over PostgreSQL: a page over the reply bound is not a delivered page,
+/// and deleting the records of the calls moves their reads to the row reads
+/// with no recorded MCP call.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_undelivered_pages_and_deleted_calls_over_postgres() {
+    let url = required_database();
+    const LIMIT: usize = 4096;
+    let settings = McpSettings {
+        result_max_bytes: LIMIT,
+        ..enabled()
+    };
+    // Seal and read through one replica so all requests see the same bytes.
+    let f = fixture(url, settings).await;
+    let id = seal(&f).await;
+    let whole = json!({"evidence_id": id, "rows": {"cursor": 0, "limit": 2}});
+    let params = json!({"name": "get_evidence", "arguments": whole});
+
+    // Measure the full modern reply, including metadata. Use a separate token
+    // so this successful read cannot mask lost coverage at the boundary.
+    let probe = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    let baseline = rpc(&f.ra, &probe, "tools/call", params.clone()).await;
+    assert_eq!(
+        baseline.body["result"]["isError"], false,
+        "{}",
+        baseline.body
+    );
+    let id_len = serde_json::to_vec(&baseline.body["id"]).unwrap().len();
+    let room = LIMIT - (baseline.bytes.len() - id_len) - 2; // string quotes
+    assert!(room > 0);
+
+    let reader = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    let mut headers = JSON_HEADERS.to_vec();
+    headers.extend([
+        ("mcp-protocol-version", MODERN),
+        ("mcp-method", "tools/call"),
+        ("mcp-name", "get_evidence"),
+    ]);
+    let call = |rpc_id: String| {
+        let mut request = modern("tools/call", params.clone());
+        request["id"] = Value::String(rpc_id);
+        send_raw(
+            &f.ra,
+            "POST",
+            Some(&reader),
+            &headers,
+            serde_json::to_vec(&request).unwrap(),
+        )
+    };
+    // The escaped newline takes two bytes, putting this reply one byte over.
+    let over = "a".repeat(room - 1) + "\n";
+    let refused = call(over.clone()).await;
+    assert_eq!(refused.status, 200);
+    assert_eq!(refused.body["id"], over);
+    assert_eq!(refused.body["error"]["code"], -32600, "{}", refused.body);
+    assert!(refused.body.get("result").is_none());
+    let records: Vec<(Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT outcome, evidence_table_rows FROM mcp_invocations
+          WHERE tenant_id = $1 AND tool = 'get_evidence'
+          ORDER BY evidence_table_rows NULLS FIRST",
+    )
+    .bind(&f.tenant)
+    .fetch_all(f.a.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(
+        records,
+        vec![
+            (Some("completed".into()), None),
+            (Some("completed".into()), Some(2))
+        ]
+    );
+    let summary = crate::evidence_reads::summary_for_tenant(&f.a, &f.tenant)
+        .await
+        .unwrap();
+    assert_eq!((summary.total, summary.unlinked_row_reads), (1, 0));
+
+    let exact = "a".repeat(room);
+    let page = call(exact.clone()).await;
+    assert_eq!(page.status, 200);
+    assert_eq!(page.body["id"], exact);
+    assert_eq!(page.bytes.len(), LIMIT);
+    assert_eq!(page.body["result"]["isError"], false, "{}", page.body);
+    let summary = crate::evidence_reads::summary_for_tenant(&f.a, &f.tenant)
+        .await
+        .unwrap();
+    assert_eq!((summary.total, summary.unlinked_row_reads), (2, 0));
+
+    sqlx::query("DELETE FROM mcp_invocations WHERE tenant_id = $1")
+        .bind(&f.tenant)
+        .execute(f.a.pg_pool().unwrap())
+        .await
+        .unwrap();
+    let summary = crate::evidence_reads::summary_for_tenant(&f.a, &f.tenant)
+        .await
+        .unwrap();
+    assert_eq!((summary.total, summary.unlinked_row_reads), (0, 3));
+}
+
+/// UX13 over PostgreSQL: a token that completes two tables counts once for
+/// each, and an empty table counts from row 0. A denied read, and an allowed
+/// read whose call then fails, add nothing and are not unlinked reads.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_two_tables_and_refused_reads_over_postgres() {
+    use crate::evidence_reads::{summary_for_tenant, TableSizeClass};
+
+    let url = required_database();
+    let f = fixture(url, enabled()).await;
+    let first = seal(&f).await;
+    let second = seal_table(&f, "region,amount\nAPAC,10.00\nLATAM,20.00\n", '3', 0).await;
+    let empty = seal_table(&f, "region,amount\n", '4', 0).await;
+    // Sealing checks the hash and length. Only a read finds the short row.
+    let malformed = seal_table(&f, "region,amount\nAPAC\n", '5', 0).await;
+    let restricted = seal_table(&f, "region,amount\nEMEA,30.00\n", '6', 3).await;
+    let ids = std::collections::BTreeSet::from([&first, &second, &empty, &malformed, &restricted]);
+    assert_eq!(ids.len(), 5, "each seal must be a separate table");
+
+    let a = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    let b = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    // (reader, table, cursor, refused, whole-table reads, of them empty tables)
+    for (step, (reader, table, cursor, refused, total, zero)) in [
+        (&a, &first, 1, false, 0, 0),
+        (&b, &second, 1, false, 0, 0),
+        (&a, &second, 1, false, 0, 0),
+        (&a, &malformed, 0, true, 0, 0),
+        (&a, &restricted, 0, true, 0, 0),
+        (&a, &second, 0, false, 1, 0),
+        (&a, &first, 0, false, 2, 0),
+        (&a, &empty, 0, false, 3, 1),
+        (&b, &first, 0, false, 3, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let args = json!({"evidence_id": table, "rows": {"cursor": cursor, "limit": 1}});
+        let res = tool(&f.ra, reader, "get_evidence", args).await;
+        assert_eq!(res["isError"], refused, "step {step}: {res}");
+        let summary = summary_for_tenant(&f.a, &f.tenant).await.unwrap();
+        assert_eq!(
+            (
+                summary.total,
+                summary.count_for(TableSizeClass::Zero),
+                summary.count_for(TableSizeClass::UpTo100),
+                summary.unlinked_row_reads
+            ),
+            (total, zero, total - zero, 0),
+            "step {step}: {summary:?}"
+        );
+    }
+
+    // The two refusals differ in the records they leave.
+    let pool = f.a.pg_pool().unwrap();
+    for (table, access) in [(&malformed, "ok"), (&restricted, "denied")] {
+        let row: (String, Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT a.outcome, i.outcome, i.evidence_table_rows
+               FROM evidence_access a
+               JOIN mcp_invocations i ON i.invocation_id = a.mcp_invocation_id
+              WHERE a.tenant_id = $1 AND a.evidence_id = $2",
+        )
+        .bind(&f.tenant)
+        .bind(table)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(row, (access.into(), Some("refused".into()), None));
+    }
+
+    // Synthetic: change only the access outcome of one page of `second`.
+    for (outcome, total) in [("denied", 2), ("ok", 3)] {
+        let changed = sqlx::query(
+            "UPDATE evidence_access a SET outcome = $3
+               FROM mcp_invocations i
+              WHERE a.tenant_id = $1 AND a.evidence_id = $2 AND a.row_from = 0
+                AND i.invocation_id = a.mcp_invocation_id",
+        )
+        .bind(&f.tenant)
+        .bind(&second)
+        .bind(outcome)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+        let summary = summary_for_tenant(&f.a, &f.tenant).await.unwrap();
+        assert_eq!(
+            (summary.total, summary.unlinked_row_reads),
+            (total, 0),
+            "{outcome}: {summary:?}"
+        );
+    }
+}
+
+/// Migration 0105 leaves existing accesses and calls in place with NULL in the
+/// new columns, can run twice, and accepts writers that do not name them.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_pg_upgrade_preserves_pre_0105_rows() {
+    let url = required_database();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("pre_0105_{}", uuid::Uuid::new_v4().simple());
+    let mut conn = pool.acquire().await.unwrap();
+    for sql in [
+        format!("CREATE SCHEMA {schema}"),
+        format!("SET search_path TO {schema}"),
+    ] {
+        sqlx::query(&sql).execute(&mut *conn).await.unwrap();
+    }
+    for ddl in [
+        include_str!("../../munarium-store-pg/migrations/0023_evidence.sql"),
+        include_str!("../../munarium-store-pg/migrations/0070_mcp_endpoint.sql"),
+    ] {
+        sqlx::raw_sql(ddl).execute(&mut *conn).await.unwrap();
+    }
+
+    // The statements of a writer from before 0105, run on both sides of it.
+    let access = "INSERT INTO evidence_access
+            (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome)
+         VALUES ('north-library', 'ev-old', 'reader-old', 'rows', 0, 100, 'ok')";
+    let call = |id: &str| {
+        format!(
+            "INSERT INTO mcp_invocations
+                (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version, form, instance_id)
+             VALUES ('{id}', 'north-library', 'reader-old', 'tok-old', 'req-old', 'get_evidence', '2026-07-28', 'read', 'inst-old')"
+        )
+    };
+    sqlx::query(access).execute(&mut *conn).await.unwrap();
+    sqlx::query(&call("mci-before"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        sqlx::raw_sql(include_str!(
+            "../../munarium-store-pg/migrations/0105_evidence_read_measurement.sql"
+        ))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+    sqlx::query(access).execute(&mut *conn).await.unwrap();
+    sqlx::query(&call("mci-after"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+    let accesses: (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(mcp_invocation_id) FROM evidence_access")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(accesses, (2, 0));
+    let calls: (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(evidence_table_rows) FROM mcp_invocations")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(calls, (2, 0));
+
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+}
+
+/// UX13 over PostgreSQL: `GET /admin/mcp/whole-table-reads` renders exact
+/// tenant-scoped totals, all seven table-size classes, and unlinked row
+/// accesses from live rows, returns all zeros for another tenant, and omits
+/// token IDs, uids, evidence IDs, and served row values; `GET /admin/mcp`
+/// links to the separate view without loading totals or exposing evidence IDs
+/// or row values.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_populated_admin_mcp_page_over_postgres() {
+    use crate::evidence_reads::TableSizeClass;
+
+    let url = required_database();
+    let f = fixture(url.clone(), enabled()).await;
+    let first = seal_table(
+        &f,
+        "region,amount\nEMEA-SENTINEL-901,2770001.00\nAMER-SENTINEL-902,900000.50\n",
+        '7',
+        0,
+    )
+    .await;
+    let empty = seal_table(&f, "region,amount\n", '8', 0).await;
+    assert_ne!(first, empty, "each seal must be a distinct table");
+
+    const UID: &str = "ux13-page-auditor-771";
+    let reader = f.tok(UID, 0, &["mcp", "evidence_read"]);
+    let reader_jti = munarium_access::verify(SECRET, &reader).unwrap().jti;
+
+    let p0 = tool(
+        &f.ra,
+        &reader,
+        "get_evidence",
+        json!({"evidence_id": first, "rows": {"cursor": 0, "limit": 1}}),
+    )
+    .await;
+    assert_eq!(p0["isError"], false, "{p0}");
+    assert!(
+        p0.to_string().contains("EMEA-SENTINEL-901"),
+        "page 0 must serve the first sentinel row value: {p0}"
+    );
+    let p1 = tool(
+        &f.ra,
+        &reader,
+        "get_evidence",
+        json!({"evidence_id": first, "rows": {"cursor": 1, "limit": 1}}),
+    )
+    .await;
+    assert_eq!(p1["isError"], false, "{p1}");
+    assert!(
+        p1.to_string().contains("AMER-SENTINEL-902"),
+        "page 1 must serve the second sentinel row value: {p1}"
+    );
+    let p_empty = tool(
+        &f.ra,
+        &reader,
+        "get_evidence",
+        json!({"evidence_id": empty, "rows": {"cursor": 0, "limit": 1}}),
+    )
+    .await;
+    assert_eq!(p_empty["isError"], false, "{p_empty}");
+
+    let native_reader = f.tok(UID, 0, &["evidence_read"]);
+    let (status, native_body) = f
+        .native(
+            "GET",
+            &format!("/v1/evidence/{first}/rows?from=0&limit=2"),
+            &native_reader,
+            UID,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        String::from_utf8_lossy(&native_body).contains("EMEA-SENTINEL-901"),
+        "native read must serve the sentinel row value"
+    );
+
+    // Confirm token ID, uid, and evidence IDs are present in PostgreSQL before
+    // checking their absence from the rendered card.
+    let pool = f.a.pg_pool().unwrap();
+    let inv_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mcp_invocations
+          WHERE tenant_id = $1 AND token_jti = $2 AND uid = $3",
+    )
+    .bind(&f.tenant)
+    .bind(&reader_jti)
+    .bind(UID)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(inv_count, 3);
+    let acc_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM evidence_access
+          WHERE tenant_id = $1 AND uid = $2 AND evidence_id IN ($3, $4)",
+    )
+    .bind(&f.tenant)
+    .bind(UID)
+    .bind(&first)
+    .bind(&empty)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(acc_count, 4);
+
+    let other_tenant = format!("other-{}", uuid::Uuid::new_v4().simple());
+    const MGMT_A: &str = "ux13-page-mgmt-a";
+    const MGMT_B: &str = "ux13-page-mgmt-b";
+    let mut admin_cfg = config(Some(url), &f.tenant, "mcp-admin-page");
+    admin_cfg.auth = AuthMode::Static(vec![
+        (
+            MGMT_A.into(),
+            f.tenant.clone(),
+            crate::config::StaticRole::Mgmt,
+        ),
+        (
+            MGMT_B.into(),
+            other_tenant.clone(),
+            crate::config::StaticRole::Mgmt,
+        ),
+    ]);
+    let admin_state = AppState::new_with_mcp(admin_cfg, enabled()).await.unwrap();
+    let admin_router = crate::rest::router(admin_state);
+
+    let mcp_a = send_at(
+        &admin_router,
+        "/admin/mcp",
+        "GET",
+        Some(MGMT_A),
+        &[("x-munarium-uid", "operator")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(mcp_a.status, 200);
+    let mcp_html_a = String::from_utf8(mcp_a.bytes.to_vec()).unwrap();
+    let (_, mcp_rest_a) = mcp_html_a
+        .split_once("<h2>Whole-table evidence reads</h2>")
+        .unwrap_or_else(|| panic!("missing whole-table link card on /admin/mcp: {mcp_html_a}"));
+    let mcp_card_a = mcp_rest_a.split(r#"<div class="card">"#).next().unwrap();
+    assert!(
+        mcp_card_a.contains(
+            r#"<a href="/admin/mcp/whole-table-reads">Load exact whole-table evidence read totals</a>"#
+        ),
+        "missing link to totals view on /admin/mcp: {mcp_card_a}"
+    );
+    assert!(
+        mcp_card_a.contains("not loaded on this page")
+            && !mcp_card_a.contains("<td>")
+            && !mcp_card_a.contains("no recorded MCP call"),
+        "/admin/mcp card must not load totals inline: {mcp_card_a}"
+    );
+    for omitted in [
+        first.as_str(),
+        empty.as_str(),
+        "EMEA-SENTINEL-901",
+        "AMER-SENTINEL-902",
+    ] {
+        assert!(
+            !mcp_html_a.contains(omitted),
+            "/admin/mcp page must omit evidence ID and row values ({omitted})"
+        );
+    }
+
+    let reply_a = send_at(
+        &admin_router,
+        "/admin/mcp/whole-table-reads",
+        "GET",
+        Some(MGMT_A),
+        &[("x-munarium-uid", "operator")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(reply_a.status, 200);
+    let html_a = String::from_utf8(reply_a.bytes.to_vec()).unwrap();
+    assert!(
+        html_a.contains("<h1>MCP whole-table evidence reads</h1>")
+            && html_a.contains(r#"<a href="/admin/mcp">Back to MCP</a>"#),
+        "missing heading or return link on /admin/mcp/whole-table-reads: {html_a}"
+    );
+    let (_, rest_a) = html_a
+        .split_once("<h2>Whole-table evidence reads</h2>")
+        .unwrap_or_else(|| {
+            panic!("missing whole-table card on /admin/mcp/whole-table-reads: {html_a}")
+        });
+    let card_a = rest_a.split(r#"<div class="card">"#).next().unwrap();
+
+    assert!(card_a.contains("<p>2</p>"), "expected total 2: {card_a}");
+    for class in TableSizeClass::ALL {
+        let expected = match class {
+            TableSizeClass::Zero | TableSizeClass::UpTo100 => 1,
+            _ => 0,
+        };
+        let row_html = format!("<td>{}</td><td>{expected}</td>", class.label());
+        assert!(
+            card_a.contains(&row_html),
+            "missing size class row {row_html}: {card_a}"
+        );
+    }
+    assert!(
+        card_a.contains("Row accesses with no recorded MCP call: 1"),
+        "expected unlinked count 1: {card_a}"
+    );
+    assert!(
+        card_a.contains("All retained records of this tenant."),
+        "missing scope text: {card_a}"
+    );
+    for omitted in [
+        reader_jti.as_str(),
+        UID,
+        first.as_str(),
+        empty.as_str(),
+        "EMEA-SENTINEL-901",
+        "AMER-SENTINEL-902",
+    ] {
+        assert!(
+            !card_a.contains(omitted),
+            "whole-table card must omit {omitted}: {card_a}"
+        );
+        assert!(
+            !html_a.contains(omitted),
+            "/admin/mcp/whole-table-reads page must omit {omitted}"
+        );
+    }
+
+    let mcp_b = send_at(
+        &admin_router,
+        "/admin/mcp",
+        "GET",
+        Some(MGMT_B),
+        &[("x-munarium-uid", "operator")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(mcp_b.status, 200);
+    let mcp_html_b = String::from_utf8(mcp_b.bytes.to_vec()).unwrap();
+    for omitted in [
+        reader_jti.as_str(),
+        UID,
+        first.as_str(),
+        empty.as_str(),
+        "EMEA-SENTINEL-901",
+        "AMER-SENTINEL-902",
+    ] {
+        assert!(
+            !mcp_html_b.contains(omitted),
+            "other tenant /admin/mcp page must omit {omitted}"
+        );
+    }
+
+    let reply_b = send_at(
+        &admin_router,
+        "/admin/mcp/whole-table-reads",
+        "GET",
+        Some(MGMT_B),
+        &[("x-munarium-uid", "operator")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(reply_b.status, 200);
+    let html_b = String::from_utf8(reply_b.bytes.to_vec()).unwrap();
+    assert!(
+        html_b.contains("<h1>MCP whole-table evidence reads</h1>")
+            && html_b.contains(r#"<a href="/admin/mcp">Back to MCP</a>"#),
+        "missing heading or return link for other tenant: {html_b}"
+    );
+    let (_, rest_b) = html_b
+        .split_once("<h2>Whole-table evidence reads</h2>")
+        .unwrap_or_else(|| panic!("missing whole-table card for other tenant: {html_b}"));
+    let card_b = rest_b.split(r#"<div class="card">"#).next().unwrap();
+    assert!(card_b.contains("<p>0</p>"), "expected total 0: {card_b}");
+    for class in TableSizeClass::ALL {
+        let row_html = format!("<td>{}</td><td>0</td>", class.label());
+        assert!(
+            card_b.contains(&row_html),
+            "expected zero row {row_html}: {card_b}"
+        );
+    }
+    assert!(
+        card_b.contains("Row accesses with no recorded MCP call: 0"),
+        "expected unlinked count 0: {card_b}"
+    );
+    for omitted in [
+        reader_jti.as_str(),
+        UID,
+        first.as_str(),
+        empty.as_str(),
+        "EMEA-SENTINEL-901",
+        "AMER-SENTINEL-902",
+    ] {
+        assert!(
+            !html_b.contains(omitted),
+            "other tenant page must omit {omitted}"
+        );
+    }
+}
+
+/// UX13 over PostgreSQL: `/admin/mcp` never starts, waits for or depends on a
+/// read of the retained access history, and the separate totals page returns the
+/// exact totals, waits only for its own query and reports a failed read as a
+/// notice. Uses its own database because it locks and renames `evidence_access`.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_admin_mcp_page_does_not_read_the_history_over_postgres() {
+    let url = required_database();
+    let admin_pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let db_name = format!("ux13_separate_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {db_name}"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    let mut db_url = reqwest::Url::parse(&url).unwrap();
+    db_url.set_path(&db_name);
+    let result = tokio::spawn(check_ux13_separate_totals(db_url.to_string())).await;
+    sqlx::query(&format!("DROP DATABASE {db_name} WITH (FORCE)"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    result.unwrap();
+}
+
+async fn check_ux13_separate_totals(url: String) {
+    use crate::evidence_reads::TableSizeClass;
+    use std::time::Duration;
+
+    const TENANT: &str = "ux13-separate-tenant";
+    const MGMT: &str = "ux13-separate-mgmt";
+    const PAGE: &str = "/admin/mcp";
+    const TOTALS: &str = "/admin/mcp/whole-table-reads";
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    async fn load(router: axum::Router, path: &'static str, view_only: bool) -> String {
+        let headers: &[(&str, &str)] = if view_only {
+            &[(crate::dashboard::VIEW_ONLY_HEADER, "1")]
+        } else {
+            &[]
+        };
+        let reply = send_at(&router, path, "GET", Some(MGMT), headers, Vec::new()).await;
+        assert_eq!(reply.status, 200, "{path}");
+        // A `Link` response header can ask the browser to load another page.
+        assert!(
+            !reply.headers.contains_key(axum::http::header::LINK),
+            "{path}: {:?}",
+            reply.headers
+        );
+        String::from_utf8(reply.bytes.to_vec()).unwrap()
+    }
+    async fn html(router: axum::Router, path: &'static str) -> String {
+        load(router, path, false).await
+    }
+    // The queries waiting to read the history table. They are found by the
+    // table they wait for, not by their text, so any read of it is seen and a
+    // wait for another table is not counted.
+    async fn waiting_for_history(pool: &sqlx::PgPool) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT query FROM pg_stat_activity
+              WHERE datname = current_database() AND backend_type = 'client backend'
+                AND pid IN (SELECT pid FROM pg_locks
+                             WHERE relation = 'evidence_access'::regclass AND NOT granted)",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+    // A query that a page starts without waiting for it can reach PostgreSQL
+    // after the page has answered, so look for a full second. While the table
+    // stays locked such a query keeps waiting, so a later look finds it too.
+    async fn assert_waiting(pool: &sqlx::PgPool, expected: usize, when: &str) {
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let waiting = waiting_for_history(pool).await;
+            assert_eq!(
+                waiting.len(),
+                expected,
+                "{when}: queries waiting for the access history: {waiting:?}"
+            );
+        }
+    }
+    let card = |html: &str| -> String {
+        let (_, rest) = html
+            .split_once("<h2>Whole-table evidence reads</h2>")
+            .unwrap_or_else(|| panic!("missing whole-table card: {html}"));
+        rest.split(r#"<div class="card">"#).next().unwrap().into()
+    };
+    // The activity and token tables are present, and nothing on the page failed.
+    let assert_page = |html: &str, when: &str| {
+        assert!(html.contains("<code>get_evidence</code>"), "{when}: {html}");
+        assert!(html.contains("ux13-separate-token"), "{when}: {html}");
+        assert!(!html.contains("· problem"), "{when}: {html}");
+        let card = card(html);
+        assert!(card.contains(TOTALS), "{when}: {card}");
+        // The link is the only place the page names the totals address.
+        assert!(
+            card.contains(&format!(r#"<a href="{TOTALS}">"#)),
+            "{when}: {card}"
+        );
+        assert_eq!(
+            html.matches("whole-table-reads").count(),
+            1,
+            "{when}: {html}"
+        );
+        for hint in ["prefetch", "preload", "prerender"] {
+            assert!(
+                !html.to_ascii_lowercase().contains(hint),
+                "{when}: {hint}: {html}"
+            );
+        }
+        for number in ["<td>", "no recorded MCP call"] {
+            assert!(!card.contains(number), "{when}: {number}: {card}");
+        }
+    };
+    // Loaded or failed, the totals page has its own heading and a way back.
+    let assert_frame = |html: &str, when: &str| {
+        for part in [
+            "<h1>MCP whole-table evidence reads</h1>",
+            r#"<a href="/admin/mcp">Back to MCP</a>"#,
+        ] {
+            assert!(html.contains(part), "{when}: missing {part}: {html}");
+        }
+    };
+    let assert_totals = |html: &str, when: &str| {
+        assert_frame(html, when);
+        let card = card(html);
+        assert!(card.contains("<p>1</p>"), "{when}: {card}");
+        for class in TableSizeClass::ALL {
+            let expected = usize::from(class == TableSizeClass::UpTo100);
+            let row = format!("<td>{}</td><td>{expected}</td>", class.label());
+            assert!(card.contains(&row), "{when}: missing {row}: {card}");
+        }
+        assert!(
+            card.contains("Row accesses with no recorded MCP call: 1"),
+            "{when}: {card}"
+        );
+    };
+
+    let mut cfg = config(Some(url.clone()), TENANT, "mcp-separate-totals");
+    cfg.auth = AuthMode::Static(vec![(
+        MGMT.into(),
+        TENANT.into(),
+        crate::config::StaticRole::Mgmt,
+    )]);
+    let router = crate::rest::router(AppState::new_with_mcp(cfg, enabled()).await.unwrap());
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO evidence_artifacts
+            (tenant_id, evidence_id, state, manifest, domain_key, logical_result_hash,
+             artifact_hash, bytes_len, media_type, kind, access_level, compartments, blob_path)
+         VALUES
+            ('ux13-separate-tenant', 'ev-1', 'committed', '{}'::jsonb, 'dk-1',
+             'sha256:logical-1', 'sha256:artifact-1', 42, 'text/csv; charset=utf-8',
+             'table', 0, '{}', 'evidence/ev-1');
+         INSERT INTO access_tokens
+            (tenant_id, jti, uid, access_level, scopes, issued_by, expires_at)
+         VALUES
+            ('ux13-separate-tenant', 'ux13-separate-token', 'reader', 0, '{mcp}', 'operator',
+             now() + interval '1 hour');
+         INSERT INTO mcp_invocations
+            (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
+             form, instance_id, outcome, outcome_status, evidence_table_rows)
+         VALUES
+            ('mci-1', 'ux13-separate-tenant', 'reader', 'tok-1', 'req-1', 'get_evidence',
+             '2026-07-28', 'read', 'inst', 'completed', 200, 2);
+         INSERT INTO evidence_access
+            (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome, mcp_invocation_id)
+         VALUES
+            ('ux13-separate-tenant', 'ev-1', 'reader', 'rows', 0, 2, 'ok', 'mci-1'),
+            ('ux13-separate-tenant', 'ev-1', 'reader', 'rows', 0, 2, 'ok', NULL);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Delayed: another session holds the history table.
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE evidence_access IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    for view_only in [false, true] {
+        let page = tokio::time::timeout(LIMIT, load(router.clone(), PAGE, view_only))
+            .await
+            .expect("/admin/mcp waited for the locked access history");
+        assert_page(&page, "history locked");
+    }
+    assert_waiting(&pool, 0, "only /admin/mcp was loaded").await;
+
+    let totals = tokio::spawn(html(router.clone(), TOTALS));
+    // The totals query is really waiting in PostgreSQL, not merely slow to start.
+    tokio::time::timeout(LIMIT, async {
+        loop {
+            let waiting = waiting_for_history(&pool).await;
+            if waiting.len() == 1 && waiting[0].contains("FROM evidence_access a") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the totals page never read the access history");
+    for view_only in [false, true] {
+        let page = tokio::time::timeout(LIMIT, load(router.clone(), PAGE, view_only))
+            .await
+            .expect("/admin/mcp waited for a pending totals request");
+        assert_page(&page, "totals pending");
+    }
+    assert_waiting(&pool, 1, "one totals request is pending").await;
+    assert!(!totals.is_finished(), "the totals page did not wait");
+
+    held.rollback().await.unwrap();
+    let reply = tokio::time::timeout(LIMIT, totals).await.unwrap().unwrap();
+    assert_totals(&reply, "after the wait");
+
+    // Unavailable: the history cannot be read at all.
+    sqlx::query("ALTER TABLE evidence_access RENAME TO evidence_access_away")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_page(&html(router.clone(), PAGE).await, "history unavailable");
+    let failed = html(router.clone(), TOTALS).await;
+    assert_frame(&failed, "history unavailable");
+    let failed_card = card(&failed);
+    assert!(failed_card.contains(r#"class="notice""#), "{failed_card}");
+    assert!(failed_card.contains("· problem"), "{failed_card}");
+    for number in ["<p>0</p>", "<td>", "no recorded MCP call"] {
+        assert!(!failed_card.contains(number), "{number}: {failed_card}");
+    }
+
+    // The failure is not remembered.
+    sqlx::query("ALTER TABLE evidence_access_away RENAME TO evidence_access")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_totals(&html(router.clone(), TOTALS).await, "history back");
+}
+
+/// One Server process over its own database, with a small connection pool and
+/// two tenants whose exact totals differ: tenant A has one whole-table read
+/// and one unlinked access, tenant B has two unlinked accesses.
+struct TotalsServer {
+    state: Arc<AppState>,
+    router: axum::Router,
+    /// Connections of the test itself, outside the Server's pool.
+    observer: sqlx::PgPool,
+}
+
+const TOTALS_PATH: &str = "/admin/mcp/whole-table-reads";
+const TOTALS_A: &str = "ux13-limit-a";
+const TOTALS_B: &str = "ux13-limit-b";
+/// Far below the 30 seconds a request waits for a pool connection.
+const PROMPT: std::time::Duration = std::time::Duration::from_secs(8);
+
+impl TotalsServer {
+    async fn start(url: &str, connections: u32, settings: McpSettings) -> Self {
+        let mut cfg = config(Some(url.into()), TOTALS_A, "mcp-totals-limit");
+        cfg.db_max_conns = connections;
+        cfg.auth = AuthMode::Static(
+            [TOTALS_A, TOTALS_B]
+                .map(|t| (t.into(), t.into(), crate::config::StaticRole::Mgmt))
+                .into(),
+        );
+        let state = AppState::new_with_mcp(cfg, settings).await.unwrap();
+        let observer = sqlx::PgPool::connect(url).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO tenants (id, slug)
+             VALUES ('ux13-limit-a', 'ux13-limit-a'), ('ux13-limit-b', 'ux13-limit-b')
+             ON CONFLICT DO NOTHING;
+             INSERT INTO evidence_artifacts
+                (tenant_id, evidence_id, state, manifest, domain_key, logical_result_hash,
+                 artifact_hash, bytes_len, media_type, kind, access_level, compartments, blob_path)
+             SELECT t, 'ev-1', 'committed', '{}'::jsonb, 'dk-1', 'sha256:logical-1',
+                    'sha256:artifact-1', 42, 'text/csv; charset=utf-8', 'table', 0, '{}',
+                    'evidence/ev-1'
+               FROM unnest(ARRAY['ux13-limit-a', 'ux13-limit-b']) AS t
+             ON CONFLICT DO NOTHING;
+             INSERT INTO mcp_invocations
+                (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
+                 form, instance_id, outcome, outcome_status, evidence_table_rows)
+             VALUES ('mci-1', 'ux13-limit-a', 'reader', 'tok-1', 'req-1', 'get_evidence',
+                     '2026-07-28', 'read', 'inst', 'completed', 200, 2)
+             ON CONFLICT DO NOTHING;
+             DELETE FROM evidence_access;
+             INSERT INTO evidence_access
+                (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome,
+                 mcp_invocation_id)
+             VALUES ('ux13-limit-a', 'ev-1', 'reader', 'rows', 0, 2, 'ok', 'mci-1'),
+                    ('ux13-limit-a', 'ev-1', 'reader', 'rows', 0, 2, 'ok', NULL),
+                    ('ux13-limit-b', 'ev-1', 'reader', 'rows', 0, 2, 'ok', NULL),
+                    ('ux13-limit-b', 'ev-1', 'reader', 'rows', 0, 2, 'ok', NULL);",
+        )
+        .execute(&observer)
+        .await
+        .unwrap();
+        Self {
+            router: crate::rest::router(state.clone()),
+            state,
+            observer,
+        }
+    }
+
+    /// Starts one page load as the tenant's operator.
+    fn load(&self, tenant: &'static str, path: &'static str) -> tokio::task::JoinHandle<Reply> {
+        let router = self.router.clone();
+        tokio::spawn(
+            async move { send_at(&router, path, "GET", Some(tenant), &[], Vec::new()).await },
+        )
+    }
+
+    /// Loads a page that must answer promptly.
+    async fn prompt(&self, tenant: &'static str, path: &'static str, when: &str) -> Reply {
+        tokio::time::timeout(PROMPT, self.load(tenant, path))
+            .await
+            .unwrap_or_else(|_| panic!("{when}: {path} gave no answer within {PROMPT:?}"))
+            .unwrap()
+    }
+
+    /// Makes every read of the access history wait until the result is dropped
+    /// or rolled back.
+    async fn hold_history(&self) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut held = self.observer.begin().await.unwrap();
+        sqlx::query("LOCK TABLE evidence_access IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        held
+    }
+
+    /// The number of queries that wait for the access history.
+    async fn waiting(&self) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks
+              WHERE relation = 'evidence_access'::regclass AND NOT granted
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+        )
+        .fetch_one(&self.observer)
+        .await
+        .unwrap()
+    }
+
+    async fn until_waiting(&self, expected: i64, when: &str) {
+        let mut seen = -1;
+        for _ in 0..(PROMPT.as_millis() / 25) {
+            seen = self.waiting().await;
+            if seen == expected {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("{when}: {seen} queries wait for the access history, expected {expected}");
+    }
+
+    fn outcomes(&self, outcome: &str) -> u64 {
+        counter(
+            &self.state,
+            "munarium_mcp_whole_table_totals_total",
+            outcome,
+        )
+    }
+
+    /// The page without totals: it says so, says how to retry, and shows no
+    /// number and no other tenant.
+    fn assert_unavailable(reply: &Reply, reason: &str, when: &str) {
+        let html = String::from_utf8_lossy(&reply.bytes);
+        assert_eq!(reply.status, 503, "{when}: {html}");
+        assert!(reply.headers.contains_key("retry-after"), "{when}");
+        for part in [
+            "<h1>MCP whole-table evidence reads</h1>",
+            "Exact totals are unavailable",
+            reason,
+            r#"<a href="/admin/mcp/whole-table-reads">Load exact whole-table evidence read totals</a>"#,
+            r#"<a href="/admin/mcp">Back to MCP</a>"#,
+        ] {
+            assert!(html.contains(part), "{when}: missing {part}: {html}");
+        }
+        let (_, card) = html
+            .split_once("<h2>Whole-table evidence reads</h2>")
+            .unwrap();
+        for absent in ["<td>", "<p>0</p>", "<p>1</p>", "no recorded MCP call"] {
+            assert!(!card.contains(absent), "{when}: {absent}: {card}");
+        }
+    }
+
+    /// The tenant's exact totals, which no other tenant shares.
+    fn assert_exact(reply: &Reply, tenant: &str, when: &str) {
+        let html = String::from_utf8_lossy(&reply.bytes);
+        assert_eq!(reply.status, 200, "{when}: {html}");
+        let (reads, unlinked) = if tenant == TOTALS_A { (1, 1) } else { (0, 2) };
+        for part in [
+            format!("<h2>Whole-table evidence reads</h2><p>{reads}</p>"),
+            format!("<td>1-100</td><td>{reads}</td>"),
+            format!("Row accesses with no recorded MCP call: {unlinked}"),
+        ] {
+            assert!(html.contains(&part), "{when}: missing {part}: {html}");
+        }
+    }
+}
+
+/// Runs `check` over a new database and drops the database afterwards, whether
+/// or not the check passed. The checks lock and rename `evidence_access`.
+async fn with_totals_database<F, Fut>(check: F)
+where
+    F: FnOnce(String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let url = required_database();
+    let admin_pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let db_name = format!("ux13_limit_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {db_name}"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    let mut db_url = reqwest::Url::parse(&url).unwrap();
+    db_url.set_path(&db_name);
+    let result = tokio::spawn(check(db_url.to_string())).await;
+    sqlx::query(&format!("DROP DATABASE {db_name} WITH (FORCE)"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    result.unwrap();
+}
+
+/// UX13 over PostgreSQL: with a pool of three and three totals requests that
+/// cannot finish, the next console page still answers.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_waiting_totals_leave_connections_for_the_next_page_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, enabled()).await;
+        let held = server.hold_history().await;
+        let totals = [TOTALS_A, TOTALS_A, TOTALS_B].map(|t| server.load(t, TOTALS_PATH));
+        // Every request that will reach the database has reached it.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(server.waiting().await >= 1, "no totals query is waiting");
+
+        let page = server
+            .prompt(TOTALS_A, "/admin/mcp", "three totals requests wait")
+            .await;
+        let html = String::from_utf8_lossy(&page.bytes);
+        assert_eq!(page.status, 200, "{html}");
+        assert!(html.contains("<code>get_evidence</code>"), "{html}");
+        assert!(!html.contains("· problem"), "{html}");
+
+        // One request keeps the place. The others were told so at once.
+        assert_eq!(server.waiting().await, 1);
+        let mut running = Vec::new();
+        for (request, tenant) in totals.into_iter().zip([TOTALS_A, TOTALS_A, TOTALS_B]) {
+            if request.is_finished() {
+                let reply = request.await.unwrap();
+                TotalsServer::assert_unavailable(&reply, "already running", "place taken");
+            } else {
+                running.push((request, tenant));
+            }
+        }
+        assert_eq!(running.len(), 1, "requests that hold the place");
+        assert_eq!(server.outcomes("busy"), 2);
+
+        held.rollback().await.unwrap();
+        let (request, tenant) = running.pop().unwrap();
+        let reply = tokio::time::timeout(PROMPT, request)
+            .await
+            .unwrap()
+            .unwrap();
+        TotalsServer::assert_exact(&reply, tenant, "the request with the place");
+        for tenant in [TOTALS_A, TOTALS_B] {
+            let reply = server.prompt(tenant, TOTALS_PATH, "afterwards").await;
+            TotalsServer::assert_exact(&reply, tenant, "afterwards");
+        }
+        assert_eq!(server.outcomes("completed"), 3);
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: one tenant's running query makes the other tenant's
+/// totals unavailable, never wrong, and each tenant then reads its own.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_of_two_tenants_take_turns_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, enabled()).await;
+        for (first, second) in [(TOTALS_A, TOTALS_B), (TOTALS_B, TOTALS_A)] {
+            let held = server.hold_history().await;
+            let running = server.load(first, TOTALS_PATH);
+            server.until_waiting(1, first).await;
+            for view_only in [false, true] {
+                let headers: &[(&str, &str)] = if view_only {
+                    &[(crate::dashboard::VIEW_ONLY_HEADER, "1")]
+                } else {
+                    &[]
+                };
+                let request = send_at(
+                    &server.router,
+                    TOTALS_PATH,
+                    "GET",
+                    Some(second),
+                    headers,
+                    Vec::new(),
+                );
+                let refused = tokio::time::timeout(PROMPT, request)
+                    .await
+                    .unwrap_or_else(|_| panic!("{second} waited for {first}"));
+                TotalsServer::assert_unavailable(&refused, "already running", second);
+                let html = String::from_utf8_lossy(&refused.bytes);
+                assert!(!html.contains(first), "{second} sees {first}: {html}");
+            }
+            held.rollback().await.unwrap();
+            let reply = tokio::time::timeout(PROMPT, running)
+                .await
+                .unwrap()
+                .unwrap();
+            TotalsServer::assert_exact(&reply, first, "the running request");
+            let reply = server.prompt(second, TOTALS_PATH, "its turn").await;
+            TotalsServer::assert_exact(&reply, second, "its turn");
+        }
+    })
+    .await;
+}
+
+fn totals_limit(secs: u64) -> McpSettings {
+    McpSettings {
+        whole_table_reads_timeout_secs: secs,
+        ..enabled()
+    }
+}
+
+/// UX13 over PostgreSQL: a totals query ends at its time limit, the page says
+/// so, and neither the place nor the limit stays behind.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_end_at_their_time_limit_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, totals_limit(1)).await;
+        let held = server.hold_history().await;
+        // Twice: the first one must give the place back.
+        for when in ["first", "second"] {
+            let reply = server.prompt(TOTALS_A, TOTALS_PATH, when).await;
+            TotalsServer::assert_unavailable(&reply, "time limit", when);
+            assert_eq!(reply.headers["retry-after"], "1", "{when}");
+            assert_eq!(server.waiting().await, 0, "{when}: the query still runs");
+        }
+        assert_eq!(server.outcomes("timeout"), 2);
+        held.rollback().await.unwrap();
+
+        // Every connection of the pool, the one that ran the query included.
+        let pool = server.state.pg_pool().unwrap();
+        let mut connections = Vec::new();
+        for _ in 0..3 {
+            let mut conn = pool.acquire().await.unwrap();
+            let limit: String = sqlx::query_scalar("SHOW statement_timeout")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+            assert_eq!(limit, "0", "a pooled connection kept the time limit");
+            connections.push(conn);
+        }
+        drop(connections);
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "afterwards").await;
+        TotalsServer::assert_exact(&reply, TOTALS_A, "afterwards");
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: the database itself ends the query. With every other
+/// connection in use Server cannot ask for that, and the query's connection
+/// must still come back usable.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_time_limit_needs_no_second_connection_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 2, totals_limit(1)).await;
+        let pool = server.state.pg_pool().unwrap().clone();
+        // Open both connections, then keep one of them in use.
+        let (used, spare) = (pool.acquire().await.unwrap(), pool.acquire().await.unwrap());
+        drop(spare);
+        let backends = || async {
+            sqlx::query_scalar::<_, Vec<i32>>(
+                "SELECT array_agg(pid ORDER BY pid) FROM pg_stat_activity
+                  WHERE datname = current_database() AND pid <> pg_backend_pid()
+                    AND client_port IS NOT NULL",
+            )
+            .fetch_one(&server.observer)
+            .await
+            .unwrap()
+        };
+        let held = server.hold_history().await;
+        let before = backends().await;
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "pool in use").await;
+        TotalsServer::assert_unavailable(&reply, "time limit", "pool in use");
+        held.rollback().await.unwrap();
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "afterwards").await;
+        TotalsServer::assert_exact(&reply, TOTALS_A, "afterwards");
+        assert_eq!(backends().await, before, "the connection was replaced");
+        drop(used);
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: when every shared connection stays in use, the totals
+/// page says so instead of waiting for one, and gives the place back.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_do_not_wait_for_a_busy_pool_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 2, enabled()).await;
+        let pool = server.state.pg_pool().unwrap();
+        let used = [pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "no connection").await;
+        TotalsServer::assert_unavailable(
+            &reply,
+            "database connections are in use",
+            "no connection",
+        );
+        assert_eq!(server.outcomes("no-connection"), 1);
+        drop(used);
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "afterwards").await;
+        TotalsServer::assert_exact(&reply, TOTALS_A, "afterwards");
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: a stricter `statement_timeout` of the database wins.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_keep_a_stricter_database_limit_over_postgres() {
+    with_totals_database(|url| async move {
+        drop(TotalsServer::start(&url, 2, enabled()).await);
+        let name = reqwest::Url::parse(&url).unwrap().path()[1..].to_string();
+        let admin = sqlx::PgPool::connect(&url).await.unwrap();
+        sqlx::query(&format!(
+            "ALTER DATABASE {name} SET statement_timeout = '3s'"
+        ))
+        .execute(&admin)
+        .await
+        .unwrap();
+        let server = TotalsServer::start(&url, 2, totals_limit(300)).await;
+        let held = server.hold_history().await;
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "stricter limit").await;
+        TotalsServer::assert_unavailable(&reply, "time limit", "stricter limit");
+        held.rollback().await.unwrap();
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL, through a real socket: a client that leaves ends its
+/// query at once, and the next request gets the place.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_stop_when_the_client_leaves_over_postgres() {
+    use tokio::io::AsyncWriteExt as _;
+
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, totals_limit(300)).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = server.router.clone();
+        let _serving = Abort(tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap()
+        }));
+
+        let held = server.hold_history().await;
+        for visit in 1..=4 {
+            let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+            client
+                .write_all(
+                    format!(
+                        "GET {TOTALS_PATH} HTTP/1.1\r\nhost: {address}\r\n\
+                         authorization: Bearer {TOTALS_A}\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            server.until_waiting(1, &format!("visit {visit}")).await;
+            drop(client);
+            server
+                .until_waiting(0, &format!("visit {visit}, client gone"))
+                .await;
+        }
+        // The reload that follows a client that left at the same moment.
+        let left = server.load(TOTALS_A, TOTALS_PATH);
+        server.until_waiting(1, "before the reload").await;
+        left.abort();
+        let reloaded = server.load(TOTALS_A, TOTALS_PATH);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(!reloaded.is_finished(), "the reload was refused");
+        server.until_waiting(1, "the reload").await;
+        held.rollback().await.unwrap();
+        let reply = tokio::time::timeout(PROMPT, reloaded)
+            .await
+            .unwrap()
+            .unwrap();
+        TotalsServer::assert_exact(&reply, TOTALS_A, "the reload");
+        assert_eq!(server.outcomes("abandoned"), 5);
+        assert_eq!(server.outcomes("busy"), 0);
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: while the query of a client that left still runs, its
+/// place stays taken. Otherwise reloads could use every connection. Here no
+/// connection is free to stop it, so it ends at its time limit.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_place_follows_the_query_and_not_the_client_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, totals_limit(4)).await;
+        let pool = server.state.pg_pool().unwrap();
+        let held = server.hold_history().await;
+        let left = server.load(TOTALS_A, TOTALS_PATH);
+        server.until_waiting(1, "the first request").await;
+        let used = [pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
+        left.abort();
+        for _ in 0..3 {
+            let reply = server
+                .prompt(TOTALS_B, TOTALS_PATH, "query still runs")
+                .await;
+            assert_eq!(server.waiting().await, 1, "one query, whoever left");
+            TotalsServer::assert_unavailable(&reply, "already running", "query still runs");
+        }
+        server.until_waiting(0, "at the time limit").await;
+        drop(used);
+        held.rollback().await.unwrap();
+        let reply = server.prompt(TOTALS_B, TOTALS_PATH, "afterwards").await;
+        TotalsServer::assert_exact(&reply, TOTALS_B, "afterwards");
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: a failed read gives the place back every time, keeps
+/// its notice and is not remembered.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_failed_totals_give_the_place_back_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, enabled()).await;
+        sqlx::query("ALTER TABLE evidence_access RENAME TO evidence_access_away")
+            .execute(&server.observer)
+            .await
+            .unwrap();
+        for when in ["first", "second", "third"] {
+            let reply = server.prompt(TOTALS_A, TOTALS_PATH, when).await;
+            let html = String::from_utf8_lossy(&reply.bytes);
+            assert_eq!(reply.status, 200, "{when}: {html}");
+            assert!(html.contains("· problem"), "{when}: {html}");
+            assert!(!html.contains("<td>"), "{when}: {html}");
+            assert!(!html.contains("already running"), "{when}: {html}");
+        }
+        assert_eq!(server.outcomes("failed"), 3);
+        sqlx::query("ALTER TABLE evidence_access_away RENAME TO evidence_access")
+            .execute(&server.observer)
+            .await
+            .unwrap();
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "afterwards").await;
+        TotalsServer::assert_exact(&reply, TOTALS_A, "afterwards");
+    })
+    .await;
+}
+/// UX13 over PostgreSQL: full migration chain from 0001 through 0104 in an
+/// isolated database with populated rows, upgrade to 0105, replay 0105,
+/// verify pre-0105 rows unchanged, write with both old and new statements,
+/// and verify `summary_for_tenant`.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_full_chain_upgrade_0104_to_0105_over_postgres() {
+    let url = required_database();
+    let admin_pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let db_name = format!("ux13_upgrade_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {db_name}"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    let mut db_url = reqwest::Url::parse(&url).unwrap();
+    db_url.set_path(&db_name);
+    let result = tokio::spawn(check_ux13_full_chain_upgrade(db_url.to_string())).await;
+    sqlx::query(&format!("DROP DATABASE {db_name} WITH (FORCE)"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    result.unwrap();
+}
+
+async fn check_ux13_full_chain_upgrade(url: String) {
+    use crate::evidence_reads::{summary_for_tenant, TableSizeClass};
+    use sqlx::migrate::Migrator;
+
+    const TENANT: &str = "ux13-upgrade-tenant";
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../munarium-store-pg/migrations");
+    // Stop each run at its version, so later migrations do not change this test.
+    let mut to_104 = Migrator::new(path.as_path()).await.unwrap();
+    to_104.migrations.to_mut().retain(|m| m.version <= 104);
+    let mut to_105 = Migrator::new(path.as_path()).await.unwrap();
+    to_105.migrations.to_mut().retain(|m| m.version <= 105);
+
+    to_104.run(&pool).await.unwrap();
+    let pre_ver: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(pre_ver, 104);
+
+    // Populate pre-0105 rows using only pre-0105 columns.
+    sqlx::raw_sql(
+        "INSERT INTO evidence_artifacts
+            (tenant_id, evidence_id, state, manifest, domain_key, logical_result_hash,
+             artifact_hash, bytes_len, media_type, kind, access_level, compartments, blob_path)
+         VALUES
+            ('ux13-upgrade-tenant', 'ev-pre', 'committed', '{}'::jsonb, 'dk-pre',
+             'sha256:pre-logical', 'sha256:pre-artifact', 42, 'text/csv; charset=utf-8',
+             'table', 0, '{}', 'evidence/ev-pre');
+         INSERT INTO evidence_access
+            (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome)
+         VALUES
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-pre', 'rows', 0, 1, 'ok'),
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-pre', 'rows', 1, 1, 'ok');
+         INSERT INTO mcp_invocations
+            (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
+             form, instance_id, outcome, outcome_status)
+         VALUES
+            ('mci-pre-0', 'ux13-upgrade-tenant', 'reader-pre', 'tok-pre', 'req-pre-0',
+             'get_evidence', '2026-07-28', 'read', 'inst-old', 'completed', 200),
+            ('mci-pre-1', 'ux13-upgrade-tenant', 'reader-pre', 'tok-pre', 'req-pre-1',
+             'get_evidence', '2026-07-28', 'read', 'inst-old', 'completed', 200);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let snapshot = |upgraded: bool| {
+        let pool = &pool;
+        async move {
+            let artifacts: Vec<Value> = sqlx::query_scalar(
+                "SELECT to_jsonb(e) FROM evidence_artifacts e ORDER BY evidence_id",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            let acc_drop = if upgraded {
+                " - 'mcp_invocation_id'"
+            } else {
+                ""
+            };
+            let accesses: Vec<Value> = sqlx::query_scalar(&format!(
+                "SELECT to_jsonb(a){acc_drop} FROM evidence_access a ORDER BY row_from, uid"
+            ))
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            let inv_drop = if upgraded {
+                " - 'evidence_table_rows'"
+            } else {
+                ""
+            };
+            let calls: Vec<Value> = sqlx::query_scalar(&format!(
+                "SELECT to_jsonb(i){inv_drop} FROM mcp_invocations i ORDER BY invocation_id"
+            ))
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            (artifacts, accesses, calls)
+        }
+    };
+    let before = snapshot(false).await;
+    assert_eq!((before.0.len(), before.1.len(), before.2.len()), (1, 2, 2));
+
+    // Upgrade to 0105, then replay both the migrator and the 0105 DDL.
+    to_105.run(&pool).await.unwrap();
+    to_105.run(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../munarium-store-pg/migrations/0105_evidence_read_measurement.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let post_ver: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(post_ver, 105);
+    let applied_105: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version = 105 AND success")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(applied_105, 1);
+
+    assert_eq!(snapshot(true).await, before);
+    let acc_nulls: (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(mcp_invocation_id) FROM evidence_access")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(acc_nulls, (2, 0));
+    let inv_nulls: (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(evidence_table_rows) FROM mcp_invocations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(inv_nulls, (2, 0));
+
+    // Write post-upgrade rows with both old-writer statements (omitting the new
+    // columns) and new-writer statements (populating both new columns).
+    sqlx::raw_sql(
+        "INSERT INTO evidence_access
+            (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome)
+         VALUES
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-old-post', 'rows', 0, 2, 'ok');
+         INSERT INTO mcp_invocations
+            (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
+             form, instance_id, outcome, outcome_status)
+         VALUES
+            ('mci-old-post', 'ux13-upgrade-tenant', 'reader-old-post', 'tok-old-post',
+             'req-old-post', 'get_evidence', '2026-07-28', 'read', 'inst-old', 'completed', 200);
+         INSERT INTO mcp_invocations
+            (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
+             form, instance_id, outcome, outcome_status, evidence_table_rows)
+         VALUES
+            ('mci-new-0', 'ux13-upgrade-tenant', 'reader-new', 'tok-new', 'req-new-0',
+             'get_evidence', '2026-07-28', 'read', 'inst-new', 'completed', 200, 2),
+            ('mci-new-1', 'ux13-upgrade-tenant', 'reader-new', 'tok-new', 'req-new-1',
+             'get_evidence', '2026-07-28', 'read', 'inst-new', 'completed', 200, 2),
+            ('mci-part-0', 'ux13-upgrade-tenant', 'reader-part', 'tok-part', 'req-part-0',
+             'get_evidence', '2026-07-28', 'read', 'inst-new', 'completed', 200, 2);
+         INSERT INTO evidence_access
+            (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome, mcp_invocation_id)
+         VALUES
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-new', 'rows', 1, 1, 'ok', 'mci-new-1'),
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-new', 'rows', 0, 1, 'ok', 'mci-new-0'),
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-part', 'rows', 0, 1, 'ok', 'mci-part-0');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let state = AppState::new_with_mcp(config(Some(url), TENANT, "ux13-upg"), enabled())
+        .await
+        .unwrap();
+    let summary = summary_for_tenant(&state, TENANT).await.unwrap();
+    assert_eq!(summary.total, 1, "{summary:?}");
+    assert_eq!(summary.count_for(TableSizeClass::UpTo100), 1, "{summary:?}");
+    for class in TableSizeClass::ALL {
+        if class != TableSizeClass::UpTo100 {
+            assert_eq!(summary.count_for(class), 0, "{class:?}: {summary:?}");
+        }
+    }
+    assert_eq!(summary.unlinked_row_reads, 3, "{summary:?}");
+
+    drop(state);
+    pool.close().await;
 }
 
 /// Session authority (§5.1) and A1-T1's resource rows: another user, a
@@ -5527,6 +7171,7 @@ async fn tool_sets_pg_admission_audit_in_flight_pin_and_cross_set_recovery() {
         &caller,
         &pinned,
         crate::mcp::Revision::Modern,
+        &json!(1),
         "req-pin-v1",
         &json!({
             "name": "search",

@@ -319,6 +319,8 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/audit?errors=1"),
         Case::page("/admin/findings"),
         Case::page("/admin/mcp"),
+        Case::page("/admin/mcp/whole-table-reads"),
+        Case::page("/admin/mcp/whole-table-reads").view(),
         Case::page("/admin/mcp/tool-sets").expect(&["ok"]),
         Case::page("/admin/console-sessions"),
         Case::page("/admin/console-actions").expect(&["empty"]),

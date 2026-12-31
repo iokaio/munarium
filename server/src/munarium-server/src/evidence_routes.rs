@@ -132,11 +132,15 @@ pub async fn get_manifest(
     Path(evidence_id): Path<String>,
     headers: HeaderMap,
     uid: Option<axum::Extension<crate::middleware::Uid>>,
+    mcp: Option<axum::Extension<crate::mcp::McpInner>>,
 ) -> ApiResult<Json<dto::EvidenceManifestResponse>> {
     let uid = uid_or_anonymous(uid.as_ref());
     let access = evidence_api::evidence_read_access(&state, &headers, &uid).await?;
+    let invocation_id = mcp
+        .as_ref()
+        .map(|axum::Extension(m)| m.invocation_id.as_str());
     Ok(Json(
-        evidence_api::op_get_manifest(&state, &access, &evidence_id).await?,
+        evidence_api::op_get_manifest(&state, &access, &evidence_id, invocation_id).await?,
     ))
 }
 
@@ -170,9 +174,13 @@ pub async fn get_rows(
     Query(q): Query<RowParams>,
     headers: HeaderMap,
     uid: Option<axum::Extension<crate::middleware::Uid>>,
+    mcp: Option<axum::Extension<crate::mcp::McpInner>>,
 ) -> ApiResult<Json<dto::EvidenceRowsResponse>> {
     let uid = uid_or_anonymous(uid.as_ref());
     let access = evidence_api::evidence_read_access(&state, &headers, &uid).await?;
+    let invocation_id = mcp
+        .as_ref()
+        .map(|axum::Extension(m)| m.invocation_id.as_str());
     Ok(Json(
         evidence_api::op_get_rows(
             &state,
@@ -180,6 +188,7 @@ pub async fn get_rows(
             &evidence_id,
             q.from.unwrap_or(0),
             q.limit.unwrap_or_else(evidence_api::default_row_limit),
+            invocation_id,
         )
         .await?,
     ))
@@ -1529,6 +1538,7 @@ mod tests {
                     row_limit: Some(1),
                     outcome: "ok".into(),
                     at: "2026-12-27T00:00:00Z".into(),
+                    mcp_invocation_id: None,
                 })
                 .await
                 .unwrap();
@@ -1557,6 +1567,267 @@ mod tests {
         )
         .await;
         assert_eq!(capped_accesses["accesses"].as_array().unwrap().len(), 1000);
+    }
+
+    /// UX13: every audited read names the MCP call that made it, refused reads
+    /// included. A native REST or gRPC read names none, and the invocation id
+    /// never comes from the wire.
+    #[tokio::test]
+    async fn an_evidence_access_names_the_mcp_call_that_made_it() {
+        use munarium_proto::mmp::v1::{
+            server_api_service_server::ServerApiService, ServerApiRequest,
+        };
+        let st = state().await;
+        let id = seal_inline(&st, 2, &["fin"]).await;
+        let reader = token(5, &["fin"], &["mcp", "evidence_read"]);
+        let below = token(1, &[], &["mcp", "evidence_read"]);
+        let path = format!("/v1/evidence/{id}/rows");
+
+        for (tok, invocation, input, status) in [
+            (
+                &reader,
+                "mci-manifest",
+                serde_json::json!({"evidence_id": id}),
+                200,
+            ),
+            (
+                &reader,
+                "mci-rows",
+                serde_json::json!({"evidence_id": id, "rows": {"cursor": 0, "limit": 2}}),
+                200,
+            ),
+            (
+                &below,
+                "mci-refused",
+                serde_json::json!({"evidence_id": id, "rows": {}}),
+                403,
+            ),
+        ] {
+            let headers = get(&path, tok).headers().clone();
+            assert_eq!(
+                crate::mcp_tools::evidence_dispatch_for_test(
+                    st.clone(),
+                    &headers,
+                    invocation,
+                    input,
+                    crate::mcp::Revision::Modern,
+                    &serde_json::json!(1),
+                )
+                .await
+                .0
+                .http_status,
+                Some(status),
+                "{invocation}"
+            );
+        }
+
+        let mut native = get(&path, &reader);
+        native
+            .headers_mut()
+            .insert("mcp-invocation-id", "mci-from-the-wire".parse().unwrap());
+        let native = crate::rest::router(st.clone())
+            .oneshot(native)
+            .await
+            .unwrap();
+        assert_eq!(native.status(), axum::http::StatusCode::OK);
+        let mut bridge = tonic::Request::new(ServerApiRequest {
+            path_parameters: [("evidence_id".into(), id.clone())].into_iter().collect(),
+            ..Default::default()
+        });
+        bridge
+            .metadata_mut()
+            .insert("authorization", format!("Bearer {reader}").parse().unwrap());
+        bridge
+            .metadata_mut()
+            .insert("munarium-uid", "matrix".parse().unwrap());
+        crate::grpc_api::ServerApiSvc::new(st.clone())
+            .get_rows(bridge)
+            .await
+            .unwrap();
+
+        let mut accesses = st
+            .evidence()
+            .accesses("tenant-default", &id, 10)
+            .await
+            .unwrap();
+        accesses.reverse(); // oldest first
+        let linked: Vec<_> = accesses
+            .iter()
+            .map(|a| {
+                let link = serde_json::to_value(a).unwrap()["mcp_invocation_id"].clone();
+                (a.kind.as_str(), a.outcome.as_str(), link)
+            })
+            .collect();
+        assert_eq!(
+            linked,
+            [
+                ("manifest", "ok", serde_json::json!("mci-manifest")),
+                ("rows", "ok", serde_json::json!("mci-rows")),
+                ("rows", "denied", serde_json::json!("mci-refused")),
+                ("rows", "ok", serde_json::Value::Null),
+                ("rows", "ok", serde_json::Value::Null),
+            ]
+        );
+    }
+
+    /// UX13: the recorded outcome carries the table's verified row total only
+    /// when a row page fit in the response. A page over the reply
+    /// bound is still `completed`, so the outcome alone cannot tell them apart.
+    #[tokio::test]
+    async fn only_a_delivered_row_page_records_the_verified_table_rows() {
+        let with_bound = |result_max_bytes| async move {
+            AppState::new_with_mcp(
+                test_config(),
+                crate::mcp::McpSettings {
+                    enabled: true,
+                    result_max_bytes,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+        };
+        let default = crate::mcp::DEFAULT_RESULT_MAX_BYTES;
+        let reader = token(5, &["fin"], &["mcp", "evidence_read"]);
+        let below = token(1, &[], &["mcp", "evidence_read"]);
+        let one_row = serde_json::json!({"cursor": 1, "limit": 1});
+        let past_end = serde_json::json!({"cursor": 9, "limit": 1});
+
+        // The manifest declares 7 rows; the sealed file holds 2.
+        for (case, bound, tok, rows, outcome, status, table_rows) in [
+            (
+                "page",
+                default,
+                &reader,
+                Some(&one_row),
+                "completed",
+                200,
+                Some(2),
+            ),
+            (
+                "page past the end",
+                default,
+                &reader,
+                Some(&past_end),
+                "completed",
+                200,
+                Some(2),
+            ),
+            ("manifest", default, &reader, None, "completed", 200, None),
+            (
+                "refused",
+                default,
+                &below,
+                Some(&one_row),
+                "refused",
+                403,
+                None,
+            ),
+            // Over the bound once wrapped as a tool result, and over it in the
+            // native body already.
+            (
+                "oversized result",
+                1_100,
+                &reader,
+                Some(&one_row),
+                "completed",
+                200,
+                None,
+            ),
+            (
+                "oversized body",
+                16,
+                &reader,
+                Some(&one_row),
+                "completed",
+                200,
+                None,
+            ),
+        ] {
+            let st = with_bound(bound).await;
+            let mut declared = manifest(2, &["fin"]);
+            declared["identity"]["rows"] = serde_json::json!(7);
+            let sealed = body_json(
+                crate::rest::router(st.clone())
+                    .oneshot(post_seal(
+                        &evidence_token(5, &["fin"]),
+                        seal_body(declared, Some(CSV.as_bytes())),
+                    ))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            let mut input = serde_json::json!({"evidence_id": sealed["evidence_id"]});
+            if let Some(rows) = rows {
+                input["rows"] = rows.clone();
+            }
+            let headers = get("/mcp", tok).headers().clone();
+            let (recorded, _) = crate::mcp_tools::evidence_dispatch_for_test(
+                st,
+                &headers,
+                "mci-bound",
+                input,
+                crate::mcp::Revision::Modern,
+                &serde_json::json!(1),
+            )
+            .await;
+            assert_eq!(recorded.outcome, outcome, "{case}");
+            assert_eq!(recorded.http_status, Some(status), "{case}");
+            assert_eq!(recorded.evidence_table_rows, table_rows, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn evidence_page_counts_only_when_the_final_rpc_reply_fits() {
+        use crate::mcp::{McpSettings, Revision};
+        let st = AppState::new_with_mcp(
+            test_config(),
+            McpSettings {
+                enabled: true,
+                result_max_bytes: 4096,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let id = seal_inline(&st, 2, &["fin"]).await;
+        let reader = token(5, &["fin"], &["mcp", "evidence_read"]);
+        let headers = get("/mcp", &reader).headers().clone();
+        let input = serde_json::json!({"evidence_id": id, "rows": {"cursor": 0, "limit": 2}});
+        for revision in [Revision::Legacy, Revision::Modern] {
+            let dispatch = |rpc_id| {
+                let st = st.clone();
+                let headers = headers.clone();
+                let input = input.clone();
+                async move {
+                    crate::mcp_tools::evidence_dispatch_for_test(
+                        st,
+                        &headers,
+                        "mci-final",
+                        input,
+                        revision,
+                        &rpc_id,
+                    )
+                    .await
+                }
+            };
+            let (record, reply) = dispatch(serde_json::json!("")).await;
+            assert_eq!(record.evidence_table_rows, Some(2));
+            assert!(!reply.too_large);
+            let room = 4096 - reply.bytes.len();
+            let (record, reply) = dispatch(serde_json::json!("a".repeat(room))).await;
+            assert_eq!(reply.bytes.len(), 4096);
+            assert!(!reply.too_large);
+            assert_eq!(record.evidence_table_rows, Some(2));
+
+            // A newline takes two bytes in JSON, putting the reply one byte over.
+            let (record, reply) = dispatch(serde_json::json!("a".repeat(room - 1) + "\n")).await;
+            assert!(reply.too_large);
+            assert_eq!(reply.body["error"]["code"], -32600);
+            assert_eq!(record.outcome, "completed");
+            assert!(record.result_too_large);
+            assert_eq!(record.evidence_table_rows, None);
+        }
     }
 
     #[tokio::test]

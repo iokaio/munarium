@@ -95,6 +95,7 @@ audit store (A6).
 | `MUNARIUM_MCP_AUDIT_DEADLINE_MS` | `2000` | How long a tool call waits for its durable admission commit to be acknowledged before refusing. |
 | `MUNARIUM_MCP_CALL_DEADLINE_SECS` | `300` | Bound on one admitted tool's execution. A keyed outcome still missing after it reads `unknown`. |
 | `MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS` | `86400` | Longest operation-key lifetime accepted, judged on the database clock. Must exceed the call deadline. |
+| `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS` | `15` | Time limit of the query behind the [exact whole-table totals](#whole-table-evidence-reads) page, 1 to 300. A stricter `statement_timeout` of the database or its role still applies. |
 | `MUNARIUM_TOKEN_TTL_SECS` (existing) | `3600` | Default lifetime of newly issued capability tokens (A7). Unchanged. |
 
 Every value is validated at startup whether or not the endpoint is enabled.
@@ -339,6 +340,16 @@ The durable record is `mcp_invocations`. The native `rest` and `grpc` capture
 is unchanged, and the in-process dispatch behind a tool is neither admitted nor
 recorded a second time.
 
+Migration `0105_evidence_read_measurement.sql` adds two nullable columns for
+whole-table evidence read measurement: `evidence_access.mcp_invocation_id`
+links each evidence read performed through MCP `get_evidence` to its
+`mcp_invocations` row, and `mcp_invocations.evidence_table_rows` records the
+verified CSV row count for any kind of evidence when the final row-page reply
+fits within `MUNARIUM_MCP_RESULT_MAX_BYTES`. Only artifacts of kind `table`
+contribute to whole-table coverage. Both columns are `NULL` on rows written before
+migration `0105` or by older replicas, and `mcp_invocation_id` is `NULL` on
+direct native REST and gRPC reads.
+
 ## Generation: opt-in and allowances (A2, A8, A9)
 
 No MCP tool call reaches a model unless **all** of these hold:
@@ -495,13 +506,78 @@ reranking spend as `enrolled_inference: "not_correlated"`.
 `/admin/mcp` (access and audit group) shows, for the signed-in tenant: whether
 this replica serves MCP and with which forms; tool calls by tool over 24 hours
 with completed, refused and unknown counts; keyed operations whose outcome is
-unknown; the newest invocations with their linkage; and the unrevoked tokens
-carrying `mcp`, each with the standard revocation review. It adds no action of
-its own, and every count on it is the tenant's own. This replica's
+unknown; the newest invocations with their linkage; a link to the exact
+[whole-table evidence reads](#whole-table-evidence-reads); and the unrevoked
+tokens carrying `mcp`, each with the standard revocation review. It adds no
+action of its own, and every count on it is the tenant's own. This replica's
 audit-admission refusals, MCP load shedding and native interaction-record
 drops are process counters across every tenant, so they are on the
 replica-scoped `/admin/health` page, labelled as such. The traffic and usage
 pages accept the `mcp` plane.
+
+### Whole-table evidence reads
+
+The page at `/admin/mcp/whole-table-reads` counts how often one capability
+token was sent every row of one sealed table artifact through MCP
+`get_evidence`. Open it from the **Whole-table evidence reads** card on
+`/admin/mcp`; **Back to MCP** returns there. Each `(token, table)` pair for
+the signed-in tenant counts at most once, regardless of how many pages,
+overlaps or repeated reads it made.
+Pages read with different tokens, from different tables or in different tenants
+never combine; pages read by the same token through different MCP tool sets do.
+An empty table (`0` rows) counts when `get_evidence` sent a page starting at
+row `0`.
+
+Server counts a page as sent when the complete JSON-RPC reply, including
+the request ID and protocol metadata, fits within `MUNARIUM_MCP_RESULT_MAX_BYTES`.
+This does not confirm client receipt. A page replaced by a size error leaves
+`evidence_table_rows` unset and contributes no coverage.
+The page breaks the total into seven table-size classes (`0`,
+`1-100`, `101-1,000`, `1,001-10,000`, `10,001-100,000`, `100,001-1,000,000`
+and `over 1,000,000`) using the verified row count of the sealed CSV file, not
+the count declared in the manifest.
+
+**Row accesses with no recorded MCP call** counts `rows` entries in
+`evidence_access` with outcome `ok` and no matching `mcp_invocations` row.
+Server records access before checking the media type and content. This count
+includes all evidence kinds, even requests that later failed to return rows.
+It groups native REST and gRPC requests, records from before migration `0105`
+or from older replicas, and requests whose MCP call record was deleted.
+None contributes to whole-table coverage.
+
+Each visit to the page joins and orders all retained, allowed row accesses
+for the signed-in tenant. There is no time window or row limit, so the page
+takes longer to load as the tenant's access history grows. `/admin/mcp` does
+not run this query: its activity and token tables load without waiting for
+it, and its card shows no count because nothing has been read. If the totals
+cannot be read, the page gives the reason and shows no count. A `0` on the
+page is a measured zero.
+
+The query uses one connection of the pool that all requests of the replica
+share (`MUNARIUM_DB_MAX_CONNS`), so Server bounds it:
+
+- Each Server process runs one totals query at a time, for all tenants
+  together.
+- PostgreSQL stops the query after
+  `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS`, 15 seconds by default. The
+  limit applies to that query only.
+- Closing or reloading the page stops its query.
+
+When another totals query is running, no shared connection becomes free within
+two seconds, or the query reaches its time limit, the page answers with 503
+and `Retry-After: 1`. It says that exact totals are unavailable, gives the
+reason and a link to try again, and shows no count. On the test workstation
+the query took about four seconds for one million row accesses of one tenant.
+Raise the limit if a tenant with a longer history repeatedly reaches it.
+
+The totals can undercount. Pages sent before migration `0105` or by an older
+replica count only if an upgraded replica sends those rows again.
+Recording outcomes on `mcp_invocations` is best effort. Deleting
+`mcp_invocations` rows removes those reads from the whole-table total. The
+page reports aggregate counts only — never token IDs, `uid`s, evidence IDs or
+row content — and the measurement adds no public API field or SDK change. The
+totals are not in the Prometheus metrics;
+`munarium_mcp_whole_table_totals_total` counts only how requests for them ended.
 
 ## Metrics
 
@@ -513,6 +589,7 @@ pages accept the `mcp` plane.
 | `munarium_mcp_admissions_total` | `tool`, `form` |
 | `munarium_mcp_audit_refusals_total` | `reason`: `no-durable-store`, `store-error`, `deadline`, `lost-ack` |
 | `munarium_mcp_dispatches_total` | `tool` |
+| `munarium_mcp_whole_table_totals_total` | `outcome` of a request for the [exact whole-table totals](#whole-table-evidence-reads): `completed`, `busy`, `no-connection`, `timeout`, `abandoned` (the client left) or `failed`. Every outcome except `completed` is also logged as a warning |
 
 MCP requests are also counted in `munarium_admission_total{plane="rest"}` and
 shed with 503 `overloaded` like REST.

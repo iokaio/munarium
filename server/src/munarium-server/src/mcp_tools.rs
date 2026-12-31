@@ -629,6 +629,45 @@ fn evidence_mcp_plan_accepts_the_larger_explicit_row_limit() {
     assert!(plan(spec, invalid.as_object().unwrap()).is_err());
 }
 
+/// Dispatch and finish `get_evidence` in memory under a chosen invocation id
+/// and return the recorded outcome and final reply. Durable admission needs the
+/// PostgreSQL tests.
+#[cfg(test)]
+pub(crate) async fn evidence_dispatch_for_test(
+    state: Arc<AppState>,
+    headers: &axum::http::HeaderMap,
+    invocation_id: &str,
+    input: Value,
+    revision: Revision,
+    rpc_id: &Value,
+) -> (crate::mcp_store::Outcome, crate::mcp::FinalizedRpc) {
+    let caller = crate::mcp::entry(&state, headers).await.unwrap();
+    let service = McpService {
+        inner: crate::rest::router_without_mcp(state.clone()),
+        state: state.clone(),
+    };
+    let args = input.as_object().unwrap();
+    let spec = find("get_evidence").unwrap();
+    let plan = plan(spec, args).unwrap();
+    let mut session = None;
+    let outcome =
+        dispatch_action(&service, &caller, invocation_id, &plan, args, &mut session).await;
+    let rec = Record {
+        state: &state,
+        caller: &caller,
+        tool: spec.name,
+        action: plan.action.audit_name(),
+        request_id: "request",
+        revision,
+        rpc_id,
+        started: std::time::Instant::now(),
+    };
+    let result = finish_execution(&state, spec, invocation_id, false, session, outcome, &rec).await;
+    let recorded = state.mcp.faults.last_outcome.lock().unwrap().take();
+    let reply = crate::mcp::finalize_rpc_response(&state, revision, "tools/call", rpc_id, result);
+    (recorded.expect("get_evidence recorded no outcome"), reply)
+}
+
 /// Exercise the MCP evidence route and projection in memory. Durable
 /// admission is covered separately by the PostgreSQL tests.
 #[cfg(test)]
@@ -648,7 +687,7 @@ pub(crate) async fn evidence_projection_for_test(
     let plan = plan(find("get_evidence").unwrap(), args).unwrap();
     let mut session = None;
     let outcome = dispatch_action(&service, &caller, "invocation", &plan, args, &mut session).await;
-    let Dispatched::Projection(page) = outcome else {
+    let Dispatched::Projection { value: page, .. } = outcome else {
         panic!("expected an MCP row projection");
     };
     page
@@ -849,6 +888,9 @@ struct Record<'a> {
     tool: &'static str,
     action: &'static str,
     request_id: &'a str,
+    revision: Revision,
+    // The caller's JSON-RPC id is distinct from our internal request id.
+    rpc_id: &'a Value,
     started: std::time::Instant,
 }
 
@@ -898,6 +940,7 @@ pub async fn call(
     caller: &Caller,
     set: &ResolvedToolSet,
     revision: Revision,
+    rpc_id: &Value,
     request_id: &str,
     params: &Value,
 ) -> Result<Value, RpcFailure> {
@@ -923,6 +966,8 @@ pub async fn call(
         tool: spec.name,
         action: "recover",
         request_id,
+        revision,
+        rpc_id,
         started: std::time::Instant::now(),
     };
     let args: Args = match params.get("arguments") {
@@ -1416,10 +1461,14 @@ async fn dispatch_action(
     if let (Action::EvidenceRows, Dispatched::Http(200, bytes)) = (action, &result) {
         if let Ok(page) = serde_json::from_slice::<munarium_api_types::EvidenceRowsResponse>(bytes)
         {
+            let evidence_table_rows = page.total.and_then(|total| i64::try_from(total).ok());
             let cursor = page.has_more.then(|| page.from + page.rows.len());
             let mut value = json!(page);
             value["next_cursor"] = json!(cursor);
-            return Dispatched::Projection(value);
+            return Dispatched::Projection {
+                value,
+                evidence_table_rows,
+            };
         }
     }
     result
@@ -1455,7 +1504,10 @@ async fn collect_native(service: &McpService, response: axum::response::Response
 
 enum Dispatched {
     Http(i32, Vec<u8>),
-    Projection(Value),
+    Projection {
+        value: Value,
+        evidence_table_rows: Option<i64>,
+    },
     Problem(Value),
     TooLarge(i32),
     Unknown,
@@ -1463,7 +1515,10 @@ enum Dispatched {
 
 fn dedicated(r: Result<Value, crate::error::ApiError>) -> Dispatched {
     match r {
-        Ok(v) => Dispatched::Projection(v),
+        Ok(value) => Dispatched::Projection {
+            value,
+            evidence_table_rows: None,
+        },
         Err(e) => Dispatched::Problem(api_problem(e)),
     }
 }
@@ -1510,11 +1565,15 @@ async fn finish_execution(
             },
             Value::Null,
         ),
-        Dispatched::Projection(v) => (
+        Dispatched::Projection {
+            value: v,
+            evidence_table_rows,
+        } => (
             Outcome {
                 outcome: "completed",
                 http_status: Some(200),
                 session_id: arg_session,
+                evidence_table_rows,
                 ..Default::default()
             },
             structured_result("projection", v),
@@ -1590,9 +1649,23 @@ async fn finish_execution(
         serialized_len(&value)
     };
     let oversized = size.saturating_add(ENVELOPE) > state.mcp.settings.result_max_bytes;
+    // The encoded id and revision metadata can exceed the fixed headroom.
+    // Exclude such pages from coverage without changing the handler's
+    // JSON-RPC error into a tool error.
+    let page_over_limit = !oversized
+        && record.evidence_table_rows.is_some()
+        && crate::mcp::finalize_rpc_response(
+            state,
+            rec.revision,
+            "tools/call",
+            rec.rpc_id,
+            value.clone(),
+        )
+        .too_large;
     let mut record = record;
-    if oversized {
+    if oversized || page_over_limit {
         record.result_too_large = true;
+        record.evidence_table_rows = None;
     }
     mcp_store::record_outcome(state, invocation_id, keyed, &record).await;
     rec.metric(record.outcome);

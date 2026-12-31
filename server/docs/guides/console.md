@@ -325,7 +325,16 @@ its deployment. [Inference setup](inference-endpoints.md)
   console operations and sign-in activity with the outcome and request
   ID. Use the request ID to find a corresponding Matrix journal entry
   when Matrix provides one.
-- **Gate findings** and **MCP** show recorded gate and MCP activity.
+- **Gate findings** shows recorded gate findings. **MCP** shows recorded
+  MCP activity and active MCP tokens. It links to a separate page,
+  `/admin/mcp/whole-table-reads`, with the tenant's exact
+  [whole-table evidence reads](../ops/mcp.md#whole-table-evidence-reads).
+  That page can take longer to load. Its query uses one of the database
+  connections that all requests of the Server process share, so each process
+  runs one such query at a time and stops it after 15 seconds by default.
+  When that prevents the totals, the page says that exact totals are
+  unavailable and how to try again. It never shows an estimate or a partial
+  count.
 - **Console sessions** shows revocable sessions when the fleet uses
   them. **Operators** compares the Server and Matrix identity and
   tenant resolution. [Console actions report](../api/rest.md#console-actions-report)

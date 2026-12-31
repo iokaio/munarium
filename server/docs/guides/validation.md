@@ -32,7 +32,8 @@ step both ways and checks that every entry script performs this check.
 `-Platform`; new examples use `-Platform`. The default profile clears the test
 database URL for workspace tests and restores the caller's value afterward.
 Database integration functions that return early without a URL are not evidence
-of PostgreSQL coverage. The JSON qualification database tests use explicit
+of PostgreSQL coverage. The `ux13_` tests in `munarium-server` are reported as
+ignored when they are built without the URL. The JSON qualification database tests use explicit
 `--ignored` selection and require a URL rather than returning early.
 
 ## Shared gates and CI inventory

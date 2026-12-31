@@ -27,6 +27,8 @@ pub struct Faults {
     pub fail_session_checkpoint: std::sync::atomic::AtomicBool,
     pub before_session_checkpoint: SessionPause,
     pub before_first_turn: SessionPause,
+    /// The last outcome handed to `record_outcome`, kept without a database.
+    pub last_outcome: std::sync::Mutex<Option<Outcome>>,
 }
 
 /// Signal that the call reached this point and wait for cancellation.
@@ -556,6 +558,9 @@ pub struct Outcome {
     pub turn_ordinal: Option<i32>,
     pub result_bytes: Option<i64>,
     pub result_too_large: bool,
+    /// Verified CSV row total when a page fits the final JSON-RPC reply.
+    /// Only evidence of kind `table` contributes to whole-table coverage.
+    pub evidence_table_rows: Option<i64>,
 }
 
 /// Record the observed outcome on the invocation and, for a keyed execution,
@@ -567,14 +572,21 @@ pub async fn record_outcome(
     keyed: bool,
     o: &Outcome,
 ) {
+    #[cfg(test)]
+    {
+        *state.mcp.faults.last_outcome.lock().unwrap() = Some(o.clone());
+    }
     let Some(pool) = state.pg_pool() else { return };
     if let Err(e) = sqlx::query(
-        "UPDATE mcp_invocations SET outcome = $2, outcome_status = $3, outcome_at = now()
+        "UPDATE mcp_invocations
+            SET outcome = $2, outcome_status = $3, outcome_at = now(),
+                evidence_table_rows = $4
           WHERE invocation_id = $1",
     )
     .bind(invocation_id)
     .bind(o.outcome)
     .bind(o.http_status)
+    .bind(o.evidence_table_rows)
     .execute(pool)
     .await
     {

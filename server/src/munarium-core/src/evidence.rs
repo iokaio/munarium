@@ -632,6 +632,11 @@ pub struct EvidenceAccess {
     /// `ok` | `denied` | `expired` | `on-hold`
     pub outcome: String,
     pub at: String,
+    /// Originating MCP invocation id when the read came through MCP
+    /// `get_evidence`; `None` for direct native REST/gRPC reads and historical
+    /// rows recorded before migration 0105.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_invocation_id: Option<String>,
 }
 
 /// What a seal did. Distinguishing "created" from "replayed" is what lets a

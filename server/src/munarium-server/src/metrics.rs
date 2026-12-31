@@ -76,6 +76,11 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "Provider-reported MCP tokens settled above their reservation estimates.",
     ),
     (
+        "munarium_mcp_whole_table_totals_total",
+        "counter",
+        "Requests for the exact whole-table read totals on the console, by outcome (completed, busy, no-connection, timeout, abandoned, failed).",
+    ),
+    (
         "munarium_build_info",
         "gauge",
         "Build metadata; value is always 1.",

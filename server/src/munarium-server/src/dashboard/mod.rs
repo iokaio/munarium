@@ -2409,6 +2409,10 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         // ClearView §9.3: MCP activity, read-only; revocation is the token
         // review above.
         .route("/admin/mcp", get(mcp::page))
+        .route(
+            mcp::WHOLE_TABLE_READS_PATH,
+            get(mcp::whole_table_reads_page),
+        )
         .merge(mcp_tool_sets::routes())
         .route(
             "/admin/console-sessions/{session_id}/revoke",
@@ -7065,8 +7069,8 @@ spec:
     // -----------------------------------------------------------------------
 
     /// The pages a structural check renders without a database: every
-    /// navigation page, the token issue page, a revocation review, a missing
-    /// shape (the error panel) and the login form.
+    /// navigation page, the token issue page, a revocation review, the
+    /// whole-table totals, a missing shape (the error panel) and the login form.
     fn memory_pages() -> Vec<String> {
         let mut pages: Vec<String> = NAV
             .iter()
@@ -7077,6 +7081,7 @@ spec:
                 "/admin/tokens/issue",
                 "/admin/tokens/tok-x/revoke",
                 "/admin/runs/run-x/steps/0/approve",
+                mcp::WHOLE_TABLE_READS_PATH,
                 "/admin/shapes/nope@9",
                 "/admin/login",
             ]
@@ -9198,6 +9203,106 @@ operators:
             let body = body_string(get(&state, path, Some("m"), false).await).await;
             html_checks::assert_operable(path, &body);
         }
+    }
+
+    /// The totals read a tenant's whole access history, so the MCP page links
+    /// to them and never loads them, nor asks the browser to load them early.
+    /// Its card shows no number and no store notice: nothing was read, and a
+    /// zero would look like a measurement.
+    #[tokio::test]
+    async fn the_mcp_page_links_to_the_whole_table_totals_without_loading_them() {
+        let state = state(static_auth()).await;
+        for view_only in [false, true] {
+            let resp = get(&state, "/admin/mcp", Some("m"), view_only).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            // A `Link` response header can ask the browser to load a page too.
+            assert!(
+                !resp.headers().contains_key(axum::http::header::LINK),
+                "{:?}",
+                resp.headers()
+            );
+            let body = body_string(resp).await;
+            // The link below is the only place the page names the address.
+            assert_eq!(body.matches("whole-table-reads").count(), 1, "{body}");
+            for hint in ["prefetch", "preload", "prerender"] {
+                assert!(!body.to_ascii_lowercase().contains(hint), "{hint}: {body}");
+            }
+            let (_, rest) = body
+                .split_once("<h2>Whole-table evidence reads</h2>")
+                .unwrap_or_else(|| panic!("the page has no whole-table card: {body}"));
+            let card = rest.split(r#"<div class="card">"#).next().unwrap();
+            assert!(
+                card.contains(
+                    r#"<a href="/admin/mcp/whole-table-reads">Load exact whole-table evidence read totals</a>"#
+                ),
+                "no link to the totals: {card}"
+            );
+            assert!(card.contains("not loaded on this page"), "{card}");
+            assert!(
+                !card.contains(r#"class="notice""#),
+                "the totals ran: {card}"
+            );
+            assert!(
+                !card.contains("<td>") && !card.contains(|c: char| c.is_ascii_digit()),
+                "a number that was not read: {card}"
+            );
+        }
+    }
+
+    /// Without a readable store the separate whole-table totals page shows the
+    /// whole-table card with the store notice and a return link. It shows no
+    /// number, because a zero would read as a measurement.
+    #[tokio::test]
+    async fn the_mcp_page_shows_the_whole_table_card_and_no_number_without_a_store() {
+        let state = state(static_auth()).await;
+        for view_only in [false, true] {
+            let resp = get(&state, mcp::WHOLE_TABLE_READS_PATH, Some("m"), view_only).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = body_string(resp).await;
+            html_checks::assert_operable(mcp::WHOLE_TABLE_READS_PATH, &body);
+            assert!(
+                body.contains("<h1>MCP whole-table evidence reads</h1>"),
+                "{body}"
+            );
+            assert!(
+                body.contains(r#"<a href="/admin/mcp">Back to MCP</a>"#),
+                "{body}"
+            );
+            let (_, rest) = body
+                .split_once("<h2>Whole-table evidence reads</h2>")
+                .unwrap_or_else(|| panic!("the page has no whole-table card: {body}"));
+            let card = rest.split(r#"<div class="card">"#).next().unwrap();
+            assert!(card.contains("needs the postgres store"), "{card}");
+            assert!(!card.contains("<td>"), "a number without a store: {card}");
+            assert!(
+                !card.contains("<p>0</p>") && !card.contains("no recorded MCP call"),
+                "a zero without a store: {card}"
+            );
+        }
+    }
+
+    /// The separate whole-table totals route is covered by the page harness
+    /// (management and view roles) and by the memory-store structural and
+    /// role-refusal inventory.
+    #[test]
+    fn whole_table_reads_route_is_in_page_harness_and_memory_pages() {
+        let cases = page_harness::cases();
+        for role in [page_harness::Role::Mgmt, page_harness::Role::View] {
+            assert!(
+                cases
+                    .iter()
+                    .any(|c| c.path == mcp::WHOLE_TABLE_READS_PATH && c.role == role),
+                "missing page_harness case for {} in role {role:?}",
+                mcp::WHOLE_TABLE_READS_PATH,
+            );
+        }
+        assert!(
+            memory_pages()
+                .iter()
+                .any(|p| p == mcp::WHOLE_TABLE_READS_PATH),
+            "missing {} from memory_pages()",
+            mcp::WHOLE_TABLE_READS_PATH,
+        );
     }
 
     /// A self-reloading page's refresh (the build-job page's meta refresh)

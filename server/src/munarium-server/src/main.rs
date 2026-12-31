@@ -63,6 +63,7 @@ mod evidence_api;
 mod evidence_csv;
 mod evidence_hierarchy;
 mod evidence_providers;
+mod evidence_reads;
 mod evidence_routes;
 mod governance_api;
 #[cfg(test)]

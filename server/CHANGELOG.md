@@ -15,6 +15,22 @@ for registry availability, digests and public signing instructions. The detailed
   with a default of 100. Malformed files return a named error.
   [Evidence row pages](docs/api/rest.md#evidence-row-pages)
 
+- A new tenant-scoped console page, `/admin/mcp/whole-table-reads`, reports
+  how often one token was sent every row of a sealed table through MCP
+  `get_evidence`, grouped into seven table-size classes. `/admin/mcp` links
+  to it and does not wait for its query, which reads the tenant's whole
+  retained access history. Each Server process runs one such query at a time
+  and stops it after `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS` (15 seconds
+  by default), so it cannot use up the shared database connections. The page
+  then says that exact totals are unavailable, and
+  `munarium_mcp_whole_table_totals_total` counts each outcome.
+  A separate count covers allowed row accesses with
+  no recorded MCP call, even when the request later failed.
+  Additive migration `0105_evidence_read_measurement.sql` adds nullable
+  `evidence_access.mcp_invocation_id` and `mcp_invocations.evidence_table_rows`
+  columns with no changes to public APIs or SDKs.
+  [Whole-table evidence reads](docs/ops/mcp.md#whole-table-evidence-reads)
+
 ## 1.6.0
 
 - Console OIDC discovery and key fetches preserve IPv4 and IPv6 DNS

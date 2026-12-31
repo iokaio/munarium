@@ -204,6 +204,7 @@ settings! {
         MCP_CALL_DEADLINE_SECS: Seconds, "300", Value, "Deadline for an admitted MCP tool call.";
         MCP_KEY_MAX_VALIDITY_SECS: Seconds, "86400", Value, "Maximum lifetime of an MCP operation key.";
         MCP_GENERATION_POLICY: File, UNSET, File, "Path to the MCP generation budget policy.";
+        MCP_WHOLE_TABLE_READS_TIMEOUT_SECS: Seconds, "15", Value, "Time limit of the exact whole-table read totals query on the console.";
     }
     "Platform and logging" => {
         AUTHORITY_PROFILE: Choice, "legacy", Value, "Selects the Server authority profile.";

@@ -382,7 +382,8 @@ async fn wire_evidence_pagination_rejects_signed_overflow_before_reading() {
         jti: String::new(),
     };
     for from in [i64::MAX as usize + 1, usize::MAX] {
-        let result = crate::evidence_api::op_get_rows(&state, &access, "missing", from, 1).await;
+        let result =
+            crate::evidence_api::op_get_rows(&state, &access, "missing", from, 1, None).await;
         assert!(
             matches!(result, Err(crate::error::ApiError::Mesh(KernelError::InvalidInput(ref detail))) if detail.contains("from")),
             "{result:?}"

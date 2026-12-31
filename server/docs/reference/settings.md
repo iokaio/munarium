@@ -235,6 +235,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_MCP_CALL_DEADLINE_SECS` | seconds | 300 | no | yes | Deadline for an admitted MCP tool call. |
 | `MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS` | seconds | 86400 | no | yes | Maximum lifetime of an MCP operation key. |
 | `MUNARIUM_MCP_GENERATION_POLICY` | file path | unset | no | yes | Path to the MCP generation budget policy. |
+| `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS` | seconds | 15 | no | yes | Time limit of the exact whole-table read totals query on the console. |
 
 ## Platform and logging
 

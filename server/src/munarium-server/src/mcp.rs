@@ -108,6 +108,9 @@ pub struct McpSettings {
     /// `MUNARIUM_MCP_GENERATION_POLICY`: the trusted collection/index
     /// generation policy (A2/A8), a JSON file. Absent: no scope may generate.
     pub generation: crate::mcp_generation::GenerationPolicy,
+    /// `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS`: the time limit of the
+    /// exact totals query behind `/admin/mcp/whole-table-reads`.
+    pub whole_table_reads_timeout_secs: u64,
 }
 
 pub const DEFAULT_RESULT_MAX_BYTES: usize = 262_144;
@@ -115,6 +118,9 @@ pub const DEFAULT_INPUT_MAX_BYTES: usize = 1_048_576;
 pub const DEFAULT_AUDIT_DEADLINE_MS: u64 = 2_000;
 pub const DEFAULT_CALL_DEADLINE_SECS: u64 = 300;
 pub const DEFAULT_KEY_MAX_VALIDITY_SECS: u64 = 86_400;
+/// Over three times the four seconds measured for one million recorded reads, and
+/// half of the 30 seconds that other work waits for a pooled connection.
+pub const DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS: u64 = 15;
 
 impl Default for McpSettings {
     fn default() -> Self {
@@ -132,6 +138,7 @@ impl Default for McpSettings {
             call_deadline_secs: DEFAULT_CALL_DEADLINE_SECS,
             key_max_validity_secs: DEFAULT_KEY_MAX_VALIDITY_SECS,
             generation: Default::default(),
+            whole_table_reads_timeout_secs: DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS,
         }
     }
 }
@@ -257,6 +264,12 @@ impl McpSettings {
                 7 * 86_400,
             )?,
             generation,
+            whole_table_reads_timeout_secs: number(
+                "MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS",
+                DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS,
+                1,
+                300,
+            )?,
         };
         if s.key_max_validity_secs <= s.call_deadline_secs {
             return Err(format!(
@@ -307,6 +320,9 @@ pub struct McpRuntime {
     /// The MCP concurrency bound, resolved at startup.
     pub slots: Arc<tokio::sync::Semaphore>,
     pub slot_capacity: usize,
+    /// The bound on the exact whole-table read totals query, which needs no
+    /// enabled endpoint: the console page exists either way.
+    pub(crate) totals: crate::evidence_reads::TotalsLimit,
     /// Test-only fault injection for the durable admission (A6-T1).
     #[cfg(test)]
     pub faults: crate::mcp_store::Faults,
@@ -321,8 +337,12 @@ impl McpRuntime {
         } else {
             settings.max_concurrency
         };
+        let totals = crate::evidence_reads::TotalsLimit::new(std::time::Duration::from_secs(
+            settings.whole_table_reads_timeout_secs,
+        ));
         Self {
             settings,
+            totals,
             slots: Arc::new(tokio::sync::Semaphore::new(capacity)),
             slot_capacity: capacity,
             #[cfg(test)]
@@ -339,11 +359,12 @@ impl McpRuntime {
 
 /// Marks an in-process dispatch from an admitted MCP tool call. The REST
 /// capture middleware neither charges a second R7 slot nor records a second
-/// interaction for it: the MCP layer already did both, once (§7.4, A6). Only
-/// this module can construct it; it never comes off the wire.
+/// interaction for it: the MCP layer already did both, once (§7.4, A6).
+/// Evidence read handlers also read `invocation_id` to link `evidence_access`
+/// rows to the originating MCP call. Only in-process MCP dispatch constructs
+/// it; it never comes off the wire.
 #[derive(Debug, Clone)]
 pub struct McpInner {
-    #[allow(dead_code)]
     pub invocation_id: String,
 }
 
@@ -1111,6 +1132,7 @@ async fn handle(
                 &caller,
                 &resolved_set,
                 revision,
+                &id,
                 &request_id,
                 &params,
             )

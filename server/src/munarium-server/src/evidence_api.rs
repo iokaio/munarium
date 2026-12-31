@@ -380,6 +380,7 @@ async fn resolve_readable(
     kind: &str,
     row_from: Option<i64>,
     row_limit: Option<i64>,
+    mcp_invocation_id: Option<&str>,
 ) -> ApiResult<EvidenceArtifact> {
     let tenant = &access.tenant_id;
     let evidence = state.evidence();
@@ -393,6 +394,7 @@ async fn resolve_readable(
         row_limit,
         outcome: "denied".into(),
         at: now_rfc3339(),
+        mcp_invocation_id: mcp_invocation_id.map(str::to_string),
     };
 
     let found = evidence.get(tenant, evidence_id).await?;
@@ -445,8 +447,18 @@ pub async fn op_get_manifest(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     evidence_id: &str,
+    mcp_invocation_id: Option<&str>,
 ) -> ApiResult<munarium_api_types::EvidenceManifestResponse> {
-    let artifact = resolve_readable(state, access, evidence_id, "manifest", None, None).await?;
+    let artifact = resolve_readable(
+        state,
+        access,
+        evidence_id,
+        "manifest",
+        None,
+        None,
+        mcp_invocation_id,
+    )
+    .await?;
     let mut manifest = artifact.manifest;
     manifest.evidence_id = Some(artifact.evidence_id.clone());
     serde_json::to_value(&manifest).map_err(|e| ApiError::Mesh(KernelError::Storage(e.to_string())))
@@ -465,6 +477,7 @@ pub async fn op_get_rows(
     evidence_id: &str,
     from: usize,
     limit: usize,
+    mcp_invocation_id: Option<&str>,
 ) -> ApiResult<munarium_api_types::EvidenceRowsResponse> {
     let limit = limit.clamp(1, MAX_ROW_LIMIT);
     let row_from = i64::try_from(from)
@@ -478,6 +491,7 @@ pub async fn op_get_rows(
         "rows",
         Some(row_from),
         Some(row_limit),
+        mcp_invocation_id,
     )
     .await?;
 

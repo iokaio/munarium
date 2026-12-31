@@ -825,6 +825,7 @@ mod evidence {
                         row_limit: None,
                         outcome: (*outcome).to_string(),
                         at: format!("2026-08-28T1{i}:00:00.000Z"),
+                        mcp_invocation_id: (i == 2).then(|| "mci-pg-parity".into()),
                     })
                     .await
                     .expect("record");
@@ -832,6 +833,15 @@ mod evidence {
             let rows = store.accesses(&tenant, "ev-a", 2).await.expect("accesses");
             assert_eq!(rows.len(), 2, "[{name}] the limit is honored");
             assert_eq!(rows[0].uid, "u2", "[{name}] newest first");
+            assert_eq!(
+                rows[0].mcp_invocation_id.as_deref(),
+                Some("mci-pg-parity"),
+                "[{name}] linked MCP invocation id round-trips"
+            );
+            assert_eq!(
+                rows[1].mcp_invocation_id, None,
+                "[{name}] unlinked access stays None"
+            );
         }
     }
 }

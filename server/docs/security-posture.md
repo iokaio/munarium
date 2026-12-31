@@ -154,9 +154,11 @@ as metadata:
   expired, spent and mis-bound grants under one slug, so a caller cannot probe
   for valid grant ids.
 - **The resolution audit records that a read happened, never what was read.**
-  `evidence_access` holds uid, kind, outcome and time. An audit table holding
-  the regulated data it audits would be a second copy of the problem. Denials
-  are audited alongside successes — a denial is the more interesting row.
+  `evidence_access` holds uid, kind, row range, outcome, time and, for MCP
+  `get_evidence` calls, the MCP invocation id (`mcp_invocation_id`). An audit
+  table holding the regulated data it audits would be a second copy of the
+  problem. Denials are audited alongside successes — a denial is the more
+  interesting row.
 - **Reading the audit is mgmt-only.** A service that can seal evidence has no
   business enumerating who read it.
 - **Retention deletes bytes; the metadata row survives.** An expired artifact
