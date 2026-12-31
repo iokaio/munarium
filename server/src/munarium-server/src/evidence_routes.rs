@@ -175,23 +175,22 @@ pub async fn get_rows(
     headers: HeaderMap,
     uid: Option<axum::Extension<crate::middleware::Uid>>,
     mcp: Option<axum::Extension<crate::mcp::McpInner>>,
-) -> ApiResult<Json<dto::EvidenceRowsResponse>> {
+) -> ApiResult<axum::response::Response> {
     let uid = uid_or_anonymous(uid.as_ref());
     let access = evidence_api::evidence_read_access(&state, &headers, &uid).await?;
     let invocation_id = mcp
         .as_ref()
         .map(|axum::Extension(m)| m.invocation_id.as_str());
-    Ok(Json(
-        evidence_api::op_get_rows(
-            &state,
-            &access,
-            &evidence_id,
-            q.from.unwrap_or(0),
-            q.limit.unwrap_or_else(evidence_api::default_row_limit),
-            invocation_id,
-        )
-        .await?,
-    ))
+    let (rows, _reservation) = evidence_api::op_get_rows(
+        &state,
+        &access,
+        &evidence_id,
+        q.from.unwrap_or(0),
+        q.limit.unwrap_or_else(evidence_api::default_row_limit),
+        invocation_id,
+    )
+    .await?;
+    Ok(axum::response::IntoResponse::into_response(Json(rows)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -766,6 +765,60 @@ mod tests {
         assert_eq!(resp.status(), axum::http::StatusCode::OK);
     }
 
+    async fn reject_without_bytes(st: &Arc<AppState>, id: &str, grant: &str, tok: &str) {
+        for declared in [false, true] {
+            let mut request = put_bytes(id, grant, tok, &[]).map(|_| {
+                axum::body::Body::from_stream(tokio_stream::iter(std::iter::from_fn(
+                    || -> Option<Result<bytes::Bytes, std::io::Error>> {
+                        panic!("invalid grant polled the upload")
+                    },
+                )))
+            });
+            if declared {
+                request
+                    .headers_mut()
+                    .insert("content-length", "8388608".parse().unwrap());
+            }
+            let resp = crate::rest::router(st.clone())
+                .oneshot(request)
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
+            assert!(body_json(resp)
+                .await
+                .to_string()
+                .contains("evidence-grant-invalid"));
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_grant_is_rejected_before_verification() {
+        let fixture = state().await;
+        let tok = evidence_token(5, &["fin"]);
+        let (id, grant) = seal_with_grant(&fixture, &tok).await;
+        let artifact = fixture
+            .evidence()
+            .get("tenant-default", &id)
+            .await
+            .unwrap()
+            .unwrap();
+        let st = state().await;
+        st.evidence()
+            .register(
+                &artifact,
+                Some(&munarium_core::evidence::EvidenceGrant {
+                    grant_id: grant.clone(),
+                    evidence_id: id.clone(),
+                    tenant: artifact.tenant.clone(),
+                    expires_at: "2001-01-01T00:00:00.000Z".into(),
+                    used_at: None,
+                }),
+            )
+            .await
+            .unwrap();
+        reject_without_bytes(&st, &id, &grant, &tok).await;
+    }
+
     #[tokio::test]
     async fn a_grant_is_single_use() {
         let st = state().await;
@@ -778,6 +831,7 @@ mod tests {
             .unwrap();
         assert_eq!(first.status(), axum::http::StatusCode::NO_CONTENT);
 
+        reject_without_bytes(&st, &id, &grant, &tok).await;
         let second = crate::rest::router(st)
             .oneshot(put_bytes(&id, &grant, &tok, CSV.as_bytes()))
             .await

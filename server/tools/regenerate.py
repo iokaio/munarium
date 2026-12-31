@@ -25,7 +25,7 @@ PYPROJECT = "clients/python/pyproject.toml"
 SCRIPTS = {
     "api": (
         API_SCRIPT,
-        "f4b5ed1980f842cf213046f0fb929a95d77c459d167d2b2c0b19f5d1fe6994a6",
+        "59cad881a082668d20ff22025d3c0b27d55e91b308d91bb480cebead5c6a68e8",
     ),
     "python": (
         STUB_SCRIPT,

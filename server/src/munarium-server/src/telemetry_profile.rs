@@ -37,6 +37,9 @@ async fn telemetry_profile_requests() {
         .map_event_format(crate::SqlxOptionLogFormat)
         .with_writer(Arc::new(logs.reopen().unwrap()))
         .finish();
+    // With only one dispatcher, a thread without this subscriber can cache
+    // the HTTP span as disabled when it reaches the callsite first.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let _guard = tracing::subscriber::set_default(subscriber);
     let pki = RunPki::generate();
     let matrix = stubs::matrix(&pki, Transport::Plaintext, Condition::Healthy).await;
@@ -70,7 +73,8 @@ async fn telemetry_profile_requests() {
         false,
     );
     config.matrix_base_url = Some(matrix.url());
-    let client = crate::matrix_mgmt::Client::from_config(&config)
+    let memory = crate::body_budget::Budget::new(None, None).unwrap();
+    let client = crate::matrix_mgmt::Client::from_config(&config, memory)
         .unwrap()
         .unwrap();
     let url = lens.url();
@@ -93,7 +97,7 @@ spec:
     )
     .unwrap();
     let state = crate::state::AppState::new(config).await.unwrap();
-    let req = Request::post("/v1/profile/row-403")
+    let req = Request::post("/v1/providers/row-403/inference-probe")
         .header("authorization", format!("Bearer {KEY}"))
         .header("content-type", "application/json")
         .header("x-munarium-uid", USER)
@@ -111,7 +115,7 @@ spec:
     let endpoint = Arc::new(endpoint);
     let app = axum::Router::new()
         .route(
-            "/v1/profile/{id}",
+            "/v1/providers/{name}/inference-probe",
             axum::routing::post(
                 move |axum::Extension(id): axum::Extension<crate::middleware::RequestId>,
                       Json(body): Json<Value>| {
@@ -266,7 +270,7 @@ fn telemetry_profile_rejects_markers_in_either_stream() {
 }
 
 fn check_metrics(text: &str, prometheus: bool) {
-    let route = "route=\"/v1/profile/{id}\"";
+    let route = "route=\"/v1/providers/{name}/inference-probe\"";
     let counter = text
         .lines()
         .find(|l| l.starts_with("munarium_http_requests_total{") && l.contains(route))
@@ -292,8 +296,9 @@ fn check_metrics(text: &str, prometheus: bool) {
         .find(|l| l.starts_with("munarium_build_info{"))
         .unwrap();
     assert!(build.contains("version=\""));
-    let bounded = counter
-        .contains(r#"plane="rest",route="/v1/profile/{id}",method="POST",status_class="2xx"} 1"#);
+    let bounded = counter.contains(
+        r#"plane="rest",route="/v1/providers/{name}/inference-probe",method="POST",status_class="2xx"} 1"#,
+    );
     profile::verify(
         "server",
         "metrics",

@@ -664,6 +664,73 @@ async fn scoped_signin_refusal(
     response
 }
 
+// Inside the proxy layer so that a verified proxy identity is available
+// before Form extracts any bytes. Keep the handler's CSRF and role checks.
+async fn form_body(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if req.method() != axum::http::Method::POST {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let id = if parts.uri.path() == "/admin/login" {
+        munarium_limits::Limit::SmallBody
+    } else {
+        // Use the same refusal audit as the action handler, with only the
+        // target in the route. No form-supplied assertion is trusted here.
+        let path = parts.uri.path().split('/').collect::<Vec<_>>();
+        let action = match path.as_slice() {
+            ["", "admin", "mcp", "tool-sets", "confirm"] => Some(ServerAction::McpToolSetAttempt),
+            ["", "admin", "tokens", "issue"] => Some(ServerAction::TokenIssue),
+            ["", "admin", "tokens", id, "revoke", "confirm"] => Some(ServerAction::TokenRevoke(id)),
+            ["", "admin", "console-sessions", id, "revoke", "confirm"] => {
+                Some(ServerAction::SessionRevoke(id))
+            }
+            ["", "admin", "runs", id, "steps", n, "approve", "confirm"] => {
+                n.parse().ok().map(|n| ServerAction::StepApprove(id, n))
+            }
+            ["", "admin", "inference", _, "check"] => Some(ServerAction::InferenceCheck(None)),
+            ["", "admin", "inference", _, "probe"] => Some(ServerAction::InferenceProbe(None)),
+            ["", "admin", "collections", id, "actions", "activate-index"] => {
+                Some(ServerAction::CollectionIndexActivate(id))
+            }
+            ["", "admin", "collections", id, "actions", "enroll"] => {
+                Some(ServerAction::InferenceEnroll(id))
+            }
+            ["", "admin", "collections", id, "actions", "rollback"] => {
+                Some(ServerAction::InferenceRollback(id))
+            }
+            _ => None,
+        };
+        let auth = match action {
+            Some(action) => console_actions::action_auth(&state, &parts.headers, action).await,
+            None => admin_auth(&state, &parts.headers).await,
+        };
+        if let Err(r) = auth {
+            return r;
+        }
+        munarium_limits::Limit::RequestBytes
+    };
+    let declared = match crate::body_budget::declared(&parts.headers, &body) {
+        Ok(n) => n,
+        Err(e) => return crate::body_budget::response(e),
+    };
+    let bytes =
+        match crate::body_budget::collect(&state.memory, body, declared, id, id.max() as usize)
+            .await
+        {
+            Ok(b) => b,
+            Err(e) => return crate::body_budget::response(e),
+        };
+    next.run(axum::extract::Request::from_parts(
+        parts,
+        axum::body::Body::from(bytes),
+    ))
+    .await
+}
+
 async fn proxy_console(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     request: axum::extract::Request,
@@ -2516,6 +2583,10 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .merge(console_actions::routes())
         .merge(operators::routes())
         .merge(settings::routes())
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            form_body,
+        ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             proxy_console,

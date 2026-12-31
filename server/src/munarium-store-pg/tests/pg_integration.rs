@@ -476,6 +476,23 @@ mod evidence {
                 .expect("register");
 
             let now = "2026-08-28T10:00:00.000Z";
+            for _ in 0..2 {
+                assert!(
+                    store
+                        .grant_available(&tenant, "ev-a", "gr-1", now)
+                        .await
+                        .unwrap(),
+                    "{name}"
+                );
+            }
+            assert!(!store
+                .grant_available(&tenant, "ev-other", "gr-1", now)
+                .await
+                .unwrap());
+            assert!(!store
+                .grant_available("other", "ev-a", "gr-1", now)
+                .await
+                .unwrap());
             assert!(
                 store
                     .consume_grant(&tenant, "ev-a", "gr-1", now)
@@ -484,6 +501,10 @@ mod evidence {
                     .is_some(),
                 "[{name}] the first spend succeeds"
             );
+            assert!(!store
+                .grant_available(&tenant, "ev-a", "gr-1", now)
+                .await
+                .unwrap());
             assert!(
                 store
                     .consume_grant(&tenant, "ev-a", "gr-1", now)
@@ -511,6 +532,10 @@ mod evidence {
                 .register(&artifact(m, "ev-a", EvidenceState::Pending), Some(&grant))
                 .await
                 .expect("register");
+            assert!(!store
+                .grant_available(&tenant, "ev-a", "gr-old", "2026-08-28T10:00:00.000Z")
+                .await
+                .unwrap());
             assert!(
                 store
                     .consume_grant(&tenant, "ev-a", "gr-old", "2026-08-28T10:00:00.000Z")

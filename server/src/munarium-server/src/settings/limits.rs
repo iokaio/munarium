@@ -89,6 +89,10 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 _ => "default",
             };
             let value = match id {
+                RequestMemory => {
+                    source = state.memory.source;
+                    Some(state.memory.limit)
+                }
                 PdfMemory => pdf.map(|p| p.memory_bytes),
                 PdfCpu => pdf.map(|p| p.cpu_seconds),
                 PdfWall => pdf.map(|p| u64::try_from(p.wall_clock.as_millis()).unwrap_or(u64::MAX)),
@@ -161,7 +165,11 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 unit: d.unit,
                 description: d.description,
                 value,
-                default: id.fallback(),
+                default: if id == Limit::RequestMemory {
+                    Some(state.memory.default)
+                } else {
+                    id.fallback()
+                },
                 minimum: match id {
                     BuildMemory => d.minimum * spool.map_or(1, |s| s.0 as u64),
                     _ => d.minimum,

@@ -679,6 +679,20 @@ pub trait EvidenceStore: Send + Sync {
     /// committed, so a replayed commit is visible rather than silent.
     async fn commit(&self, tenant: &str, evidence_id: &str, at: &str) -> Result<bool>;
 
+    /// Read-only admission check. This never spends the grant. The final
+    /// consume must still test all conditions atomically after verification.
+    /// An older implementation without a read-only check refuses preflight.
+    async fn grant_available(
+        &self,
+        tenant: &str,
+        evidence_id: &str,
+        grant_id: &str,
+        now: &str,
+    ) -> Result<bool> {
+        let _ = (tenant, evidence_id, grant_id, now);
+        Ok(false)
+    }
+
     /// Spend a grant. Returns the grant iff it exists, matches the artifact,
     /// is unexpired and unused — the single-use check lives here so it is one
     /// atomic step in the Postgres store rather than a read-then-write race.

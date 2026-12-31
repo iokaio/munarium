@@ -43,6 +43,7 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
         let mut stream = req.into_inner();
         let mut header: Option<pb::SourceHeader> = None;
         let mut bytes: Vec<u8> = Vec::new();
+        let mut accumulated = self.state.memory.reserve(0).map_err(|e| e.to_status())?;
         while let Some(msg) = stream.message().await? {
             match msg.msg {
                 Some(pb::put_source_request::Msg::Header(h)) => header = Some(h),
@@ -60,6 +61,10 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                             ),
                         ));
                     }
+                    accumulated
+                        .grow_to(bytes.len() + c.len())
+                        .map_err(|e| e.to_status())?;
+                    bytes.reserve_exact(c.len());
                     bytes.extend_from_slice(&c)
                 }
                 None => {}
@@ -75,6 +80,11 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                 "SourceHeader.filename is required: it is the source's identity and storage path",
             ));
         }
+        let _store = self
+            .state
+            .memory
+            .reserve(bytes.len())
+            .map_err(|e| e.to_status())?;
         let (source_id, content_hash, already_existed) = retrieval
             .put_source(
                 &header.declared_sha256,
@@ -149,6 +159,21 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
         )
         .await?;
         let inner = req.into_inner();
+        let raw = inner.files.iter().map(|f| f.content.len()).sum::<usize>();
+        let encoded: usize = inner
+            .files
+            .iter()
+            .map(|file| file.content.len().div_ceil(3) * 4)
+            .sum();
+        let _memory = self
+            .state
+            .memory
+            .reserve(if raw <= crate::body_budget::SMALL {
+                0
+            } else {
+                encoded.saturating_add(raw)
+            })
+            .map_err(|e| e.to_status())?;
         let files: Vec<munarium_api_types::IngestFileRequest> = inner
             .files
             .into_iter()

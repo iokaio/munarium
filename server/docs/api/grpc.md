@@ -7,6 +7,17 @@ reference is [grpc-reference.md](grpc-reference.md). Run
 along with the [other API files](../guides/validation.md#regenerate-the-server-api-files).
 CI checks the reference against the compiled descriptors.
 
+## Upload admission
+
+Send the bearer credential and caller ID as metadata. The Server checks
+authority and reserves space before giving a large message to the decoder.
+The bridge checks the mapped REST route. For platform and evidence uploads
+put the path and query parameters before the body in the protobuf message.
+Server reads at most 64 KiB of parameters to check tenant or upload grant.
+Signed operations and delegation chains are checked from the bounded record.
+The public health and reflection services accept messages up to 65536 bytes.
+See [admission](../ops/admission.md) for the shared process budget.
+
 ## Services
 
 For [application credentials](../guides/application-credentials.md),

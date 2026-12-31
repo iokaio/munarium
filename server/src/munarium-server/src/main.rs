@@ -42,6 +42,8 @@ mod artifact_damage;
 #[cfg(test)]
 mod artifact_damage_tests;
 mod authoring_api;
+mod body_access;
+mod body_budget;
 mod budget_api;
 mod capabilities;
 #[cfg(test)]
@@ -79,6 +81,7 @@ mod governance_baseline;
 mod governance_policy_tests;
 mod grpc;
 mod grpc_api;
+mod grpc_body;
 mod grpc_data;
 mod grpc_platform;
 mod inference;

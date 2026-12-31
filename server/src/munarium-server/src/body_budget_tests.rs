@@ -1,0 +1,605 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+use axum::http::Request;
+
+#[path = "reply_tests.rs"]
+mod reply_tests;
+
+fn unread() -> Body {
+    Body::from_stream(tokio_stream::iter(std::iter::from_fn(|| {
+        panic!("refusal polled the request body");
+        #[allow(unreachable_code)]
+        Some(Ok::<_, std::io::Error>(axum::body::Bytes::new()))
+    })))
+}
+
+#[tokio::test]
+async fn credentials_and_length_precede_body_collection() {
+    let state = state_with(12, 0, 0, static_auth()).await;
+    for declared in [None, Some(8_388_608), Some(300_000_000)] {
+        for (method, path, token, status, slug) in [
+            ("PUT", "/v1/sources", None, 401, "unauthenticated"),
+            (
+                "PUT",
+                "/v1/sources",
+                Some("invalid"),
+                401,
+                "unauthenticated",
+            ),
+            ("PUT", "/v1/sources", Some("r"), 403, "forbidden"),
+            ("POST", "/v1/ingest", Some("r"), 403, "scope-missing"),
+            ("POST", "/v1/ingest/batch", Some("m"), 403, "forbidden"),
+            (
+                "PUT",
+                "/v1/evidence/absent/bytes?grant=missing",
+                Some("w"),
+                403,
+                "evidence-grant-invalid",
+            ),
+            ("POST", "/v1/access-tokens", Some("w"), 403, "forbidden"),
+        ] {
+            let mut req = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("x-munarium-uid", "tester");
+            if let Some(token) = token {
+                req = req.header("authorization", format!("Bearer {token}"));
+            }
+            if let Some(n) = declared {
+                req = req.header("content-length", n);
+            }
+            let reply = crate::rest::router(state.clone())
+                .oneshot(req.body(unread()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(reply.status(), status, "{path}");
+            let body = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
+            assert!(
+                String::from_utf8_lossy(&body).contains(slug),
+                "{path} {body:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_declared_excess_and_missing_platform_peer_do_not_read_data() {
+    let state = state_with(1, 0, 0, static_auth()).await;
+    let _busy = hold_all(&state.admission.rest.ordinary);
+    let app = crate::rest::router(state.clone());
+    let req = Request::get("/v1/sources").body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 503);
+    let req = Request::put("/v1/sources")
+        .header("x-munarium-uid", "tester")
+        .body(unread())
+        .unwrap();
+    assert_eq!(app.oneshot(req).await.unwrap().status(), 401);
+    for (path, status) in [("/v1/sources", 413), ("/v1/platform/t/records", 403)] {
+        let req = Request::builder()
+            .method(if status == 413 { "PUT" } else { "POST" })
+            .uri(path)
+            .header("x-munarium-uid", "tester")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer w")
+            .header("content-length", 300_000_000);
+        let reply = crate::rest::router(state.clone())
+            .oneshot(req.body(unread()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), status, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn console_checks_session_before_forms_and_bounds_public_login() {
+    let state = state_with(1, 0, 0, static_auth()).await;
+    for len in [65536, 65537] {
+        let req = Request::post("/admin/login")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("content-length", len)
+            .body(if len == 65536 {
+                Body::from("x".repeat(len))
+            } else {
+                unread()
+            })
+            .unwrap();
+        let reply = crate::rest::router(state.clone())
+            .oneshot(req)
+            .await
+            .unwrap();
+        assert_eq!(reply.status() == 413, len == 65537);
+    }
+    for (path, status) in [("/admin/logout", 303), ("/admin/login", 413)] {
+        let req = Request::post(path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("content-length", 1_000_000);
+        let reply = crate::rest::router(state.clone())
+            .oneshot(req.body(unread()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), status, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn grpc_uploads_require_route_access_before_decoding() {
+    let state = state_with(3, 0, 0, static_auth()).await;
+    for path in [
+        "/mmp.v1.IngestService/IngestFiles",
+        "/mmp.v1.IngestService/PutSource",
+        "/mmp.v1.ServerApiService/IngestBatch",
+        "/mmp.v1.ServerApiService/PutSource",
+    ] {
+        for (token, expected) in [(None, "16"), (Some("invalid"), "16"), (Some("r"), "7")] {
+            let stub = tower::service_fn(|_req: Request<tonic::body::BoxBody>| async {
+                Ok::<_, std::convert::Infallible>(axum::http::Response::new(
+                    tonic::body::empty_body(),
+                ))
+            });
+            for declared in [false, true] {
+                let svc = tower::Layer::layer(
+                    &crate::middleware::GrpcCaptureLayer {
+                        state: state.clone(),
+                    },
+                    stub,
+                );
+                let mut req = Request::post(path).header("munarium-uid", "tester");
+                if let Some(t) = token {
+                    req = req.header("authorization", format!("Bearer {t}"));
+                }
+                if declared {
+                    req = req.header("content-length", 8_000_000);
+                }
+                let body =
+                    tonic::body::BoxBody::new(http_body_util::BodyExt::map_err(unread(), |_| {
+                        tonic::Status::cancelled("test")
+                    }));
+                let reply = svc.oneshot(req.body(body).unwrap()).await.unwrap();
+                assert_eq!(
+                    reply
+                        .headers()
+                        .get("grpc-status")
+                        .and_then(|s| s.to_str().ok()),
+                    Some(expected),
+                    "{path}"
+                );
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn exact_budget_growth_disconnect_error_and_unwind() {
+    use crate::body_budget::{collect, Budget, SMALL};
+    use munarium_limits::Limit;
+    let cap = SMALL + 4096;
+    let pool = Budget::new(None, Some(&cap.to_string())).unwrap();
+    let active = || pool.current.load(Ordering::Relaxed);
+    let mut reservation = pool.reserve(SMALL).unwrap();
+    assert_eq!(active(), 0);
+    reservation.grow_to(cap).unwrap();
+    assert_eq!(active(), cap as u64);
+    assert_eq!(reservation.grow_to(cap + 1).unwrap_err().slug, "overloaded");
+    assert_eq!(active(), cap as u64);
+    drop(reservation);
+    let p = pool.clone();
+    assert!(std::panic::catch_unwind(move || {
+        let _guard = p.reserve(cap).unwrap();
+        panic!("test unwind")
+    })
+    .is_err());
+    assert_eq!(active(), 0);
+    let (tx, rx) = tokio::sync::mpsc::channel(2);
+    let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+    let task = tokio::spawn({
+        let p = pool.clone();
+        async move {
+            collect(
+                &p,
+                body,
+                None,
+                Limit::UploadBytes,
+                crate::rest::MAX_SOURCE_BYTES,
+            )
+            .await
+        }
+    });
+    tx.send(Ok::<_, std::io::Error>(bytes::Bytes::from(vec![0; cap])))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while active() == 0 {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(active(), cap as u64);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(active(), 0);
+    for n in [cap - 1, cap + 1] {
+        let e = collect(
+            &pool,
+            Body::from(vec![0; n]),
+            Some(cap as u64),
+            Limit::UploadBytes,
+            crate::rest::MAX_SOURCE_BYTES,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.status, 400);
+        assert_eq!(active(), 0);
+    }
+    let body = Body::from_stream(tokio_stream::iter([
+        Ok(bytes::Bytes::from(vec![0; cap])),
+        Err(std::io::Error::other("disconnected")),
+    ]));
+    assert_eq!(
+        collect(
+            &pool,
+            body,
+            None,
+            Limit::UploadBytes,
+            crate::rest::MAX_SOURCE_BYTES
+        )
+        .await
+        .unwrap_err()
+        .status,
+        413
+    );
+    assert_eq!(active(), 0);
+    let bytes = collect(
+        &pool,
+        Body::from(vec![0; cap]),
+        None,
+        Limit::UploadBytes,
+        crate::rest::MAX_SOURCE_BYTES,
+    )
+    .await
+    .unwrap();
+    assert_eq!(active(), cap as u64);
+    drop(bytes);
+    assert_eq!(active(), 0);
+}
+
+#[tokio::test]
+async fn exhausted_upload_pool_allows_health_and_ordinary_bodies() {
+    let state = state_with(16, 0, 0, static_auth()).await;
+    let app = crate::rest::router(state.clone());
+    let cap = state.memory.limit;
+    let report = crate::settings::limits::report(&state, "t").await.unwrap();
+    let row = report
+        .limits
+        .iter()
+        .find(|row| row.name == "request.memory_bytes")
+        .unwrap();
+    assert_eq!(row.value, Some(cap));
+    assert_eq!(row.default, Some(state.memory.default));
+    assert_eq!(row.source, state.memory.source);
+    let held = state.memory.reserve(cap as usize).unwrap();
+    let request = Request::put("/v1/sources")
+        .header("authorization", "Bearer w")
+        .header("content-length", 8_388_608)
+        .body(unread())
+        .unwrap();
+    let reply = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(reply.status(), 503);
+    assert_eq!(reply.headers()["retry-after"], "1");
+    for (path, body) in [
+        ("/healthz", Body::empty()),
+        (
+            "/v1/max-tokens",
+            Body::from(vec![0; crate::rest::DEFAULT_BODY_LIMIT]),
+        ),
+    ] {
+        let reply = app
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header("authorization", "Bearer r")
+                    .body(body)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 200);
+    }
+    assert_eq!(metric(&state, "munarium_request_memory_bytes"), cap);
+    assert_eq!(metric(&state, "munarium_request_memory_peak_bytes"), cap);
+    assert_eq!(metric(&state, "munarium_request_memory_refusals_total"), 1);
+    drop(held);
+    assert_eq!(metric(&state, "munarium_request_memory_bytes"), 0);
+}
+
+#[test]
+fn container_default_and_override_are_explicit() {
+    use crate::body_budget::Budget;
+    let gib = 1u64 << 30;
+    for (container, configured, limit, source) in [
+        (None, None, gib, "default"),
+        (Some(gib), None, gib, "upgrade_floor"),
+        (Some(8 * gib), None, 4 * gib, "container"),
+        (Some(8 * gib), Some("12345678"), 12345678, "environment"),
+    ] {
+        let pool = Budget::new(container, configured).unwrap();
+        assert_eq!((pool.limit, pool.source), (limit, source));
+    }
+    for invalid in ["0", "-1", "overflow", "18446744073709551616"] {
+        assert!(Budget::new(None, Some(invalid)).is_err());
+    }
+}
+
+async fn denied_capability(state: &Arc<AppState>, token: &str, slug: &str) {
+    for declared in [false, true] {
+        let mut req = Request::post("/v1/ingest")
+            .header("x-munarium-uid", "tester")
+            .header("authorization", format!("Bearer {token}"));
+        if declared {
+            req = req.header("content-length", 8_388_608);
+        }
+        let reply = crate::rest::router(state.clone())
+            .oneshot(req.body(unread()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 401);
+        let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains(slug), "{bytes:?}");
+        for credential in [None, Some(token)] {
+            let mut req = Request::post("/mcp")
+                .header("content-type", "application/json")
+                .header("accept", "application/json");
+            if let Some(t) = credential {
+                req = req.header("authorization", format!("Bearer {t}"));
+            }
+            if declared {
+                req = req.header("content-length", 8_388_608);
+            }
+            let reply = crate::rest::router(state.clone())
+                .oneshot(req.body(unread()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(reply.status(), 401);
+        }
+        for path in [
+            "/mmp.v1.IngestService/IngestFiles",
+            "/mmp.v1.ServerApiService/IngestBatch",
+        ] {
+            let stub = tower::service_fn(|_: Request<tonic::body::BoxBody>| async {
+                Ok::<_, std::convert::Infallible>(axum::http::Response::new(
+                    tonic::body::empty_body(),
+                ))
+            });
+            let service = tower::Layer::layer(
+                &crate::middleware::GrpcCaptureLayer {
+                    state: state.clone(),
+                },
+                stub,
+            );
+            let mut req = Request::post(path)
+                .header("munarium-uid", "tester")
+                .header("authorization", format!("Bearer {token}"));
+            if declared {
+                req = req.header("content-length", 8_388_608);
+            }
+            let body =
+                tonic::body::BoxBody::new(http_body_util::BodyExt::map_err(unread(), |_| {
+                    tonic::Status::cancelled("test")
+                }));
+            let reply = service.oneshot(req.body(body).unwrap()).await.unwrap();
+            assert_eq!(reply.headers()["grpc-status"], "16", "{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn expired_capability_stops_before_a_frame() {
+    let mut cfg = test_config(32, static_auth());
+    cfg.token_secret = Some(vec![47; 32]);
+    let state = AppState::new_with_mcp(
+        cfg,
+        crate::mcp::McpSettings {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let time = chrono::Utc::now().timestamp();
+    let claims = munarium_access::AccessClaims {
+        sub: "tester".into(),
+        ten: "t".into(),
+        lvl: 1,
+        cmp: vec![],
+        scopes: vec!["ingest".into()],
+        rb: None,
+        mcp_sets: None,
+        jti: "tok-expired".into(),
+        iat: time - 3600,
+        exp: time - 1800,
+    };
+    let token = munarium_access::mint(&[47; 32], &claims).unwrap();
+    denied_capability(&state, &token, "token-expired").await;
+}
+
+#[tokio::test]
+async fn revoked_capability_stops_before_a_frame() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+        return;
+    };
+    let mut cfg = test_config(32, static_auth());
+    cfg.token_secret = Some(vec![47; 32]);
+    cfg.store = StoreKind::Postgres;
+    cfg.database_url = Some(url);
+    cfg.token_revocation_check = true;
+    let state = AppState::new_with_mcp(
+        cfg,
+        crate::mcp::McpSettings {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let tenant = format!("body-{}", uuid::Uuid::new_v4().simple());
+    let (token, _) = munarium_access::issue(
+        &[47; 32],
+        "tester",
+        &tenant,
+        1,
+        vec![],
+        vec!["ingest".into()],
+        None,
+        600,
+        "tok-revoked".into(),
+    )
+    .unwrap();
+    sqlx::query("INSERT INTO access_tokens (tenant_id,jti,uid,access_level,scopes,issued_by,expires_at,revoked_at) VALUES ($1,'tok-revoked','tester',1,ARRAY['ingest'],'manager',now()+interval '10 minutes',now())")
+        .bind(&tenant).execute(state.pg_pool().unwrap()).await.unwrap();
+    denied_capability(&state, &token, "token-revoked").await;
+}
+
+#[tokio::test]
+async fn grpc_checks_split_frame_length_and_reserves_before_decode() {
+    use bytes::Bytes;
+    use http_body_util::BodyExt;
+    let state = state_with(16, 0, 0, static_auth()).await;
+    let path = "/mmp.v1.IngestService/PutSource";
+    let cap = crate::grpc_body::limit(path);
+    for size in [cap + 1, cap] {
+        let header = (size as u32).to_be_bytes();
+        let body = Body::from_stream(tokio_stream::iter([
+            Ok::<_, std::io::Error>(Bytes::from(vec![0, header[0], header[1]])),
+            Ok(Bytes::from(vec![header[2], header[3]])),
+        ]));
+        let req = Request::post(path)
+            .body(tonic::body::BoxBody::new(
+                body.map_err(|_| tonic::Status::cancelled("test")),
+            ))
+            .unwrap();
+        let (mut req, hold) = crate::grpc_body::guard(&state, req, None, Bytes::new()).unwrap();
+        req.body_mut().frame().await.unwrap().unwrap();
+        assert_eq!(metric(&state, "munarium_request_memory_bytes"), 0);
+        let result = req.body_mut().frame().await.unwrap();
+        if size > cap {
+            assert_eq!(result.unwrap_err().code(), tonic::Code::OutOfRange);
+        } else {
+            result.unwrap();
+            assert_eq!(
+                metric(&state, "munarium_request_memory_bytes"),
+                2 * cap as u64
+            );
+        }
+        drop((req, hold));
+        assert_eq!(metric(&state, "munarium_request_memory_bytes"), 0);
+    }
+    let _full = state.memory.reserve(state.memory.limit as usize).unwrap();
+    let body = tonic::body::BoxBody::new(unread().map_err(|_| tonic::Status::cancelled("test")));
+    let req = Request::post(path)
+        .header("content-length", 8_388_608)
+        .body(body)
+        .unwrap();
+    let declared = crate::grpc_body::length(&req).unwrap();
+    let err = crate::grpc_body::guard(&state, req, declared, Bytes::new()).unwrap_err();
+    assert_eq!(err.code(), tonic::Code::ResourceExhausted);
+}
+
+#[tokio::test]
+async fn ingest_files_checks_expansion_before_shared_operation() {
+    use munarium_proto::mmp::v1::{self as pb, ingest_service_server::IngestService};
+    let state = state_with(16, 0, 0, static_auth()).await;
+    let _full = state.memory.reserve(state.memory.limit as usize).unwrap();
+    let mut req = tonic::Request::new(pb::IngestFilesRequest {
+        files: vec![pb::IngestFile {
+            content: vec![1; crate::body_budget::SMALL + 1],
+            ..Default::default()
+        }],
+    });
+    req.metadata_mut()
+        .insert("authorization", "Bearer w".parse().unwrap());
+    req.metadata_mut()
+        .insert("munarium-uid", "tester".parse().unwrap());
+    let svc = crate::grpc_data::IngestSvc { state };
+    assert_eq!(
+        svc.ingest_files(req).await.unwrap_err().code(),
+        tonic::Code::ResourceExhausted
+    );
+}
+
+#[tokio::test]
+async fn bridge_reads_only_the_parameter_fields_and_replays_the_original_request() {
+    use http_body_util::BodyExt;
+    use prost::Message;
+    let args = munarium_proto::mmp::v1::ServerApiRequest {
+        path_parameters: [("evidence_id".into(), "ev-id".into())]
+            .into_iter()
+            .collect(),
+        query_parameters: vec![munarium_proto::mmp::v1::ServerApiParameter {
+            name: "grant".into(),
+            value: "one-use".into(),
+        }],
+        body: vec![0x61; 128 * 1024],
+        ..Default::default()
+    };
+    let mut framed = vec![0];
+    framed.extend_from_slice(&(args.encoded_len() as u32).to_be_bytes());
+    args.encode(&mut framed).unwrap();
+    for split in [0, 3, 6, 19] {
+        let input = Body::from_stream(tokio_stream::iter([
+            Ok::<_, std::io::Error>(bytes::Bytes::copy_from_slice(&framed[..split])),
+            Ok(bytes::Bytes::copy_from_slice(&framed[split..])),
+        ]));
+        let mut body =
+            tonic::body::BoxBody::new(input.map_err(|_| tonic::Status::cancelled("test")));
+        let (params, prefix) =
+            crate::grpc_body::parameters(&mut body, crate::rest::MAX_SOURCE_BYTES)
+                .await
+                .unwrap();
+        assert_eq!(params.path_parameters, args.path_parameters);
+        assert_eq!(params.query_parameters, args.query_parameters);
+        assert!(params.body.is_empty());
+        assert_eq!(prefix.len(), params.encoded_len() + 6);
+        let tail = body.collect().await.unwrap().to_bytes();
+        assert_eq!([prefix.as_ref(), tail.as_ref()].concat(), framed);
+    }
+}
+
+#[tokio::test]
+async fn expired_and_signed_out_sessions_never_poll_a_form() {
+    use crate::console_sessions::{self, ConsoleSessionSettings};
+    for expired in [true, false] {
+        let settings = ConsoleSessionSettings::enabled();
+        let name = settings.cookie_name();
+        let state = AppState::new_with_console(test_config(16, static_auth()), settings)
+            .await
+            .unwrap();
+        let ctx = state.authenticate(Some("m")).unwrap();
+        let handle = console_sessions::create(&state, &ctx, "m")
+            .await
+            .unwrap()
+            .unwrap();
+        if expired {
+            state
+                .console
+                .advance_clock(console_sessions::DEFAULT_IDLE_SECS as i64 + 1);
+        } else {
+            assert!(console_sessions::sign_out(&state, &handle)
+                .await
+                .unwrap()
+                .is_some());
+        }
+        for declared in [false, true] {
+            let mut req = Request::post("/admin/tokens/issue")
+                .header("cookie", format!("{name}={handle}"))
+                .header("content-type", "application/x-www-form-urlencoded");
+            if declared {
+                req = req.header("content-length", 8_388_608);
+            }
+            let response = crate::rest::router(state.clone())
+                .oneshot(req.body(unread()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 303);
+        }
+    }
+}

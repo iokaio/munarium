@@ -40,6 +40,30 @@ impl VerifiedCsvTable {
         self.text.capacity() + self.offsets.capacity() * size_of::<u32>()
     }
 
+    /// Estimate the page before constructing maps and their JSON reply.
+    /// Use the surrounding sparse offsets so this never scans the artifact.
+    pub(crate) fn page_bytes(&self, from: usize, limit: usize, columns: &[&str]) -> usize {
+        let count = limit.min(self.total.saturating_sub(from));
+        if count == 0 {
+            return 0;
+        }
+        let start = self.offsets[from / INDEX_STRIDE] as usize;
+        let end = self
+            .offsets
+            .get((from + count).div_ceil(INDEX_STRIDE))
+            .map_or(self.text.len(), |n| *n as usize);
+        let row = columns
+            .iter()
+            .fold(size_of::<serde_json::Value>(), |n, col| {
+                n.saturating_add(size_of::<(String, serde_json::Value)>())
+                    .saturating_add(col.len().saturating_mul(2))
+                    .saturating_add(8)
+            });
+        (end - start)
+            .saturating_mul(2)
+            .saturating_add(count.saturating_mul(row))
+    }
+
     pub(crate) fn page(
         &self,
         from: usize,

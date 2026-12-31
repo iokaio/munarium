@@ -15,12 +15,37 @@ use tower::ServiceExt;
 #[rustfmt::skip]
 mod generated;
 
+/// Set only by the outer service after taking the REST permit.
+#[derive(Clone)]
+pub(crate) struct BridgeAdmission(pub(crate) crate::grpc_body::Hold);
+
+pub(crate) fn route(path: &str) -> Option<(&'static str, &'static str)> {
+    generated::route(path.strip_prefix("/mmp.v1.ServerApiService/")?)
+}
+
+pub(crate) fn refusal(error: crate::error::ApiError) -> Status {
+    let (status, problem) = match error {
+        crate::error::ApiError::Mesh(e) => crate::error::to_problem(&e),
+        crate::error::ApiError::Custom(c) => c.to_problem(),
+    };
+    problem_status(
+        status.as_u16(),
+        &serde_json::to_vec(&problem).unwrap_or_default(),
+        (problem.problem_type.ends_with("/overloaded")).then_some(1),
+    )
+}
+
 pub type ApiStream = Pin<Box<dyn Stream<Item = Result<pb::ServerApiResponse, Status>> + Send>>;
 pub struct ServerApiSvc {
     router: axum::Router,
     state: Arc<AppState>,
 }
 impl ServerApiSvc {
+    #[cfg(test)]
+    pub(crate) fn with_router(state: Arc<AppState>, router: axum::Router) -> Self {
+        Self { router, state }
+    }
+
     pub fn new(state: Arc<AppState>) -> Self {
         Self {
             router: rest::router(state.clone()),
@@ -36,12 +61,15 @@ impl ServerApiSvc {
         content_type: &str,
     ) -> Result<http::Response<Body>, Status> {
         let peer = crate::platform_tls::grpc_peer(&self.state, &request)?;
-        let (metadata, _, input) = request.into_parts();
+        let (metadata, extensions, input) = request.into_parts();
         let uri = request_uri(template, &input)?;
         let mut request = http::Request::builder()
             .method(method)
             .uri(uri)
             .extension(crate::curation::GrpcRequest);
+        if let Some(admitted) = extensions.get::<BridgeAdmission>() {
+            request = request.extension(admitted.clone());
+        }
         if let Some(peer) = peer {
             request = request.extension(peer);
         }
@@ -95,6 +123,7 @@ impl ServerApiSvc {
         template: &str,
         media: &str,
     ) -> Result<Response<pb::ServerApiResponse>, Status> {
+        let admission = request.extensions().get::<BridgeAdmission>().cloned();
         let response = self.dispatch(request, method, template, media).await?;
         let status = response.status().as_u16().into();
         let content_type = response
@@ -106,6 +135,17 @@ impl ServerApiSvc {
         let body = axum::body::to_bytes(response.into_body(), rest::MAX_SOURCE_BYTES)
             .await
             .map_err(|_| Status::resource_exhausted("response exceeds unary payload budget"))?;
+        // Dispatch has dropped the input. Reuse its charge for the Vec
+        // and the encoded reply. The outer layer holds it through delivery.
+        if let Some(admitted) = admission {
+            if body.len() > crate::body_budget::SMALL {
+                admitted
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .grow_reply(body.len().saturating_mul(2));
+            }
+        }
         Ok(Response::new(pb::ServerApiResponse {
             status,
             content_type,

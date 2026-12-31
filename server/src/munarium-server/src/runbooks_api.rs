@@ -284,7 +284,14 @@ async fn verify_data_views(state: &AppState, doc: &RunbookDoc) -> Result<serde_j
         )));
     };
     let token = std::env::var("MUNARIUM_MATRIX_TOKEN").ok();
-    verify_data_views_against(&base, token.as_deref(), views, &state.config.outbound).await
+    verify_data_views_against(
+        &state.memory,
+        &base,
+        token.as_deref(),
+        views,
+        &state.config.outbound,
+    )
+    .await
 }
 
 /// The step's body, with its two inputs — where Matrix is and what bearer to
@@ -294,6 +301,7 @@ async fn verify_data_views(state: &AppState, doc: &RunbookDoc) -> Result<serde_j
 /// crate has no HTTP mock"; the crate has `axum` and a loopback interface,
 /// which is the only mock a request header needs.
 pub(crate) async fn verify_data_views_against(
+    memory: &std::sync::Arc<crate::body_budget::Budget>,
     base: &str,
     token: Option<&str>,
     views: &[munarium_runbooks::DataViewSpec],
@@ -349,7 +357,18 @@ pub(crate) async fn verify_data_views_against(
             Ok(r) if r.status().is_success() => {
                 // A body that is not JSON becomes Null, whose `failed` is
                 // absent: it takes the malformed arm below, never a default.
-                let body: serde_json::Value = r.json().await.unwrap_or(serde_json::Value::Null);
+                let bytes =
+                    crate::body_budget::remote(memory, r, crate::body_budget::MATRIX_REPLY_BYTES)
+                        .await
+                        .map_err(|e| {
+                            KernelError::Storage(if e.is_none() {
+                                "Matrix verification response exceeds its size limit".into()
+                            } else {
+                                "Matrix verification interrupted".into()
+                            })
+                        })?;
+                let body: serde_json::Value =
+                    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
                 let Some(failed_questions) = body["failed"].as_u64() else {
                     failed.push(serde_json::json!({
                         "dataView": v.name,
@@ -1899,6 +1918,7 @@ mod tests {
         let (base, seen) =
             stand_in_matrix(serde_json::json!({ "passed": 1, "failed": 0, "questions": [] })).await;
         let err = verify_data_views_against(
+            &crate::body_budget::Budget::new(None, None).unwrap(),
             &base,
             Some("matrix-token"),
             &views(),
@@ -1939,9 +1959,15 @@ mod tests {
     async fn verify_data_views_sends_the_bearer_and_the_uid() {
         let (base, seen) =
             stand_in_matrix(serde_json::json!({ "passed": 1, "failed": 0, "questions": [] })).await;
-        let out = verify_data_views_against(&base, Some("matrix-token"), &views(), &plaintext())
-            .await
-            .expect("a passing verify is Ok");
+        let out = verify_data_views_against(
+            &crate::body_budget::Budget::new(None, None).unwrap(),
+            &base,
+            Some("matrix-token"),
+            &views(),
+            &plaintext(),
+        )
+        .await
+        .expect("a passing verify is Ok");
         assert_eq!(out["verified"], 1, "{out}");
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
@@ -1964,9 +1990,15 @@ mod tests {
             "questions": [{ "ok": false, "question": "open pipeline as of 2026-06-30", "failures": ["rows: expected 1, got 3"] }]
         }))
         .await;
-        let err = verify_data_views_against(&base, Some("t"), &views(), &plaintext())
-            .await
-            .expect_err("a failed question fails the step");
+        let err = verify_data_views_against(
+            &crate::body_budget::Budget::new(None, None).unwrap(),
+            &base,
+            Some("t"),
+            &views(),
+            &plaintext(),
+        )
+        .await
+        .expect_err("a failed question fails the step");
         let text = err.to_string();
         assert!(
             text.contains("1 of 1 data view(s) failed verification"),
@@ -2004,18 +2036,30 @@ mod tests {
             serde_json::json!("ok"),
         ] {
             let (base, _) = stand_in_matrix(answer.clone()).await;
-            let err = verify_data_views_against(&base, Some("t"), &views(), &plaintext())
-                .await
-                .expect_err("a malformed 200 is not a pass");
+            let err = verify_data_views_against(
+                &crate::body_budget::Budget::new(None, None).unwrap(),
+                &base,
+                Some("t"),
+                &views(),
+                &plaintext(),
+            )
+            .await
+            .expect_err("a malformed 200 is not a pass");
             assert!(
                 err.to_string().contains("malformed verify response"),
                 "{answer}: {err}"
             );
         }
         let base = stand_in_matrix_text("<html>maintenance</html>").await;
-        let err = verify_data_views_against(&base, Some("t"), &views(), &plaintext())
-            .await
-            .expect_err("a non-JSON 200 is not a pass");
+        let err = verify_data_views_against(
+            &crate::body_budget::Budget::new(None, None).unwrap(),
+            &base,
+            Some("t"),
+            &views(),
+            &plaintext(),
+        )
+        .await
+        .expect_err("a non-JSON 200 is not a pass");
         assert!(
             err.to_string().contains("malformed verify response"),
             "{err}"

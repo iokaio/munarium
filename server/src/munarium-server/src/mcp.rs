@@ -794,23 +794,6 @@ async fn handle(
             .insert(header::ALLOW, HeaderValue::from_static("POST"));
         return no_store(r);
     }
-    // R7 before the body is read: an ordinary REST slot (MCP fits inside the
-    // REST ceiling and never takes the control reserve), then the MCP bound.
-    let _permit = match state.admission.rest.admit(
-        &state.metrics,
-        crate::admission::WorkClass::Ordinary,
-        |_| false,
-    ) {
-        Ok(permit) => permit,
-        Err(error) => return shed(&state, "shed", error),
-    };
-    let Ok(_slot) = state.mcp.slots.clone().try_acquire_owned() else {
-        return shed(
-            &state,
-            "shed-mcp",
-            CustomError::at_capacity(munarium_limits::Limit::McpRequests, state.mcp.slot_capacity),
-        );
-    };
     let (parts, body) = req.into_parts();
     let headers = parts.headers;
 
@@ -924,23 +907,38 @@ async fn handle(
         );
     }
     let limit = state.mcp.settings.input_max_bytes;
-    let received = http_body::Body::size_hint(&body).exact();
-    let bytes = match axum::body::to_bytes(body, limit).await {
-        Ok(b) => b,
-        Err(error) => {
+    let received = match crate::body_budget::declared(&headers, &body) {
+        Ok(n) => n,
+        Err(e) => return problem(e),
+    };
+    let id = munarium_limits::Limit::McpInput;
+    if let Err(e) = crate::body_budget::check_length(received, id, limit) {
+        count(&state, "(http)", "too-large");
+        return rpc_error(e.status, None, INVALID_REQUEST, &e.detail, None);
+    }
+    // R7 before the body is read: an ordinary REST slot (MCP fits inside the
+    // REST ceiling and never takes the control reserve), then the MCP bound.
+    let _permit = match state.admission.rest.admit(
+        &state.metrics,
+        crate::admission::WorkClass::Ordinary,
+        |_| false,
+    ) {
+        Ok(permit) => permit,
+        Err(error) => return shed(&state, "shed", error),
+    };
+    let Ok(_slot) = state.mcp.slots.clone().try_acquire_owned() else {
+        return shed(
+            &state,
+            "shed-mcp",
+            CustomError::at_capacity(munarium_limits::Limit::McpRequests, state.mcp.slot_capacity),
+        );
+    };
+    let bytes = match crate::body_budget::collect(&state.memory, body, received, id, limit).await {
+        Ok(bytes) => bytes,
+        Err(e) if e.status == StatusCode::SERVICE_UNAVAILABLE => return shed(&state, "shed", e),
+        Err(e) => {
             count(&state, "(http)", "too-large");
-            return rpc_error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                None,
-                INVALID_REQUEST,
-                &crate::middleware::body_error(
-                    error,
-                    munarium_limits::Limit::McpInput,
-                    limit,
-                    received,
-                ),
-                None,
-            );
+            return rpc_error(e.status, None, INVALID_REQUEST, &e.detail, None);
         }
     };
     let message = match serde_json::from_slice::<munarium_api_types::json::LiteralValue>(&bytes) {
@@ -1184,7 +1182,14 @@ async fn handle(
             } else {
                 count(&state, method, "ok");
             }
-            let mut r = (finalized.status, Body::from(finalized.bytes)).into_response();
+            let mut r = (
+                finalized.status,
+                Body::from(crate::body_budget::delivered(
+                    &state.memory,
+                    finalized.bytes.into(),
+                )),
+            )
+                .into_response();
             r.headers_mut().insert(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/json"),

@@ -86,9 +86,12 @@ async fn s11_live_query_document_principal_and_tenant_guard() {
     config.matrix_base_url = Some(url);
     let mut disabled_config = config.clone();
     disabled_config.matrix_base_url = Some(disabled);
-    let disabled_client = crate::matrix_mgmt::Client::from_config(&disabled_config)
-        .unwrap()
-        .unwrap();
+    let disabled_client = crate::matrix_mgmt::Client::from_config(
+        &disabled_config,
+        crate::body_budget::Budget::new(None, None).unwrap(),
+    )
+    .unwrap()
+    .unwrap();
     let state = AppState::new(config).await.unwrap();
     let path = "/admin/matrix/actions/query-document-run/fictional-pipeline";
     let day = "2026-09-30";

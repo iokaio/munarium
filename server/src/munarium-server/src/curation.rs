@@ -199,7 +199,7 @@ impl Submission {
     }
 }
 
-async fn caller(
+pub(crate) async fn caller(
     state: &AppState,
     headers: &HeaderMap,
     uid: &Uid,

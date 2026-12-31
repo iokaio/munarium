@@ -29,10 +29,7 @@ pub const DEFAULT_BODY_LIMIT: usize = munarium_limits::Limit::RequestBytes.max()
 
 /// The route TEMPLATES that carry whole documents and therefore declare the
 /// 256 MiB `DefaultBodyLimit` below. Kept as one list so the middleware's
-/// pre-authentication buffering ceiling (`body_limit_for_route`) cannot drift
-/// from the routes' declared limits: a route added to one and not the other
-/// is either 413'd at 2 MiB or buffered at 256 MiB before its handler has
-/// looked at a credential.
+/// buffering ceiling (`body_limit_for_route`) matches the extractor limit.
 pub const LARGE_BODY_ROUTES: &[&str] = &[
     "/v1/sources",
     "/v1/ingest",
@@ -45,7 +42,9 @@ pub const LARGE_BODY_ROUTES: &[&str] = &[
 /// The body ceiling the capture middleware buffers a request under, by
 /// matched route template. Unmatched paths get the small ceiling.
 pub fn body_limit_for_route(route: &str) -> munarium_limits::Limit {
-    if LARGE_BODY_ROUTES.contains(&route) {
+    if route == "/v1/application-tokens" {
+        munarium_limits::Limit::SmallBody
+    } else if LARGE_BODY_ROUTES.contains(&route) {
         munarium_limits::Limit::UploadBytes
     } else {
         munarium_limits::Limit::RequestBytes
@@ -1088,6 +1087,7 @@ async fn put_source(
             )
         })?;
     let shape_ref = headers.get("x-shape-ref").and_then(|v| v.to_str().ok());
+    let _store = state.memory.reserve(body.len())?;
     let (source_id, content_hash, already_existed) = retrieval
         .put_source(declared, media_type, filename, shape_ref, &body)
         .await?;
@@ -1450,8 +1450,29 @@ pub fn router_without_mcp(state: Arc<AppState>) -> Router {
     build_router(state, false)
 }
 
-fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
-    let routes = Router::new()
+// Keep the actual registrations available to the permission coverage test.
+// Axum exposes the registered methods through Allow but has no path iterator.
+#[derive(Default)]
+pub(crate) struct NativeRoutes {
+    pub(crate) router: Router<Arc<AppState>>,
+    #[cfg(test)]
+    pub(crate) paths: Vec<&'static str>,
+}
+impl NativeRoutes {
+    fn route(
+        mut self,
+        path: &'static str,
+        methods: axum::routing::MethodRouter<Arc<AppState>>,
+    ) -> Self {
+        #[cfg(test)]
+        self.paths.push(path);
+        self.router = self.router.route(path, methods);
+        self
+    }
+}
+
+pub(crate) fn native_routes() -> NativeRoutes {
+    NativeRoutes::default()
         .route(
             "/v1/platform/{tenant}/activation",
             post(crate::platform_activation::platform_activation)
@@ -1925,6 +1946,11 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             "/v1/retrieval-rollout/{scope_kind}/{scope_id}",
             get(crate::datastore_serving::rollout_get),
         )
+}
+
+fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
+    let routes = native_routes()
+        .router
         // /admin operator console — dashboards + control-plane viewers and
         // actions (mgmt-auth HTML; outside /v1 and outside the OpenAPI
         // contract, like /docs).

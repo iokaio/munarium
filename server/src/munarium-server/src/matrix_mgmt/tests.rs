@@ -90,6 +90,7 @@ impl Fixture {
 
     fn split_client(&self, control: &Stub, query: Option<&Stub>) -> Client {
         Client::new(
+            crate::body_budget::Budget::new(None, None).unwrap(),
             Settings {
                 control_url: Some(Url::parse(&control.url()).unwrap()),
                 token_ref: Some(format!("file:{}", self.service.path().display())),
@@ -885,6 +886,7 @@ async fn connection_deadline_covers_the_tls_handshake() {
         std::future::pending::<()>().await;
     });
     let client = Client::new(
+        crate::body_budget::Budget::new(None, None).unwrap(),
         Settings::default(),
         Some(&format!("https://{addr}")),
         &OutboundPolicy::required(),
@@ -958,6 +960,7 @@ async fn live_journal_lookup_filters_matrix_refusals_by_console_action_id() {
     assert_eq!(parsed.scheme(), "https");
     let policy = OutboundPolicy::from_env().unwrap();
     let client = Client::new(
+        crate::body_budget::Budget::new(None, None).unwrap(),
         Settings {
             token_ref: Some("S08_MATRIX_LIVE_MGMT".into()),
             ..Settings::default()

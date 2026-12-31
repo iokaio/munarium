@@ -222,6 +222,7 @@ pub struct AppState {
     /// control reserve, which is the whole ceiling by default, beside the
     /// reserve and the opt-in heavy bound.
     pub admission: crate::admission::Admission,
+    pub memory: Arc<crate::body_budget::Budget>,
     /// Set by main's shutdown watcher the moment a stop signal fires; both
     /// planes' /readyz flip to 503 "draining" so load balancers stop
     /// routing while in-flight work finishes under the grace window.
@@ -840,8 +841,9 @@ impl AppState {
                 "MUNARIUM_MATRIX_ADMIN_URL is ignored. Use the Matrix pages in the Server console."
             );
         }
-        let matrix_management =
-            crate::matrix_mgmt::Client::from_config(&config).map_err(KernelError::InvalidInput)?;
+        let memory = crate::body_budget::Budget::from_env().map_err(KernelError::InvalidInput)?;
+        let matrix_management = crate::matrix_mgmt::Client::from_config(&config, memory.clone())
+            .map_err(KernelError::InvalidInput)?;
         let matrix_breaker = Arc::new(crate::evidence_providers::CircuitBreaker::default());
 
         // Resolved once, here, rather than read per request: a mode that could
@@ -894,6 +896,7 @@ impl AppState {
                 crate::datastore_serving::DatastoreReadiness::default(),
             ),
             metrics,
+            memory,
             admission,
             pdf_extraction,
             inference_concurrency,
@@ -1508,6 +1511,7 @@ impl AppState {
             })
             .collect();
         Some(crate::evidence_providers::MatrixProvider {
+            memory: self.memory.clone(),
             http: self.matrix_http.clone(),
             base_url,
             token: std::env::var("MUNARIUM_MATRIX_TOKEN").ok(),

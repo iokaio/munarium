@@ -80,6 +80,12 @@ for registry availability, digests and public signing instructions. The detailed
   session turns by source path prefix or media type. Governed questions also
   accept publication IDs. Responses and turn records include the applied
   filter. Document dates remain unavailable.
+- Check credentials, route permissions and declared lengths before collecting
+  uploads. A refused credential or oversized declaration can now take precedence
+  over a busy replica. Public login forms accept up to 64 KiB. Large concurrent
+  transfers share a [process memory budget](docs/ops/admission.md#memory-for-large-requests-and-replies)
+  and return `overloaded` before work starts when a request cannot fit.
+  Finished replies count toward the budget and are delivered even above it.
 
 ## 1.7.0 (unreleased)
 

@@ -257,9 +257,13 @@ async fn resolve_selections(
             rb = rb.bearer_auth(t);
         }
         let Ok(resp) = rb.send().await else { continue };
-        let Ok(text) = resp.text().await else {
+        let Ok(bytes) =
+            crate::body_budget::remote(&state.memory, resp, crate::body_budget::MATRIX_REPLY_BYTES)
+                .await
+        else {
             continue;
         };
+        let text = String::from_utf8_lossy(&bytes);
         let Ok(asset) = serde_saphyr::from_str_with_options::<serde_json::Value>(
             &text,
             serde_saphyr::options! { merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary, with_snippet: false },

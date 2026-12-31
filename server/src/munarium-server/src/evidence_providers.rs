@@ -241,6 +241,7 @@ pub struct SessionAuthorization {
 }
 
 pub struct MatrixProvider {
+    pub memory: Arc<crate::body_budget::Budget>,
     pub http: reqwest::Client,
     pub base_url: String,
     pub token: Option<String>,
@@ -406,7 +407,30 @@ impl EvidenceProvider for MatrixProvider {
         };
 
         let status = resp.status();
-        let body: serde_json::Value = resp.json().await.unwrap_or_default();
+        let bytes = match crate::body_budget::remote(
+            &self.memory,
+            resp,
+            crate::body_budget::MATRIX_REPLY_BYTES,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(None) => {
+                return Ok(refuse(
+                    REFUSAL_UNAVAILABLE,
+                    "Matrix response exceeds its size limit",
+                    Some(view_name),
+                ))
+            }
+            Err(Some(_)) => {
+                return Ok(refuse(
+                    REFUSAL_UNAVAILABLE,
+                    "Matrix response interrupted",
+                    Some(view_name),
+                ))
+            }
+        };
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
 
         if !status.is_success() {
             // A 4xx is Matrix answering CORRECTLY — a refused contract, a
@@ -1161,6 +1185,7 @@ mod tests {
     #[test]
     fn matrix_only_serves_matrix_prefixed_sources() {
         let p = MatrixProvider {
+            memory: crate::body_budget::Budget::new(None, None).unwrap(),
             http: reqwest::Client::new(),
             base_url: "http://localhost:8180".into(),
             token: None,
@@ -1176,6 +1201,7 @@ mod tests {
     #[tokio::test]
     async fn an_unbound_layer_refuses_rather_than_calling_anything() {
         let p = MatrixProvider {
+            memory: crate::body_budget::Budget::new(None, None).unwrap(),
             http: reqwest::Client::new(),
             // Deliberately unroutable: reaching the network would be the bug.
             base_url: "http://127.0.0.1:1".into(),
@@ -1212,6 +1238,7 @@ mod tests {
         let breaker = Arc::new(CircuitBreaker::new(1, Duration::from_secs(60)));
         breaker.record_failure();
         let p = MatrixProvider {
+            memory: crate::body_budget::Budget::new(None, None).unwrap(),
             http: reqwest::Client::new(),
             base_url: "http://127.0.0.1:1".into(),
             token: None,

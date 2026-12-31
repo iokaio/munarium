@@ -358,6 +358,16 @@ Null values mean inactive or explicit policy required. A null default
 means no fallback. A null maximum leaves the bound to the parser or platform.
 MCP concurrency defaults to zero, selecting half the ordinary slots, at least one.
 
+`request.memory_bytes` reports the [shared buffer budget](../ops/admission.md#memory-for-large-requests-and-replies).
+`request.small_bytes` is the public sign-in limit. For requests with bodies,
+credential and route checks precede size and capacity checks. A rejected
+credential can therefore give 401 or 403 even for an oversized upload or a
+busy replica. A valid caller with an oversized declaration gets 413 before
+a capacity refusal. Stop sending on the first refusal. Use `Expect: 100-continue`
+on HTTP/1.1 to wait for acceptance before sending large files. Read the
+response while sending. A client that keeps writing after the server closes
+the connection can see a socket error before it reads the refusal.
+
 Only request acceptance limits qualify for future automatic increases
 after resource protections and replica compatibility checks. Spending,
 identity, answer and shared resource changes require review. This report

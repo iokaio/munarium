@@ -8140,3 +8140,94 @@ async fn tool_sets_pg_removed_tool_matches_unknown_tool_and_writes_no_admission(
             .unwrap();
     assert_eq!(admissions, 0);
 }
+
+#[tokio::test]
+async fn completed_mcp_write_is_delivered_and_recorded() {
+    let Some(url) = database() else { return };
+    let f = fixture(
+        url,
+        McpSettings {
+            result_max_bytes: 12 * 1024 * 1024,
+            ..enabled()
+        },
+    )
+    .await;
+    let uid = "mcp-completed-write";
+    let tok = f.reader(uid);
+    let session = native_session(&f, &tok, uid, "handbook").await;
+    let record_count = || {
+        crate::interactions::TEST_TAP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(id, _, _)| id == uid)
+            .count()
+    };
+    let setup = record_count();
+    let returned = session.clone();
+    let count = Arc::new(AtomicUsize::new(0));
+    let writes = count.clone();
+    let size = crate::body_budget::SMALL + 1;
+    // Use the actual tool ledger and REST capture, with a counted writer
+    // that returns a large result without needing an external provider.
+    let write = move || async move {
+        writes.fetch_add(1, Ordering::Relaxed);
+        axum::Json(json!({"session_id":returned, "result":"x".repeat(size)}))
+    };
+    let inner = axum::Router::new()
+        .route(
+            "/v1/sessions/{id}/close",
+            axum::routing::post(write.clone()),
+        )
+        .route("/v1/sources", axum::routing::put(write))
+        .layer(axum::middleware::from_fn_with_state(
+            f.a.clone(),
+            crate::middleware::capture,
+        ));
+    let service = Arc::new(McpService {
+        state: f.a.clone(),
+        inner: inner.clone(),
+    });
+    let router = axum::Router::new().route(
+        "/mcp",
+        axum::routing::post(move |req: axum::extract::Request| {
+            handle(service.clone(), TargetRoute::DefaultResearch, req)
+        }),
+    );
+    let busy = f.a.memory.reserve(f.a.memory.limit as usize).unwrap();
+    let reply = rpc(
+        &router,
+        &tok,
+        "tools/call",
+        json!({"name":"close_session",
+        "arguments":{"session_id":session,"operation_key":fresh_key()}}),
+    )
+    .await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        reply.body["result"]["structuredContent"]["result"]
+            .as_str()
+            .map(str::len),
+        Some(size),
+        "{}",
+        problem_slug(&reply.body["result"])
+    );
+    assert!(f.a.memory.current.load(Ordering::Relaxed) > f.a.memory.limit);
+    let req = axum::http::Request::put("/v1/sources")
+        .header("authorization", format!("Bearer {RW}"))
+        .body(Body::from(vec![0u8; size]))
+        .unwrap();
+    let refused = inner.oneshot(req).await.unwrap();
+    assert_eq!(refused.status(), 503);
+    assert!(
+        String::from_utf8_lossy(&to_bytes(refused.into_body(), 4096).await.unwrap())
+            .contains("overloaded")
+    );
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert_eq!(record_count() - setup, 1);
+    drop(reply);
+    assert_eq!(f.a.memory.current.load(Ordering::Relaxed), f.a.memory.limit);
+    drop(busy);
+    assert_eq!(f.a.memory.current.load(Ordering::Relaxed), 0);
+}

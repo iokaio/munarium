@@ -128,6 +128,22 @@ impl EvidenceStore for MemEvidenceStore {
         Ok(true)
     }
 
+    async fn grant_available(
+        &self,
+        tenant: &str,
+        evidence_id: &str,
+        grant_id: &str,
+        now: &str,
+    ) -> Result<bool> {
+        let state = self.state.read().await;
+        Ok(state
+            .grants
+            .get(&(tenant.to_owned(), grant_id.to_owned()))
+            .is_some_and(|g| {
+                g.evidence_id == evidence_id && g.used_at.is_none() && g.expires_at.as_str() > now
+            }))
+    }
+
     async fn consume_grant(
         &self,
         tenant: &str,

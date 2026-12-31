@@ -40,6 +40,9 @@ pub const BUCKETS: [f64; 12] = [
 /// HELP/TYPE only for metrics with at least one series (plus build_info and
 /// the polled gauges, which always exist).
 const METRICS_META: &[(&str, &str, &str)] = &[
+    ("munarium_request_memory_bytes", "gauge", "Bytes currently reserved in the process large buffer pool."),
+    ("munarium_request_memory_peak_bytes", "gauge", "Highest simultaneous reservation in bytes since process start."),
+    ("munarium_request_memory_refusals_total", "counter", "Large buffer reservations refused since process start."),
     ("munarium_limit_refusals_total", "counter", "Refused operations by compiled limit name on this process."),
     (
         "munarium_console_signin_refused_total",
@@ -687,6 +690,20 @@ pub fn render_with(
         ));
     }
 
+    for (name, counter) in [
+        ("munarium_request_memory_bytes", &state.memory.current),
+        ("munarium_request_memory_peak_bytes", &state.memory.peak),
+        (
+            "munarium_request_memory_refusals_total",
+            &state.memory.refusals,
+        ),
+    ] {
+        help_type_once(&mut out, name, &mut emitted);
+        out.push_str(&format!(
+            "{name} {}\n",
+            counter.load(std::sync::atomic::Ordering::Relaxed)
+        ));
+    }
     state.metrics.render_recorded(&mut out, &mut emitted);
     out
 }

@@ -732,3 +732,42 @@ async fn database_failure_logs_only_operation_and_class() {
         assert!(!logs.contains(private));
     }
 }
+
+#[tokio::test]
+async fn body_authority_checks_each_feedback_scope_before_reading() {
+    let f = Fixture::new(None, 20).await;
+    for (path, scope, wrong, body) in [
+        (FLAGS, SCOPE_QUERY, SCOPE_VOCABULARY, flag()),
+        (TERMS, SCOPE_VOCABULARY, SCOPE_QUERY, proposal()),
+    ] {
+        let right = f.scoped_token("pat", 2, true, "run", vec![scope.into()]);
+        let (status, result) = f.call(path, &right, "pat", scope, body).await;
+        assert!((200..300).contains(&status), "{status} {result}");
+        let denied = f.scoped_token("pat", 2, true, "run", vec![wrong.into()]);
+        let unread = Body::from_stream(tokio_stream::iter(std::iter::from_fn(
+            || -> Option<Result<bytes::Bytes, std::io::Error>> {
+                panic!("read before scope check")
+            },
+        )));
+        let req = Request::post(path)
+            .header("authorization", format!("Bearer {denied}"))
+            .header("content-type", "application/json")
+            .body(unread)
+            .unwrap();
+        assert_eq!(f.router.clone().oneshot(req).await.unwrap().status(), 403);
+    }
+}
+
+#[tokio::test]
+async fn filtered_native_search_admits_query_scoped_access_before_decode() {
+    let f = Fixture::new(None, 20).await;
+    for scope in [SCOPE_QUERY, SCOPE_VOCABULARY] {
+        let token = f.scoped_token("pat", 2, true, "run", vec![scope.into()]);
+        let req = Request::post("/mmp.v1.RetrievalService/HybridSearch")
+            .header("authorization", format!("Bearer {token}"))
+            .body(())
+            .unwrap();
+        let check = crate::grpc_body::typed(&f.state, req.headers(), req.uri().path()).await;
+        assert_eq!(check.is_ok(), scope == SCOPE_QUERY);
+    }
+}

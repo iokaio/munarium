@@ -1565,13 +1565,13 @@ async fn collect_native(service: &McpService, response: axum::response::Response
     let status = response.status().as_u16() as i32;
     let limit = service.state.mcp.settings.result_max_bytes;
     match axum::body::to_bytes(response.into_body(), limit).await {
-        Ok(bytes) => Dispatched::Http(status, bytes.to_vec()),
+        Ok(bytes) => Dispatched::Http(status, bytes),
         Err(_) => Dispatched::TooLarge(status),
     }
 }
 
 enum Dispatched {
-    Http(i32, Vec<u8>),
+    Http(i32, bytes::Bytes),
     Projection {
         value: Value,
         evidence_table_rows: Option<i64>,

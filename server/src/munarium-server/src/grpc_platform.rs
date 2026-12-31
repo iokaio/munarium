@@ -458,6 +458,11 @@ impl pb::session_service_server::SessionService for SessionSvc {
 
 // -- AdminService ------------------------------------------------------------
 
+pub(crate) const TENANT_LIFECYCLE: &str =
+    "tenant lifecycle is provisioned out of band in the demo posture (see admin.proto)";
+pub(crate) const TENANT_USAGE: &str =
+    "per-tenant usage reporting is REST-first: GET /v1/reports/usage (docs/api/grpc.md)";
+
 pub struct AdminSvc {
     pub state: Arc<AppState>,
 }
@@ -468,27 +473,21 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         &self,
         _req: Request<pb::CreateTenantRequest>,
     ) -> Result<Response<pb::CreateTenantResponse>, Status> {
-        Err(Status::unimplemented(
-            "tenant lifecycle is provisioned out of band in the demo posture (see admin.proto)",
-        ))
+        Err(Status::unimplemented(TENANT_LIFECYCLE))
     }
 
     async fn list_tenants(
         &self,
         _req: Request<pb::ListTenantsRequest>,
     ) -> Result<Response<pb::ListTenantsResponse>, Status> {
-        Err(Status::unimplemented(
-            "tenant lifecycle is provisioned out of band in the demo posture (see admin.proto)",
-        ))
+        Err(Status::unimplemented(TENANT_LIFECYCLE))
     }
 
     async fn usage(
         &self,
         _req: Request<pb::UsageRequest>,
     ) -> Result<Response<pb::UsageResponse>, Status> {
-        Err(Status::unimplemented(
-            "per-tenant usage reporting is REST-first: GET /v1/reports/usage (docs/api/grpc.md)",
-        ))
+        Err(Status::unimplemented(TENANT_USAGE))
     }
 
     async fn issue_access_token(

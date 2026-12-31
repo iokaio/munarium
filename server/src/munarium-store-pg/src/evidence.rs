@@ -254,6 +254,27 @@ impl EvidenceStore for PgEvidenceStore {
         Ok(false)
     }
 
+    async fn grant_available(
+        &self,
+        tenant: &str,
+        evidence_id: &str,
+        grant_id: &str,
+        now: &str,
+    ) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM evidence_grants
+                WHERE tenant_id = $1 AND grant_id = $2 AND evidence_id = $3
+                  AND used_at IS NULL AND expires_at > $4::timestamptz)",
+        )
+        .bind(tenant)
+        .bind(grant_id)
+        .bind(evidence_id)
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(storage_err)
+    }
+
     async fn consume_grant(
         &self,
         tenant: &str,
