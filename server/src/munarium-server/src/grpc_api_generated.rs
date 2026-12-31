@@ -105,6 +105,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn budget_evidence(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/budgets/{id}/evidence", "application/json").await
     }
+    async fn get_capabilities(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/capabilities", "application/json").await
+    }
     async fn apply_rules(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/chronology-rules", "text/yaml").await
     }

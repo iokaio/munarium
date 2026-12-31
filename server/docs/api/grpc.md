@@ -44,6 +44,13 @@ the v1.4 behavior:
 - Every `ErrorInfo` may carry `retryable` and `retry_action` metadata (R11), as
   described in [errors.md](errors.md#retry-guidance).
 
+## Capability report
+
+Call `ServerApiService/GetCapabilities` with an empty `ServerApiRequest`
+and a `capabilities_read` bearer in the authorization metadata. The
+`ServerApiResponse.body` bytes carry the same [versioned JSON report](capabilities.md)
+as `GET /v1/capabilities`, scoped to the calling tenant and answering replica.
+
 ## Evidence row pages
 
 `ServerApiService/GetRows` forwards `evidence_id` as a path parameter and

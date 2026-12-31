@@ -124,6 +124,7 @@ pub(crate) fn compiled_engines() -> Vec<String> {
 
 pub struct AppState {
     pub config: Config,
+    pub installation: crate::recovery_epoch::Installation,
     pub platform: Option<crate::platform_api::PlatformRuntime>,
     stores: StoreRegistry,
     /// Idempotency records for the MEMORY store only — pg mode is
@@ -849,6 +850,7 @@ impl AppState {
         let retrieval_mode = datastore_capabilities.effective_mode;
 
         let state = Arc::new(Self {
+            installation: crate::recovery_epoch::Installation::startup(config.store),
             platform,
             matrix_http,
             matrix_management,

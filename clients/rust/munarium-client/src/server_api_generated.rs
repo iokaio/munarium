@@ -138,6 +138,10 @@ impl ServerApiClient {
     pub async fn budget_evidence(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("BudgetEvidence", "GET", "/v1/budgets/{id}/evidence", "application/json", request).await
     }
+    /// GET /v1/capabilities
+    pub async fn get_capabilities(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetCapabilities", "GET", "/v1/capabilities", "application/json", request).await
+    }
     /// POST /v1/chronology-rules
     pub async fn apply_rules(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ApplyRules", "POST", "/v1/chronology-rules", "text/yaml", request).await

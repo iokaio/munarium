@@ -92,6 +92,8 @@ service ServerApiService {
   rpc ReconcileBudget(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/budgets/{id}/evidence
   rpc BudgetEvidence(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/capabilities
+  rpc GetCapabilities(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/chronology-rules
   rpc ApplyRules(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/chronology-rules/{name}

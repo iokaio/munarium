@@ -1364,6 +1364,44 @@
         }
       }
     },
+    "/v1/capabilities": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "capabilities"
+        ],
+        "summary": "Return this replica's observations for the caller's tenant.\nRequires the explicit capabilities_read scope. No external checks run.",
+        "operationId": "get_capabilities",
+        "responses": {
+          "200": {
+            "description": "Versioned, tenant-scoped observations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapabilityReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer"
+          },
+          "403": {
+            "description": "Missing capabilities_read scope or refused principal"
+          }
+        }
+      }
+    },
     "/v1/chronology-rules": {
       "parameters": [
         {
@@ -8387,6 +8425,128 @@
           }
         }
       },
+      "CapabilityObservation": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "status",
+          "reason",
+          "observed_at",
+          "stale"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/CapabilityReason"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CapabilityStatus"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "CapabilityReason": {
+        "type": "string",
+        "enum": [
+          "serving",
+          "configured_on",
+          "configured_off",
+          "postgres_required",
+          "not_checked",
+          "version_mismatch",
+          "observation_expired",
+          "partial_coverage"
+        ]
+      },
+      "CapabilityReport": {
+        "type": "object",
+        "required": [
+          "report_version",
+          "catalogue_version",
+          "tenant_id",
+          "observed_at",
+          "coverage",
+          "component_versions",
+          "configuration_revision",
+          "installation_id",
+          "recovery_epoch",
+          "continuity",
+          "capabilities"
+        ],
+        "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CapabilityObservation"
+            }
+          },
+          "catalogue_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "component_versions": {
+            "$ref": "#/components/schemas/ComponentVersions"
+          },
+          "configuration_revision": {
+            "type": "string"
+          },
+          "continuity": {
+            "$ref": "#/components/schemas/Continuity"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/Coverage"
+          },
+          "installation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "recovery_epoch": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Current only when independently confirmed. Null otherwise."
+          },
+          "report_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "tenant_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CapabilityStatus": {
+        "type": "string",
+        "enum": [
+          "enabled",
+          "disabled",
+          "incompatible",
+          "unverified",
+          "unavailable"
+        ]
+      },
       "ClaimDto": {
         "type": "object",
         "required": [
@@ -9140,6 +9300,22 @@
           }
         }
       },
+      "ComponentVersions": {
+        "type": "object",
+        "required": [
+          "server",
+          "matrix_contract"
+        ],
+        "properties": {
+          "matrix_contract": {
+            "type": "string",
+            "description": "The wire version compiled into Server, not an observation of a Matrix service."
+          },
+          "server": {
+            "type": "string"
+          }
+        }
+      },
       "ComposedContextDto": {
         "type": "object",
         "required": [
@@ -9277,6 +9453,14 @@
           }
         }
       },
+      "Continuity": {
+        "type": "string",
+        "enum": [
+          "current",
+          "unknown",
+          "ephemeral"
+        ]
+      },
       "CostResponse": {
         "type": "object",
         "required": [
@@ -9377,6 +9561,12 @@
             }
           }
         }
+      },
+      "Coverage": {
+        "type": "string",
+        "enum": [
+          "answering_replica"
+        ]
       },
       "CoveredTurnResponse": {
         "allOf": [
@@ -16616,6 +16806,10 @@
     {
       "name": "authoring",
       "description": "Guided runbook-set authoring: the §19 pattern catalog, §16-ordered interview drafts, deterministic + BYOK-assisted composition, set-level validation, and hash-manifested export bundles. Drafts require the postgres store"
+    },
+    {
+      "name": "capabilities",
+      "description": "Read-only observations for the caller's tenant"
     },
     {
       "name": "meta",

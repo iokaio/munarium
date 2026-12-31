@@ -32,6 +32,12 @@ for registry availability, digests and public signing instructions. The detailed
   empty 200 yields the new `unverified` state with reason
   `readiness_not_reported`. See [live status and reporting](docs/guides/inference-endpoints.md#live-status-and-reporting).
 
+- Read the capability report with `GET /v1/capabilities` or the gRPC method
+  `mmp.v1.ServerApiService/GetCapabilities`. Both require the new
+  `capabilities_read` permission, which no existing token has. Migration
+  `0106` records installation identity and recovery epoch. Use
+  `recovery-epoch` and `MUNARIUM_RECOVERY_WITNESS` to track restores.
+
 ## 1.7.0 (unreleased)
 
 - Evidence row pages preserve sealed NULL as JSON `null`, empty text as `""`,

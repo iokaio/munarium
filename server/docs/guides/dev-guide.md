@@ -14320,6 +14320,7 @@ route family needs one rule there.
 | `/v1/authoring/drafts/{draft_id}/validate` | POST | authoring | §21B |
 | `/v1/authoring/patterns` | GET | authoring | §21B |
 | `/v1/authoring/patterns/{id}` | GET | authoring | §21B |
+| `/v1/capabilities` | GET | capabilities | rest.md |
 | `/v1/chronology-rules` | POST | command | §18 |
 | `/v1/chronology-rules/{name}` | GET | query | §18 |
 | `/v1/claims/{claim_id}` | GET | query | §18 |

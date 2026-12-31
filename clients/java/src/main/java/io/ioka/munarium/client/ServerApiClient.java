@@ -111,6 +111,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/budgets/{id}/evidence */
     public ApiResponse budgetEvidence(ApiRequest request) { return call("BudgetEvidence", "GET", "/v1/budgets/{id}/evidence", "application/json", request); }
     public CompletableFuture<ApiResponse> budgetEvidenceAsync(ApiRequest request) { return async(() -> budgetEvidence(request)); }
+    /** GET /v1/capabilities */
+    public ApiResponse getCapabilities(ApiRequest request) { return call("GetCapabilities", "GET", "/v1/capabilities", "application/json", request); }
+    public CompletableFuture<ApiResponse> getCapabilitiesAsync(ApiRequest request) { return async(() -> getCapabilities(request)); }
     /** POST /v1/chronology-rules */
     public ApiResponse applyRules(ApiRequest request) { return call("ApplyRules", "POST", "/v1/chronology-rules", "text/yaml", request); }
     public CompletableFuture<ApiResponse> applyRulesAsync(ApiRequest request) { return async(() -> applyRules(request)); }

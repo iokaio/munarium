@@ -450,6 +450,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def get_capabilities(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/capabilities"""
+        return self._call(
+            "GetCapabilities",
+            "GET",
+            "/v1/capabilities",
+            "application/json",
+            request,
+        )
+
     def apply_rules(
         self,
         request: ApiRequest | None = None,
@@ -2411,6 +2424,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "BudgetEvidence",
             "GET",
             "/v1/budgets/{id}/evidence",
+            "application/json",
+            request,
+        )
+
+    async def get_capabilities(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/capabilities"""
+        return await self._call(
+            "GetCapabilities",
+            "GET",
+            "/v1/capabilities",
             "application/json",
             request,
         )

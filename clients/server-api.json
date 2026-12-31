@@ -274,6 +274,14 @@
       "streaming": false
     },
     {
+      "name": "get_capabilities",
+      "rpc": "GetCapabilities",
+      "method": "GET",
+      "path": "/v1/capabilities",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "apply_rules",
       "rpc": "ApplyRules",
       "method": "POST",

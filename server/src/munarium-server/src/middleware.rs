@@ -387,7 +387,13 @@ pub async fn capture(
             .unwrap_or(axum::http::HeaderValue::from_static("req-invalid")),
     );
 
-    let response_json = if meta.redact_response {
+    let response_json = if res_parts
+        .extensions
+        .get::<crate::capabilities::OmitReportBody>()
+        .is_some()
+    {
+        None
+    } else if meta.redact_response {
         Some(interactions::redacted())
     } else {
         interactions::body_json(&res_bytes, cap)

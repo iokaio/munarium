@@ -16,6 +16,7 @@ Reference pages that stay elsewhere:
 
 | Document | What it is |
 |---|---|
+| [Capability report](../api/capabilities.md) | Versioned observations and catalogue |
 | [../api/rest.md](../api/rest.md) | REST guide and route map |
 | [../api/grpc.md](../api/grpc.md) | gRPC connections, metadata and transport gaps |
 | [../api/grpc-reference.md](../api/grpc-reference.md) | Generated gRPC reference |

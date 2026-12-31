@@ -40,6 +40,9 @@ mod artifact_damage;
 mod artifact_damage_tests;
 mod authoring_api;
 mod budget_api;
+mod capabilities;
+#[cfg(test)]
+mod capability_tests;
 mod charts;
 mod chronology_api;
 mod collections_api;
@@ -104,6 +107,7 @@ mod platform_records;
 mod platform_tls;
 mod providers_api;
 mod query_api;
+mod recovery_epoch;
 mod replica_fleet;
 mod reports_api;
 mod rest;
@@ -232,6 +236,13 @@ async fn serve() {
             None => print!("{markdown}"),
         }
         return;
+    }
+
+    // The isolated recovery command needs only the PostgreSQL settings.
+    // Keep its machine-readable output separate from service startup logs.
+    if std::env::args().nth(1).as_deref() == Some("recovery-epoch") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(recovery_epoch::run(&args).await);
     }
 
     // MUNARIUM_LOG_FORMAT=json switches to structured JSON lines (the README

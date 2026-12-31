@@ -76,6 +76,8 @@ pub const SCOPE_EVIDENCE_READ: &str = "evidence_read";
 /// on MCP or native routes, and neither static credentials nor any other scope
 /// implies it.
 pub const SCOPE_EVIDENCE_CODE: &str = "evidence_code";
+/// Read this replica's capability report. Never implied by a static role.
+pub const SCOPE_CAPABILITIES_READ: &str = "capabilities_read";
 /// Every scope `issue` accepts, in the order error messages list them.
 pub const KNOWN_SCOPES: &[&str] = &[
     SCOPE_QUERY,
@@ -86,6 +88,7 @@ pub const KNOWN_SCOPES: &[&str] = &[
     SCOPE_MCP,
     SCOPE_EVIDENCE_READ,
     SCOPE_EVIDENCE_CODE,
+    SCOPE_CAPABILITIES_READ,
 ];
 /// The built-in MCP tool set served at `POST /mcp` and granted when `mcp_sets`
 /// is absent, null, or empty.

@@ -71,6 +71,8 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ReconcileBudgetAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ReconcileBudget", "POST", "/v1/budgets/{id}/adjustments", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/budgets/{id}/evidence</summary>
     public Task<ApiResponse> BudgetEvidenceAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BudgetEvidence", "GET", "/v1/budgets/{id}/evidence", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/capabilities</summary>
+    public Task<ApiResponse> GetCapabilitiesAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetCapabilities", "GET", "/v1/capabilities", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/chronology-rules</summary>
     public Task<ApiResponse> ApplyRulesAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ApplyRules", "POST", "/v1/chronology-rules", "text/yaml", request ?? new(), ct);
     /// <summary>GET /v1/chronology-rules/{name}</summary>

@@ -32,6 +32,7 @@ settings! {
     "Store" => {
         STORE: Choice, "memory", Value, "Selects the PostgreSQL or in-memory ledger store.";
         DATABASE_URL: ConnectionString, UNSET, Secret, "Connection URI for the PostgreSQL store.";
+        RECOVERY_WITNESS: Text, UNSET, Secret, "Independent installation UUID and last recovery epoch, separated by a colon. Missing or mismatched values leave continuity unknown.";
         DB_MAX_CONNS: UnsignedInteger, "10", Value, "Connection pool limit per Server process.";
         PG_INDEX_BUILD_METRICS: Boolean, "false", Value, "Enables PostgreSQL index-build phase metrics.";
     }

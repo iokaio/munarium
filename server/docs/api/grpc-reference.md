@@ -1292,6 +1292,7 @@ no evidence rows appear here.
 | BudgetAdjustments | ServerApiRequest | ServerApiResponse | GET /v1/budgets/{id}/adjustments |
 | ReconcileBudget | ServerApiRequest | ServerApiResponse | POST /v1/budgets/{id}/adjustments |
 | BudgetEvidence | ServerApiRequest | ServerApiResponse | GET /v1/budgets/{id}/evidence |
+| GetCapabilities | ServerApiRequest | ServerApiResponse | GET /v1/capabilities |
 | ApplyRules | ServerApiRequest | ServerApiResponse | POST /v1/chronology-rules |
 | GetRules | ServerApiRequest | ServerApiResponse | GET /v1/chronology-rules/{name} |
 | GetClaim | ServerApiRequest | ServerApiResponse | GET /v1/claims/{claim_id} |

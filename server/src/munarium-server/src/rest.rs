@@ -1468,6 +1468,10 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
                 .post(crate::source_retention_api::change_source_retention),
         )
         .route("/version", get(version_info))
+        .route(
+            "/v1/capabilities",
+            get(crate::capabilities::get_capabilities),
+        )
         .route("/openapi.json", get(openapi_json))
         .route("/docs", get(docs_page))
         .route("/v1/versions", post(create_version))
