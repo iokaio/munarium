@@ -284,6 +284,11 @@ version chooses the mode. `get_session` includes the saved receipt. A strict
 refusal returns the native problem and withholds the answer. Collection-only
 `ask` and operation-key recovery keep their existing formats.
 
+A runbook `ask` with completion can return
+[`completion.multi_collection`](../guides/multi-collection.md). Read the
+same report by ordinal with `get_session`. Access to every named collection
+is checked again before returning the stored report.
+
 Before an MCP turn, transcript read or close, the endpoint checks that the
 session belongs to the caller's uid, that the token's runbook allowlist still
 names its runbook, and that the token's clearance and compartments still

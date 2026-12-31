@@ -110,6 +110,13 @@ The receipt lives in the turn's existing completion JSON and follows its
 retention. A capability reading a transcript with support receipts must still
 permit the runbook and cover the session's clearance and compartments. The same
 check applies before starting a completion with support enabled.
+A stored [multi-collection report](multi-collection.md) also requires current
+access to every named collection. A missing or inaccessible collection
+refuses the whole transcript read or close before any close is written.
+Restoring access returns the original report. Static control and management
+credentials retain their existing access.
+
+
 A refusal persists the receipt
 with empty answer text and without verification excerpts. Its problem detail
 contains counts and fixed reason codes. Streaming sends only progress metadata

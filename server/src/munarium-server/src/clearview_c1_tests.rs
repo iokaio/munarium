@@ -19,6 +19,7 @@ struct Fixture {
     router: axum::Router,
     tenant: String,
     prompts: Arc<Mutex<Vec<String>>>,
+    reply: Arc<Mutex<Option<String>>>,
     _provider: AbortOnDrop,
 }
 
@@ -82,14 +83,21 @@ async fn fixture(url: String) -> Fixture {
     .await;
     let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
     let sink = prompts.clone();
+    let reply = Arc::new(Mutex::new(None::<String>));
+    let fixed = reply.clone();
     let app = axum::Router::new().route(
         "/api/chat",
         axum::routing::post(move |Json(body): Json<Value>| {
             let sink = sink.clone();
+            let content = fixed
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "The orchid nebula is described [alpha].".into());
             async move {
                 sink.lock().unwrap().push(body.to_string());
                 Json(json!({"done":true,"done_reason":"stop",
-                    "message":{"role":"assistant","content":"The orchid nebula is described [alpha]."},
+                    "message":{"role":"assistant","content":content},
                     "prompt_eval_count":3,"eval_count":2}))
             }
         }),
@@ -164,6 +172,7 @@ async fn fixture(url: String) -> Fixture {
         router,
         tenant,
         prompts,
+        reply,
         _provider: provider,
     }
 }
@@ -841,3 +850,6 @@ async fn metadata_filter_preserves_retention_refusal_before_recording_a_turn() {
     .unwrap();
     assert_eq!(turns, 0);
 }
+
+#[path = "multi_collection_turn_tests.rs"]
+mod multi_collection_turn_tests;

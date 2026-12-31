@@ -63,6 +63,36 @@ public final class SessionsApi {
             String mode, boolean refused, int supported, int weak, int unsupported,
             int notChecked, int notStatement, List<StatementResult> results) {}
 
+    public record CollectionCitation(
+            String collection,
+            String chunkId,
+            String indexVersion) {}
+
+    public record AttributedStatement(
+            int start,
+            int end,
+            boolean uncited,
+            List<CollectionCitation> citations) {}
+
+    public record ConflictSide(
+            String collection,
+            String chunkId,
+            String indexVersion,
+            String quote) {}
+
+    public record CollectionConflict(
+            ConflictSide left,
+            ConflictSide right) {}
+
+    public record MultiCollection(
+            List<String> compared,
+            List<String> notSearched,
+            boolean partial,
+            boolean exhaustive,
+            int unverified,
+            List<AttributedStatement> statements,
+            List<CollectionConflict> conflicts) {}
+
     public record TurnCompletion(
             String provider,
             String model,
@@ -71,7 +101,13 @@ public final class SessionsApi {
             long inputTokens,
             long outputTokens,
             TurnVerification verification,
-            StatementSupport statementSupport) {
+            StatementSupport statementSupport,
+            MultiCollection multiCollection) {
+        public TurnCompletion(String provider, String model, boolean wasOverride, String text,
+                long inputTokens, long outputTokens, TurnVerification verification, StatementSupport support) {
+            this(provider, model, wasOverride, text, inputTokens, outputTokens, verification, support, null);
+        }
+
         public TurnCompletion(String provider, String model, boolean wasOverride, String text,
                 long inputTokens, long outputTokens, TurnVerification verification) {
             this(provider, model, wasOverride, text, inputTokens, outputTokens, verification, null);

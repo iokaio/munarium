@@ -105,6 +105,7 @@ mod metrics;
 mod middleware;
 mod models;
 mod money_api;
+mod multi_collection;
 mod openapi;
 mod ops;
 mod original_api;

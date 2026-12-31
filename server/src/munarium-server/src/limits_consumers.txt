@@ -27,4 +27,5 @@ server/reports_api.rs ReportRows ReportList ConsoleList
 server/config.rs PlaneRequests DatabaseConnections
 server/service.rs RegateAttempts
 server/sessions_api.rs RegateAttempts ContextChars
+server/multi_collection.rs ComparisonBytes ComparisonPairs ComparisonQuote
 server/admission.rs OrdinaryRequests ControlReserve HeavyRequests

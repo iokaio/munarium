@@ -1,0 +1,205 @@
+{
+  "hits": [
+    {
+      "collection": "north",
+      "index_version": "n2",
+      "chunk_id": "rule#0",
+      "text": "The limit is 12. Starts on 30 May. Visitors must sign in. Open daily."
+    },
+    {
+      "collection": "south",
+      "index_version": "s1",
+      "chunk_id": "rule#0",
+      "text": "The limit is 20. Starts on 31 May. Visitors may enter freely. Open daily."
+    },
+    {
+      "collection": "north",
+      "index_version": "n2",
+      "chunk_id": "extra#0",
+      "text": "The limit is 40."
+    },
+    {
+      "collection": "east",
+      "index_version": "e1",
+      "chunk_id": "cut#0",
+      "text": "The limit is 50."
+    },
+    {
+      "collection": "north",
+      "index_version": "n2",
+      "chunk_id": "hours#0",
+      "text": "First notice: Lunch starts at noon. Second notice: Lunch starts at one."
+    },
+    {
+      "collection": "south",
+      "index_version": "s1",
+      "chunk_id": "hours#0",
+      "text": "First notice: Lunch starts at noon. Second notice: Lunch starts at one."
+    }
+  ],
+  "outside_pin": {
+    "collection": "north",
+    "index_version": "n1",
+    "chunk_id": "rule#0",
+    "text": "The limit is 10."
+  },
+  "served": [
+    "north/rule#0",
+    "south/rule#0",
+    "north/extra#0",
+    "north/hours#0",
+    "south/hours#0"
+  ],
+  "searched": [
+    "north",
+    "south",
+    "east",
+    "vacant"
+  ],
+  "answer": "North allows 12 [north/rule#0]. South allows 20 [south/rule#0]. Both open [north/rule#0][south/rule#0]. No evidence. Outside [east/cut#0].",
+  "proposals": [
+    {
+      "case": "number",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "The limit is 12."
+      },
+      "right": {
+        "citation_id": "south/rule#0",
+        "quote": "The limit is 20."
+      }
+    },
+    {
+      "case": "date",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "Starts on 30 May."
+      },
+      "right": {
+        "citation_id": "south/rule#0",
+        "quote": "Starts on 31 May."
+      }
+    },
+    {
+      "case": "rule",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "Visitors must sign in."
+      },
+      "right": {
+        "citation_id": "south/rule#0",
+        "quote": "Visitors may enter freely."
+      }
+    },
+    {
+      "case": "same text",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "Open daily."
+      },
+      "right": {
+        "citation_id": "south/rule#0",
+        "quote": "Open daily."
+      }
+    },
+    {
+      "case": "one collection",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "The limit is 12."
+      },
+      "right": {
+        "citation_id": "north/extra#0",
+        "quote": "The limit is 40."
+      }
+    },
+    {
+      "case": "invented",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "The limit is 12."
+      },
+      "right": {
+        "citation_id": "south/rule#0",
+        "quote": "The limit is 77."
+      }
+    },
+    {
+      "case": "other collection",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "Visitors must sign in."
+      },
+      "right": {
+        "citation_id": "south/rule#0",
+        "quote": "The limit is 12."
+      }
+    },
+    {
+      "case": "old version",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "The limit is 10."
+      },
+      "right": {
+        "citation_id": "south/rule#0",
+        "quote": "The limit is 20."
+      }
+    },
+    {
+      "case": "outside context",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "The limit is 12."
+      },
+      "right": {
+        "citation_id": "east/cut#0",
+        "quote": "The limit is 50."
+      }
+    },
+    {
+      "case": "whitespace",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "The  limit is 12."
+      },
+      "right": {
+        "citation_id": "south/rule#0",
+        "quote": "The limit is 20."
+      }
+    },
+    {
+      "case": "blank",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "  "
+      },
+      "right": {
+        "citation_id": "south/rule#0",
+        "quote": "The limit is 20."
+      }
+    },
+    {
+      "case": "unknown",
+      "left": {
+        "citation_id": "north/rule#0",
+        "quote": "The limit is 12."
+      },
+      "right": {
+        "citation_id": "unknown/rule#0",
+        "quote": "The limit is 20."
+      }
+    },
+    {
+      "case": "distinct quotations in matching hits",
+      "left": {
+        "citation_id": "north/hours#0",
+        "quote": "Lunch starts at noon."
+      },
+      "right": {
+        "citation_id": "south/hours#0",
+        "quote": "Lunch starts at one."
+      }
+    }
+  ]
+}

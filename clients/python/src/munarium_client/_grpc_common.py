@@ -539,6 +539,13 @@ def parse_coverage(c: Any) -> m.TurnCoverage:
     )
 
 
+def _multi_collection(report: Any) -> m.MultiCollection:
+    for pair in report.conflicts:
+        if not pair.HasField("left") or not pair.HasField("right"):
+            raise UnexpectedError("Missing collection conflict side")
+    return m.MultiCollection.model_validate(report, from_attributes=True)
+
+
 def _statement_support(s: Any) -> m.StatementSupport:
     return m.StatementSupport(
         mode=s.mode,
@@ -586,6 +593,9 @@ def parse_turn_response(resp: Any) -> m.TurnResult:
             input_tokens=c.input_tokens,
             output_tokens=c.output_tokens,
             verification=verification,
+            multi_collection=(
+                _multi_collection(c.multi_collection) if c.HasField("multi_collection") else None
+            ),
             statement_support=(
                 _statement_support(c.statement_support) if c.HasField("statement_support") else None
             ),

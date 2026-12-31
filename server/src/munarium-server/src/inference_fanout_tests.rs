@@ -1545,10 +1545,18 @@ async fn statement_support_disclose_and_refuse_before_delivery() {
         .unwrap();
     let mut lower = munarium_access::AccessCtx::unrestricted(UID, &f.tenant);
     lower.level = history.access_level - 1;
-    assert!(crate::statement_support::check_history(&lower, &history).is_err());
+    assert!(
+        crate::statement_support::check_history(&f.state, &lower, &history)
+            .await
+            .is_err()
+    );
     let mut restricted = munarium_access::AccessCtx::unrestricted(UID, &f.tenant);
     restricted.runbooks = Some(vec!["other-runbook".to_owned()]);
-    assert!(crate::statement_support::check_history(&restricted, &history).is_err());
+    assert!(
+        crate::statement_support::check_history(&f.state, &restricted, &history)
+            .await
+            .is_err()
+    );
     let captured = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(captured.contains("support fixture ready"));
     assert!(!captured.contains(marker));

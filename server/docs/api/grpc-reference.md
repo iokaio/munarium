@@ -1171,6 +1171,61 @@ Inclusive minima for this reranker revision.
 | 7 | not_statement | uint32 |  |
 | 8 | results | repeated StatementResult |  |
 
+### message CollectionCitation
+
+A document hit in the context, identified by its turn and index pin.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | collection | string |  |
+| 2 | chunk_id | string |  |
+| 3 | index_version | string |  |
+
+### message AttributedStatement
+
+Half-open UTF-8 byte range in completion.text. Only verified labels appear.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | start | uint32 |  |
+| 2 | end | uint32 |  |
+| 3 | uncited | bool |  |
+| 4 | citations | repeated CollectionCitation |  |
+
+### message ConflictSide
+
+An exact substring of this hit in the served version.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | collection | string |  |
+| 2 | chunk_id | string |  |
+| 3 | index_version | string |  |
+| 4 | quote | string |  |
+
+### message CollectionConflict
+
+A model-proposed difference. Only the quotations and their origin are verified.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | left | ConflictSide |  |
+| 2 | right | ConflictSide |  |
+
+### message MultiCollection
+
+Evidence from one completion. The conflict list is never exhaustive.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | compared | repeated string |  |
+| 2 | not_searched | repeated string |  |
+| 3 | partial | bool |  |
+| 4 | exhaustive | bool |  |
+| 5 | unverified | uint32 |  |
+| 6 | statements | repeated AttributedStatement |  |
+| 7 | conflicts | repeated CollectionConflict |  |
+
 ### message TurnCompletion
 
 | # | Field | Type | Notes |
@@ -1182,6 +1237,7 @@ Inclusive minima for this reranker revision.
 | 5 | input_tokens | uint64 | totals across ALL completions paid |
 | 6 | output_tokens | uint64 | for this turn, retries included |
 | 8 | statement_support | StatementSupport | absent when off |
+| 9 | multi_collection | MultiCollection | absent when off |
 | 7 | verification | TurnVerification | absent when verification not declared |
 
 ### message TurnResponse

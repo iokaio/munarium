@@ -99,6 +99,46 @@ message StatementSupport {
   repeated StatementResult results = 8;
 }
 
+// A document hit in the context, identified by its turn and index pin.
+message CollectionCitation {
+  string collection = 1;
+  string chunk_id = 2;
+  string index_version = 3;
+}
+
+// Half-open UTF-8 byte range in completion.text. Only verified labels appear.
+message AttributedStatement {
+  uint32 start = 1;
+  uint32 end = 2;
+  bool uncited = 3;
+  repeated CollectionCitation citations = 4;
+}
+
+// An exact substring of this hit in the served version.
+message ConflictSide {
+  string collection = 1;
+  string chunk_id = 2;
+  string index_version = 3;
+  string quote = 4;
+}
+
+// A model-proposed difference. Only the quotations and their origin are verified.
+message CollectionConflict {
+  ConflictSide left = 1;
+  ConflictSide right = 2;
+}
+
+// Evidence from one completion. The conflict list is never exhaustive.
+message MultiCollection {
+  repeated string compared = 1;
+  repeated string not_searched = 2;
+  bool partial = 3;
+  bool exhaustive = 4;
+  uint32 unverified = 5;
+  repeated AttributedStatement statements = 6;
+  repeated CollectionConflict conflicts = 7;
+}
+
 message TurnCompletion {
   string provider = 1;
   string model = 2;
@@ -107,6 +147,7 @@ message TurnCompletion {
   uint64 input_tokens = 5;            // totals across ALL completions paid
   uint64 output_tokens = 6;           // for this turn, retries included
   StatementSupport statement_support = 8; // absent when off
+  MultiCollection multi_collection = 9; // absent when off
   TurnVerification verification = 7;  // absent when verification not declared
 }
 

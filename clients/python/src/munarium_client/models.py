@@ -465,6 +465,41 @@ class StatementSupport(_Model):
     results: list[StatementResult]
 
 
+class CollectionCitation(_Model):
+    collection: str
+    chunk_id: str
+    index_version: str
+
+
+class AttributedStatement(_Model):
+    start: int
+    end: int
+    uncited: bool
+    citations: list[CollectionCitation]
+
+
+class ConflictSide(_Model):
+    collection: str
+    chunk_id: str
+    index_version: str
+    quote: str
+
+
+class CollectionConflict(_Model):
+    left: ConflictSide
+    right: ConflictSide
+
+
+class MultiCollection(_Model):
+    compared: list[str]
+    not_searched: list[str]
+    partial: bool
+    exhaustive: bool
+    unverified: int
+    statements: list[AttributedStatement]
+    conflicts: list[CollectionConflict]
+
+
 class TurnCompletion(_Model):
     provider: str
     model: str
@@ -478,6 +513,7 @@ class TurnCompletion(_Model):
     #: Present when the runbook declares completion.verification.
     verification: TurnVerification | None = None
     statement_support: StatementSupport | None = None
+    multi_collection: MultiCollection | None = None
 
 
 class LayerOutcome(_Model):

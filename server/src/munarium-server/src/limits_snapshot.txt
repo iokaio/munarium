@@ -26,6 +26,9 @@ vocabulary.document_chars characters 256 4000 20000
 vocabulary.sample_chars characters 0 200000 200000
 embedding.cache_entries entries 0 10000 10000
 question.bytes bytes 0 8000 8000
+session.comparison_bytes bytes 0 262144 262144
+session.comparison_pairs pairs 0 32 32
+session.comparison_quote_bytes bytes 1 2048 2048
 session.context_chars characters 4000 16000 400000
 session.top_k passages 1 10 100
 session.candidate_n candidates 1 50 1000

@@ -315,3 +315,13 @@ Only a miss on an enrolled model would prompt consideration of a separate Lens
 stage. The fixed-score [tests](../../scripts/test_statement_support.py)
 exercise both thresholds. Accuracy with a real model remains unmeasured.
 See [statement support](../../server/docs/guides/statement-support.md).
+
+## Multi-collection answers
+
+The [input](multi-collection/input.json) fixes the document hits, index pins,
+context selection, answer and proposed conflicts. The [expected results](multi-collection/expected.json)
+distinguish a reported conflict from a failed verification or an omitted pair.
+From `server/`, run
+`cargo test --locked -p munarium-server --bin munarium-server frozen_multi_collection_answers`.
+This offline check exercises [attribution and quotation verification](../../server/docs/guides/multi-collection.md).
+It does not measure conflict detection by a real model.

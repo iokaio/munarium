@@ -2346,6 +2346,7 @@ pub(crate) async fn session_projection(
     } else {
         None
     };
+    crate::statement_support::check_report_access(state, access, &selected).await?;
     let turns = serde_json::to_value(&selected).map_err(|e| KernelError::Storage(e.to_string()))?;
     Ok(json!({
         "session_id": id,

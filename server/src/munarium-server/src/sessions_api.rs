@@ -1382,6 +1382,17 @@ pub async fn op_turn_covered(
         )));
     }
     let doc = session_runbook(state, tenant, &session.runbook_ref).await?;
+    let multi = doc
+        .spec
+        .completion
+        .as_ref()
+        .is_some_and(|c| c.multi_collection);
+    if multi
+        && (!access.permits(session.access_level, &session.compartments)
+            || !access.permits_runbook(&doc.metadata.name))
+    {
+        return Err(crate::multi_collection::denied().into());
+    }
     munarium_store_pg::source_retention::assert_session(
         crate::runbooks_api::pool(state)?,
         tenant,
@@ -1413,6 +1424,9 @@ pub async fn op_turn_covered(
     )
     .await?;
 
+    if multi && permitted.is_empty() {
+        return Err(crate::multi_collection::denied().into());
+    }
     for info in &permitted {
         state
             .retrieval_for(tenant)?
@@ -1425,8 +1439,8 @@ pub async fn op_turn_covered(
         .as_ref()
         .and_then(|c| c.statement_support)
         .unwrap_or_default();
-    let support_collections = if req.complete.unwrap_or(false)
-        && support_mode != munarium_runbooks::StatementSupport::Off
+    let checked_collections = if req.complete.unwrap_or(false)
+        && (multi || support_mode != munarium_runbooks::StatementSupport::Off)
     {
         if !access.permits(session.access_level, &session.compartments)
             || !access.permits_runbook(&doc.metadata.name)
@@ -1672,7 +1686,10 @@ pub async fn op_turn_covered(
         if let Some(notice) = coverage.as_ref().and_then(coverage_notice) {
             context.push_str(&notice);
         }
-        let prompt = completion_prompt(&template, &context, &req.query);
+        let mut prompt = completion_prompt(&template, &context, &req.query);
+        if multi {
+            prompt.push_str(crate::multi_collection::INSTRUCTIONS);
+        }
         let store = state.store_for(tenant).await?;
         let complete = |p: String, budget: u32| {
             let store = store.clone();
@@ -1721,6 +1738,11 @@ pub async fn op_turn_covered(
         let mut total_in = completed.input_tokens;
         let mut total_out = completed.output_tokens;
         let mut resp = completed.response;
+        let mut proposals = if multi {
+            crate::multi_collection::extract(&mut resp.text)?
+        } else {
+            Vec::new()
+        };
 
         // Deterministic verification + corrective retries (the measured
         // conformance_retry shape — dev-guide §13 entry 10). Pure
@@ -1852,6 +1874,9 @@ pub async fn op_turn_covered(
                     .into());
                 }
                 retry.text = crate::verification::narrative_answer(&retry.text)?;
+                if multi {
+                    proposals = crate::multi_collection::extract(&mut retry.text)?;
+                }
                 resp = retry;
                 violations = run_checks(&resp.text);
                 emit(
@@ -1874,7 +1899,10 @@ pub async fn op_turn_covered(
             });
         }
 
-        let statement_support = if let Some(collections) = support_collections.as_ref() {
+        let statement_support = if let Some(collections) = checked_collections
+            .as_ref()
+            .filter(|_| support_mode != munarium_runbooks::StatementSupport::Off)
+        {
             let receipt = crate::statement_support::Check::new(
                 state,
                 access,
@@ -1895,6 +1923,28 @@ pub async fn op_turn_covered(
         } else {
             None
         };
+        let multi_collection = if let Some(visible) = checked_collections
+            .as_ref()
+            .filter(|_| multi && support_refusal.is_none())
+        {
+            crate::multi_collection::check_current(state, access, visible, &envelopes, &hits)
+                .await?;
+            let evidence = crate::multi_collection::Evidence {
+                context: if template.contains("{context}") {
+                    &context
+                } else {
+                    ""
+                },
+                hits: &hits,
+                envelopes: &envelopes,
+                visible,
+                searched: &searched,
+                partial: coverage.as_ref().is_some_and(|c| !c.complete),
+            };
+            Some(evidence.report(&resp.text, &proposals))
+        } else {
+            None
+        };
         let mut audit = serde_json::json!({
             "resolved": resolved.audit_json(),
             "provider": resp.provider,
@@ -1911,6 +1961,9 @@ pub async fn op_turn_covered(
         if let Some(filter) = &req.filter {
             audit["filter"] = filter.clone();
         }
+        if let Some(report) = &multi_collection {
+            audit["multi_collection"] = crate::error::to_json(report, "multi-collection report")?;
+        }
         completion_audit = Some(audit);
         completion_dto = Some(dto::TurnCompletionDto {
             provider: resp.provider,
@@ -1921,6 +1974,7 @@ pub async fn op_turn_covered(
             output_tokens: total_out,
             verification: verification_dto,
             statement_support,
+            multi_collection,
         });
     }
 
@@ -2062,7 +2116,7 @@ pub(crate) async fn authorized_history(
 ) -> Result<dto::SessionResponse> {
     let response = op_get_session(state, tenant, id).await?;
     if let Some(access) = access {
-        crate::statement_support::check_history(access, &response)?;
+        crate::statement_support::check_history(state, access, &response).await?;
         if access.uid != response.uid {
             return Err(KernelError::Forbidden(
                 "session belongs to a different uid".into(),
@@ -2468,7 +2522,7 @@ pub async fn close_session(
     }
     let closed = op_close_session(&state, &tenant, &id).await?;
     if let crate::state::Principal::Access(access) = &principal {
-        crate::statement_support::check_history(access, &closed)?;
+        crate::statement_support::check_history(&state, access, &closed).await?;
     }
     Ok(Json(closed))
 }

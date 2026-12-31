@@ -1401,6 +1401,27 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
         return turnResult(resp);
     }
 
+    private static SessionsApi.ConflictSide conflictSide(Session.ConflictSide side) {
+        return new SessionsApi.ConflictSide(side.getCollection(), side.getChunkId(),
+                side.getIndexVersion(), side.getQuote());
+    }
+
+    private static SessionsApi.MultiCollection comparison(Session.MultiCollection report) {
+        return new SessionsApi.MultiCollection(report.getComparedList(), report.getNotSearchedList(),
+                report.getPartial(), report.getExhaustive(), report.getUnverified(),
+                report.getStatementsList().stream().map(row -> new SessionsApi.AttributedStatement(
+                        row.getStart(), row.getEnd(), row.getUncited(),
+                        row.getCitationsList().stream().map(hit -> new SessionsApi.CollectionCitation(
+                                hit.getCollection(), hit.getChunkId(), hit.getIndexVersion())).toList())).toList(),
+                report.getConflictsList().stream().map(pair -> {
+                    if (!pair.hasLeft() || !pair.hasRight()) {
+                        throw new UnexpectedServerException("Missing collection conflict side", null);
+                    }
+                    return new SessionsApi.CollectionConflict(
+                            conflictSide(pair.getLeft()), conflictSide(pair.getRight()));
+                }).toList());
+    }
+
     static SessionsApi.TurnResult turnResult(Session.TurnResponse resp) {
         List<SessionsApi.CollectionEnvelope> envelopes = new ArrayList<>();
         for (Session.CollectionEnvelope e : resp.getEnvelopesList()) {
@@ -1439,7 +1460,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
             completion = new SessionsApi.TurnCompletion(c.getProvider(), c.getModel(),
                     c.getWasOverride(), c.getText(), unsigned("input_tokens", c.getInputTokens()),
                     unsigned("output_tokens", c.getOutputTokens()),
-                    verification, support);
+                    verification, support,
+                    c.hasMultiCollection() ? comparison(c.getMultiCollection()) : null);
         }
         // Present only when a research profile ran; a legacy turn leaves the
         // message unset and the record member null, matching REST.

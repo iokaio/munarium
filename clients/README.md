@@ -556,6 +556,14 @@ Questions go to GitHub Discussions, defects to Issues, and suspected
 vulnerabilities to the private channel [SECURITY.md](../SECURITY.md) names; the support
 boundary is [SUPPORT.md](../SUPPORT.md).
 
+## Multi-collection answers
+
+When a [runbook opts in](../server/docs/guides/multi-collection.md), read
+`completion.multi_collection` in Python or Rust, `Completion.MultiCollection`
+in .NET or `completion().multiCollection()` in Java. REST and gRPC return
+statement citations and verified pairs of quotations. Older Servers omit
+the report. An empty conflict list cannot establish agreement.
+
 ## Statement support
 
 Runbook authors can [enable statement support](../server/docs/guides/statement-support.md).

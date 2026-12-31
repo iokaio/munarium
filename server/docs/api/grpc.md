@@ -173,6 +173,9 @@ twins, every one calling the SAME op function as its REST handler:
   session/runbook attribution. `TurnCompletion.statement_support` (tag 8)
   carries [sentence results](../guides/statement-support.md#read-the-receipt) when enabled.
   A strict refusal returns `FAILED_PRECONDITION` with `statement-support-refused`.
+  `TurnCompletion.multi_collection` (tag 9) carries the optional
+  [statement citations and paired quotations](../guides/multi-collection.md).
+  `SessionTurn.completion_json` preserves the report.
   Earlier messages omit the field. Older decoders ignore it.
 - `AdminService` — now **served**: IssueAccessToken / ListAccessTokens /
   RevokeAccessToken (mgmt role). The tenant-lifecycle RPCs remain declared

@@ -2208,6 +2208,54 @@ pub struct TurnCompletionDto {
     /// Post-verification support receipt. Absent when off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statement_support: Option<StatementSupportDto>,
+    /// Only on completing turns whose pinned runbook opts in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_collection: Option<MultiCollectionDto>,
+}
+
+/// A document hit in the context, identified by its turn and index pin.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CollectionCitationDto {
+    pub collection: String,
+    pub chunk_id: String,
+    pub index_version: String,
+}
+
+/// Half-open UTF-8 byte range in completion.text. Only verified labels appear.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AttributedStatementDto {
+    pub start: u32,
+    pub end: u32,
+    pub uncited: bool,
+    pub citations: Vec<CollectionCitationDto>,
+}
+
+/// An exact substring of this hit in the served version.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ConflictSideDto {
+    pub collection: String,
+    pub chunk_id: String,
+    pub index_version: String,
+    pub quote: String,
+}
+
+/// A model-proposed difference. Only the quotations and their origin are verified.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CollectionConflictDto {
+    pub left: ConflictSideDto,
+    pub right: ConflictSideDto,
+}
+
+/// Evidence from one completion. The conflict list is never exhaustive.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MultiCollectionDto {
+    pub compared: Vec<String>,
+    pub not_searched: Vec<String>,
+    pub partial: bool,
+    pub exhaustive: bool,
+    pub unverified: u32,
+    pub statements: Vec<AttributedStatementDto>,
+    pub conflicts: Vec<CollectionConflictDto>,
 }
 
 /// Thresholds are inclusive lower bounds for one enrolled reranker identity.

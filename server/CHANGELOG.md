@@ -5,6 +5,13 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
+## 1.7.2 (unreleased)
+
+- Runbooks can [attribute statements to collections](docs/guides/multi-collection.md)
+  and report proposed conflicts with two verified quotations. A capability
+  holder who loses access to a named collection cannot read or close a
+  session containing that report until access returns.
+
 ## 1.7.1 (unreleased)
 
 - [Register applications](docs/guides/application-credentials.md), rotate expiring

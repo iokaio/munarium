@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A match measures relevance to cited passages. It cannot establish truth.
 
-mod split;
+pub(crate) mod split;
 #[cfg(test)]
 mod tests;
 
@@ -111,7 +111,10 @@ async fn score(
 
 // The composer admits whole JSON envelopes only. A substring of a document
 // (even one that looks exactly like a second label) cannot add a citation.
-fn served<'a>(context: &str, hits: &'a [TurnHitDto]) -> BTreeMap<String, Option<&'a TurnHitDto>> {
+pub(crate) fn served<'a>(
+    context: &str,
+    hits: &'a [TurnHitDto],
+) -> BTreeMap<String, Option<&'a TurnHitDto>> {
     let ids: BTreeSet<_> = context
         .lines()
         .filter_map(|line| {
@@ -359,7 +362,8 @@ pub(crate) fn refusal(receipt: &StatementSupportDto) -> CustomError {
     }
 }
 
-pub(crate) fn check_history(
+pub(crate) async fn check_history(
+    state: &AppState,
     access: &AccessCtx,
     session: &munarium_api_types::SessionResponse,
 ) -> munarium_core::Result<()> {
@@ -368,15 +372,61 @@ pub(crate) fn check_history(
         .split_once('@')
         .map_or(session.runbook_ref.as_str(), |(name, _)| name);
     if session.turns.iter().any(|turn| {
-        turn.completion
-            .as_ref()
-            .is_some_and(|v| v.get("statement_support").is_some())
+        turn.completion.as_ref().is_some_and(|v| {
+            v.get("statement_support").is_some() || v.get("multi_collection").is_some()
+        })
     }) && (!access.permits(session.access_level, &session.compartments)
         || !access.permits_runbook(name))
     {
-        return Err(munarium_core::KernelError::Forbidden(
-            "session access required".into(),
-        ));
+        return Err(crate::multi_collection::denied());
+    }
+    check_report_access(state, access, &session.turns).await
+}
+
+/// One lookup for the whole returned transcript or MCP page. A report
+/// retains the original quotations, so either return it intact or refuse.
+pub(crate) async fn check_report_access(
+    state: &AppState,
+    access: &AccessCtx,
+    turns: &[munarium_api_types::SessionTurnDto],
+) -> munarium_core::Result<()> {
+    use crate::multi_collection::denied;
+    use serde::Deserialize;
+    let mut names = BTreeSet::new();
+    for value in turns
+        .iter()
+        .filter_map(|t| t.completion.as_ref()?.get("multi_collection"))
+    {
+        let report =
+            munarium_api_types::MultiCollectionDto::deserialize(value).map_err(|_| denied())?;
+        names.extend(report.compared);
+        names.extend(report.not_searched);
+        for statement in report.statements {
+            names.extend(statement.citations.into_iter().map(|hit| hit.collection));
+        }
+        for conflict in report.conflicts {
+            names.insert(conflict.left.collection);
+            names.insert(conflict.right.collection);
+        }
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    let allowed: Vec<(i32, Vec<String>)> = sqlx::query_as(
+        "SELECT access_level, compartments FROM collections
+         WHERE tenant_id=$1 AND status='active' AND name=ANY($2)",
+    )
+    .bind(&access.tenant_id)
+    .bind(names.iter().map(String::as_str).collect::<Vec<_>>())
+    .fetch_all(crate::runbooks_api::pool(state)?)
+    .await
+    .map_err(|_| denied())?;
+    if allowed.len() != names.len()
+        || !allowed
+            .iter()
+            .all(|(level, groups)| access.permits(*level, groups))
+    {
+        return Err(denied());
     }
     Ok(())
 }

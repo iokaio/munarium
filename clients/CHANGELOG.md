@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rust, Python, .NET and Java expose [multi-collection answers](../server/docs/guides/multi-collection.md)
+  over REST and gRPC when a runbook version opts in.
 - Python and Java now use the same fixed certificate failure messages as
   Rust and .NET on REST and gRPC, including the complete Server API.
   Certificate verification and retry rules are unchanged.

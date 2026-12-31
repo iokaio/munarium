@@ -572,6 +572,36 @@ public sealed record TurnVerification
     [JsonPropertyName("violations")] public IReadOnlyList<string> Violations { get; init; } = [];
 }
 
+public sealed record CollectionCitation(
+    [property: JsonPropertyName("collection")] string Collection,
+    [property: JsonPropertyName("chunk_id")] string ChunkId,
+    [property: JsonPropertyName("index_version")] string IndexVersion);
+
+public sealed record AttributedStatement(
+    [property: JsonPropertyName("start")] uint Start,
+    [property: JsonPropertyName("end")] uint End,
+    [property: JsonPropertyName("uncited")] bool Uncited,
+    [property: JsonPropertyName("citations")] CollectionCitation[] Citations);
+
+public sealed record ConflictSide(
+    [property: JsonPropertyName("collection")] string Collection,
+    [property: JsonPropertyName("chunk_id")] string ChunkId,
+    [property: JsonPropertyName("index_version")] string IndexVersion,
+    [property: JsonPropertyName("quote")] string Quote);
+
+public sealed record CollectionConflict(
+    [property: JsonPropertyName("left")] ConflictSide Left,
+    [property: JsonPropertyName("right")] ConflictSide Right);
+
+public sealed record MultiCollection(
+    [property: JsonPropertyName("compared")] string[] Compared,
+    [property: JsonPropertyName("not_searched")] string[] NotSearched,
+    [property: JsonPropertyName("partial")] bool Partial,
+    [property: JsonPropertyName("exhaustive")] bool Exhaustive,
+    [property: JsonPropertyName("unverified")] uint Unverified,
+    [property: JsonPropertyName("statements")] AttributedStatement[] Statements,
+    [property: JsonPropertyName("conflicts")] CollectionConflict[] Conflicts);
+
 public sealed record TurnCompletion
 {
     [JsonPropertyName("provider")] public required string Provider { get; init; }
@@ -585,6 +615,9 @@ public sealed record TurnCompletion
     [JsonPropertyName("output_tokens")] public ulong OutputTokens { get; init; }
     [JsonPropertyName("verification")] public TurnVerification? Verification { get; init; }
     [JsonPropertyName("statement_support")] public StatementSupport? StatementSupport { get; init; }
+    [JsonPropertyName("multi_collection")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MultiCollection? MultiCollection { get; init; }
 }
 
 public sealed record StatementLimits(

@@ -294,6 +294,49 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 text: c.text,
                 input_tokens: c.input_tokens,
                 output_tokens: c.output_tokens,
+                multi_collection: c.multi_collection.map(|report| {
+                    let side = |s: munarium_api_types::ConflictSideDto| {
+                        Some(pb::ConflictSide {
+                            collection: s.collection,
+                            chunk_id: s.chunk_id,
+                            index_version: s.index_version,
+                            quote: s.quote,
+                        })
+                    };
+                    pb::MultiCollection {
+                        compared: report.compared,
+                        not_searched: report.not_searched,
+                        partial: report.partial,
+                        exhaustive: report.exhaustive,
+                        unverified: report.unverified,
+                        statements: report
+                            .statements
+                            .into_iter()
+                            .map(|s| pb::AttributedStatement {
+                                start: s.start,
+                                end: s.end,
+                                uncited: s.uncited,
+                                citations: s
+                                    .citations
+                                    .into_iter()
+                                    .map(|c| pb::CollectionCitation {
+                                        collection: c.collection,
+                                        chunk_id: c.chunk_id,
+                                        index_version: c.index_version,
+                                    })
+                                    .collect(),
+                            })
+                            .collect(),
+                        conflicts: report
+                            .conflicts
+                            .into_iter()
+                            .map(|c| pb::CollectionConflict {
+                                left: side(c.left),
+                                right: side(c.right),
+                            })
+                            .collect(),
+                    }
+                }),
                 statement_support: c.statement_support.map(|s| pb::StatementSupport {
                     mode: s.mode,
                     refused: s.refused,
@@ -405,7 +448,9 @@ impl pb::session_service_server::SessionService for SessionSvc {
             .await
             .map_err(|e| to_status(&e))?;
         if let Principal::Access(access) = &principal {
-            crate::statement_support::check_history(access, &resp).map_err(|e| to_status(&e))?;
+            crate::statement_support::check_history(&self.state, access, &resp)
+                .await
+                .map_err(|e| to_status(&e))?;
         }
         Ok(Response::new(session_to_pb(resp)))
     }

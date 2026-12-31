@@ -11,6 +11,29 @@ import org.junit.jupiter.api.Test;
 
 class StatementSupportTest {
     @Test
+    void multiCollectionMatchesRest() throws Exception {
+        var turn = Session.TurnResponse.newBuilder()
+                .setCompletion(Session.TurnCompletion.getDefaultInstance());
+        assertNull(GrpcTransport.turnResult(turn.build()).completion().multiCollection());
+        var report = Session.MultiCollection.newBuilder().setPartial(true)
+                .addCompared("north").addCompared("south").addNotSearched("west")
+                .addConflicts(Session.CollectionConflict.newBuilder()
+                        .setLeft(Session.ConflictSide.newBuilder().setCollection("north")
+                                .setChunkId("doc").setIndexVersion("v").setQuote("12"))
+                        .setRight(Session.ConflictSide.newBuilder().setCollection("south")
+                                .setChunkId("doc").setIndexVersion("v").setQuote("20")));
+        turn.getCompletionBuilder().setMultiCollection(report);
+        var grpc = GrpcTransport.turnResult(turn.build()).completion().multiCollection();
+        var rest = Json.MAPPER.readValue("""
+                {"multi_collection":{"compared":["north","south"],"not_searched":["west"],
+                "partial":true,"exhaustive":false,"unverified":0,"statements":[],"conflicts":[{
+                "left":{"collection":"north","chunk_id":"doc","index_version":"v","quote":"12"},
+                "right":{"collection":"south","chunk_id":"doc","index_version":"v","quote":"20"}}]}}
+                """, SessionsApi.TurnCompletion.class);
+        assertEquals(rest.multiCollection(), grpc);
+    }
+
+    @Test
     void optionalReceiptMatchesRest() throws Exception {
         var turn = Session.TurnResponse.newBuilder()
                 .setCompletion(Session.TurnCompletion.getDefaultInstance());

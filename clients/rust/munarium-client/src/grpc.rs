@@ -1783,7 +1783,65 @@ fn covered_turn_response_dto(mut resp: pb::TurnResponse) -> Result<dto::CoveredT
     })
 }
 
+fn comparison(report: pb::MultiCollection) -> Result<dto::MultiCollectionDto> {
+    let side = |wire: Option<pb::ConflictSide>| {
+        let s = wire.ok_or_else(|| MunariumError::Unexpected {
+            retryable: None,
+            retry_action: None,
+            status: None,
+            detail: "Missing collection conflict side".into(),
+        })?;
+        Ok::<_, MunariumError>(dto::ConflictSideDto {
+            collection: s.collection,
+            chunk_id: s.chunk_id,
+            index_version: s.index_version,
+            quote: s.quote,
+        })
+    };
+    Ok(dto::MultiCollectionDto {
+        compared: report.compared,
+        not_searched: report.not_searched,
+        partial: report.partial,
+        exhaustive: report.exhaustive,
+        unverified: report.unverified,
+        statements: report
+            .statements
+            .into_iter()
+            .map(|s| dto::AttributedStatementDto {
+                start: s.start,
+                end: s.end,
+                uncited: s.uncited,
+                citations: s
+                    .citations
+                    .into_iter()
+                    .map(|c| dto::CollectionCitationDto {
+                        collection: c.collection,
+                        chunk_id: c.chunk_id,
+                        index_version: c.index_version,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        conflicts: report
+            .conflicts
+            .into_iter()
+            .map(|c| {
+                Ok(dto::CollectionConflictDto {
+                    left: side(c.left)?,
+                    right: side(c.right)?,
+                })
+            })
+            .collect::<Result<_>>()?,
+    })
+}
+
 fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
+    let mut completion = resp.completion;
+    let multi_collection = completion
+        .as_mut()
+        .and_then(|c| c.multi_collection.take())
+        .map(comparison)
+        .transpose()?;
     let envelopes = resp
         .envelopes
         .into_iter()
@@ -1824,7 +1882,8 @@ fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
             })
             .collect(),
         envelopes,
-        completion: resp.completion.map(|c| dto::TurnCompletionDto {
+        completion: completion.map(|c| dto::TurnCompletionDto {
+            multi_collection,
             provider: c.provider,
             model: c.model,
             was_override: c.was_override,
@@ -2456,6 +2515,50 @@ mod clearview_mapping_tests {
         }))
         .expect("rest twin");
         assert_eq!(grpc, rest);
+    }
+
+    #[test]
+    fn multi_collection_requires_both_conflict_sides() {
+        let mut wire = pb::TurnResponse {
+            completion: Some(pb::TurnCompletion::default()),
+            ..Default::default()
+        };
+        let legacy = super::turn_response_dto(wire.clone())
+            .unwrap()
+            .completion
+            .unwrap();
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("multi_collection")
+            .is_none());
+        let side = |name: &str| {
+            Some(pb::ConflictSide {
+                collection: name.into(),
+                chunk_id: "doc".into(),
+                index_version: "v".into(),
+                quote: name.into(),
+            })
+        };
+        let mut report = pb::MultiCollection {
+            partial: true,
+            compared: vec!["north".into(), "south".into()],
+            conflicts: vec![pb::CollectionConflict {
+                left: side("north"),
+                right: side("south"),
+            }],
+            ..Default::default()
+        };
+        wire.completion.as_mut().unwrap().multi_collection = Some(report.clone());
+        let decoded = super::turn_response_dto(wire)
+            .unwrap()
+            .completion
+            .unwrap()
+            .multi_collection
+            .unwrap();
+        assert!(decoded.partial && !decoded.exhaustive);
+        assert_eq!(decoded.conflicts[0].right.quote, "south");
+        report.conflicts[0].left = None;
+        assert!(super::comparison(report).is_err());
     }
 
     #[test]

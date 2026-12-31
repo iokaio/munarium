@@ -506,6 +506,11 @@ internal sealed partial class GrpcTransport
         ProviderFingerprint = Opt(e.ProviderFingerprint),
     };
 
+    private static ConflictSide ToConflictSide(Mmp.V1.ConflictSide? side) =>
+        side is null
+            ? throw new UnexpectedServerException("Missing collection conflict side")
+            : new ConflictSide(side.Collection, side.ChunkId, side.IndexVersion, side.Quote);
+
     internal static TurnResult ToTurnResult(Mmp.V1.TurnResponse resp) => new()
     {
         Filter = JsonOpt(resp.FilterJson),
@@ -547,6 +552,17 @@ internal sealed partial class GrpcTransport
                 Text = c.Text,
                 InputTokens = c.InputTokens,
                 OutputTokens = c.OutputTokens,
+                MultiCollection = c.MultiCollection is { } report
+                    ? new MultiCollection(
+                        report.Compared.ToArray(), report.NotSearched.ToArray(),
+                        report.Partial, report.Exhaustive, report.Unverified,
+                        report.Statements.Select(row => new AttributedStatement(
+                            row.Start, row.End, row.Uncited, row.Citations.Select(hit =>
+                                new CollectionCitation(hit.Collection, hit.ChunkId, hit.IndexVersion)).ToArray()
+                        )).ToArray(),
+                        report.Conflicts.Select(pair => new CollectionConflict(
+                            ToConflictSide(pair.Left), ToConflictSide(pair.Right))).ToArray())
+                    : null,
                 StatementSupport = c.StatementSupport is { } s
                     ? new StatementSupport
                     {

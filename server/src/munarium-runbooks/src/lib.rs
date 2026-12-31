@@ -600,6 +600,9 @@ pub struct CompletionSpec {
     /// Omit to keep the original completion and perform no support calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statement_support: Option<StatementSupport>,
+    /// Attribute statements and verify proposed cross-collection quotations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_collection: bool,
     /// Characters of served context the turn assembles for the model
     /// (2026-08-25). Hits past the budget are still retrieved and reported,
     /// but never reach the prompt — with the engine default (16,000) a
@@ -1024,6 +1027,23 @@ spec:
             let invalid = RB.replace("approval: required", &format!("approval: {approval}"));
             assert!(parse_runbook(&invalid).is_err(), "invalid approval refuses");
         }
+    }
+
+    #[test]
+    fn multi_collection_is_opt_in_per_version() {
+        let yaml = |value: &str| {
+            RB_V2.replace(
+                "promptTemplate:",
+                &format!("multiCollection: {value}\n    promptTemplate:"),
+            )
+        };
+        let completion = |text: &str| {
+            serde_json::to_value(parse_runbook(text).unwrap().spec.completion.unwrap()).unwrap()
+        };
+        assert_eq!(completion(&yaml("true"))["multiCollection"], true);
+        assert_eq!(completion(&yaml("false")), completion(RB_V2));
+        assert!(completion(RB_V2).get("multiCollection").is_none());
+        assert!(parse_runbook(&yaml("sometimes")).is_err());
     }
 
     #[test]

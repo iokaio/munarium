@@ -139,8 +139,68 @@ class StatementSupport(_message.Message):
     results: _containers.RepeatedCompositeFieldContainer[StatementResult]
     def __init__(self, mode: _Optional[str] = ..., refused: _Optional[bool] = ..., supported: _Optional[int] = ..., weak: _Optional[int] = ..., unsupported: _Optional[int] = ..., not_checked: _Optional[int] = ..., not_statement: _Optional[int] = ..., results: _Optional[_Iterable[_Union[StatementResult, _Mapping]]] = ...) -> None: ...
 
+class CollectionCitation(_message.Message):
+    __slots__ = ("collection", "chunk_id", "index_version")
+    COLLECTION_FIELD_NUMBER: _ClassVar[int]
+    CHUNK_ID_FIELD_NUMBER: _ClassVar[int]
+    INDEX_VERSION_FIELD_NUMBER: _ClassVar[int]
+    collection: str
+    chunk_id: str
+    index_version: str
+    def __init__(self, collection: _Optional[str] = ..., chunk_id: _Optional[str] = ..., index_version: _Optional[str] = ...) -> None: ...
+
+class AttributedStatement(_message.Message):
+    __slots__ = ("start", "end", "uncited", "citations")
+    START_FIELD_NUMBER: _ClassVar[int]
+    END_FIELD_NUMBER: _ClassVar[int]
+    UNCITED_FIELD_NUMBER: _ClassVar[int]
+    CITATIONS_FIELD_NUMBER: _ClassVar[int]
+    start: int
+    end: int
+    uncited: bool
+    citations: _containers.RepeatedCompositeFieldContainer[CollectionCitation]
+    def __init__(self, start: _Optional[int] = ..., end: _Optional[int] = ..., uncited: _Optional[bool] = ..., citations: _Optional[_Iterable[_Union[CollectionCitation, _Mapping]]] = ...) -> None: ...
+
+class ConflictSide(_message.Message):
+    __slots__ = ("collection", "chunk_id", "index_version", "quote")
+    COLLECTION_FIELD_NUMBER: _ClassVar[int]
+    CHUNK_ID_FIELD_NUMBER: _ClassVar[int]
+    INDEX_VERSION_FIELD_NUMBER: _ClassVar[int]
+    QUOTE_FIELD_NUMBER: _ClassVar[int]
+    collection: str
+    chunk_id: str
+    index_version: str
+    quote: str
+    def __init__(self, collection: _Optional[str] = ..., chunk_id: _Optional[str] = ..., index_version: _Optional[str] = ..., quote: _Optional[str] = ...) -> None: ...
+
+class CollectionConflict(_message.Message):
+    __slots__ = ("left", "right")
+    LEFT_FIELD_NUMBER: _ClassVar[int]
+    RIGHT_FIELD_NUMBER: _ClassVar[int]
+    left: ConflictSide
+    right: ConflictSide
+    def __init__(self, left: _Optional[_Union[ConflictSide, _Mapping]] = ..., right: _Optional[_Union[ConflictSide, _Mapping]] = ...) -> None: ...
+
+class MultiCollection(_message.Message):
+    __slots__ = ("compared", "not_searched", "partial", "exhaustive", "unverified", "statements", "conflicts")
+    COMPARED_FIELD_NUMBER: _ClassVar[int]
+    NOT_SEARCHED_FIELD_NUMBER: _ClassVar[int]
+    PARTIAL_FIELD_NUMBER: _ClassVar[int]
+    EXHAUSTIVE_FIELD_NUMBER: _ClassVar[int]
+    UNVERIFIED_FIELD_NUMBER: _ClassVar[int]
+    STATEMENTS_FIELD_NUMBER: _ClassVar[int]
+    CONFLICTS_FIELD_NUMBER: _ClassVar[int]
+    compared: _containers.RepeatedScalarFieldContainer[str]
+    not_searched: _containers.RepeatedScalarFieldContainer[str]
+    partial: bool
+    exhaustive: bool
+    unverified: int
+    statements: _containers.RepeatedCompositeFieldContainer[AttributedStatement]
+    conflicts: _containers.RepeatedCompositeFieldContainer[CollectionConflict]
+    def __init__(self, compared: _Optional[_Iterable[str]] = ..., not_searched: _Optional[_Iterable[str]] = ..., partial: _Optional[bool] = ..., exhaustive: _Optional[bool] = ..., unverified: _Optional[int] = ..., statements: _Optional[_Iterable[_Union[AttributedStatement, _Mapping]]] = ..., conflicts: _Optional[_Iterable[_Union[CollectionConflict, _Mapping]]] = ...) -> None: ...
+
 class TurnCompletion(_message.Message):
-    __slots__ = ("provider", "model", "was_override", "text", "input_tokens", "output_tokens", "statement_support", "verification")
+    __slots__ = ("provider", "model", "was_override", "text", "input_tokens", "output_tokens", "statement_support", "multi_collection", "verification")
     PROVIDER_FIELD_NUMBER: _ClassVar[int]
     MODEL_FIELD_NUMBER: _ClassVar[int]
     WAS_OVERRIDE_FIELD_NUMBER: _ClassVar[int]
@@ -148,6 +208,7 @@ class TurnCompletion(_message.Message):
     INPUT_TOKENS_FIELD_NUMBER: _ClassVar[int]
     OUTPUT_TOKENS_FIELD_NUMBER: _ClassVar[int]
     STATEMENT_SUPPORT_FIELD_NUMBER: _ClassVar[int]
+    MULTI_COLLECTION_FIELD_NUMBER: _ClassVar[int]
     VERIFICATION_FIELD_NUMBER: _ClassVar[int]
     provider: str
     model: str
@@ -156,8 +217,9 @@ class TurnCompletion(_message.Message):
     input_tokens: int
     output_tokens: int
     statement_support: StatementSupport
+    multi_collection: MultiCollection
     verification: TurnVerification
-    def __init__(self, provider: _Optional[str] = ..., model: _Optional[str] = ..., was_override: _Optional[bool] = ..., text: _Optional[str] = ..., input_tokens: _Optional[int] = ..., output_tokens: _Optional[int] = ..., statement_support: _Optional[_Union[StatementSupport, _Mapping]] = ..., verification: _Optional[_Union[TurnVerification, _Mapping]] = ...) -> None: ...
+    def __init__(self, provider: _Optional[str] = ..., model: _Optional[str] = ..., was_override: _Optional[bool] = ..., text: _Optional[str] = ..., input_tokens: _Optional[int] = ..., output_tokens: _Optional[int] = ..., statement_support: _Optional[_Union[StatementSupport, _Mapping]] = ..., multi_collection: _Optional[_Union[MultiCollection, _Mapping]] = ..., verification: _Optional[_Union[TurnVerification, _Mapping]] = ...) -> None: ...
 
 class TurnResponse(_message.Message):
     __slots__ = ("session_id", "ordinal", "collections_searched", "skipped", "hits", "envelopes", "completion", "hierarchy", "coverage", "filter_json", "documents_without_metadata_left_out")

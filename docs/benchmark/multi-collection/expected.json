@@ -1,0 +1,38 @@
+{
+  "compared": [
+    "north",
+    "south"
+  ],
+  "not_searched": [],
+  "partial": false,
+  "exhaustive": false,
+  "statement_collections": [
+    [
+      "north"
+    ],
+    [
+      "south"
+    ],
+    [
+      "north",
+      "south"
+    ],
+    [],
+    []
+  ],
+  "outcomes": {
+    "number": "conflict",
+    "date": "conflict",
+    "rule": "conflict",
+    "same text": "omitted",
+    "one collection": "omitted",
+    "invented": "unverified",
+    "other collection": "unverified",
+    "old version": "unverified",
+    "outside context": "unverified",
+    "whitespace": "unverified",
+    "blank": "unverified",
+    "unknown": "omitted",
+    "distinct quotations in matching hits": "conflict"
+  }
+}

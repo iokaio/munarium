@@ -228,6 +228,9 @@ limits! {
     SampleCharacters, "vocabulary.sample_chars", "characters", Spending, Fixed, 0, 200_000, Some(200_000), "Combined character budget per sample";
     EmbeddingCache, "embedding.cache_entries", "entries", SharedResource, Fixed, 0, 10_000, Some(10_000), "Cached embeddings before eviction";
     QuestionBytes, "question.bytes", "bytes", Acceptance, Fixed, 0, 8_000, Some(8_000), "Question or search text";
+    ComparisonBytes, "session.comparison_bytes", "bytes", Answer, Fixed, 0, 262_144, Some(262_144), "Model reply for an attributed answer";
+    ComparisonPairs, "session.comparison_pairs", "pairs", Answer, Fixed, 0, 32, Some(32), "Visible proposed conflicts examined per answer";
+    ComparisonQuote, "session.comparison_quote_bytes", "bytes", Answer, Fixed, 1, 2_048, Some(2_048), "One exact quotation in a proposed conflict";
     ContextChars, "session.context_chars", "characters", Spending, Runbook, 4_000, 16_000, Some(400_000), "Retrieved context per session turn";
     TopK, "session.top_k", "passages", Answer, Runbook, 1, 10, Some(100), "Final passages per session turn";
     CandidateN, "session.candidate_n", "candidates", Answer, Runbook, 1, 50, Some(1_000), "Candidates per collection";

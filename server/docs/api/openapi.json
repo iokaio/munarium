@@ -8421,6 +8421,37 @@
           }
         }
       },
+      "AttributedStatementDto": {
+        "type": "object",
+        "description": "Half-open UTF-8 byte range in completion.text. Only verified labels appear.",
+        "required": [
+          "start",
+          "end",
+          "uncited",
+          "citations"
+        ],
+        "properties": {
+          "citations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionCitationDto"
+            }
+          },
+          "end": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "start": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "uncited": {
+            "type": "boolean"
+          }
+        }
+      },
       "AuditEntryDto": {
         "type": "object",
         "required": [
@@ -9487,6 +9518,42 @@
           "require"
         ]
       },
+      "CollectionCitationDto": {
+        "type": "object",
+        "description": "A document hit in the context, identified by its turn and index pin.",
+        "required": [
+          "collection",
+          "chunk_id",
+          "index_version"
+        ],
+        "properties": {
+          "chunk_id": {
+            "type": "string"
+          },
+          "collection": {
+            "type": "string"
+          },
+          "index_version": {
+            "type": "string"
+          }
+        }
+      },
+      "CollectionConflictDto": {
+        "type": "object",
+        "description": "A model-proposed difference. Only the quotations and their origin are verified.",
+        "required": [
+          "left",
+          "right"
+        ],
+        "properties": {
+          "left": {
+            "$ref": "#/components/schemas/ConflictSideDto"
+          },
+          "right": {
+            "$ref": "#/components/schemas/ConflictSideDto"
+          }
+        }
+      },
       "CollectionDto": {
         "type": "object",
         "required": [
@@ -10164,6 +10231,30 @@
             }
           },
           "text": {
+            "type": "string"
+          }
+        }
+      },
+      "ConflictSideDto": {
+        "type": "object",
+        "description": "An exact substring of this hit in the served version.",
+        "required": [
+          "collection",
+          "chunk_id",
+          "index_version",
+          "quote"
+        ],
+        "properties": {
+          "chunk_id": {
+            "type": "string"
+          },
+          "collection": {
+            "type": "string"
+          },
+          "index_version": {
+            "type": "string"
+          },
+          "quote": {
             "type": "string"
           }
         }
@@ -13923,6 +14014,56 @@
         },
         "additionalProperties": false
       },
+      "MultiCollectionDto": {
+        "type": "object",
+        "description": "Evidence from one completion. The conflict list is never exhaustive.",
+        "required": [
+          "compared",
+          "not_searched",
+          "partial",
+          "exhaustive",
+          "unverified",
+          "statements",
+          "conflicts"
+        ],
+        "properties": {
+          "compared": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionConflictDto"
+            }
+          },
+          "exhaustive": {
+            "type": "boolean"
+          },
+          "not_searched": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "statements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttributedStatementDto"
+            }
+          },
+          "unverified": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "NamedYamlDto": {
         "type": "object",
         "required": [
@@ -16885,6 +17026,17 @@
           },
           "model": {
             "type": "string"
+          },
+          "multi_collection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MultiCollectionDto",
+                "description": "Only on completing turns whose pinned runbook opts in."
+              }
+            ]
           },
           "output_tokens": {
             "type": "integer",

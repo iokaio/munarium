@@ -2287,6 +2287,251 @@ async fn a2_live_policy_mismatch_refuses_generation_until_fleet_converges() {
     );
 }
 
+#[tokio::test]
+async fn multi_collection_history_level() {
+    check_comparison_history(4, vec![], "beta").await;
+}
+
+#[tokio::test]
+async fn multi_collection_history_compartment() {
+    check_comparison_history(0, vec!["internal"], "beta").await;
+}
+
+#[tokio::test]
+async fn multi_collection_history_missing_name() {
+    check_comparison_history(0, vec![], "renamed").await;
+}
+
+async fn check_comparison_history(level: i32, compartments: Vec<&str>, name: &str) {
+    use munarium_proto::mmp::v1::{session_service_server::SessionService, GetSessionRequest};
+    use prost::Message;
+    let Some(url) = database() else { return };
+    let f = fixture(url, paid()).await;
+    let pool = f.a.pg_pool().unwrap();
+    let uid = "history-reader";
+    let reader = f.reader(uid);
+    let yaml: String = sqlx::query_scalar(
+        "SELECT yaml FROM runbooks WHERE tenant_id=$1 AND runbook_ref='handbook@1'",
+    )
+    .bind(&f.tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let yaml = yaml
+        .replace("name: handbook,", "name: comparison,")
+        .replace("promptTemplate:", "multiCollection: true, promptTemplate:");
+    sqlx::query(
+        "INSERT INTO runbooks (tenant_id, runbook_ref, yaml) VALUES ($1, 'comparison@1', $2)",
+    )
+    .bind(&f.tenant)
+    .bind(yaml)
+    .execute(pool)
+    .await
+    .unwrap();
+    let id = native_session(&f, &reader, uid, "comparison").await;
+    let legacy = native_session(&f, &reader, uid, "handbook").await;
+    let path = format!("/v1/sessions/{id}");
+    let old = format!("/v1/sessions/{legacy}");
+    for session in [&path, &old] {
+        let (status, _) = f
+            .native(
+                "POST",
+                &format!("{session}/turns"),
+                &reader,
+                uid,
+                Some(json!({"query":"orchid","complete":true})),
+            )
+            .await;
+        assert_eq!(status, 200);
+    }
+    let (status, original) = f.native("GET", &path, &reader, uid, None).await;
+    assert_eq!(status, 200);
+    let transcript: Value = serde_json::from_slice(&original).unwrap();
+    let report = &transcript["turns"][0]["completion"]["multi_collection"];
+    assert_eq!(report["compared"], json!(["alpha", "beta"]));
+    assert_eq!(report["conflicts"], json!([]));
+    let service = crate::grpc_platform::SessionSvc { state: f.a.clone() };
+    let request = || {
+        let mut r = tonic::Request::new(GetSessionRequest {
+            session_id: id.clone(),
+        });
+        r.metadata_mut()
+            .insert("authorization", format!("Bearer {reader}").parse().unwrap());
+        r.metadata_mut()
+            .insert("munarium-uid", uid.parse().unwrap());
+        r
+    };
+    let original_grpc = service
+        .get_session(request())
+        .await
+        .unwrap()
+        .into_inner()
+        .encode_to_vec();
+    {
+        sqlx::query("UPDATE collections SET access_level=$3,compartments=$4,name=$5 WHERE tenant_id=$1 AND id=$2")
+            .bind(&f.tenant).bind(&f.beta).bind(level).bind(compartments).bind(name).execute(pool).await.unwrap();
+        for (method, route) in [("GET", path.clone()), ("POST", format!("{path}/close"))] {
+            let (status, problem) = f.native(method, &route, &reader, uid, None).await;
+            assert_eq!(status, 403, "{method}");
+            let error = String::from_utf8(problem).unwrap();
+            assert!(error.contains("session access required") && !error.contains("beta"));
+        }
+        for problem in [
+            service.get_session(request()).await.unwrap_err(),
+            service
+                .close_session(
+                    request().map(|r| munarium_proto::mmp::v1::CloseSessionRequest {
+                        session_id: r.session_id,
+                    }),
+                )
+                .await
+                .unwrap_err(),
+        ] {
+            assert_eq!(problem.code(), tonic::Code::PermissionDenied);
+            assert!(!problem.message().contains("beta"));
+        }
+        let projection = tool(
+            &f.ra,
+            &reader,
+            "get_session",
+            json!({"session_id":id,"ordinal":1}),
+        )
+        .await;
+        assert_eq!(problem_slug(&projection), "forbidden", "{projection}");
+        assert!(!projection.to_string().contains("beta"));
+        assert_eq!(f.native("GET", &old, &reader, uid, None).await.0, 200);
+        assert_eq!(f.native("GET", &path, RW, uid, None).await.1, original);
+        if level > 0 {
+            let manager = AppState::new_with_mcp(
+                broker_config(Some(f.url.clone()), &f.tenant, "history-manager", 3600),
+                paid(),
+            )
+            .await
+            .unwrap();
+            let mut r = request();
+            r.metadata_mut()
+                .insert("authorization", format!("Bearer {MGMT}").parse().unwrap());
+            let service = crate::grpc_platform::SessionSvc { state: manager };
+            assert_eq!(
+                service
+                    .get_session(r)
+                    .await
+                    .unwrap()
+                    .into_inner()
+                    .encode_to_vec(),
+                original_grpc
+            );
+        }
+        sqlx::query("UPDATE collections SET access_level=0,compartments='{}',name='beta' WHERE tenant_id=$1 AND id=$2")
+            .bind(&f.tenant).bind(&f.beta).execute(pool).await.unwrap();
+        assert_eq!(f.native("GET", &path, &reader, uid, None).await.1, original);
+        assert_eq!(
+            service
+                .get_session(request())
+                .await
+                .unwrap()
+                .into_inner()
+                .encode_to_vec(),
+            original_grpc
+        );
+    }
+    if level > 0 {
+        sqlx::query("UPDATE collections SET status='removed' WHERE tenant_id=$1 AND id=$2")
+            .bind(&f.tenant)
+            .bind(&f.beta)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(f.native("GET", &path, &reader, uid, None).await.0, 403);
+        sqlx::query("UPDATE collections SET status='active' WHERE tenant_id=$1 AND id=$2")
+            .bind(&f.tenant)
+            .bind(&f.beta)
+            .execute(pool)
+            .await
+            .unwrap();
+        munarium_store_pg::source_retention::change(pool, &f.tenant, "alpha.txt", "deny")
+            .await
+            .unwrap();
+        let (status, problem) = f.native("GET", &path, &reader, uid, None).await;
+        assert_eq!(status, 410);
+        assert!(!String::from_utf8(problem)
+            .unwrap()
+            .contains("multi_collection"));
+    }
+}
+
+#[tokio::test]
+async fn multi_collection_mcp_turn() {
+    let Some(url) = database() else { return };
+    let f = fixture(url, paid()).await;
+    let mut settings = paid();
+    settings.generation = policy(&f.tenant, Some("library"), Some(100_000), Some(1_000_000));
+    let (_, router) = replica(&f, settings, "mcp-comparison").await;
+    let token = f.reader("comparison-reader");
+    let pool = f.a.pg_pool().unwrap();
+    let template: String = sqlx::query_scalar(
+        "SELECT yaml FROM runbooks WHERE tenant_id = $1 AND runbook_ref = 'handbook@1'",
+    )
+    .bind(&f.tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let mut previous = None;
+    for (name, option) in [
+        ("original", ""),
+        ("disabled", "multiCollection: false, "),
+        ("enabled", "multiCollection: true, "),
+    ] {
+        let yaml = template
+            .replace("name: handbook,", &format!("name: {name},"))
+            .replace("promptTemplate:", &format!("{option}promptTemplate:"));
+        sqlx::query("INSERT INTO runbooks (tenant_id, runbook_ref, yaml) VALUES ($1, $2, $3)")
+            .bind(&f.tenant)
+            .bind(format!("{name}@1"))
+            .bind(yaml)
+            .execute(pool)
+            .await
+            .unwrap();
+        let wire = rpc(
+            &router,
+            &token,
+            "tools/call",
+            json!({"name":"ask","arguments":{
+                "operation_key":fresh_key(),"runbook":name,"query":"orchid","complete":true
+            }}),
+        )
+        .await;
+        assert_eq!(wire.status, 200);
+        let res = wire.body["result"].clone();
+        assert_eq!(res["isError"], false, "{res}");
+        let turn = &res["structuredContent"];
+        if name != "enabled" {
+            assert!(turn["completion"].get("multi_collection").is_none());
+            let bytes = std::str::from_utf8(&wire.bytes)
+                .unwrap()
+                .replace(&session_of(&res), "session");
+            if let Some(first) = previous {
+                assert_eq!(bytes, first);
+            }
+            previous = Some(bytes);
+            continue;
+        }
+        let report = &turn["completion"]["multi_collection"];
+        assert_eq!(report["exhaustive"], false, "{turn}");
+        let page = tool(
+            &router,
+            &token,
+            "get_session",
+            json!({"session_id":session_of(&res),"ordinal":turn["ordinal"]}),
+        )
+        .await;
+        assert_eq!(
+            page["structuredContent"]["turns"][0]["completion"]["multi_collection"],
+            *report
+        );
+    }
+}
+
 /// A5-T1 / A5-T4: all six tools through `/mcp`, each compared with its
 /// actual native result where one exists; the filtered listings and their
 /// page boundaries; the session projection's native field values.
