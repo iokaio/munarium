@@ -89,6 +89,7 @@ and API references when applying them to a new deployment.
 | [guides/ollama.md](guides/ollama.md) | Local Ollama chat and embeddings, Docker Desktop setup, model routing, credential-free endpoints and integration checks |
 | [guides/lens.md](guides/lens.md) | Semantic search with Lens: deployment, indexing, shadow comparison, enrollment, security and rollback |
 | [Matrix, Server and Lens pilot](../../docs/lab/integration/README.md) | Disposable local materialization and retrieval comparison, with a recorded run and limitations |
+| [guides/statement-support.md](guides/statement-support.md) | Configure and read a runbook turn’s sentence-level support check |
 | [guides/inference-endpoints.md](guides/inference-endpoints.md) | Semantic indexing and reranking through an endpoint such as Munarium Lens, including [endpoint status and bindings in the operator console](guides/inference-endpoints.md#inference-in-the-operator-console), probes, enrollment, and rollback |
 | [tokenbudgets.md](tokenbudgets.md) | **Token budgets (2026-09-02)**: the eight per-call `max_tokens` ceilings, their built-ins, the `MUNARIUM_MAX_TOKENS_*` environment, runbook precedence, and `GET`/`POST /v1/max-tokens` (whole-object replace, no partial update) with the client calls |
 | [guides/document-intelligence.md](guides/document-intelligence.md) | The paid OCR escalation: why it is off by default, and how to turn it on deliberately; also the opt-in isolated PDF extraction profile |

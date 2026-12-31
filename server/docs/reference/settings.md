@@ -216,6 +216,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | Setting | Type | Default | Secret | Restart | Description |
 |---|---|---|---|---|---|
 | `MUNARIUM_INFERENCE` | choice | disabled | no | yes | Allows calls to configured inference endpoints for enrolled collections. |
+| `MUNARIUM_STATEMENT_SUPPORT_LIMITS` | text | unset | no | yes | JSON with model_revision, weak and supported minima for statement support. No default thresholds. |
 | `MUNARIUM_INFERENCE_CONCURRENCY` | unsigned integer | 8 | no | yes | Maximum concurrent outbound inference requests per process. |
 | `MUNARIUM_MANAGED_PROVIDER_DIAGNOSTICS` | boolean | false | no | yes | Limits paid provider diagnostics to management callers and applied provider definitions. |
 | `MUNARIUM_SECRET_ANTHROPIC` | credential | unset | yes | yes | Default Anthropic provider credential. |

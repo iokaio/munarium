@@ -549,3 +549,12 @@ that fixture; bind it to loopback or an isolated test network.
 Questions go to GitHub Discussions, defects to Issues, and suspected
 vulnerabilities to the private channel [SECURITY.md](../SECURITY.md) names; the support
 boundary is [SUPPORT.md](../SUPPORT.md).
+
+## Statement support
+
+Runbook authors can [enable statement support](../server/docs/guides/statement-support.md).
+A completing turn may carry `completion.statement_support` in Python and Rust,
+`Completion.StatementSupport` in .NET or `completion().statementSupport()` in
+Java. Handle absence on older Servers or when checking is off. Offsets count
+UTF-8 bytes. Older clients can still make the same calls but may ignore the
+receipt. A strict refusal is a failed turn response on every client.

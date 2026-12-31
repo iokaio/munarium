@@ -2290,6 +2290,72 @@ async fn a2_live_policy_mismatch_refuses_generation_until_fleet_converges() {
 /// actual native result where one exists; the filtered listings and their
 /// page boundaries; the session projection's native field values.
 #[tokio::test]
+async fn statement_support_in_mcp_ask_and_stored_turn() {
+    let Some(url) = database() else { return };
+    let f = fixture(url, paid()).await;
+    let mut settings = paid();
+    settings.generation = policy(&f.tenant, Some("library"), Some(100_000), Some(1_000_000));
+    let (_, router) = replica(&f, settings, "mcp-support").await;
+    let token = f.reader("support-reader");
+    let pool = f.a.pg_pool().unwrap();
+    let template: String = sqlx::query_scalar(
+        "SELECT yaml FROM runbooks WHERE tenant_id = $1 AND runbook_ref = 'handbook@1'",
+    )
+    .bind(&f.tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    for mode in ["disclose", "refuse"] {
+        let name = format!("receipt-{mode}");
+        let yaml = template
+            .replace("name: handbook,", &format!("name: {name},"))
+            .replace(
+                "promptTemplate:",
+                &format!("statementSupport: {mode}, promptTemplate:"),
+            );
+        sqlx::query("INSERT INTO runbooks (tenant_id, runbook_ref, yaml) VALUES ($1, $2, $3)")
+            .bind(&f.tenant)
+            .bind(format!("{name}@1"))
+            .bind(yaml)
+            .execute(pool)
+            .await
+            .unwrap();
+        let res = tool(
+            &router,
+            &token,
+            "ask",
+            json!({
+                "operation_key":fresh_key(),"runbook":name,"query":"orchid","complete":true
+            }),
+        )
+        .await;
+        if mode == "refuse" {
+            assert_eq!(problem_slug(&res), "statement-support-refused", "{res}");
+            assert!(!res
+                .to_string()
+                .contains("The fictional orchid archive is described"));
+        } else {
+            assert_eq!(res["isError"], false, "{res}");
+            let receipt = &res["structuredContent"]["completion"]["statement_support"];
+            assert_eq!(receipt["unsupported"], 1, "{res}");
+            let projection = tool(
+                &router,
+                &token,
+                "get_session",
+                json!({
+                    "session_id":session_of(&res),"ordinal":res["structuredContent"]["ordinal"]
+                }),
+            )
+            .await;
+            assert_eq!(
+                &projection["structuredContent"]["turns"][0]["completion"]["statement_support"],
+                receipt
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a5_the_six_tools_with_native_parity() {
     let Some(url) = database() else { return };
     let mut settings = paid();

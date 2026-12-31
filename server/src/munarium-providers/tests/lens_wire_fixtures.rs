@@ -1007,6 +1007,17 @@ async fn every_vendored_fixture_case_has_an_explicit_server_outcome() {
                     .await
                     .unwrap_or_else(|e| panic!("{}: expected rerank Ok, got {e:?}", case.id));
                 assert_eq!(reply.order, expected_order, "{}: rerank order", case.id);
+                let body: serde_json::Value = serde_json::from_str(&case.response.body).unwrap();
+                assert_eq!(reply.scores.len(), documents.len());
+                for row in body["results"].as_array().unwrap() {
+                    let i = row["index"].as_u64().unwrap() as usize;
+                    assert_eq!(
+                        reply.scores[i],
+                        row["relevance_score"].as_f64().unwrap(),
+                        "{}",
+                        case.id
+                    );
+                }
                 assert_eq!(
                     reply.usage.input_tokens, usage_tokens,
                     "{}: usage tokens",

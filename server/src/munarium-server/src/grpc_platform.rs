@@ -282,6 +282,31 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 text: c.text,
                 input_tokens: c.input_tokens,
                 output_tokens: c.output_tokens,
+                statement_support: c.statement_support.map(|s| pb::StatementSupport {
+                    mode: s.mode,
+                    refused: s.refused,
+                    supported: s.supported,
+                    weak: s.weak,
+                    unsupported: s.unsupported,
+                    not_checked: s.not_checked,
+                    not_statement: s.not_statement,
+                    results: s
+                        .results
+                        .into_iter()
+                        .map(|r| pb::StatementResult {
+                            start: r.start,
+                            end: r.end,
+                            result: r.result,
+                            passages: r.passages,
+                            reason: r.reason.unwrap_or_default(),
+                            model_revision: r.model_revision.unwrap_or_default(),
+                            limits: r.limits.map(|l| pb::StatementLimits {
+                                weak: l.weak,
+                                supported: l.supported,
+                            }),
+                        })
+                        .collect(),
+                }),
                 verification: c.verification.map(|v| pb::TurnVerification {
                     checks: v.checks,
                     retries: v.retries,
@@ -316,6 +341,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
             let access =
                 data_plane_access(&self.state, req.metadata(), munarium_access::SCOPE_QUERY)
                     .await?;
+            crate::statement_support::check_history(&access, &resp).map_err(|e| to_status(&e))?;
             if access.uid != resp.uid {
                 return Err(to_status(&munarium_core::KernelError::Forbidden(
                     "session belongs to a different uid".into(),
@@ -355,6 +381,8 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 let access =
                     data_plane_access(&self.state, req.metadata(), munarium_access::SCOPE_QUERY)
                         .await?;
+                crate::statement_support::check_history(&access, &current)
+                    .map_err(|e| to_status(&e))?;
                 if access.uid != current.uid {
                     return Err(to_status(&munarium_core::KernelError::Forbidden(
                         "session belongs to a different uid".into(),
@@ -366,6 +394,9 @@ impl pb::session_service_server::SessionService for SessionSvc {
         let resp = crate::sessions_api::op_close_session(&self.state, &tenant, &inner_id)
             .await
             .map_err(|e| to_status(&e))?;
+        if let Principal::Access(access) = &principal {
+            crate::statement_support::check_history(access, &resp).map_err(|e| to_status(&e))?;
+        }
         Ok(Response::new(session_to_pb(resp)))
     }
 }

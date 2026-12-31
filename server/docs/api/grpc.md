@@ -162,7 +162,10 @@ twins, every one calling the SAME op function as its REST handler:
   token) + `munarium-uid` metadata, query scope + revocation enforced exactly
   like REST; a turn against a non-open session answers
   `FAILED_PRECONDITION` (mmp:session-not-open). Turn interaction rows carry
-  session/runbook attribution.
+  session/runbook attribution. `TurnCompletion.statement_support` (tag 8)
+  carries [sentence results](../guides/statement-support.md#read-the-receipt) when enabled.
+  A strict refusal returns `FAILED_PRECONDITION` with `statement-support-refused`.
+  Earlier messages omit the field. Older decoders ignore it.
 - `AdminService` — now **served**: IssueAccessToken / ListAccessTokens /
   RevokeAccessToken (mgmt role). The tenant-lifecycle RPCs remain declared
   and answer `UNIMPLEMENTED` honestly (tenancy is provisioned out of band). The issued JWT is never stored — the gRPC capture

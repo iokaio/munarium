@@ -1818,6 +1818,31 @@ fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
             text: c.text,
             input_tokens: c.input_tokens,
             output_tokens: c.output_tokens,
+            statement_support: c.statement_support.map(|s| dto::StatementSupportDto {
+                mode: s.mode,
+                refused: s.refused,
+                supported: s.supported,
+                weak: s.weak,
+                unsupported: s.unsupported,
+                not_checked: s.not_checked,
+                not_statement: s.not_statement,
+                results: s
+                    .results
+                    .into_iter()
+                    .map(|r| dto::StatementResultDto {
+                        start: r.start,
+                        end: r.end,
+                        result: r.result,
+                        passages: r.passages,
+                        reason: opt(r.reason),
+                        model_revision: opt(r.model_revision),
+                        limits: r.limits.map(|l| dto::StatementLimitsDto {
+                            weak: l.weak,
+                            supported: l.supported,
+                        }),
+                    })
+                    .collect(),
+            }),
             verification: c.verification.map(|v| dto::TurnVerificationDto {
                 checks: v.checks,
                 retries: v.retries,
@@ -2418,6 +2443,41 @@ mod clearview_mapping_tests {
         }))
         .expect("rest twin");
         assert_eq!(grpc, rest);
+    }
+
+    #[test]
+    fn statement_support_survives_grpc_and_an_old_server_omits_it() {
+        let mut wire = pb::TurnResponse {
+            completion: Some(pb::TurnCompletion::default()),
+            ..Default::default()
+        };
+        assert!(super::turn_response_dto(wire.clone())
+            .unwrap()
+            .completion
+            .unwrap()
+            .statement_support
+            .is_none());
+        wire.completion.as_mut().unwrap().statement_support = Some(pb::StatementSupport {
+            mode: "disclose".into(),
+            not_checked: 1,
+            results: vec![pb::StatementResult {
+                end: 7,
+                result: "not_checked".into(),
+                reason: "timeout".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let receipt = super::turn_response_dto(wire)
+            .unwrap()
+            .completion
+            .unwrap()
+            .statement_support
+            .unwrap();
+        assert_eq!(receipt.not_checked, 1);
+        assert_eq!(receipt.results[0].reason.as_deref(), Some("timeout"));
+        assert_eq!(receipt.results[0].end, 7);
+        assert!(receipt.results[0].limits.is_none());
     }
 
     #[test]

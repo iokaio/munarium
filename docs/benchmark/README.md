@@ -287,3 +287,31 @@ publication need separate dispositions. Select the evaluated release and
 authorize its run and publication before publishing measurements. C11 statement
 support and QA4 execution and publication remain separate work.
 [Recorded roadmap decision](../roadmap/quality.md#decisions-needed)
+
+## Statement support
+
+[Thirty-one fictional pairs](statement-support/cases.json) each give one sentence,
+its cited passage, a label and a reason. Six `choose` rows are for selecting
+limits for a specific served model revision. Freeze those limits before
+scoring the 25 `measure` rows. The SHA-256 of the UTF-8 file with LF endings is
+`293eb6259a181e96c635fe9bc68b36153a94d51aa0857d76715f706fb9f241aa`.
+Two people did not independently label these cases. The public split is small
+and gives no basis for a claim about customer data.
+
+Keep the labels out of requests to a scorer. Record one finite numeric score
+for each measuring id in a JSON object, for example `{"measure-07": 0.1, ...}`.
+From the repository root, substitute the chosen limits for the example values.
+
+```console
+python scripts/statement_support.py scores.json --weak 0.2 --supported 0.8
+```
+
+The command prints `false_support` (fraction of the 20 unsupported statements
+called supported) and `retained_support` (fraction of the five supported
+statements classified weak or supported). It passes at most 5% false support
+and at least 80% retained support. Exit 0 means pass, 1 means miss and 2 means
+the input is invalid or incomplete. A missing score never counts as a match.
+Only a miss on an enrolled model would prompt consideration of a separate Lens
+stage. The fixed-score [tests](../../scripts/test_statement_support.py)
+exercise both thresholds. Accuracy with a real model remains unmeasured.
+See [statement support](../../server/docs/guides/statement-support.md).

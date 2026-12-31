@@ -433,6 +433,34 @@ class TurnVerification(_Model):
     violations: list[str]
 
 
+class StatementLimits(_Model):
+    weak: float
+    supported: float
+
+
+class StatementResult(_Model):
+    """Half-open UTF-8 byte range of the original answer."""
+
+    start: int
+    end: int
+    result: str
+    passages: int
+    reason: str | None = None
+    model_revision: str | None = None
+    limits: StatementLimits | None = None
+
+
+class StatementSupport(_Model):
+    mode: str
+    refused: bool
+    supported: int
+    weak: int
+    unsupported: int
+    not_checked: int
+    not_statement: int
+    results: list[StatementResult]
+
+
 class TurnCompletion(_Model):
     provider: str
     model: str
@@ -445,6 +473,7 @@ class TurnCompletion(_Model):
     output_tokens: int
     #: Present when the runbook declares completion.verification.
     verification: TurnVerification | None = None
+    statement_support: StatementSupport | None = None
 
 
 class LayerOutcome(_Model):

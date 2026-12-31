@@ -223,6 +223,8 @@ pub struct RerankCall<'a> {
 pub struct RerankReply {
     /// Original positions, best first. A full permutation of `0..n`.
     pub order: Vec<usize>,
+    /// Finite relevance values indexed by original document position.
+    pub scores: Vec<f64>,
     pub usage: Usage,
 }
 
@@ -300,6 +302,14 @@ pub fn validate_rerank(
     results: Vec<(i64, f64)>,
     expected: usize,
 ) -> Result<Vec<usize>, InferenceFailure> {
+    validate_rerank_scores(results, expected).map(|(order, _)| order)
+}
+
+/// Validate once, retaining the input-indexed values alongside the stable order.
+pub fn validate_rerank_scores(
+    results: Vec<(i64, f64)>,
+    expected: usize,
+) -> Result<(Vec<usize>, Vec<f64>), InferenceFailure> {
     if results.len() != expected {
         return Err(InferenceFailure::invalid("count_mismatch"));
     }
@@ -317,14 +327,19 @@ pub fn validate_rerank(
         }
         *slot = Some(score);
     }
-    let mut scored = Vec::with_capacity(expected);
-    for (i, s) in scores.into_iter().enumerate() {
-        scored.push((i, s.ok_or(InferenceFailure::invalid("missing_index"))?));
-    }
+    let scores = scores
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or(InferenceFailure::invalid("missing_index"))?;
+    let mut order: Vec<_> = (0..expected).collect();
     // Stable sort, descending score: equal scores keep ascending position.
     // All scores are finite. Numeric comparison ties -0.0 with 0.0.
-    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(scored.into_iter().map(|(i, _)| i).collect())
+    order.sort_by(|&a, &b| {
+        scores[b]
+            .partial_cmp(&scores[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Ok((order, scores))
 }
 
 /// Apply a rerank order to the scored prefix of `items`.

@@ -28,6 +28,7 @@ struct FanCalls {
 }
 
 struct FanStub {
+    documents: StdMutex<Vec<Vec<String>>>,
     calls: FanCalls,
     modes: StdMutex<std::collections::HashMap<String, Rerank>>,
 }
@@ -126,6 +127,7 @@ async fn fan_rerank(
         .get(model)
         .copied()
         .unwrap_or(Rerank::Identity);
+    stub.documents.lock().unwrap().push(documents.clone());
     let n = documents.len();
     let results: Vec<Value> = match mode {
         Rerank::Down => {
@@ -149,6 +151,7 @@ async fn fan_rerank(
 
 async fn start_fan_stub() -> FanStubHandle {
     let stub = Arc::new(FanStub {
+        documents: StdMutex::default(),
         calls: FanCalls::default(),
         modes: StdMutex::new(Default::default()),
     });
@@ -1374,4 +1377,317 @@ async fn fan_out_shadow_rerank_is_grouped_and_metered_as_shadow() {
         assert_eq!(row.7, None);
         assert_eq!(row.8, UID);
     }
+}
+
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// A local completion fixture. The answer is never sent outside this process's loopback listeners.
+async fn support_session(f: &Fan, mode: &str, answer: &str) -> String {
+    let content = answer.to_owned();
+    let app = Router::new().route(
+        "/api/chat",
+        axum::routing::post(move || {
+            let content = content.clone();
+            async move {
+                axum::Json(json!({"model":"fixed","done":true,"done_reason":"stop",
+            "message":{"role":"assistant","content":content},"prompt_eval_count":9,"eval_count":3}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let name = format!("fixture-{mode}");
+    f.state.providers.apply(&f.state,&f.tenant,&format!(
+        "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: {name} }}\nspec:\n  provider: ollama\n  endpoint: http://{addr}\n  models: {{ complete: [fixed], fast: fixed }}\n"
+    )).await.unwrap();
+    let yaml = format!(
+        r#"
+apiVersion: munarium.ioka.io/v1
+kind: Runbook
+metadata: {{ name: {name}, version: 1 }}
+spec:
+  collections: [{{ name: alpha, shape: article@1 }}]
+  models:
+    tasks:
+      completion: {{ provider: {name}, model: fixed }}
+  completion:
+    promptTemplate: "{{query}}\n{{context}}"
+    statementSupport: {mode}
+    verification: {{ quotes: true, citations: true, maxRetries: 0 }}
+  steps: [{{ buildIndex: {{}} }}]
+"#
+    );
+    sqlx::query("INSERT INTO runbooks (tenant_id, runbook_ref, yaml) VALUES ($1, $2, $3)")
+        .bind(&f.tenant)
+        .bind(format!("{name}@1"))
+        .bind(yaml)
+        .execute(f.state.pg_pool().unwrap())
+        .await
+        .unwrap();
+    f.session(&name).await
+}
+
+#[tokio::test]
+async fn statement_support_disclose_and_refuse_before_delivery() {
+    let Some(url) = db_url("statement_support") else {
+        return;
+    };
+    let f = fan(url).await;
+    let text = "# Topic\nThe fictional gate closes.Heads up?";
+    let off = support_session(&f, "off", text).await;
+    let (status, legacy, _) = f.turn(&off, json!({"complete": true})).await;
+    assert_eq!(status, 200);
+    assert_eq!(legacy["completion"]["text"], text);
+    assert!(legacy["completion"].get("statement_support").is_none());
+    let id = support_session(&f, "disclose", text).await;
+    let (status, turn, _) = f.turn(&id, json!({"complete":true})).await;
+    assert_eq!(status, 200, "{turn}");
+    assert_eq!(turn["completion"]["text"], text);
+    let receipt = &turn["completion"]["statement_support"];
+    assert_eq!(receipt["unsupported"], 1);
+    assert_eq!(receipt["not_statement"], 2);
+    assert_eq!(receipt["results"][1]["reason"], "uncited");
+    let stored = crate::sessions_api::op_get_session(&f.state, &f.tenant, &id)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored.turns[0].completion.as_ref().unwrap()["statement_support"],
+        *receipt
+    );
+    assert!(
+        crate::sessions_api::op_get_session(&f.state, "another-tenant", &id)
+            .await
+            .is_err()
+    );
+
+    use munarium_proto::mmp::v1::{session_service_server::SessionService, TurnRequest};
+    let svc = crate::grpc_platform::SessionSvc {
+        state: f.state.clone(),
+    };
+    let request = |session: &str| {
+        let mut req = tonic::Request::new(TurnRequest {
+            session_id: session.to_owned(),
+            query: "orchid nebula".into(),
+            complete: true,
+            ..Default::default()
+        });
+        req.metadata_mut()
+            .insert("authorization", format!("Bearer {READER}").parse().unwrap());
+        req.metadata_mut()
+            .insert("munarium-uid", UID.parse().unwrap());
+        req
+    };
+    let grpc = svc.turn(request(&id)).await.unwrap().into_inner();
+    let completion = grpc.completion.unwrap();
+    assert_eq!(completion.text, text);
+    let grpc_receipt = completion.statement_support.unwrap();
+    assert_eq!(grpc_receipt.unsupported, 1);
+    assert_eq!(grpc_receipt.results[1].reason, "uncited");
+
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+    tracing::info!("support fixture ready");
+    let marker = "The fictional oak marker must stay private";
+    let answer = format!("He said \"{marker}\" [alpha/unknown].");
+    let strict = support_session(&f, "refuse", &answer).await;
+    let (status, problem, bytes) = f.turn(&strict, json!({"complete":true})).await;
+    assert_eq!(status, 424);
+    assert!(!String::from_utf8_lossy(&bytes).contains(marker));
+    assert!(problem.to_string().contains("statement-support-refused"));
+    let stream = f
+        .router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(format!("/v1/sessions/{strict}/turns/stream"))
+                .header("authorization", format!("Bearer {READER}"))
+                .header("x-munarium-uid", UID)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"query":"orchid nebula","complete":true}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let events = String::from_utf8(
+        to_bytes(stream.into_body(), 1_000_000)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(events.contains("statement-support-refused"));
+    assert!(!events.contains(marker));
+    let status = svc.turn(request(&strict)).await.unwrap_err();
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+    assert!(!format!("{status:?}").contains(marker));
+    let history = crate::sessions_api::op_get_session(&f.state, &f.tenant, &strict)
+        .await
+        .unwrap();
+    let mut lower = munarium_access::AccessCtx::unrestricted(UID, &f.tenant);
+    lower.level = history.access_level - 1;
+    assert!(crate::statement_support::check_history(&lower, &history).is_err());
+    let mut restricted = munarium_access::AccessCtx::unrestricted(UID, &f.tenant);
+    restricted.runbooks = Some(vec!["other-runbook".to_owned()]);
+    assert!(crate::statement_support::check_history(&restricted, &history).is_err());
+    let captured = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(captured.contains("support fixture ready"));
+    assert!(!captured.contains(marker));
+    assert_eq!(history.turns.len(), 3);
+    for t in history.turns {
+        let stored = t.completion.unwrap();
+        assert_eq!(stored["statement_support"]["refused"], true);
+        assert!(!stored.to_string().contains(marker));
+    }
+}
+
+#[tokio::test]
+async fn statement_support_cited_without_limits_is_not_checked() {
+    let Some(url) = db_url("statement_support_missing") else {
+        return;
+    };
+    let f = fan(url).await;
+    f.enroll("alpha", "Query: ", RERANK_MODEL, "require").await;
+    let (_, body, _) = f.turn(&f.session("abc").await, json!({})).await;
+    let (_, chunk) = order(&body).into_iter().find(|p| p.0 == "alpha").unwrap();
+    let id = support_session(&f, "disclose", &format!("Orchid nebula [alpha/{chunk}].")).await;
+    let (status, turn, _) = f.turn(&id, json!({"complete":true})).await;
+    assert_eq!(status, 200, "{turn}");
+    let result = &turn["completion"]["statement_support"]["results"][0];
+    assert_eq!(result["result"], "not_checked");
+    assert_eq!(result["reason"], "missing_limits");
+}
+
+#[tokio::test]
+async fn statement_support_uses_enrollment_and_budget_for_cited_passages_only() {
+    use crate::statement_support::{Check, Settings};
+    use munarium_runbooks::StatementSupport::{Disclose, Refuse};
+    let Some(url) = db_url("statement_support_governed") else {
+        return;
+    };
+    let f = fan(url).await;
+    f.enroll("alpha", "Query: ", RERANK_MODEL, "require").await;
+    let (_, turn, _) = f.turn(&f.session("abc").await, json!({})).await;
+    let hits: Vec<munarium_api_types::TurnHitDto> =
+        serde_json::from_value(turn["hits"].clone()).unwrap();
+    let alpha: Vec<_> = hits.iter().filter(|h| h.collection == "alpha").collect();
+    assert_eq!(alpha.len(), 3);
+    let context=alpha.iter().take(2).map(|h|format!("{}\n",json!({
+        "source_role":"document_hit","citation_id":format!("alpha/{}",h.chunk_id),"content":{"text":h.text}
+    }))).collect::<String>();
+    let answer = format!(
+        "Two records [alpha/{}] [alpha/{}].",
+        alpha[0].chunk_id, alpha[1].chunk_id
+    );
+    let ids = f.ids.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let access = munarium_access::AccessCtx::unrestricted(UID, &f.tenant);
+    let settings = Settings::parse(
+        &json!({"model_revision":RERANK_MODEL,"weak":1.0,"supported":2.0}).to_string(),
+    )
+    .unwrap();
+    let run = |who, config| Check::new(&f.state, who, &ids, &context, &hits, config);
+    let before = f.stub.reranks().0;
+    let receipt = run(&access, settings.as_ref()).run(Refuse, &answer).await;
+    assert_eq!(receipt.supported, 1, "{receipt:?}");
+    assert!(!receipt.refused);
+    assert_eq!(receipt.results[0].passages, 2);
+    assert_eq!(
+        receipt.results[0].model_revision.as_deref(),
+        Some(RERANK_MODEL)
+    );
+    assert_eq!(receipt.results[0].limits.unwrap().supported, 2.0);
+    assert_eq!(f.stub.reranks().0, before + 1);
+    assert_eq!(
+        f.stub.stub.documents.lock().unwrap().last().unwrap(),
+        &[alpha[0].text.clone(), alpha[1].text.clone()]
+    );
+    let one = format!("One record [alpha/{}].", alpha[0].chunk_id);
+    let weak = run(&access, settings.as_ref()).run(Refuse, &one).await;
+    assert!(weak.refused);
+    assert_eq!(weak.weak, 1);
+    let before = f.stub.reranks().0;
+    let wrong =
+        Settings::parse(&json!({"model_revision":RERANK_B,"weak":0.0,"supported":1.0}).to_string())
+            .unwrap();
+    let changed = run(&access, wrong.as_ref()).run(Disclose, &answer).await;
+    assert_eq!(changed.results[0].reason.as_deref(), Some("model_revision"));
+    let unserved = format!("Other [alpha/{}].", alpha[2].chunk_id);
+    let other = munarium_access::AccessCtx::unrestricted(UID, "another-tenant");
+    let mut lower = access.clone();
+    lower.level = -1;
+    for (who, text) in [(&access, &unserved), (&other, &answer), (&lower, &answer)] {
+        let result = run(who, settings.as_ref()).run(Refuse, text).await;
+        assert_eq!(
+            result.results[0].reason.as_deref(),
+            Some("passage_not_readable")
+        );
+        assert!(result.refused);
+    }
+    assert_eq!(f.stub.reranks().0, before);
+    // Never report one collection's limits against a different revision.
+    f.enroll("beta", "Query: ", RERANK_B, "require").await;
+    let before = f.stub.reranks().0;
+    let beta = hits.iter().find(|h| h.collection == "beta").unwrap();
+    let both = format!(
+        "{context}{}\n",
+        json!({
+            "source_role":"document_hit","citation_id":format!("beta/{}",beta.chunk_id),
+            "content":{"text":beta.text}
+        })
+    );
+    let mixed = format!(
+        "Mixed [alpha/{}] [beta/{}].",
+        alpha[0].chunk_id, beta.chunk_id
+    );
+    let result = Check::new(&f.state, &access, &ids, &both, &hits, settings.as_ref())
+        .run(Refuse, &mixed)
+        .await;
+    assert!(result.refused);
+    assert_eq!(result.results[0].reason.as_deref(), Some("model_revision"));
+    assert_eq!(result.results[0].model_revision.as_deref(), Some(RERANK_B));
+    assert_eq!(result.results[0].result, "not_checked");
+    assert!(result.results[0].limits.is_none());
+    assert_eq!(f.stub.reranks().0, before);
+    // Hold the real process permits. Cancelling a queued sentence spends nothing.
+    let permits = f.state.inference.test_permits();
+    let capacity = permits.available_permits();
+    let held = permits.acquire_many(capacity as u32).await.unwrap();
+    let task = run(&access, settings.as_ref()).run(Disclose, &answer);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), task)
+            .await
+            .is_err()
+    );
+    drop(held);
+    assert_eq!(permits.available_permits(), capacity);
+    assert_eq!(f.stub.reranks().0, before);
+    sqlx::query("INSERT INTO token_budget_reservations (id, tenant_id, config_name, tier, day, units, state)
+         VALUES ($1 || '-fill', $1, 'lens', 'all', (now() AT TIME ZONE 'UTC')::date, 1000000, 'settled')")
+        .bind(&f.tenant).execute(f.state.pg_pool().unwrap()).await.unwrap();
+    let capped = run(&access, settings.as_ref()).run(Disclose, &answer).await;
+    assert_eq!(
+        capped.results[0].reason.as_deref(),
+        Some("budget_exhausted")
+    );
+    assert_eq!(permits.available_permits(), capacity);
+    assert_eq!(f.stub.reranks().0, before);
 }

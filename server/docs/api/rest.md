@@ -30,6 +30,9 @@ See [wire compatibility](../reference/wire-compatibility.md#clearview-phase-2-ex
   `lexical_domain`, and `legs[]` with `leg`, `candidate_limit`, `fetched` and
   `exhausted`. A `null` member was not measured by that engine; it is unknown,
   never zero. PostgreSQL reports neither fetch counts nor exhaustion.
+- A completing turn can return [`completion.statement_support`](../guides/statement-support.md#read-the-receipt)
+  when its pinned runbook opts in. A strict refusal returns HTTP 424
+  `statement-support-refused` or a terminal SSE `error`. No new request field is needed.
 - `POST /v1/sessions/{id}/turns` and `/turns/stream` accept
   `collection_availability` (C1, the shared semantics in hub ADR 0021, accepted).
   Omitted keeps v1.4: a member with no active index is listed in `skipped` and

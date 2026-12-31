@@ -597,6 +597,9 @@ pub struct CompletionSpec {
     /// attached (the `conformance_retry` shape).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<VerificationSpec>,
+    /// Omit to keep the original completion and perform no support calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement_support: Option<StatementSupport>,
     /// Characters of served context the turn assembles for the model
     /// (2026-08-25). Hits past the budget are still retrieved and reported,
     /// but never reach the prompt — with the engine default (16,000) a
@@ -616,6 +619,16 @@ pub struct CompletionSpec {
     /// default even after the 4x retry. Validated to 256..=16,384.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+}
+
+/// How a completing turn uses sentence-to-passage matches.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatementSupport {
+    #[default]
+    Off,
+    Disclose,
+    Refuse,
 }
 
 /// The turn-loop verification block. Both checks are deterministic string
@@ -1014,6 +1027,15 @@ spec:
     }
 
     #[test]
+    fn statement_support_unknown_mode_is_rejected() {
+        assert!(parse_runbook(&RB_V2.replace(
+            "promptTemplate:",
+            "statementSupport: guess\n    promptTemplate:"
+        ))
+        .is_err());
+    }
+
+    #[test]
     fn parses_the_reindex_pipeline() {
         let doc = parse_runbook(RB).expect("parses");
         assert_eq!(doc.runbook_ref(), "tickets-reindex@1");
@@ -1043,6 +1065,29 @@ spec:
 "#;
         let err = parse_runbook(yaml).unwrap_err();
         assert!(err.contains("'@'"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn statement_support_modes_are_versioned_and_strict() {
+        for mode in ["disclose", "refuse", "off", "guess"] {
+            let text = RB_V2.replace(
+                "promptTemplate:",
+                &format!("statementSupport: {mode}\n    promptTemplate:"),
+            );
+            let result = parse_runbook(&text);
+            if mode == "guess" {
+                assert!(result.is_err(), "unknown mode must fail at save");
+            } else {
+                let spec = result.unwrap().spec.completion.unwrap();
+                let value = serde_json::to_value(spec).unwrap();
+                assert_eq!(value["statementSupport"], mode);
+            }
+        }
+        let legacy = parse_runbook(RB_V2).unwrap().spec.completion.unwrap();
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("statementSupport")
+            .is_none());
     }
 
     #[test]

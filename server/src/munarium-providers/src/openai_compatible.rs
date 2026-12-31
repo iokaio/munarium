@@ -36,8 +36,8 @@
 
 use super::*;
 use munarium_core::inference::{
-    validate_embeddings, validate_rerank, EmbedCall, EmbedReply, FailureKind, InferenceEndpoint,
-    InferenceFailure, RerankCall, RerankReply, Usage,
+    validate_embeddings, validate_rerank_scores, EmbedCall, EmbedReply, FailureKind,
+    InferenceEndpoint, InferenceFailure, RerankCall, RerankReply, Usage,
 };
 use serde_json::{json, Value};
 
@@ -780,10 +780,11 @@ impl OpenAiCompatibleEndpoint {
                 .ok_or(InferenceFailure::invalid("nonfinite"))?;
             scored.push((index, score));
         }
-        // Server reads the order only; returned passage text, if any, is
-        // ignored and never used in place of the authorized originals.
+        // Ignore any returned text. Both consumers use only validated numeric results.
+        let (order, scores) = validate_rerank_scores(scored, call.documents.len())?;
         Ok(RerankReply {
-            order: validate_rerank(scored, call.documents.len())?,
+            order,
+            scores,
             usage: usage(&value),
         })
     }

@@ -70,6 +70,33 @@ message TurnVerification {
   repeated string violations = 4;     // empty = verified
 }
 
+// Inclusive minima for this reranker revision.
+message StatementLimits {
+  double weak = 1;
+  double supported = 2;
+}
+
+message StatementResult {
+  uint32 start = 1;  // UTF-8 bytes in unchanged answer, inclusive
+  uint32 end = 2;    // exclusive
+  string result = 3; // supported, weak, unsupported, not_checked, not_statement
+  uint32 passages = 4;
+  string reason = 5; // empty when absent
+  string model_revision = 6; // empty when no model selected
+  StatementLimits limits = 7;
+}
+
+message StatementSupport {
+  string mode = 1;
+  bool refused = 2;
+  uint32 supported = 3;
+  uint32 weak = 4;
+  uint32 unsupported = 5;
+  uint32 not_checked = 6;
+  uint32 not_statement = 7;
+  repeated StatementResult results = 8;
+}
+
 message TurnCompletion {
   string provider = 1;
   string model = 2;
@@ -77,6 +104,7 @@ message TurnCompletion {
   string text = 4;
   uint64 input_tokens = 5;            // totals across ALL completions paid
   uint64 output_tokens = 6;           // for this turn, retries included
+  StatementSupport statement_support = 8; // absent when off
   TurnVerification verification = 7;  // absent when verification not declared
 }
 

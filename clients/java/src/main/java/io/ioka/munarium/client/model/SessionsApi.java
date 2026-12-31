@@ -46,6 +46,17 @@ public final class SessionsApi {
             List<String> firstPassViolations,
             List<String> violations) {}
 
+    public record StatementLimits(double weak, double supported) {}
+
+    /** Half-open UTF-8 byte range of the original answer. */
+    public record StatementResult(
+            int start, int end, String result, int passages,
+            String reason, String modelRevision, StatementLimits limits) {}
+
+    public record StatementSupport(
+            String mode, boolean refused, int supported, int weak, int unsupported,
+            int notChecked, int notStatement, List<StatementResult> results) {}
+
     public record TurnCompletion(
             String provider,
             String model,
@@ -53,7 +64,13 @@ public final class SessionsApi {
             String text,
             long inputTokens,
             long outputTokens,
-            TurnVerification verification) {}
+            TurnVerification verification,
+            StatementSupport statementSupport) {
+        public TurnCompletion(String provider, String model, boolean wasOverride, String text,
+                long inputTokens, long outputTokens, TurnVerification verification) {
+            this(provider, model, wasOverride, text, inputTokens, outputTokens, verification, null);
+        }
+    }
 
     /**
      * What one evidence layer produced. {@code role} is

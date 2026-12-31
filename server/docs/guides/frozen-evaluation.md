@@ -306,6 +306,12 @@ completed with a rejected usefulness claim and all three paths within their froz
 local latency budgets. Keep that measured rejection; it is not permission to weaken
 the conventional baseline or lower D6 retrospectively.
 
+## Sentence support
+
+The separate [statement support set](../../../docs/benchmark/README.md#statement-support)
+grades saved relevance scores against fictional labels. Its two thresholds
+measure a different task from retrieval recall or nDCG.
+
 ## I3 retrieval-quality runner
 
 [I3](../design/airk-analysis.md#i3) asks one fixed serving profile to meet each

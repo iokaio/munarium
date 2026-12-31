@@ -142,6 +142,9 @@ The original question remains the answer prompt; expanded terms are retrieval hi
 
 ## Narrative answers and citations
 
+The stateless endpoints below check quotations. For a per-sentence match
+against cited document passages, use a [runbook session](statement-support.md).
+
 `POST /v1.2/answers` accepts `question` and `sources`, where each item has a caller
 citation `id`, `collection`, `index_version`, `source_id`, `source_path`,
 `source_content_hash` and exact `text`. The server checks each supplied passage against

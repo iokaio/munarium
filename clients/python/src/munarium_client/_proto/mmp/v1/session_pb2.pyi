@@ -89,14 +89,61 @@ class TurnVerification(_message.Message):
     violations: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, checks: _Optional[_Iterable[str]] = ..., retries: _Optional[int] = ..., first_pass_violations: _Optional[_Iterable[str]] = ..., violations: _Optional[_Iterable[str]] = ...) -> None: ...
 
+class StatementLimits(_message.Message):
+    __slots__ = ("weak", "supported")
+    WEAK_FIELD_NUMBER: _ClassVar[int]
+    SUPPORTED_FIELD_NUMBER: _ClassVar[int]
+    weak: float
+    supported: float
+    def __init__(self, weak: _Optional[float] = ..., supported: _Optional[float] = ...) -> None: ...
+
+class StatementResult(_message.Message):
+    __slots__ = ("start", "end", "result", "passages", "reason", "model_revision", "limits")
+    START_FIELD_NUMBER: _ClassVar[int]
+    END_FIELD_NUMBER: _ClassVar[int]
+    RESULT_FIELD_NUMBER: _ClassVar[int]
+    PASSAGES_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    MODEL_REVISION_FIELD_NUMBER: _ClassVar[int]
+    LIMITS_FIELD_NUMBER: _ClassVar[int]
+    start: int
+    end: int
+    result: str
+    passages: int
+    reason: str
+    model_revision: str
+    limits: StatementLimits
+    def __init__(self, start: _Optional[int] = ..., end: _Optional[int] = ..., result: _Optional[str] = ..., passages: _Optional[int] = ..., reason: _Optional[str] = ..., model_revision: _Optional[str] = ..., limits: _Optional[_Union[StatementLimits, _Mapping]] = ...) -> None: ...
+
+class StatementSupport(_message.Message):
+    __slots__ = ("mode", "refused", "supported", "weak", "unsupported", "not_checked", "not_statement", "results")
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    REFUSED_FIELD_NUMBER: _ClassVar[int]
+    SUPPORTED_FIELD_NUMBER: _ClassVar[int]
+    WEAK_FIELD_NUMBER: _ClassVar[int]
+    UNSUPPORTED_FIELD_NUMBER: _ClassVar[int]
+    NOT_CHECKED_FIELD_NUMBER: _ClassVar[int]
+    NOT_STATEMENT_FIELD_NUMBER: _ClassVar[int]
+    RESULTS_FIELD_NUMBER: _ClassVar[int]
+    mode: str
+    refused: bool
+    supported: int
+    weak: int
+    unsupported: int
+    not_checked: int
+    not_statement: int
+    results: _containers.RepeatedCompositeFieldContainer[StatementResult]
+    def __init__(self, mode: _Optional[str] = ..., refused: _Optional[bool] = ..., supported: _Optional[int] = ..., weak: _Optional[int] = ..., unsupported: _Optional[int] = ..., not_checked: _Optional[int] = ..., not_statement: _Optional[int] = ..., results: _Optional[_Iterable[_Union[StatementResult, _Mapping]]] = ...) -> None: ...
+
 class TurnCompletion(_message.Message):
-    __slots__ = ("provider", "model", "was_override", "text", "input_tokens", "output_tokens", "verification")
+    __slots__ = ("provider", "model", "was_override", "text", "input_tokens", "output_tokens", "statement_support", "verification")
     PROVIDER_FIELD_NUMBER: _ClassVar[int]
     MODEL_FIELD_NUMBER: _ClassVar[int]
     WAS_OVERRIDE_FIELD_NUMBER: _ClassVar[int]
     TEXT_FIELD_NUMBER: _ClassVar[int]
     INPUT_TOKENS_FIELD_NUMBER: _ClassVar[int]
     OUTPUT_TOKENS_FIELD_NUMBER: _ClassVar[int]
+    STATEMENT_SUPPORT_FIELD_NUMBER: _ClassVar[int]
     VERIFICATION_FIELD_NUMBER: _ClassVar[int]
     provider: str
     model: str
@@ -104,8 +151,9 @@ class TurnCompletion(_message.Message):
     text: str
     input_tokens: int
     output_tokens: int
+    statement_support: StatementSupport
     verification: TurnVerification
-    def __init__(self, provider: _Optional[str] = ..., model: _Optional[str] = ..., was_override: _Optional[bool] = ..., text: _Optional[str] = ..., input_tokens: _Optional[int] = ..., output_tokens: _Optional[int] = ..., verification: _Optional[_Union[TurnVerification, _Mapping]] = ...) -> None: ...
+    def __init__(self, provider: _Optional[str] = ..., model: _Optional[str] = ..., was_override: _Optional[bool] = ..., text: _Optional[str] = ..., input_tokens: _Optional[int] = ..., output_tokens: _Optional[int] = ..., statement_support: _Optional[_Union[StatementSupport, _Mapping]] = ..., verification: _Optional[_Union[TurnVerification, _Mapping]] = ...) -> None: ...
 
 class TurnResponse(_message.Message):
     __slots__ = ("session_id", "ordinal", "collections_searched", "skipped", "hits", "envelopes", "completion", "hierarchy", "coverage")

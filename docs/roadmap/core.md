@@ -144,7 +144,7 @@ Lens has no MCP endpoint and needs none. Only Server calls it.
 
 | Use case | Users | What they need | Today | Gaps |
 |---|---|---|---|---|
-| Policy and compliance questions | Employees, compliance staff | Answers with exact citations, the version in force on a date, and no access beyond clearance. | `ask` with checked quotations and `effective_on`. Access levels and compartments. | No check that each statement is supported. No feedback route. No metadata filters. |
+| Policy and compliance questions | Employees, compliance staff | Answers with exact citations, the version in force on a date, and no access beyond clearance. | `ask` with checked quotations and `effective_on`. Access levels and compartments. | Stateless collection questions lack sentence checks. No feedback route. No metadata filters. |
 | Customer support knowledge | Support agents, assistants | Fast answers across products, current content, a way to report a wrong answer. | Runbook sessions over several collections. Document sync through Matrix. | No feedback or review queue. An agent cannot propose a document or a term. |
 | Engineering and IT operations knowledge | Engineers, coding agents | Search from the editor, runbook answers, shared facts about systems. | The six MCP tools work from coding agents. Line-range locators for code. | No governed memory over MCP. No metadata filters. |
 | Contract and procurement review | Legal, procurement | Clause citations, obligations as tracked facts, a statement of what was not searched. | Evidence hierarchy, promises in the ledger, paragraph and page locators. | Ledger reads and writes need static native credentials. No review queue for disputed claims. |
@@ -474,17 +474,12 @@ exists.
 
 ### Statement-level answer support
 
-**Today.** Server checks that each quotation is exact and comes from the
-pinned index. The
-[collection vocabularies guide](../../server/docs/guides/collection-vocabularies.md)
-states that this "does not prove every narrative claim is semantically correct".
-
-**Proposal (M, priority 1).** After generation, score each answer sentence
-against its cited passages with the enrolled reranker, or with an
-entailment model served by Lens. Return a per-sentence result of
-`supported`, `weak` or `unsupported`, and let a runbook choose to disclose
-or refuse. It is off by default, budgeted like other inference and
-reported in the stage receipt.
+A runbook version can now [check each statement](../../server/docs/guides/statement-support.md)
+against its cited document passages with the enrolled reranker. Checking is
+off by default. A runbook can return the results or refuse the answer if any
+statement is `weak`, `unsupported` or `not_checked`. A `supported` result means
+a relevance match. Accuracy remains unmeasured. The separate Lens stage is
+conditional on a miss against the [frozen criteria](../benchmark/README.md#statement-support).
 
 **Value.** Compliance and legal users need to know which sentences rest on
 evidence.

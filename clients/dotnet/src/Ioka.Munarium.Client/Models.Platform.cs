@@ -581,6 +581,33 @@ public sealed record TurnCompletion
     [JsonPropertyName("input_tokens")] public ulong InputTokens { get; init; }
     [JsonPropertyName("output_tokens")] public ulong OutputTokens { get; init; }
     [JsonPropertyName("verification")] public TurnVerification? Verification { get; init; }
+    [JsonPropertyName("statement_support")] public StatementSupport? StatementSupport { get; init; }
+}
+
+public sealed record StatementLimits(
+    [property: JsonPropertyName("weak")] double Weak,
+    [property: JsonPropertyName("supported")] double Supported);
+
+/// <summary>Half-open UTF-8 byte range of the original answer.</summary>
+public sealed record StatementResult(
+    [property: JsonPropertyName("start")] uint Start,
+    [property: JsonPropertyName("end")] uint End,
+    [property: JsonPropertyName("result")] string Result,
+    [property: JsonPropertyName("passages")] uint Passages,
+    [property: JsonPropertyName("reason")] string? Reason,
+    [property: JsonPropertyName("model_revision")] string? ModelRevision,
+    [property: JsonPropertyName("limits")] StatementLimits? Limits);
+
+public sealed record StatementSupport
+{
+    [JsonPropertyName("mode")] public required string Mode { get; init; }
+    [JsonPropertyName("refused")] public required bool Refused { get; init; }
+    [JsonPropertyName("supported")] public required uint Supported { get; init; }
+    [JsonPropertyName("weak")] public required uint Weak { get; init; }
+    [JsonPropertyName("unsupported")] public required uint Unsupported { get; init; }
+    [JsonPropertyName("not_checked")] public required uint NotChecked { get; init; }
+    [JsonPropertyName("not_statement")] public required uint NotStatement { get; init; }
+    [JsonPropertyName("results")] public required StatementResult[] Results { get; init; }
 }
 
 /// <summary>What one evidence layer produced.</summary>

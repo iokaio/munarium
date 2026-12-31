@@ -279,3 +279,9 @@ MUNARIUM_TOKEN=devtoken MUNARIUM_MGMT_TOKEN=devmgmt \
 pytest conformance     # scenarios x {rest,grpc} x {sync,async} + smokes
                        # + the platform tests (skipped without the mgmt token)
 ```
+
+## Sentence matches
+
+On a completing runbook turn, read `turn.completion.statement_support` if
+`turn.completion` is present. Older Servers and runbooks with checking off
+return `None` for this field. [Offsets and refusal rules](../../server/docs/guides/statement-support.md).

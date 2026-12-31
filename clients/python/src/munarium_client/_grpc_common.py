@@ -539,6 +539,32 @@ def parse_coverage(c: Any) -> m.TurnCoverage:
     )
 
 
+def _statement_support(s: Any) -> m.StatementSupport:
+    return m.StatementSupport(
+        mode=s.mode,
+        refused=s.refused,
+        supported=s.supported,
+        weak=s.weak,
+        unsupported=s.unsupported,
+        not_checked=s.not_checked,
+        not_statement=s.not_statement,
+        results=[
+            m.StatementResult(
+                start=r.start,
+                end=r.end,
+                result=r.result,
+                passages=r.passages,
+                reason=r.reason or None,
+                model_revision=r.model_revision or None,
+                limits=m.StatementLimits(weak=r.limits.weak, supported=r.limits.supported)
+                if r.HasField("limits")
+                else None,
+            )
+            for r in s.results
+        ],
+    )
+
+
 def parse_turn_response(resp: Any) -> m.TurnResult:
     completion = None
     if resp.HasField("completion"):
@@ -560,6 +586,9 @@ def parse_turn_response(resp: Any) -> m.TurnResult:
             input_tokens=c.input_tokens,
             output_tokens=c.output_tokens,
             verification=verification,
+            statement_support=(
+                _statement_support(c.statement_support) if c.HasField("statement_support") else None
+            ),
         )
     return m.TurnResult(
         session_id=resp.session_id,

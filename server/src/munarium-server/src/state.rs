@@ -191,6 +191,7 @@ pub struct AppState {
     /// `MUNARIUM_INFERENCE=enabled`; even then nothing is sent until an
     /// operator probes a configuration and enrolls a collection.
     pub inference: Arc<crate::inference::InferenceRuntime>,
+    pub(crate) statement_support: Option<crate::statement_support::Settings>,
     /// Process metrics (counters/histograms); gauges are polled at render
     /// time by `metrics::render`. Arc because the interaction writer task
     /// holds a clone (it outlives no AppState borrow). See metrics.rs for
@@ -890,6 +891,10 @@ impl AppState {
             inference_concurrency,
             spool_limits: Default::default(),
             inference,
+            statement_support: crate::statement_support::Settings::parse(
+                &crate::settings::STATEMENT_SUPPORT_LIMITS.text_or(""),
+            )
+            .map_err(KernelError::InvalidInput)?,
             draining: std::sync::atomic::AtomicBool::new(false),
             builder_task: std::sync::Mutex::new(None),
             console: {

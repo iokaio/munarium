@@ -542,6 +542,21 @@ internal sealed partial class GrpcTransport
                 Text = c.Text,
                 InputTokens = c.InputTokens,
                 OutputTokens = c.OutputTokens,
+                StatementSupport = c.StatementSupport is { } s
+                    ? new StatementSupport
+                    {
+                        Mode = s.Mode,
+                        Refused = s.Refused,
+                        Supported = s.Supported,
+                        Weak = s.Weak,
+                        Unsupported = s.Unsupported,
+                        NotChecked = s.NotChecked,
+                        NotStatement = s.NotStatement,
+                        Results = s.Results.Select(r => new StatementResult(
+                            r.Start, r.End, r.Result, r.Passages, Opt(r.Reason), Opt(r.ModelRevision),
+                            r.Limits is { } l ? new StatementLimits(l.Weak, l.Supported) : null)).ToArray(),
+                    }
+                    : null,
                 Verification = c.Verification is { } v
                     ? new TurnVerification
                     {

@@ -18,6 +18,9 @@
   vocabulary proposals through `ServerApiClient` over REST and gRPC.
   Older Servers that lack these routes produce a clear server error.
 
+- Rust, Python, .NET and Java read optional statement support receipts on
+  completing runbook turns over REST and gRPC. Older Servers omit the field.
+
 - Read or count a whole sealed evidence table in one call: Rust
   `all_evidence_rows` / `count_evidence_rows`, Python `all_rows` / `count_rows`
   (sync and async), .NET `AllRowsAsync` / `CountRowsAsync`, Java

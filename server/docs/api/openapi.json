@@ -6128,6 +6128,9 @@
           },
           "410": {
             "description": "runbook removed"
+          },
+          "424": {
+            "description": "required evidence unavailable or statement support refused"
           }
         }
       }
@@ -15976,6 +15979,131 @@
         },
         "additionalProperties": false
       },
+      "StatementLimitsDto": {
+        "type": "object",
+        "description": "Thresholds are inclusive lower bounds for one enrolled reranker identity.",
+        "required": [
+          "weak",
+          "supported"
+        ],
+        "properties": {
+          "supported": {
+            "type": "number",
+            "format": "double"
+          },
+          "weak": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "StatementResultDto": {
+        "type": "object",
+        "description": "Half-open UTF-8 byte range in the original answer. No evidence or answer text.",
+        "required": [
+          "start",
+          "end",
+          "result",
+          "passages"
+        ],
+        "properties": {
+          "end": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "limits": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StatementLimitsDto"
+              }
+            ]
+          },
+          "model_revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "passages": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "type": "string",
+            "description": "supported, weak, unsupported, not_checked or not_statement."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "StatementSupportDto": {
+        "type": "object",
+        "description": "Counts and results for one completing turn, including unscored spans.",
+        "required": [
+          "mode",
+          "refused",
+          "supported",
+          "weak",
+          "unsupported",
+          "not_checked",
+          "not_statement",
+          "results"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "not_checked": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "not_statement": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "refused": {
+            "type": "boolean"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatementResultDto"
+            }
+          },
+          "supported": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "unsupported": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "weak": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "StatusCheck_Readiness": {
         "type": "object",
         "required": [
@@ -16293,6 +16421,17 @@
           },
           "provider": {
             "type": "string"
+          },
+          "statement_support": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StatementSupportDto",
+                "description": "Post-verification support receipt. Absent when off."
+              }
+            ]
           },
           "text": {
             "type": "string"

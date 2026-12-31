@@ -272,6 +272,12 @@ it expires. The MCP console page states which applies.
 | `close_session` | `query` | Keyed. Closing a closed session reports its state. |
 | `get_evidence` | `evidence_read` | Pass `evidence_id` for the manifest. Include `rows: {}` for the first [CSV row page](../api/rest.md#evidence-row-pages), or set `rows.limit` (1–10,000, default 100). Pass the numeric `next_cursor` as `rows.cursor` for the next page. A null cursor marks the end. |
 
+A completing `ask` with `runbook` can return
+[`completion.statement_support`](../guides/statement-support.md). The pinned
+version chooses the mode. `get_session` includes the saved receipt. A strict
+refusal returns the native problem and withholds the answer. Collection-only
+`ask` and operation-key recovery keep their existing formats.
+
 Before an MCP turn, transcript read or close, the endpoint checks that the
 session belongs to the caller's uid, that the token's runbook allowlist still
 names its runbook, and that the token's clearance and compartments still

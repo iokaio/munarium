@@ -1133,6 +1133,40 @@ completion.verification.
 | 3 | first_pass_violations | repeated string |  |
 | 4 | violations | repeated string | empty = verified |
 
+### message StatementLimits
+
+Inclusive minima for this reranker revision.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | weak | double |  |
+| 2 | supported | double |  |
+
+### message StatementResult
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | start | uint32 | UTF-8 bytes in unchanged answer, inclusive |
+| 2 | end | uint32 | exclusive |
+| 3 | result | string | supported, weak, unsupported, not_checked, not_statement |
+| 4 | passages | uint32 |  |
+| 5 | reason | string | empty when absent |
+| 6 | model_revision | string | empty when no model selected |
+| 7 | limits | StatementLimits |  |
+
+### message StatementSupport
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | mode | string |  |
+| 2 | refused | bool |  |
+| 3 | supported | uint32 |  |
+| 4 | weak | uint32 |  |
+| 5 | unsupported | uint32 |  |
+| 6 | not_checked | uint32 |  |
+| 7 | not_statement | uint32 |  |
+| 8 | results | repeated StatementResult |  |
+
 ### message TurnCompletion
 
 | # | Field | Type | Notes |
@@ -1143,6 +1177,7 @@ completion.verification.
 | 4 | text | string |  |
 | 5 | input_tokens | uint64 | totals across ALL completions paid |
 | 6 | output_tokens | uint64 | for this turn, retries included |
+| 8 | statement_support | StatementSupport | absent when off |
 | 7 | verification | TurnVerification | absent when verification not declared |
 
 ### message TurnResponse

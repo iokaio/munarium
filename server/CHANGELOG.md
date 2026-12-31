@@ -21,6 +21,10 @@ for registry availability, digests and public signing instructions. The detailed
   `bad signature` or `malformed`. It no longer repeats the JSON parser's
   message, which could quote a claim value.
 
+- Runbook versions can [check statement support](docs/guides/statement-support.md)
+  after completion. Opt in to return per-sentence matches or withhold a weak,
+  unsupported or unchecked answer. Accuracy has not been measured.
+
 - New inference attempts and the public `inference-stage-unavailable` detail
   keep two Lens reasons. `service_auth_required` replaces `unauthorized` for
   that code and `inference_unavailable` replaces `status_503`. Neither is

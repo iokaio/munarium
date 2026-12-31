@@ -504,6 +504,12 @@ candidate sets. The semantic index and the prior index are kept by index retirem
 binding names them; enroll again (after a new probe if the configuration
 changed) to return to the semantic index.
 
+## Statement support on a completing turn
+
+[Statement support](statement-support.md) uses the enrolled serving reranker
+after generation. Its calls count against the same budget. Configure the two
+limits for the exact reranking identity before enabling strict refusal.
+
 ## Budgets, attribution and shadow allocation
 
 - **Payer.** The bound configuration's `dailyTotalTokens`, in the

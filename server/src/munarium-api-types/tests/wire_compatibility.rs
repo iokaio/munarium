@@ -285,3 +285,13 @@ fn wire_typed_protobuf_integer_and_unknown_enum_policy() {
         assert_eq!(request.expected_head, Some(value));
     }
 }
+
+#[test]
+fn statement_support_is_optional_and_preserved() {
+    let mut legacy = json!({"provider":"p","model":"m","was_override":false,"text":"Yes.","input_tokens":3,"output_tokens":2});
+    assert_eq!(round_trip::<dto::TurnCompletionDto>(legacy.clone()), legacy);
+    legacy["statement_support"] = json!({"mode":"disclose","refused":false,
+        "supported":0,"weak":0,"unsupported":1,"not_checked":0,"not_statement":0,
+        "results":[{"start":0,"end":4,"result":"unsupported","reason":"uncited","passages":0}]});
+    assert_eq!(round_trip::<dto::TurnCompletionDto>(legacy.clone()), legacy);
+}

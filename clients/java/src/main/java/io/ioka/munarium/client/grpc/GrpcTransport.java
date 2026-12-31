@@ -1419,10 +1419,24 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                 verification = new SessionsApi.TurnVerification(v.getChecksList(),
                         v.getRetries(), v.getFirstPassViolationsList(), v.getViolationsList());
             }
+            SessionsApi.StatementSupport support = null;
+            if (c.hasStatementSupport()) {
+                var s = c.getStatementSupport();
+                support = new SessionsApi.StatementSupport(s.getMode(), s.getRefused(),
+                        s.getSupported(), s.getWeak(), s.getUnsupported(), s.getNotChecked(),
+                        s.getNotStatement(), s.getResultsList().stream()
+                                .map(r -> new SessionsApi.StatementResult(r.getStart(), r.getEnd(),
+                                        r.getResult(), r.getPassages(),
+                                        r.getReason().isEmpty() ? null : r.getReason(),
+                                        r.getModelRevision().isEmpty() ? null : r.getModelRevision(),
+                                        r.hasLimits() ? new SessionsApi.StatementLimits(
+                                                r.getLimits().getWeak(), r.getLimits().getSupported()) : null))
+                                .toList());
+            }
             completion = new SessionsApi.TurnCompletion(c.getProvider(), c.getModel(),
                     c.getWasOverride(), c.getText(), unsigned("input_tokens", c.getInputTokens()),
                     unsigned("output_tokens", c.getOutputTokens()),
-                    verification);
+                    verification, support);
         }
         // Present only when a research profile ran; a legacy turn leaves the
         // message unset and the record member null, matching REST.

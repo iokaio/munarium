@@ -1376,6 +1376,29 @@ pub async fn op_turn_covered(
             .assert_scope_readable("collection", &info.id)
             .await?;
     }
+    let support_mode = doc
+        .spec
+        .completion
+        .as_ref()
+        .and_then(|c| c.statement_support)
+        .unwrap_or_default();
+    let support_collections = if req.complete.unwrap_or(false)
+        && support_mode != munarium_runbooks::StatementSupport::Off
+    {
+        if !access.permits(session.access_level, &session.compartments)
+            || !access.permits_runbook(&doc.metadata.name)
+        {
+            return Err(KernelError::Forbidden("session access required".into()).into());
+        }
+        Some(
+            permitted
+                .iter()
+                .map(|c| (c.name.clone(), c.id.clone()))
+                .collect(),
+        )
+    } else {
+        None
+    };
     // The branch. A turn with no profile — no `research_profile` on
     // the request and no `defaultResearchProfile` on the runbook — takes the
     // identical call it always took, so its retrieval, its response bytes and
@@ -1534,6 +1557,7 @@ pub async fn op_turn_covered(
     // Optional RAG completion through the shared model resolver.
     let mut completion_dto = None;
     let mut completion_audit = None;
+    let mut support_refusal = None;
     if req.complete.unwrap_or(false) {
         let template = doc
             .spec
@@ -1789,7 +1813,28 @@ pub async fn op_turn_covered(
             });
         }
 
-        completion_audit = Some(serde_json::json!({
+        let statement_support = if let Some(collections) = support_collections.as_ref() {
+            let receipt = crate::statement_support::Check::new(
+                state,
+                access,
+                collections,
+                &context,
+                &hits,
+                state.statement_support.as_ref(),
+            )
+            .run(support_mode, &resp.text)
+            .await;
+            if receipt.refused {
+                // Both the answer and either verification pass may contain refused prose.
+                support_refusal = Some(crate::statement_support::refusal(&receipt));
+                resp.text.clear();
+                verification_dto = None;
+            }
+            Some(receipt)
+        } else {
+            None
+        };
+        let mut audit = serde_json::json!({
             "resolved": resolved.audit_json(),
             "provider": resp.provider,
             "model": resp.model,
@@ -1798,7 +1843,11 @@ pub async fn op_turn_covered(
             "output_tokens": total_out,
             "text": resp.text,
             "verification": verification_dto.clone(),
-        }));
+        });
+        if let Some(receipt) = &statement_support {
+            audit["statement_support"] = crate::error::to_json(receipt, "statement support")?;
+        }
+        completion_audit = Some(audit);
         completion_dto = Some(dto::TurnCompletionDto {
             provider: resp.provider,
             model: resp.model,
@@ -1807,6 +1856,7 @@ pub async fn op_turn_covered(
             input_tokens: total_in,
             output_tokens: total_out,
             verification: verification_dto,
+            statement_support,
         });
     }
 
@@ -1882,6 +1932,9 @@ pub async fn op_turn_covered(
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
 
+    if let Some(problem) = support_refusal {
+        return Err(ApiError::Custom(problem));
+    }
     // Names, not ids: session_turns.collections_searched uses names, so the
     // collection-grouped usage report keys stay consistent across both tables.
     let meta = InteractionMeta {
@@ -2148,6 +2201,7 @@ pub async fn create_session(
     request_body = dto::TurnRequest,
     responses(
         (status = 200, description = "access-filtered multi-collection retrieval (+ optional completion)", body = dto::CoveredTurnResponse),
+        (status = 424, description = "required evidence unavailable or statement support refused"),
         (status = 403, description = "uid/session mismatch, scope missing, or override-not-allowed"),
         (status = 410, description = "runbook removed")
     ),
@@ -2319,6 +2373,7 @@ pub async fn close_session(
             // Same guard chain as a turn (scope + revocation), then own-uid.
             let uid = uid_of(uid.as_ref());
             let access = auth_query(&state, &headers, &uid).await?;
+            crate::statement_support::check_history(&access, &current)?;
             if access.uid != current.uid {
                 return Err(ApiError::Mesh(KernelError::Forbidden(
                     "session belongs to a different uid".into(),
@@ -2327,7 +2382,11 @@ pub async fn close_session(
         }
         _ => {}
     }
-    Ok(Json(op_close_session(&state, &tenant, &id).await?))
+    let closed = op_close_session(&state, &tenant, &id).await?;
+    if let crate::state::Principal::Access(access) = &principal {
+        crate::statement_support::check_history(access, &closed)?;
+    }
+    Ok(Json(closed))
 }
 
 /// The close write itself, shared by both planes (the guard chains differ
@@ -2383,6 +2442,7 @@ pub async fn get_session(
         // own-uid check.
         let uid = uid_of(uid.as_ref());
         let access = auth_query(&state, &headers, &uid).await?;
+        crate::statement_support::check_history(&access, &resp)?;
         if access.uid != resp.uid {
             return Err(ApiError::Mesh(KernelError::Forbidden(
                 "session belongs to a different uid".into(),

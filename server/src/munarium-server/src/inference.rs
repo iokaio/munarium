@@ -198,6 +198,11 @@ impl InferenceRuntime {
         self.enabled.load(Ordering::SeqCst)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_permits(&self) -> Arc<Semaphore> {
+        self.permits.clone()
+    }
+
     /// Tests switch the deployment capability without process environment.
     #[cfg(test)]
     pub(crate) fn set_enabled(&self, on: bool) {

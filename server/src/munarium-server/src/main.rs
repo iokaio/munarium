@@ -128,6 +128,7 @@ mod settings;
 mod shadow_plane;
 mod source_retention_api;
 mod state;
+mod statement_support;
 mod storage_api;
 mod supervision;
 #[cfg(test)]

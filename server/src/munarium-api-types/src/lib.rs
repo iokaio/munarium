@@ -2171,6 +2171,46 @@ pub struct TurnCompletionDto {
     /// budget — the caller decides what that means for display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<TurnVerificationDto>,
+    /// Post-verification support receipt. Absent when off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement_support: Option<StatementSupportDto>,
+}
+
+/// Thresholds are inclusive lower bounds for one enrolled reranker identity.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StatementLimitsDto {
+    pub weak: f64,
+    pub supported: f64,
+}
+
+/// Half-open UTF-8 byte range in the original answer. No evidence or answer text.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StatementResultDto {
+    pub start: u32,
+    pub end: u32,
+    /// supported, weak, unsupported, not_checked or not_statement.
+    pub result: String,
+    pub passages: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<StatementLimitsDto>,
+}
+
+/// Counts and results for one completing turn, including unscored spans.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StatementSupportDto {
+    pub mode: String,
+    pub refused: bool,
+    pub supported: u32,
+    pub weak: u32,
+    pub unsupported: u32,
+    pub not_checked: u32,
+    pub not_statement: u32,
+    pub results: Vec<StatementResultDto>,
 }
 
 /// Deterministic turn-verification outcome (the measured grounding checks,
