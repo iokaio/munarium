@@ -8,7 +8,8 @@ what spans them. Matrix, Lens and the Demo have their own indexes, listed under
 not moved here yet, see [repository layout and migration status](monorepo.md).
 
 Server, Matrix and Lens 1.6.0 were published on 9 December 2026. See the [client registry status](../clients/README.md#installation-and-publication)
-for 1.6.0 packages.
+for 1.6.0 packages. Check [service and client compatibility](../compatibility.json)
+and [how to read and update release versions](release-versions.md).
 
 **AI agents:** read [ai/README.md](ai/README.md). It is a compact, structured description of the
 product, its APIs, its configuration and how to run the Docker image inside another project.

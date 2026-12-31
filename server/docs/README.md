@@ -10,7 +10,7 @@ Choose a starting point for your role:
 - **Operating a service:** [container setup](../CONTAINER.md),
   [deployment](ops/deployment-runbook.md) and [backup/restore](ops/backup-restore.md).
 
-Current installation guides use the published Server 1.3.0 image. The
+For the published Server image, follow the [installation guide](guides/getting-started.md). The
 [1.3 release guide](guides/server-1.3.md) records release qualification and upgrade steps. The isolated Ollama evaluation
 retains its pinned 1.1.1 stack. Dated examples and measurements in the
 developer guide retain their original context; consult the current configuration

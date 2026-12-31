@@ -1,0 +1,335 @@
+{
+  "format": 1,
+  "services": {
+    "server": {
+      "published_image": "1.6.0",
+      "prepared_source": "1.6.0"
+    },
+    "matrix": {
+      "published_image": "1.6.0",
+      "prepared_source": "1.6.0"
+    },
+    "lens": {
+      "published_image": "1.6.0",
+      "prepared_source": "1.6.0"
+    }
+  },
+  "contracts": {
+    "server": {
+      "mmp_contract_major": 1,
+      "openapi": "3.1.0",
+      "api_version": "1.6.0"
+    },
+    "matrix": {
+      "bundle_digest": "2f35a515db4501a0320f51335e3d212796f757f06af6f309f8b3f639305ced96",
+      "contract_version": "0.1.0",
+      "verified_source_commit": "643863fcb4433c8236f3ab22ca812f17c354f34c",
+      "publisher_revision": "3cd27aee64954b9b799a0664513cde3c0f0ff1ef",
+      "profile_digest": "52721cddbaff3415d932ed59d2f8a01fdda5c9be0a20ccd75c977f0005da782d",
+      "export_sha256": "ca6f0099f802bde20d2e061c6ec400839e99b7067cb9e3a78e21a211802b3eca",
+      "openapi": "3.1.0",
+      "api_version": "1.6.0"
+    },
+    "lens": {
+      "profile": "lens/docs/reference/endpoint-profile.md",
+      "status": "proposed",
+      "version": null,
+      "fixtures": {
+        "lens/tests/fixtures/embed.json": "f6f2a0a8de475df4926d873d0c46cb4951b2d10ec938f9b50c2d6faa3550fa89",
+        "lens/tests/fixtures/rerank.json": "8e57f8682f77b5650246e4fe5b5db1fdbb9a640670852624ad8298abe577afe3",
+        "lens/tests/fixtures/reference-embed.json": "8216411ef30c5b482652668fe59baafa2236adbceb59703056a4513c4692f1cf",
+        "lens/tests/fixtures/reference-rerank.json": "f6cd9402cead44370b35dbd9532645c01293662dd6e5d9018505c267374916e9",
+        "lens/tests/fixtures/gte-embedding-reference.json": "86acaa38f96be7348cb5904f3c392a074a2abab315c7f99a64f51c1e8fe2e69c"
+      }
+    }
+  },
+  "support": {
+    "server": {
+      "$comment": "The compatibility record for the Munarium client libraries. Generated and maintained by hand at release time. Update this file, never the historical notes in README.md, which are a dated changelog of what was true when they were written.",
+      "policy": "Each Clients minor release supports the current Server minor and the one before it (N and N-1). A breaking MMP wire change bumps mmp_contract_major; Server serves both majors for one Server minor release so Clients can move without a flag day. Clients version independently of Server: a shared version number on a given release is a coincidence of that release, not a rule.",
+      "mmp_contract_major": 1,
+      "updated": "2026-12-08",
+      "target_server": "1.6.0",
+      "clients": {
+        "rust": {
+          "version": "1.6.0",
+          "package": "munarium-client",
+          "registry": "crates.io",
+          "supported_server": [
+            "1.6",
+            "1.5"
+          ]
+        },
+        "python": {
+          "version": "1.6.0",
+          "package": "munarium-client",
+          "registry": "PyPI",
+          "supported_server": [
+            "1.6",
+            "1.5"
+          ]
+        },
+        "dotnet": {
+          "version": "1.6.0",
+          "package": "Ioka.Munarium.Client",
+          "registry": "NuGet",
+          "supported_server": [
+            "1.6",
+            "1.5"
+          ]
+        },
+        "java": {
+          "version": "1.6.0",
+          "package": "io.ioka.munarium:munarium-client",
+          "registry": "Maven Central",
+          "supported_server": [
+            "1.6",
+            "1.5"
+          ]
+        }
+      },
+      "note": "Server client packages 1.6.0 target Server 1.6.0 with the declared N/N-1 range 1.6/1.5. See the client README for current registry availability. Server 1.6 adds the console actions and inference APIs and defaults its listeners to HTTPS. New operations require a Server that implements them, and platform operations also require its enrolled platform profile. Matrix client compatibility is maintained in iokaio/munarium-matrix."
+    },
+    "matrix": {
+      "$comment": "The compatibility record for the Munarium Matrix client libraries. Maintained by hand at release time and checked against every client manifest by check_compatibility.py. The Server client libraries keep their own record in iokaio/munarium.",
+      "policy": "Each Matrix client minor release supports the Matrix minor it targets and the previous released minor. The 1.6 clients target Matrix 1.6 and support existing REST operations on Matrix 1.5. The service, image, Helm app version and clients share one release number.",
+      "updated": "2026-12-08",
+      "target_matrix": "1.6.0",
+      "clients": {
+        "matrix-python": {
+          "version": "1.6.0",
+          "package": "munarium-matrix",
+          "registry": "PyPI",
+          "speaks_to": "matrix",
+          "supported_matrix": [
+            "1.6",
+            "1.5"
+          ]
+        },
+        "matrix-dotnet": {
+          "version": "1.6.0",
+          "package": "Ioka.Munarium.Matrix.Client",
+          "registry": "NuGet",
+          "speaks_to": "matrix",
+          "supported_matrix": [
+            "1.6",
+            "1.5"
+          ]
+        },
+        "matrix-java": {
+          "version": "1.6.0",
+          "package": "io.ioka.munarium:munarium-matrix-client",
+          "registry": "Maven Central",
+          "speaks_to": "matrix",
+          "supported_matrix": [
+            "1.6",
+            "1.5"
+          ]
+        }
+      }
+    }
+  },
+  "combinations": [
+    {
+      "service": "server",
+      "version": "1.6.0",
+      "client": "rust",
+      "client_version": "1.6.0",
+      "transports": [
+        "REST v1",
+        "gRPC mmp.v1"
+      ],
+      "state": "declared",
+      "evidence": [
+        "clients/compatibility.json",
+        "clients/README.md"
+      ],
+      "gaps": [
+        "The v1 evidence helpers require REST.",
+        "Support for a minor does not imply every operation exists on every patch."
+      ]
+    },
+    {
+      "service": "server",
+      "version": "1.6.0",
+      "client": "python",
+      "client_version": "1.6.0",
+      "transports": [
+        "REST v1",
+        "gRPC mmp.v1"
+      ],
+      "state": "declared",
+      "evidence": [
+        "clients/compatibility.json",
+        "clients/README.md"
+      ],
+      "gaps": [
+        "The v1 evidence helpers require REST.",
+        "Support for a minor does not imply every operation exists on every patch."
+      ]
+    },
+    {
+      "service": "server",
+      "version": "1.6.0",
+      "client": "dotnet",
+      "client_version": "1.6.0",
+      "transports": [
+        "REST v1",
+        "gRPC mmp.v1"
+      ],
+      "state": "declared",
+      "evidence": [
+        "clients/compatibility.json",
+        "clients/README.md"
+      ],
+      "gaps": [
+        "The v1 evidence helpers require REST.",
+        "Support for a minor does not imply every operation exists on every patch."
+      ]
+    },
+    {
+      "service": "server",
+      "version": "1.6.0",
+      "client": "java",
+      "client_version": "1.6.0",
+      "transports": [
+        "REST v1",
+        "gRPC mmp.v1"
+      ],
+      "state": "declared",
+      "evidence": [
+        "clients/compatibility.json",
+        "clients/README.md"
+      ],
+      "gaps": [
+        "The v1 evidence helpers require REST.",
+        "Support for a minor does not imply every operation exists on every patch."
+      ]
+    },
+    {
+      "service": "matrix",
+      "version": "1.6.0",
+      "client": "matrix-python",
+      "client_version": "1.6.0",
+      "transports": [
+        "REST v1"
+      ],
+      "state": "declared",
+      "evidence": [
+        "matrix/clients/compatibility.json",
+        "matrix/clients/README.md"
+      ],
+      "gaps": [
+        "No gRPC transport in the published Matrix SDKs.",
+        "Support for a minor does not imply every operation exists on every patch."
+      ]
+    },
+    {
+      "service": "matrix",
+      "version": "1.6.0",
+      "client": "matrix-dotnet",
+      "client_version": "1.6.0",
+      "transports": [
+        "REST v1"
+      ],
+      "state": "declared",
+      "evidence": [
+        "matrix/clients/compatibility.json",
+        "matrix/clients/README.md"
+      ],
+      "gaps": [
+        "No gRPC transport in the published Matrix SDKs.",
+        "Support for a minor does not imply every operation exists on every patch."
+      ]
+    },
+    {
+      "service": "matrix",
+      "version": "1.6.0",
+      "client": "matrix-java",
+      "client_version": "1.6.0",
+      "transports": [
+        "REST v1"
+      ],
+      "state": "declared",
+      "evidence": [
+        "matrix/clients/compatibility.json",
+        "matrix/clients/README.md"
+      ],
+      "gaps": [
+        "No gRPC transport in the published Matrix SDKs.",
+        "Support for a minor does not imply every operation exists on every patch."
+      ]
+    },
+    {
+      "service": "server",
+      "version": "1.6.0",
+      "client": "matrix",
+      "client_version": "1.6.0",
+      "transports": [
+        "REST v1"
+      ],
+      "state": "declared",
+      "evidence": [
+        "matrix/src/munarium-matrix-server/src/config.rs",
+        "matrix/deploy/helm/munarium-matrix/values.yaml"
+      ],
+      "gaps": [
+        "Default Server target only. A deployment can override it."
+      ]
+    },
+    {
+      "service": "matrix",
+      "version": "1.6.0",
+      "client": "server",
+      "client_version": "1.6.0",
+      "transports": [
+        "REST v1"
+      ],
+      "state": "unverified",
+      "evidence": [
+        "server/src/munarium-core/src/matrix_pin.rs",
+        "server/contract/matrix-consumer/matrix-consumer.json"
+      ],
+      "gaps": [
+        "The consumer pin identifies a wire bundle. It does not qualify the service pair."
+      ]
+    },
+    {
+      "service": "lens",
+      "version": "1.6.0",
+      "client": "server",
+      "client_version": "1.6.0",
+      "transports": [
+        "HTTP /v1/embeddings and /v1/rerank"
+      ],
+      "state": "unverified",
+      "evidence": [
+        "lens/docs/reference/endpoint-profile.md",
+        "server/docs/guides/lens.md"
+      ],
+      "gaps": [
+        "Fixture hashes identify local inputs and a reference vector. No published wire version or exact image-pair result."
+      ]
+    },
+    {
+      "service": "matrix",
+      "version": "1.6.0",
+      "client": "munarium-matrix-client",
+      "client_version": "1.6.0",
+      "transports": [
+        "REST v1"
+      ],
+      "state": "unverified",
+      "evidence": [
+        "matrix/src/munarium-matrix-client/Cargo.toml"
+      ],
+      "gaps": [
+        "Workspace Rust client, unpublished."
+      ]
+    }
+  ],
+  "limitations": [
+    "Declared rows identify client targets and the ranges in support. They do not certify releases.",
+    "No exact released combination has test evidence in these inputs. Candidate runs are excluded."
+  ]
+}

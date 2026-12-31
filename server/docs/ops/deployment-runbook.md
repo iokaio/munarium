@@ -81,8 +81,10 @@ Before adding the profile to an existing release, read the
 
 The private values file must set `staticTokens` to your comma-separated
 `token:tenant:role` registrations. Using a YAML value avoids Helm interpreting
-the commas as separate `--set` assignments. For the published image, use `image.repository=iokaio/munarium` and
-`image.tag=1.3.0`. Select a qualified candidate explicitly when rehearsing an upgrade.
+the commas as separate `--set` assignments. For the published image, set `image.repository=iokaio/munarium` and use the
+[`image.tag` default](../../deploy/helm/munarium/values.yaml). Pass that tag explicitly
+with `--reuse-values` so Helm replaces the previous tag. Select a qualified candidate
+explicitly when rehearsing an upgrade.
 
 Then add what the chart does not wire — the token secret and provider keys —
 as a Kubernetes Secret patched into the deployment's environment (or a
