@@ -9951,12 +9951,26 @@
             "type": "integer",
             "format": "int64"
           },
+          "input_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact decimal total when `input_tokens` is capped at the signed wire limit\nand means \"at least 9223372036854775807\". Absent at the limit itself."
+          },
           "model": {
             "type": "string"
           },
           "output_tokens": {
             "type": "integer",
             "format": "int64"
+          },
+          "output_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact decimal total when `output_tokens` is capped at the signed wire limit\nand means \"at least 9223372036854775807\". Absent at the limit itself."
           },
           "overridden_turns": {
             "type": "integer",
@@ -12397,6 +12411,13 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "accounted_units_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact decimal total when `accounted_units` is capped at the signed wire limit\nand means \"at least 9223372036854775807\". Absent at the limit itself."
           },
           "attempts": {
             "type": "integer",
@@ -17266,9 +17287,23 @@
             "format": "int64",
             "description": "Completion token spend (sums over turns that ran a completion)."
           },
+          "completion_input_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact decimal total when `completion_input_tokens` is capped at the signed wire limit\nand means \"at least 9223372036854775807\". Absent at the limit itself."
+          },
           "completion_output_tokens": {
             "type": "integer",
             "format": "int64"
+          },
+          "completion_output_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact decimal total when `completion_output_tokens` is capped at the signed wire limit\nand means \"at least 9223372036854775807\". Absent at the limit itself."
           },
           "interactions": {
             "type": "integer",

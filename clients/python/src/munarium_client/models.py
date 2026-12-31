@@ -697,6 +697,8 @@ class UsageRow(_Model):
     completion_input_tokens: int
     completion_output_tokens: int
     avg_latency_ms: float | None = None
+    completion_input_tokens_exact: str | None = None
+    completion_output_tokens_exact: str | None = None
 
 
 class UsageReport(_Model):
@@ -736,6 +738,8 @@ class CostRow(_Model):
     overridden_turns: int
     input_tokens: int
     output_tokens: int
+    input_tokens_exact: str | None = None
+    output_tokens_exact: str | None = None
 
 
 class CostReport(_Model):

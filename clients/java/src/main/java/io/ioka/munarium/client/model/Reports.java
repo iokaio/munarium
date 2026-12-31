@@ -15,7 +15,15 @@ public final class Reports {
             long turns,
             long completionInputTokens,
             long completionOutputTokens,
-            Double avgLatencyMs) {}
+            Double avgLatencyMs,
+            String completionInputTokensExact,
+            String completionOutputTokensExact) {
+        public UsageRow(String key, long interactions, long turns, long completionInputTokens,
+                        long completionOutputTokens, Double avgLatencyMs) {
+            this(key, interactions, turns, completionInputTokens, completionOutputTokens,
+                    avgLatencyMs, null, null);
+        }
+    }
 
     public record UsageReport(String groupBy, String from, String to, List<UsageRow> rows) {}
 
@@ -43,7 +51,14 @@ public final class Reports {
             long turns,
             long overriddenTurns,
             long inputTokens,
-            long outputTokens) {}
+            long outputTokens,
+            String inputTokensExact,
+            String outputTokensExact) {
+        public CostRow(String provider, String model, long turns, long overriddenTurns,
+                       long inputTokens, long outputTokens) {
+            this(provider, model, turns, overriddenTurns, inputTokens, outputTokens, null, null);
+        }
+    }
 
     public record CostReport(String from, String to, List<CostRow> rows) {}
 

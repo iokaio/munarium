@@ -1174,11 +1174,28 @@ async fn a_failed_read_is_unavailable_accounting() {
             .execute(&single)
             .await
             .unwrap();
+        let logs = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(std::sync::Arc::new(logs.reopen().unwrap()))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
         assert_eq!(
             category(&admit(&single, &call()).await),
             "accounting",
             "{table}"
         );
+        let text = std::fs::read_to_string(logs.path()).unwrap();
+        assert!(
+            text.lines().any(|line| {
+                let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                event["fields"]["message"] == "MCP generation accounting failed"
+                    && event["fields"]["error"] == "PostgreSQL error (SQLSTATE 42703)"
+            }),
+            "expected undefined_column SQLSTATE on the accounting warning"
+        );
+        assert!(!text.contains("SELECT") && !text.contains(&db.tenant));
         assert_eq!(db.ledger().await, before_failure, "{table}");
     }
     assert_eq!(db.ledger().await.len(), before.len() + 2);

@@ -73,6 +73,17 @@ fn pager(shown: usize, total: i64, newest: Option<String>, older: Option<String>
 /// 1.5.3 legend into columns at the inline `<code>`.
 const PROVIDERS_LEGEND: &str = r#"<div class="legend"><span>source: applied = a tenant ProviderConfig (POST /v1/providers); default = synthesized from the family's MUNARIUM_SECRET_* env var. The reserved config name <code>default</code> resolves anthropic → openai → openrouter, first usable credential wins. Ollama uses an applied config with an explicit endpoint and model; credential readiness also includes local endpoints that need no key.</span></div>"#;
 
+fn spend_totals(row: &munarium_api_types::CostRow) -> (String, String) {
+    (
+        row.input_tokens_exact
+            .clone()
+            .unwrap_or_else(|| row.input_tokens.to_string()),
+        row.output_tokens_exact
+            .clone()
+            .unwrap_or_else(|| row.output_tokens.to_string()),
+    )
+}
+
 pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
@@ -123,10 +134,14 @@ pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: Heade
                 &rows
                     .iter()
                     .map(|r| {
+                        let (input, output) = spend_totals(r);
                         (
                             format!("{}/{}", r.provider, r.model),
-                            (r.input_tokens + r.output_tokens) as f64,
-                            format!("in {} / out {}", r.input_tokens, r.output_tokens),
+                            // Only the bar width is approximate. Keep its label exact.
+                            (input.parse::<f64>().unwrap_or_default()
+                                + output.parse::<f64>().unwrap_or_default())
+                            .min(f64::MAX),
+                            format!("in {input} / out {output}"),
                         )
                     })
                     .collect::<Vec<_>>(),
@@ -143,13 +158,14 @@ pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: Heade
                 &rows
                     .iter()
                     .map(|r| {
+                        let (input, output) = spend_totals(r);
                         vec![
                             r.provider.clone(),
                             r.model.clone(),
                             r.turns.to_string(),
                             r.overridden_turns.to_string(),
-                            r.input_tokens.to_string(),
-                            r.output_tokens.to_string(),
+                            input,
+                            output,
                         ]
                     })
                     .collect::<Vec<_>>(),

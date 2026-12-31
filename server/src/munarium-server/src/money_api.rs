@@ -67,13 +67,14 @@ impl AttemptObserver for Observer {
         // included, is its own reservation.
         let mcp_attempt = match &self.mcp {
             Some((ctx, bound, fleet)) => {
-                use crate::mcp_generation::{accounting, not_authorized};
+                use crate::mcp_generation::{accounting_unavailable, not_authorized};
                 if ctx.paid_enabled && ctx.policy.is_ok() {
-                    let pool = self
-                        .pool
-                        .as_ref()
-                        .ok_or_else(|| accounting("no durable store"))?;
-                    if !fleet.agrees(pool).await.map_err(accounting)? {
+                    let pool = self.pool.as_ref().ok_or_else(accounting_unavailable)?;
+                    if !fleet
+                        .agrees(pool)
+                        .await
+                        .map_err(|_| accounting_unavailable())?
+                    {
                         return Err(not_authorized(
                             "the MCP generation policy is not confirmed across live Server replicas",
                         ));

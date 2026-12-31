@@ -62,6 +62,12 @@ for registry availability, digests and public signing instructions. The detailed
 - Typed gRPC services and the Server API bridge now send `RetryInfo` whenever
   REST sends `Retry-After`. Existing status codes and reasons are unchanged.
 
+- Collection inference, usage and cost reports now return [large token
+  totals](docs/api/rest.md#large-token-totals) as decimal text alongside
+  the required integer. The console shows the full total. A database
+  failure during MCP admission logs a diagnostic and keeps the same
+  general error for the caller.
+
 - Evidence row pages preserve sealed NULL as JSON `null`, empty text as `""`,
   and line breaks inside strings. This applies to the existing REST route,
   gRPC bridge and MCP `get_evidence`. Applications that assume every cell is

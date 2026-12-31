@@ -735,8 +735,12 @@ fn usage_card(rows: &[munarium_api_types::UsageRow]) -> String {
                     r.key.clone(),
                     r.interactions.to_string(),
                     r.turns.to_string(),
-                    r.completion_input_tokens.to_string(),
-                    r.completion_output_tokens.to_string(),
+                    r.completion_input_tokens_exact
+                        .clone()
+                        .unwrap_or_else(|| r.completion_input_tokens.to_string()),
+                    r.completion_output_tokens_exact
+                        .clone()
+                        .unwrap_or_else(|| r.completion_output_tokens.to_string()),
                     r.avg_latency_ms.map_or("–".into(), |v| format!("{v:.0}")),
                 ]
             })
@@ -1008,7 +1012,9 @@ mod tests {
             interactions,
             turns,
             completion_input_tokens: 0,
+            completion_input_tokens_exact: None,
             completion_output_tokens: 0,
+            completion_output_tokens_exact: None,
             avg_latency_ms: None,
         };
         let html = usage_card(&[row("alice", 7, 3), row("bob", 1, 1)]);

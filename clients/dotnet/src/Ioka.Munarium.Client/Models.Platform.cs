@@ -893,7 +893,9 @@ public sealed record UsageRow
     [JsonPropertyName("interactions")] public long Interactions { get; init; }
     [JsonPropertyName("turns")] public long Turns { get; init; }
     [JsonPropertyName("completion_input_tokens")] public long CompletionInputTokens { get; init; }
+    [JsonPropertyName("completion_input_tokens_exact")] public string? CompletionInputTokensExact { get; init; }
     [JsonPropertyName("completion_output_tokens")] public long CompletionOutputTokens { get; init; }
+    [JsonPropertyName("completion_output_tokens_exact")] public string? CompletionOutputTokensExact { get; init; }
     [JsonPropertyName("avg_latency_ms")] public double? AvgLatencyMs { get; init; }
 }
 
@@ -939,7 +941,9 @@ public sealed record CostRow
     [JsonPropertyName("turns")] public long Turns { get; init; }
     [JsonPropertyName("overridden_turns")] public long OverriddenTurns { get; init; }
     [JsonPropertyName("input_tokens")] public long InputTokens { get; init; }
+    [JsonPropertyName("input_tokens_exact")] public string? InputTokensExact { get; init; }
     [JsonPropertyName("output_tokens")] public long OutputTokens { get; init; }
+    [JsonPropertyName("output_tokens_exact")] public string? OutputTokensExact { get; init; }
 }
 
 public sealed record CostReport

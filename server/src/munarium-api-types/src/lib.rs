@@ -1474,7 +1474,15 @@ pub struct UsageRow {
     pub turns: i64,
     /// Completion token spend (sums over turns that ran a completion).
     pub completion_input_tokens: i64,
+    /// Exact decimal total when `completion_input_tokens` is capped at the signed wire limit
+    /// and means "at least 9223372036854775807". Absent at the limit itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_input_tokens_exact: Option<String>,
     pub completion_output_tokens: i64,
+    /// Exact decimal total when `completion_output_tokens` is capped at the signed wire limit
+    /// and means "at least 9223372036854775807". Absent at the limit itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_output_tokens_exact: Option<String>,
     pub avg_latency_ms: Option<f64>,
 }
 
@@ -1538,7 +1546,15 @@ pub struct CostRow {
     pub turns: i64,
     pub overridden_turns: i64,
     pub input_tokens: i64,
+    /// Exact decimal total when `input_tokens` is capped at the signed wire limit
+    /// and means "at least 9223372036854775807". Absent at the limit itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens_exact: Option<String>,
     pub output_tokens: i64,
+    /// Exact decimal total when `output_tokens` is capped at the signed wire limit
+    /// and means "at least 9223372036854775807". Absent at the limit itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens_exact: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -60,6 +60,24 @@ pub struct UsageQuery {
     to: Option<String>,
 }
 
+// PostgreSQL returns the integer sum as decimal text. Preserve all signed
+// values that the old bigint report could return. A JSON number and its
+// aggregate need not fit a ledger counter or even a Rust i128.
+fn report_total(decimal: String) -> Result<(i64, Option<String>)> {
+    match decimal.parse::<i64>() {
+        Ok(value) => Ok((value, None)),
+        Err(e)
+            if *e.kind() == std::num::IntErrorKind::PosOverflow
+                && decimal.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Ok((i64::MAX, Some(decimal)))
+        }
+        Err(_) => Err(KernelError::Storage(
+            "invalid stored report token sum".into(),
+        )),
+    }
+}
+
 pub async fn op_usage(
     state: &AppState,
     tenant: &str,
@@ -96,8 +114,8 @@ pub async fn op_usage(
                AND ($3::timestamptz IS NULL OR created_at <  $3)
          ), t AS (
             SELECT unnest(collections_searched) AS key,
-                   COALESCE((completion->>'input_tokens')::bigint, 0)  AS itok,
-                   COALESCE((completion->>'output_tokens')::bigint, 0) AS otok
+                   COALESCE((completion->>'input_tokens')::numeric, 0)  AS itok,
+                   COALESCE((completion->>'output_tokens')::numeric, 0) AS otok
               FROM session_turns
              WHERE tenant_id = $1
                AND ($2::timestamptz IS NULL OR created_at >= $2)
@@ -106,12 +124,12 @@ pub async fn op_usage(
          SELECT COALESCE(i.key, t.key) AS key,
                 COALESCE(i.interactions, 0) AS interactions,
                 COALESCE(t.turns, 0) AS turns,
-                COALESCE(t.itok, 0) AS itok, COALESCE(t.otok, 0) AS otok,
+                COALESCE(t.itok, 0)::text AS itok, COALESCE(t.otok, 0)::text AS otok,
                 i.avg_latency
            FROM (SELECT key, count(*) AS interactions, avg(latency_ms)::float8 AS avg_latency
                    FROM i GROUP BY key) i
            FULL OUTER JOIN
-                (SELECT key, count(*) AS turns, sum(itok)::bigint AS itok, sum(otok)::bigint AS otok
+                (SELECT key, count(*) AS turns, sum(itok) AS itok, sum(otok) AS otok
                    FROM t GROUP BY key) t USING (key)
           ORDER BY interactions DESC NULLS LAST, key LIMIT 500"
             .to_string()
@@ -120,7 +138,7 @@ pub async fn op_usage(
             "SELECT COALESCE(i.key, t.key) AS key,
                     COALESCE(i.interactions, 0) AS interactions,
                     COALESCE(t.turns, 0) AS turns,
-                    COALESCE(t.itok, 0) AS itok, COALESCE(t.otok, 0) AS otok,
+                    COALESCE(t.itok, 0)::text AS itok, COALESCE(t.otok, 0)::text AS otok,
                     i.avg_latency
                FROM (SELECT {ikey} AS key, count(*) AS interactions,
                             avg(i.latency_ms)::float8 AS avg_latency
@@ -131,8 +149,8 @@ pub async fn op_usage(
                       GROUP BY {ikey}) i
                FULL OUTER JOIN
                     (SELECT {tkey} AS key, count(*) AS turns,
-                            sum(COALESCE((t.completion->>'input_tokens')::bigint, 0))::bigint  AS itok,
-                            sum(COALESCE((t.completion->>'output_tokens')::bigint, 0))::bigint AS otok
+                            sum(COALESCE((t.completion->>'input_tokens')::numeric, 0)) AS itok,
+                            sum(COALESCE((t.completion->>'output_tokens')::numeric, 0)) AS otok
                        FROM session_turns t {tkey_join}
                       WHERE t.tenant_id = $1
                         AND ($2::timestamptz IS NULL OR t.created_at >= $2)
@@ -142,26 +160,29 @@ pub async fn op_usage(
         )
     };
 
-    let rows: Vec<(String, i64, i64, i64, i64, Option<f64>)> = sqlx::query_as(&sql)
+    let rows: Vec<(String, i64, i64, String, String, Option<f64>)> = sqlx::query_as(&sql)
         .bind(tenant)
         .bind(from)
         .bind(to)
         .fetch_all(pool(state)?)
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(key, interactions, turns, itok, otok, avg_latency)| dto::UsageRow {
+    rows.into_iter()
+        .map(|(key, interactions, turns, itok, otok, avg_latency)| {
+            let (completion_input_tokens, completion_input_tokens_exact) = report_total(itok)?;
+            let (completion_output_tokens, completion_output_tokens_exact) = report_total(otok)?;
+            Ok(dto::UsageRow {
                 key,
                 interactions,
                 turns,
-                completion_input_tokens: itok,
-                completion_output_tokens: otok,
+                completion_input_tokens,
+                completion_input_tokens_exact,
+                completion_output_tokens,
+                completion_output_tokens_exact,
                 avg_latency_ms: avg_latency,
-            },
-        )
-        .collect())
+            })
+        })
+        .collect()
 }
 
 /// GET /v1/reports/usage
@@ -385,13 +406,13 @@ pub async fn op_cost(
     from: Option<chrono::DateTime<chrono::Utc>>,
     to: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<Vec<dto::CostRow>> {
-    let rows: Vec<(String, String, i64, i64, i64, i64)> = sqlx::query_as(
+    let rows: Vec<(String, String, i64, i64, String, String)> = sqlx::query_as(
         "SELECT completion->>'provider' AS provider,
                 completion->>'model' AS model,
                 count(*) AS turns,
                 count(*) FILTER (WHERE (completion->'resolved'->>'was_override')::boolean) AS overridden,
-                sum(COALESCE((completion->>'input_tokens')::bigint, 0))::bigint  AS itok,
-                sum(COALESCE((completion->>'output_tokens')::bigint, 0))::bigint AS otok
+                sum(COALESCE((completion->>'input_tokens')::numeric, 0))::text  AS itok,
+                sum(COALESCE((completion->>'output_tokens')::numeric, 0))::text AS otok
            FROM session_turns
           WHERE tenant_id = $1 AND completion IS NOT NULL
             AND ($2::timestamptz IS NULL OR created_at >= $2)
@@ -400,8 +421,8 @@ pub async fn op_cost(
           -- ORDER BY cannot use `itok + otok`: Postgres resolves output
           -- aliases in ORDER BY only as bare column references, never inside
           -- expressions (found live 2026-08-12 — the alias form 500s).
-          ORDER BY sum(COALESCE((completion->>'input_tokens')::bigint, 0))
-                 + sum(COALESCE((completion->>'output_tokens')::bigint, 0)) DESC",
+          ORDER BY sum(COALESCE((completion->>'input_tokens')::numeric, 0))
+                 + sum(COALESCE((completion->>'output_tokens')::numeric, 0)) DESC",
     )
     .bind(tenant)
     .bind(from)
@@ -409,19 +430,22 @@ pub async fn op_cost(
     .fetch_all(pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(provider, model, turns, overridden, itok, otok)| dto::CostRow {
+    rows.into_iter()
+        .map(|(provider, model, turns, overridden, itok, otok)| {
+            let (input_tokens, input_tokens_exact) = report_total(itok)?;
+            let (output_tokens, output_tokens_exact) = report_total(otok)?;
+            Ok(dto::CostRow {
                 provider,
                 model,
                 turns,
                 overridden_turns: overridden,
-                input_tokens: itok,
-                output_tokens: otok,
-            },
-        )
-        .collect())
+                input_tokens,
+                input_tokens_exact,
+                output_tokens,
+                output_tokens_exact,
+            })
+        })
+        .collect()
 }
 
 /// GET /v1/reports/cost — completion token spend per resolved provider/model,
@@ -1786,6 +1810,10 @@ pub async fn matrix_report(
     ctx.require_mgmt()?;
     Ok(Json(op_matrix_report(&state, &ctx.tenant_id).await?))
 }
+
+#[cfg(test)]
+#[path = "report_totals.rs"]
+mod report_totals;
 
 #[cfg(test)]
 mod s35_tests {

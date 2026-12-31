@@ -404,6 +404,23 @@ The [gRPC bridge](grpc.md#evidence-row-pages) and
 See the [design record](../design/evidence-pages-1.7.0.md) for version and
 compatibility details.
 
+## Large token totals
+
+The following fields keep their integer type. If a total exceeds
+9223372036854775807, the integer stays at that limit and means “at least”.
+Use the adjacent decimal string for display and arithmetic. It appears only
+above the limit. A client that ignores it understates the total.
+
+| Response | Fields with an optional `_exact` companion |
+|---|---|
+| `GET /v1/reports/usage`, every grouping | `completion_input_tokens`, `completion_output_tokens` |
+| `GET /v1/reports/cost`, ordered by exact combined spend | `input_tokens`, `output_tokens` |
+| Collection inference binding, per purpose for the current UTC day | `usage[].accounted_units` |
+
+For example, when `input_tokens_exact` is `"9223372036854775808"`,
+`input_tokens` is `9223372036854775807`. At exactly the limit the integer
+stands alone. Budget admission uses the full sum.
+
 ## Console actions report
 
 `GET /v1/reports/console-actions` requires a management credential. It lists

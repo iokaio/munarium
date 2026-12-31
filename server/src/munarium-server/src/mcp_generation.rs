@@ -62,8 +62,27 @@ fn exhausted(why: &str) -> KernelError {
     KernelError::RateLimited(format!("{ALLOWANCE_PREFIX}{why}"))
 }
 
-pub(crate) fn accounting(_e: impl std::fmt::Display) -> KernelError {
-    // Driver text is never shown; the slug says what the caller needs.
+// Driver messages can quote a bound value. Only fixed driver diagnostics
+// are safe verbatim. For PostgreSQL use SQLSTATE, never DETAIL or the query.
+pub(crate) fn accounting(error: sqlx::Error) -> KernelError {
+    let diagnostic = match error {
+        sqlx::Error::Database(db) => format!(
+            "PostgreSQL error (SQLSTATE {})",
+            db.code().as_deref().unwrap_or("unknown")
+        ),
+        sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut | sqlx::Error::RowNotFound => {
+            error.to_string()
+        }
+        sqlx::Error::Io(io) => format!("database I/O error: {}", io.kind()),
+        sqlx::Error::Protocol(_) => "database protocol error".into(),
+        sqlx::Error::Tls(_) => "database TLS error".into(),
+        _ => "database operation failed".into(),
+    };
+    tracing::warn!(error = %diagnostic, "MCP generation accounting failed");
+    accounting_unavailable()
+}
+
+pub(crate) fn accounting_unavailable() -> KernelError {
     KernelError::Storage(format!(
         "{ACCOUNTING_PREFIX}generation accounting is unavailable; no model call was made"
     ))
@@ -403,10 +422,10 @@ pub async fn admit_attempt(
         .settlement_failed
         .load(std::sync::atomic::Ordering::Acquire)
     {
-        return Err(accounting("an earlier attempt's settlement failed"));
+        return Err(accounting_unavailable());
     }
     let Some(pool) = pool else {
-        return Err(accounting("no durable store"));
+        return Err(accounting_unavailable());
     };
     let attempt_id = format!("mga-{}", uuid::Uuid::now_v7().simple());
     let mut tx = pool.begin().await.map_err(accounting)?;
@@ -436,7 +455,7 @@ pub async fn admit_attempt(
     .fetch_one(&mut *tx)
     .await
     .map_err(accounting)?;
-    let used = token_total(&used).map_err(accounting)?;
+    let used = token_total(&used).map_err(|_| accounting_unavailable())?;
     // `parse` refuses a larger allowance; the stored ceiling must equal the enforced one.
     let ceiling = policy.request_ceiling.min(MAX_TOKEN_ALLOWANCE);
     if !tokens_fit(used, bound, ceiling) {
@@ -459,7 +478,7 @@ pub async fn admit_attempt(
         .fetch_one(&mut *tx)
         .await
         .map_err(accounting)?;
-        let day_used = token_total(&day_used).map_err(accounting)?;
+        let day_used = token_total(&day_used).map_err(|_| accounting_unavailable())?;
         if !tokens_fit(day_used, bound, (*allowance).min(MAX_TOKEN_ALLOWANCE)) {
             // Scoped to the caller's authority: contributors are collections
             // this caller is authorized to use, but the detail stays generic.

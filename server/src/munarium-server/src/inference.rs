@@ -2284,7 +2284,7 @@ pub async fn describe(
     };
     let usage = sqlx::query(
         "SELECT purpose, count(*)::bigint AS attempts,
-                COALESCE(sum(accounted_units), 0)::bigint AS units,
+                COALESCE(sum(accounted_units), 0)::text AS units,
                 count(*) FILTER (WHERE usage_source = 'missing')::bigint AS missing
            FROM inference_attempts
           WHERE tenant_id = $1 AND $2 = ANY(collection_ids)
@@ -2297,13 +2297,18 @@ pub async fn describe(
     .await
     .map_err(storage)?
     .into_iter()
-    .map(|r| dto::InferenceUsageDto {
-        purpose: r.get("purpose"),
-        attempts: r.get::<i64, _>("attempts").max(0) as u64,
-        accounted_units: r.get::<i64, _>("units").max(0) as u64,
-        missing_usage: r.get::<i64, _>("missing").max(0) as u64,
+    .map(|r| {
+        let total = munarium_store_pg::budget::token_total(r.get("units"))?;
+        let (units, accounted_units_exact) = munarium_core::budget::reported_tokens(total);
+        Ok(dto::InferenceUsageDto {
+            purpose: r.get("purpose"),
+            attempts: r.get::<i64, _>("attempts").max(0) as u64,
+            accounted_units: units as u64,
+            accounted_units_exact,
+            missing_usage: r.get::<i64, _>("missing").max(0) as u64,
+        })
     })
-    .collect();
+    .collect::<Result<Vec<_>>>()?;
     Ok(dto::CollectionInferenceDto {
         collection_id: collection.to_string(),
         state: b.state.clone(),
