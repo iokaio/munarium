@@ -335,6 +335,7 @@ Live analytics tiers belong to Munarium Matrix Enterprise.
 | `MUNARIUM_MATRIX_AUTH_MODE` | `static` (default) \| `disabled` |
 | `MUNARIUM_MATRIX_STATIC_TOKENS` | `token:tenant:role,...` where role is `rw` \| `ro` \| `mgmt` |
 | `MUNARIUM_MATRIX_SERVER_URL` | munarium-server base URL |
+| `MUNARIUM_MATRIX_SERVER_INLINE_SEAL_BYTES` | Maximum canonical CSV bytes per inline seal. Defaults to 1,048,576. [Update Server first](docs/guides/mode-b-query.md#raising-the-inline-seal-limit) before raising it to at most 8,388,608. |
 | `MUNARIUM_MATRIX_SERVER_TOKEN_REF` | reference to the server token; resolved at call time |
 | `MUNARIUM_MATRIX_TARGET_SERVER_VERSION` | Lockstep target (default `1.6.0`). A major mismatch refuses to start. |
 | `MUNARIUM_MATRIX_SECRET_<NAME>` | Bare credential reference, uppercased with hyphens replaced by underscores. Used for source credentials, Server ingest targets and the Confluence OAuth encryption key. |

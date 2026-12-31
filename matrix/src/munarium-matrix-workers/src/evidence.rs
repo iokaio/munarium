@@ -423,6 +423,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inline_seal_size_refusal_leaves_no_partial_evidence() {
+        let server = munarium_matrix_server_client::MockServer::new();
+        let detail = "evidence.seal_bytes limit 1048576 bytes";
+        *server.fail_next.lock().unwrap() = Some(ServerError::Problem {
+            status: 413,
+            slug: "result-too-large".into(),
+            detail: detail.into(),
+        });
+        // A second attempt would succeed because the mock fails only once.
+        let refusal = seal(&server, &result(), &ctx(), Some("old-server"))
+            .await
+            .unwrap_err();
+        assert!(refusal.message.contains(detail));
+        assert!(!refusal.class.retryable());
+        assert_eq!(server.evidence_count(), 0);
+    }
+
+    #[tokio::test]
     async fn a_sealed_count_is_evidence_not_a_number() {
         use munarium_matrix_server_client::{MockServer, ServerClient};
         let server = MockServer::new();

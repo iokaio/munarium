@@ -665,6 +665,7 @@ mod tests {
             auth: AuthMode::Disabled,
             server_url: Some(server_url),
             server_token_ref: None,
+            server_inline_seal_bytes: Default::default(),
             target_server_version: "1.5.2".into(),
             max_concurrency: 4,
             egress_default_deny: true,

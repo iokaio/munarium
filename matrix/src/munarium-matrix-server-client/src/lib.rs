@@ -29,7 +29,7 @@ use async_trait::async_trait;
 use munarium_matrix_core::{Refusal, RefusalClass};
 use munarium_matrix_types::contract::EvidenceManifest;
 
-pub use http::HttpServerClient;
+pub use http::{HttpServerClient, InlineSealBytes};
 pub use mock::MockServer;
 pub use transport::{OutboundPolicy, OutboundTls};
 
@@ -83,6 +83,12 @@ impl ServerError {
                     RefusalClass::NotCovered,
                     "seal_failed",
                     format!("server route missing ({slug}); is the evidence plane deployed?"),
+                ),
+                // Matrix can refuse an oversized seal before sending any request.
+                413 if slug == "result-too-large" => Refusal::new(
+                    RefusalClass::Invalid,
+                    "seal_failed",
+                    format!("inline seal refused ({slug}): {detail}"),
                 ),
                 409 | 422 => Refusal::new(
                     RefusalClass::Invalid,
@@ -211,8 +217,7 @@ pub trait ServerClient: Send + Sync {
     /// `GET /version` — used at startup for the `TARGET_SERVER_VERSION` check.
     async fn server_version(&self) -> Result<String>;
 
-    /// Seal an artifact. Under the 1 MiB inline cap this is ONE round-trip,
-    /// which is the whole reason the turn path can afford to seal at all.
+    /// Seal an artifact inline in one request, up to the configured byte limit.
     async fn seal_evidence(
         &self,
         manifest: &EvidenceManifest,

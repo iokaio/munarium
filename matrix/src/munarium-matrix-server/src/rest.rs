@@ -2536,6 +2536,7 @@ mod tests {
             auth: AuthMode::Disabled,
             server_url: None,
             server_token_ref: None,
+            server_inline_seal_bytes: Default::default(),
             target_server_version: "0.3.0".into(),
             max_concurrency: 8,
             egress_default_deny: true,

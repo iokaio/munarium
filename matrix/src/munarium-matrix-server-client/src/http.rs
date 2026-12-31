@@ -16,7 +16,29 @@ fn is_https(url: &str) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
 }
 
+/// Largest canonical CSV that this deployment sends in an inline seal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InlineSealBytes(usize);
+
+impl Default for InlineSealBytes {
+    fn default() -> Self {
+        Self(1_048_576)
+    }
+}
+
+impl std::str::FromStr for InlineSealBytes {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.parse::<usize>() {
+            Ok(bytes @ 1_048_576..=8_388_608) => Ok(Self(bytes)),
+            _ => Err("expected 1048576 to 8388608 bytes (1 to 8 MiB)"),
+        }
+    }
+}
+
 pub struct HttpServerClient {
+    inline_seal_bytes: InlineSealBytes,
     base_url: String,
     token: String,
     tenant_header: Option<String>,
@@ -79,6 +101,7 @@ impl HttpServerClient {
             .build()
             .map_err(|e| ServerError::Transport(e.to_string()))?;
         Ok(Self {
+            inline_seal_bytes: InlineSealBytes::default(),
             base_url: base_url.trim_end_matches('/').to_string(),
             token: token.to_string(),
             // The server's uid contract requires a uid on EVERY /v1 call; leaving
@@ -86,6 +109,12 @@ impl HttpServerClient {
             tenant_header: Some("matrix".to_string()),
             client,
         })
+    }
+
+    /// Set the startup-validated inline limit. Other clients keep the 1 MiB default.
+    pub fn with_inline_seal_bytes(mut self, limit: InlineSealBytes) -> Self {
+        self.inline_seal_bytes = limit;
+        self
     }
 
     pub fn with_uid(mut self, uid: &str) -> Self {
@@ -168,18 +197,13 @@ impl ServerClient for HttpServerClient {
         bytes: &[u8],
         idempotency_key: Option<&str>,
     ) -> Result<String> {
-        // The inline form: manifest + bytes in one request, which is what keeps
-        // the turn path at one server round-trip. Above the cap the plan's
-        // grant flow applies; this client refuses rather than silently
-        // half-sealing, because a partial seal is worse than no seal.
-        const INLINE_CAP: usize = 1024 * 1024;
-        if bytes.len() > INLINE_CAP {
+        let limit = self.inline_seal_bytes.0;
+        if bytes.len() > limit {
             return Err(ServerError::Problem {
                 status: 413,
                 slug: "result-too-large".into(),
                 detail: format!(
-                    "artifact is {} bytes, over the {INLINE_CAP}-byte inline cap; the grant flow \
-                     lands with the server's evidence plane",
+                    "Canonical CSV is {} bytes. MUNARIUM_MATRIX_SERVER_INLINE_SEAL_BYTES allows {limit} bytes.",
                     bytes.len()
                 ),
             });
@@ -595,5 +619,134 @@ mod bulk_tests {
                 "bulk session did not complete".into()
             ))
         );
+    }
+}
+
+#[cfg(test)]
+mod seal_tests {
+    use super::*;
+    use axum::{extract::DefaultBodyLimit, http::StatusCode, routing::post, Json, Router};
+    use base64::Engine;
+    use serde_json::{json, Value};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    async fn server(
+        limit: usize,
+    ) -> (
+        HttpServerClient,
+        Arc<AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let app = Router::new()
+            .route(
+                "/v1/evidence",
+                post(move |Json(body): Json<Value>| async move {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    let raw = base64::engine::general_purpose::STANDARD
+                        .decode(body["bytes_base64"].as_str().unwrap())
+                        .unwrap();
+                    if raw.len() > limit {
+                        (
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            Json(json!({
+                                "type": "https://example.org/problems/result-too-large",
+                                "detail": "evidence.seal_bytes limit 1048576 bytes"
+                            })),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(json!({"evidence_id": format!("sealed-{}",raw.len())})),
+                        )
+                    }
+                }),
+            )
+            .layer(DefaultBodyLimit::max(13_281_964));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpServerClient::new_http1(
+            &url,
+            "fixture",
+            Duration::from_secs(10),
+            &OutboundTls::optional(),
+        )
+        .unwrap();
+        (client, calls, task)
+    }
+
+    fn manifest() -> EvidenceManifest {
+        serde_json::from_str(include_str!(
+            "../../../contract/examples/evidence-manifest.table.json"
+        ))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn inline_seal_accepts_exact_limit_and_refuses_one_more_before_posting() {
+        for limit in [1_048_576, 8_388_608] {
+            let (client, calls, task) = server(limit).await;
+            let client = if limit == 1_048_576 {
+                client
+            } else {
+                client.with_inline_seal_bytes(limit.to_string().parse().unwrap())
+            };
+            assert_eq!(
+                client
+                    .seal_evidence(&manifest(), &vec![b'a'; limit], None)
+                    .await
+                    .unwrap(),
+                format!("sealed-{limit}")
+            );
+            let error = client
+                .seal_evidence(&manifest(), &vec![b'a'; limit + 1], None)
+                .await
+                .unwrap_err();
+            let refusal = error.to_refusal();
+            assert!(!refusal.class.retryable());
+            assert!(refusal.message.contains("inline seal refused"));
+            let ServerError::Problem {
+                status: 413,
+                detail,
+                ..
+            } = error
+            else {
+                panic!("{error}")
+            };
+            assert!(
+                detail.contains("MUNARIUM_MATRIX_SERVER_INLINE_SEAL_BYTES"),
+                "{detail}"
+            );
+            assert!(detail.contains(&limit.to_string()));
+            assert!(detail.contains(&(limit + 1).to_string()));
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            task.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn inline_seal_passes_on_old_server_size_refusal_once_without_an_id() {
+        let (client, calls, task) = server(1_048_576).await;
+        let client = client.with_inline_seal_bytes("8388608".parse().unwrap());
+        let refusal = client
+            .seal_evidence(&manifest(), &vec![b'b'; 1_048_577], Some("fixture"))
+            .await
+            .unwrap_err()
+            .to_refusal();
+        assert!(
+            refusal
+                .message
+                .contains("evidence.seal_bytes limit 1048576 bytes"),
+            "{}",
+            refusal.message
+        );
+        assert!(!refusal.class.retryable());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        task.abort();
     }
 }

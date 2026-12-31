@@ -63,6 +63,7 @@ fn state(store: MatrixStore, tenant: &str, other: &str) -> Arc<AppState> {
         ]),
         server_url: None,
         server_token_ref: None,
+        server_inline_seal_bytes: Default::default(),
         target_server_version: "1.5.2".into(),
         max_concurrency: 8,
         egress_default_deny: true,

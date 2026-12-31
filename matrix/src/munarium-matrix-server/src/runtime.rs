@@ -439,7 +439,9 @@ pub fn open_server_client(state: &AppState) -> Result<Box<dyn ServerClient>, Ref
         &state.config.transport.outbound,
     )
     .map_err(|e| Refusal::source_unavailable(format!("could not build a server client: {e}")))?;
-    Ok(Box::new(client))
+    Ok(Box::new(client.with_inline_seal_bytes(
+        state.config.server_inline_seal_bytes,
+    )))
 }
 
 /// Everything a unit of work needs, opened together so a missing piece fails
@@ -782,6 +784,7 @@ mod tests {
             auth: AuthMode::Disabled,
             server_url: None,
             server_token_ref: None,
+            server_inline_seal_bytes: Default::default(),
             target_server_version: "1.5.2".into(),
             max_concurrency: 2,
             egress_default_deny: true,
@@ -901,6 +904,7 @@ mod tests {
             auth: AuthMode::Disabled,
             server_url: None,
             server_token_ref: None,
+            server_inline_seal_bytes: Default::default(),
             target_server_version: "1.5.2".into(),
             max_concurrency: 2,
             egress_default_deny: true,

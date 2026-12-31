@@ -611,8 +611,7 @@ impl Default for ContractLimits {
 fn default_contract_max_rows() -> u64 {
     500
 }
-/// 1 MiB — the inline-seal ceiling, so a contract that stays inside it seals in
-/// one round-trip on the turn path.
+/// The default 1 MiB inline seal limit also works with older Servers.
 fn default_contract_max_bytes() -> u64 {
     1024 * 1024
 }

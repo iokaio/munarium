@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [Inline seals](docs/guides/mode-b-query.md#raising-the-inline-seal-limit)
+  now accept a deployment limit of 1 to 8 MiB of canonical CSV. The
+  default stays at 1 MiB. Upgrade Server first. An oversized result
+  fails without an automatic retry or partial evidence ID.
+
 - Matrix validates operator ID tokens with `jsonwebtoken` 10.4.0, which
   refuses a wrongly typed `exp` or `nbf`
   ([GHSA-h395-gr6q-cpjc](https://github.com/advisories/GHSA-h395-gr6q-cpjc)).
