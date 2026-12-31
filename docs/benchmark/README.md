@@ -131,17 +131,118 @@ answer text or cited hit text after normalization. A larger count returns exit 2
 | Answer correctness | Counts matching whole answers out of planned exact-answer cases. Evidence hard-fail excludes a case from the numerator. Other failed evidence checks or failed citation or number checks can fail the whole case while the exact answer still counts. Leading and trailing whitespace is ignored, and the key lists accepted variants. The comparison cannot establish semantic correctness. |
 | Latency and cost | Reports nearest-rank p50 and p95 over passed cases with observed latency and gives the sample count. Token totals cover answers with both counts known, alongside the count of answers with unknown usage. Divide totals by the known-answer count to get tokens per known answer. Zero is a recorded count. Currency cost is unavailable. |
 
+## Run the QA2 baseline
+
+Use Python 3.10 or later and Git from a checkout. Run these commands from the
+repository root. Choose a fresh results directory outside the benchmark,
+uploads, mounts and public result indexes. Keep these files together.
+
+```console
+python scripts/qa2_baseline.py ../qa2-evidence
+python scripts/qa1_benchmark.py grade --key docs/benchmark/answer-keys/answer-key.json --raw ../qa2-evidence/raw.json
+python scripts/qa2_compare.py grade ../qa2-evidence
+```
+
+The [runner](../../scripts/qa2_baseline.py) writes evidence to `raw.json` and
+run information to `record.json`. It checks the key's location and file
+metadata through the QA1 plan and alias checks. It never opens the key.
+Use ordinary files for the inventory, questions, recipe and corpus. The
+runner rejects paths that resolve elsewhere and files with multiple hard links.
+The recorded Git HEAD omits uncommitted edits. Preserve a separate patch
+identity if running from a modified tree.
+The [questions](questions.json) contain only the eight IDs, questions and
+callers. Grading checks them against the key. Use the same questions, original
+source bytes, logical paths and collection permissions for both arms.
+
+The middle command prints the ordinary QA1 scorecard. Exit 3 is expected
+when the evidence checks pass and answers are pending. The last command
+runs the same grader and saves a separate `graded.json`. The QA2 commands
+exit 0 when they produce the requested records or comparison and 2 on
+invalid input. Inspect the saved scorecard's `exit_code` for grading status.
+Existing files are never replaced.
+
+### Retrieval recipe
+
+[Recipe version 1](recipe.json) fixes the following steps.
+
+1. Check the inventory and assign each logical path to exactly one collection
+   from the table above. For each caller, keep only documents at or below
+   their level whose required compartments they hold. This happens before
+   chunking, counting or ranking. Only the full corpus identity covers
+   every file regardless of caller.
+2. Decode Markdown as UTF-8 without changing line endings. Split each file
+   from offset zero into consecutive 800-character chunks without overlap.
+   Characters are Unicode code points. Extract runs of ASCII letters and
+   digits and lowercase them. Use the distinct question terms in sorted order.
+3. Score chunks by BM25 with `k1 = 1.2`, `b = 0.75` and 28-digit decimal
+   arithmetic. For each matching term add
+   `ln((N + 1) / (df + 0.5)) × tf × (k1 + 1) / (tf + k1 × (1 − b + b × length / average))`.
+   Here `N` counts readable chunks, `df` counts those containing the term,
+   `tf` counts occurrences in this chunk, and lengths count tokens.
+4. Take up to five positive scores, highest first. Break ties by ascending
+   logical path, then ascending character offset. Keep at most 2,000 characters
+   of hit text in rank order, truncating the final hit to its fitting prefix.
+   These exact paths and texts are the saved evidence and responder context.
+   No match yields an empty hit list.
+
+For an offline interface check, run
+`python scripts/qa2_baseline.py ../qa2-fixed --fixed`. The responder takes
+the question, caller and selected hits. It always returns `Offline fixture.`
+with no citation list, timing or token counts. This exercises the completion
+format only. A future model adapter must record the model, exact revision,
+prompt and generation settings, token limits, input and output token counts,
+and elapsed time with its measurement boundaries. Use identical generation
+conditions for both arms and preserve their original responses. No model
+client is included.
+
+### Compare saved grades
+
+The [comparison tool](../../scripts/qa2_compare.py) takes a baseline grade
+first and a Server grade second. It never starts Server. Given an independently
+prepared Server directory with the two input files described below, run
+
+```console
+python scripts/qa2_compare.py grade ../qa2-server
+python scripts/qa2_compare.py compare ../qa2-evidence/graded.json ../qa2-server/graded.json
+```
+
+Each arm supplies QA1 `raw.json` and a version 1 `record.json` made with
+`seal("qa2_run", ...)` from [frozen_eval.py](../../scripts/frozen_eval.py).
+Use its `digest` for canonical JSON identities. Byte identities are
+`sha256:` followed by the lowercase hexadecimal SHA-256 of the original
+bytes, including line endings. The record fields passed to `seal` are
+
+| Field | Value |
+| --- | --- |
+| `arm`, `recipe` | `baseline` and the recipe file's byte identity, or `server` and the byte identity of its frozen retrieval settings |
+| `corpus`, `collections` | Digest of the map from approved logical path to source byte identity, and digest of the recipe's collection rules |
+| `cases`, `responder` | Ordered question records including callers, and `evidence` or `fixed-v1` |
+| `commit`, `runtime` | Evaluated 40-digit Git revision and runtime version. The baseline records HEAD and the Python implementation and version |
+| `raw` | Digest of the QA1 raw object |
+| `failed`, `unrun` | In plan order, IDs with execution status `failed`, and IDs interrupted, unexecuted or missing from the raw rows |
+
+Grading binds the run record, raw rows, QA1 scorecard, key byte identity and
+grader identity into a `qa2_grade` record. The grader identity covers the
+QA1 script, frozen evaluation helpers and lab grader in that order using
+their LF-normalized source identities. A bare QA1 scorecard lacks the input
+identities needed for comparison. The comparison checks both grades against
+the current public bundle and grader, recomputes scores, requires matching
+responder modes and reports each arm's own recipe. A different corpus,
+question, planned case, caller or grading version stops the comparison.
+A missing saved row stays visible as unexecuted under its planned ID.
+
+The JSON output pairs case outcomes and reasons, reports planned counts,
+completed or abstained counts (`executed`), missing IDs, summaries and QA1
+measures. The eight visible fictional cases can show differences in retrieved
+paths and checked outcomes on those inputs. They cannot establish general
+quality, statistical significance or a release decision. The records check
+internal consistency. They cannot prove that an external runner followed its
+declared settings. No decision threshold or winner is assigned.
+
 ## Comparison scope and first frozen run
 
-QA2 would compare Server with one basic retrieval-and-generation pipeline.
-Apply the same caller permissions before either arm retrieves or builds context.
-Freeze one simple retrieval recipe with the document representation, chunking,
-ranking, top-k, deterministic tie order, and context budget. Pass its ranked
-evidence to the same version of the generation model under the same generation
-and token settings. Give both arms the same document bytes, logical paths,
-questions, permissions, and measurement boundaries. Record any pipeline
-differences that remain. This comparison names no products and is specified
-here for future implementation. The existing
+For a future comparison, apply the same permissions and measurement boundaries
+to both arms. Record any pipeline differences that remain. The existing
 [P13 conventional retrieval arm](../../server/docs/guides/frozen-evaluation.md#local-live-qualification-and-calibration)
 uses its own histories and scripted responder. Keep it separately labelled
 when discussing comparisons.
@@ -183,6 +284,6 @@ The maintainer chose this public monorepo on 27 December 2026 for 1.7.0 through
 including whether to move to a separate public repository for subsequent work.
 The repository decision and any QA4 release benchmark run and result
 publication need separate dispositions. Select the evaluated release and
-authorize its run and publication before publishing measurements. QA2 pipeline
-implementation, C11 statement support, and QA4 execution and publication remain
-separate work. [Recorded roadmap decision](../roadmap/quality.md#decisions-needed)
+authorize its run and publication before publishing measurements. C11 statement
+support and QA4 execution and publication remain separate work.
+[Recorded roadmap decision](../roadmap/quality.md#decisions-needed)
