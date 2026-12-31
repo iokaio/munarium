@@ -134,7 +134,7 @@ it is sent, an out-of-range value is the server's `InvalidInputError`, the
 replace needs the static **rw** role (`ForbiddenError` otherwise), and both
 are REST-only (`UnsupportedError` on gRPC).
 
-With a Server supporting [document filters](../../server/docs/api/rest.md#document-filters),
+With a Server supporting [document filters](https://github.com/iokaio/munarium/blob/main/server/docs/api/rest.md#document-filters),
 pass `filter={"source_path_prefixes": ["notes/"]}` to `sessions.turn` or
 `sessions.turn_stream` for each document-only turn. Check the returned
 `filter` before using the result. Earlier servers may ignore this option.
@@ -237,7 +237,7 @@ available source, index and ledger pins. The separate text file pairs each
 excerpt with its chunk location. A missing location stays unknown. A chunk
 location describes extracted text and may not pinpoint an individual quote.
 Source references identify indexed content. The package omits original files.
-To [download a retained original](../../server/docs/api/rest.md#download-an-original),
+To [download a retained original](https://github.com/iokaio/munarium/blob/main/server/docs/api/rest.md#download-an-original),
 pass the citation pin in an `ApiRequest` to `ServerApiClient.download_original`
 or `AsyncServerApiClient.download_original`. Server checks current access on
 every request. Keep the output private until iteration ends successfully.
@@ -270,7 +270,7 @@ permission to share them. [Office dependency notices](THIRD_PARTY_NOTICES.md)
 
 The committed stubs under `src/munarium_client/_proto/` must match the
 Server protos. CI checks for drift. From the repository root, run the
-[API regeneration command](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
+[API regeneration command](https://github.com/iokaio/munarium/blob/main/server/docs/guides/validation.md#regenerate-the-server-api-files)
 with the Python development dependencies installed.
 
 ```console
@@ -295,4 +295,4 @@ pytest conformance     # scenarios x {rest,grpc} x {sync,async} + smokes
 
 On a completing runbook turn, read `turn.completion.statement_support` if
 `turn.completion` is present. Older Servers and runbooks with checking off
-return `None` for this field. [Offsets and refusal rules](../../server/docs/guides/statement-support.md).
+return `None` for this field. [Offsets and refusal rules](https://github.com/iokaio/munarium/blob/main/server/docs/guides/statement-support.md).
