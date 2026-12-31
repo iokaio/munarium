@@ -44,6 +44,58 @@ def options(grpc_transport):
     )
 
 
+async def check_evidence_table(rw, writer, admin, call, grpc_transport, asynchronous):
+    seed = json.loads((Path(__file__).parents[2] / "conformance/evidence-table.json").read_bytes())
+    csv = seed["header"] + "".join(f'"{i}"{seed["suffix"]}' for i in range(1001))
+    data = csv.encode()
+    assert seed["manifest"]["artifact_hash"] == "sha256:" + hashlib.sha256(data).hexdigest()
+    request = ApiRequest.json(
+        {"manifest": seed["manifest"], "bytes_base64": base64.b64encode(data).decode()}
+    )
+    sealed = (await call(writer.seal, request)).json()
+    assert sealed["state"] == "committed"
+    evidence_id = sealed["evidence_id"]
+    path = {"evidence_id": evidence_id}
+
+    if grpc_transport:
+        # The typed helpers are REST-only. The complete gRPC API carries JSON pages.
+        rows = []
+        for start in (0, 1000):
+            request = ApiRequest(path=path, query=[("from", str(start)), ("limit", "1000")])
+            page = (await call(writer.get_rows, request)).json()
+            assert page["evidence_id"] == evidence_id
+            assert page["from"] == start and page["total"] == 1001
+            assert page["has_more"] is (start == 0)
+            assert len(page["rows"]) == min(1000, 1001 - start)
+            rows.extend(page["rows"])
+    else:
+        # A fresh uid for each helper keeps earlier reads out of its audit.
+        factory = AsyncMunariumClient if asynchronous else MunariumClient
+        for count in (False, True):
+            uid = f"python-rest-{uuid.uuid4().hex}"
+            typed = factory.rest(replace(rw, uid=uid))
+            try:
+                if count:
+                    assert await call(typed.evidence.count_rows, evidence_id) == 1001
+                else:
+                    rows = await call(typed.evidence.all_rows, evidence_id)
+            finally:
+                await call(typed.close)
+            audit = (await call(admin.get_accesses, ApiRequest(path=path))).json()
+            assert sorted(
+                entry["row_from"]
+                for entry in audit["accesses"]
+                if entry["uid"] == uid
+                and entry["kind"] == "rows"
+                and entry["outcome"] == "ok"
+                and entry["row_limit"] == 1000
+            ) == [0, 1000]
+
+    assert len(rows) == 1001
+    for i, row in enumerate(rows):
+        assert row == {"position": str(i), **seed["expected"]}, f"row {i}"
+
+
 @pytest.mark.parametrize("grpc_transport", [False, True])
 @pytest.mark.parametrize("asynchronous", [False, True])
 async def test_operator_conformance(grpc_transport, asynchronous):
@@ -98,6 +150,8 @@ async def test_operator_conformance(grpc_transport, asynchronous):
         ):
             with pytest.raises(ForbiddenError):
                 await call(method, request)
+
+        await check_evidence_table(rw, writer, admin, call, grpc_transport, asynchronous)
 
         if bundle:
             typed_type = AsyncMunariumClient if asynchronous else MunariumClient

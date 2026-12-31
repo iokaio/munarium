@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package io.ioka.munarium.client.conformance;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.ioka.munarium.client.AsyncMunariumClient;
 import io.ioka.munarium.client.Munarium;
 import io.ioka.munarium.client.MunariumClient;
 import io.ioka.munarium.client.MunariumClientOptions;
@@ -14,6 +17,10 @@ import io.ioka.munarium.client.errors.NotFoundException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,6 +30,81 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ServerApiTest {
+    private static void checkEvidenceTable(MunariumClientOptions options, ServerApiClient writer,
+            ServerApiClient admin, boolean grpc) throws Exception {
+        var json = new ObjectMapper();
+        var seed = json.readTree(Path.of("../conformance/evidence-table.json").toFile());
+        var csv = new StringBuilder(seed.get("header").textValue());
+        String suffix = seed.get("suffix").textValue();
+        for (int i = 0; i < 1001; i++) {
+            csv.append('"').append(i).append('"').append(suffix);
+        }
+        byte[] bytes = csv.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] hash = MessageDigest.getInstance("SHA-256").digest(bytes);
+        assertEquals(seed.get("manifest").get("artifact_hash").textValue(),
+                "sha256:" + HexFormat.of().formatHex(hash));
+        var body = json.createObjectNode();
+        body.set("manifest", seed.get("manifest"));
+        body.put("bytes_base64", Base64.getEncoder().encodeToString(bytes));
+        var seal = writer.seal(ApiRequest.json(body, Map.of())).json();
+        assertEquals("committed", seal.get("state").textValue());
+        String id = seal.get("evidence_id").textValue();
+
+        for (boolean async : new boolean[] {false, true}) {
+            List<JsonNode> rows;
+            if (grpc) {
+                // The complete API exposes gRPC pages. The typed helpers are REST-only.
+                rows = new ArrayList<>();
+                for (int start : new int[] {0, 1000}) {
+                    var request = query(List.of(Map.entry("from", Integer.toString(start)),
+                            Map.entry("limit", "1000"))).withPath("evidence_id", id);
+                    var page = (async ? writer.getRowsAsync(request).get() : writer.getRows(request)).json();
+                    assertEquals(id, page.get("evidence_id").textValue());
+                    assertEquals(json.valueToTree(start), page.get("from"));
+                    assertEquals(json.valueToTree(1001), page.get("total"));
+                    assertEquals(json.valueToTree(start == 0), page.get("has_more"));
+                    assertTrue(page.get("rows").isArray());
+                    assertEquals(Math.min(1000, 1001 - start), page.get("rows").size());
+                    page.get("rows").forEach(rows::add);
+                }
+            } else {
+                var read = options.withUid("java-rest-" + UUID.randomUUID());
+                var count = options.withUid("java-rest-" + UUID.randomUUID());
+                if (async) {
+                    try (var reader = AsyncMunariumClient.rest(read);
+                         var counter = AsyncMunariumClient.rest(count)) {
+                        rows = reader.evidence.allEvidenceRows(id).get();
+                        assertEquals(1001, counter.evidence.countEvidenceRows(id).get());
+                    }
+                } else {
+                    try (var reader = MunariumClient.rest(read); var counter = MunariumClient.rest(count)) {
+                        rows = reader.evidence.allEvidenceRows(id);
+                        assertEquals(1001, counter.evidence.countEvidenceRows(id));
+                    }
+                }
+                var audit = admin.getAccesses(ApiRequest.empty().withPath("evidence_id", id)).json();
+                for (var uid : List.of(read.uid(), count.uid())) {
+                    var starts = new ArrayList<Integer>();
+                    for (var entry : audit.get("accesses")) {
+                        if (uid.equals(entry.get("uid").textValue())
+                                && "rows".equals(entry.get("kind").textValue())
+                                && "ok".equals(entry.get("outcome").textValue())
+                                && entry.get("row_limit").intValue() == 1000) {
+                            starts.add(entry.get("row_from").intValue());
+                        }
+                    }
+                    assertEquals(List.of(0, 1000), starts.stream().sorted().toList());
+                }
+            }
+            assertEquals(1001, rows.size());
+            var expected = (ObjectNode) seed.get("expected").deepCopy();
+            for (int i = 0; i < rows.size(); i++) {
+                expected.put("position", Integer.toString(i));
+                assertEquals(expected, rows.get(i), "row " + i);
+            }
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void operatorConformance(boolean grpc) throws Exception {
@@ -37,8 +119,9 @@ class ServerApiTest {
         var statusRequest = ApiRequest.empty().withPath("name", provider);
         var auditRequest = query(List.of(Map.entry("operator", "c01-operator"), Map.entry("limit", "1")));
         var window = query(List.of(Map.entry("from", "2000-01-01T00:00:00Z"), Map.entry("to", "2000-01-02T00:00:00Z")));
+        var writerOptions = options.withToken(Env.TOKEN == null ? "devtoken" : Env.TOKEN);
         try (var admin = new ServerApiClient(options, grpc);
-             var writer = new ServerApiClient(options.withToken(Env.TOKEN == null ? "devtoken" : Env.TOKEN), grpc);
+             var writer = new ServerApiClient(writerOptions, grpc);
              var foreign = new ServerApiClient(options.withToken(other), grpc)) {
             assertEquals(Munarium.TARGET_SERVER_VERSION, admin.versionInfo(null).json().get("version").asText());
             var status = admin.inferenceStatusAsync(statusRequest).get().json();
@@ -72,9 +155,9 @@ class ServerApiTest {
             assertThrows(ForbiddenException.class, () -> writer.inferenceStatus(statusRequest));
             assertThrows(ForbiddenException.class, () -> writer.consoleActionsReport(auditRequest));
             assertThrows(ForbiddenException.class, () -> writer.inferenceReport(window));
+            checkEvidenceTable(writerOptions, writer, admin, grpc);
         }
         if (bundle != null) {
-            var writerOptions = options.withToken(Env.TOKEN == null ? "devtoken" : Env.TOKEN);
             String versionId;
             try (var typed = grpc ? MunariumClient.grpc(writerOptions) : MunariumClient.rest(writerOptions)) {
                 versionId = typed.commands.createVersion();
