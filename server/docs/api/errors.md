@@ -134,6 +134,8 @@ validation. A false quotation still fails the entire checked answer.
 An oversized seal envelope names `evidence.request_bytes`. Excess decoded
 bytes name `evidence.seal_bytes`. MCP request refusals name `mcp.input_bytes`.
 A full shared buffer pool returns `overloaded` with `request.memory_bytes`.
+An original download that cannot reserve temporary space returns
+`overloaded` with `download.disk_bytes` and the configured process limit.
 The audit and endpoints reports [clamp the requested size](rest.md#report-pages)
 to 1 through 1,000. Other reports refuse invalid sizes and name
 `report.list`, `report.console_rows` or `report.usage_rows`.

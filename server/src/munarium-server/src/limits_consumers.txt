@@ -1,4 +1,4 @@
-server/body_budget.rs RequestMemory SmallBody WorkingBytes
+server/body_budget.rs DownloadDisk RequestMemory SmallBody WorkingBytes
 server/rest.rs UploadBytes RequestBytes SealRequest FindingRead
 server/ingest_api.rs BatchFiles BulkDocuments
 extract/isolated/mod.rs PdfMemory PdfCpu PdfWall PdfOutput PdfWorkers

@@ -217,6 +217,8 @@ pub struct AppState {
     /// reserve and the opt-in heavy bound.
     pub admission: crate::admission::Admission,
     pub memory: Arc<crate::body_budget::Budget>,
+    /// Selected ranges staged for verified originals, across both listeners.
+    pub download_disk: Arc<crate::body_budget::Budget>,
     /// Set by main's shutdown watcher the moment a stop signal fires; both
     /// planes' /readyz flip to 503 "draining" so load balancers stop
     /// routing while in-flight work finishes under the grace window.
@@ -1132,6 +1134,12 @@ impl AppState {
         // rule read only its trust anchors from the installed copy.
         log_outbound_policy(&config.outbound);
         let (matrix, memory) = Matrix::initialize(&config)?;
+        let download_disk = crate::body_budget::Budget::disk(
+            std::env::var(crate::settings::DOWNLOAD_DISK_BYTES.name)
+                .ok()
+                .as_deref(),
+        )
+        .map_err(KernelError::InvalidInput)?;
 
         // Resolved once, here, rather than read per request: a mode that could
         // change under a request is a mode a request cannot be reasoned about.
@@ -1190,6 +1198,7 @@ impl AppState {
             retrieval,
             metrics,
             memory,
+            download_disk,
             admission,
             inference_concurrency,
             inference,

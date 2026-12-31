@@ -299,6 +299,7 @@ impl Pin {
             &key,
             len,
             part.clone(),
+            &state.download_disk,
         )
         .await?;
         let (after, current) = self
@@ -343,7 +344,8 @@ pub const ROUTE: &str = "/v1.2/collections/{id}/originals/{source_id}/{sha256}";
         (status=200, description="Original attachment with stored media type",body=Vec<u8>,content_type="application/octet-stream",headers(("X-Content-Sha256"=String))),
         (status=206, description="Single verified byte range",body=Vec<u8>,content_type="application/octet-stream",headers(("Content-Range"=String),("X-Content-Sha256"=String))),
         (status=404,description="Original unavailable"),(status=409,description="Stored digest mismatch"),
-        (status=410,description="Original expired"),(status=416,description="Unsatisfiable range")),tag="answers")]
+        (status=410,description="Original expired"),(status=416,description="Unsatisfiable range"),
+        (status=503,description="Temporary download disk budget exhausted")),tag="answers")]
 pub async fn download_original(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

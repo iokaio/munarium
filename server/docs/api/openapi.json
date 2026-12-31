@@ -392,6 +392,9 @@
           },
           "416": {
             "description": "Unsatisfiable range"
+          },
+          "503": {
+            "description": "Temporary download disk budget exhausted"
           }
         }
       }

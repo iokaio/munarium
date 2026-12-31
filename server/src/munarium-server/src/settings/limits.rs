@@ -93,6 +93,10 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 _ => "default",
             };
             let value = match id {
+                DownloadDisk => {
+                    source = state.download_disk.source;
+                    Some(state.download_disk.limit)
+                }
                 RequestMemory => {
                     source = state.memory.source;
                     Some(state.memory.limit)

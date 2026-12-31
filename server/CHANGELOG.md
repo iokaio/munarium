@@ -45,6 +45,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.1 (unreleased)
 
+- [Original downloads](docs/ops/admission.md#temporary-disk-for-original-downloads)
+  share a 128 GiB temporary disk budget per process across REST and gRPC.
+  Set `MUNARIUM_DOWNLOAD_DISK_BYTES` to fit the available volume. A download
+  that would exceed the budget returns `overloaded` before staging begins.
+
 - [Request limits](docs/api/rest.md#upgrading-request-limits) rise from 2 to
   8 MiB for ordinary JSON, from 1 to 8 MiB decoded for inline seals and
   from 1 to 4 MiB for MCP input. Seal JSON has its own 13,281,964-byte

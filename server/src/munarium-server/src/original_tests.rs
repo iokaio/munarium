@@ -55,7 +55,14 @@ async fn check_original(store: SourceStoreConfig, url: String) {
     config.token_secret = Some(vec![43; 32]);
     config.token_revocation_check = true;
     config.source_store = store;
-    let state = AppState::new(config).await.unwrap();
+    let mut data = b"<html><svg xmlns=\"http://www.w3.org/2000/svg\"><text>Original document text.</text></svg></html>\n".to_vec();
+    data.extend(b"Original document text.\n".repeat(7000));
+    let mut state = std::sync::Arc::into_inner(AppState::new(config).await.unwrap()).unwrap();
+    let disk = crate::body_budget::Budget::disk(Some(&data.len().to_string())).unwrap();
+    state.download_disk = disk.clone();
+    let state = std::sync::Arc::new(state);
+    let used = || disk.current.load(std::sync::atomic::Ordering::Relaxed);
+
     let app = crate::rest::router(state.clone());
     let retrieval = state.retrieval_for(&tenant).unwrap();
     let pool = state.pg_pool().unwrap();
@@ -80,8 +87,6 @@ async fn check_original(store: SourceStoreConfig, url: String) {
     } else {
         "manuals/\"quoted\r\nX-Bad: yes.html"
     };
-    let mut data = b"<html><svg xmlns=\"http://www.w3.org/2000/svg\"><text>Original document text.</text></svg></html>\n".to_vec();
-    data.extend(b"Original document text.\n".repeat(7000));
     let (source, hash, _) = retrieval
         .put_source("", "text/plain", path, None, &data)
         .await
@@ -120,6 +125,34 @@ async fn check_original(store: SourceStoreConfig, url: String) {
         "/v1.2/collections/{}/originals/{source}/{hash}?index_version={}",
         member.id, index.id
     );
+    let direct_reader = token(&tenant, 1, "manuals");
+    let occupied = get(&app, &direct, &direct_reader, None).await;
+    assert_eq!(occupied.status(), 200);
+    assert_eq!(used(), data.len() as u64);
+    let busy = get(&app, &direct, &direct_reader, Some("bytes=0-0")).await;
+    assert_eq!(busy.status(), 503);
+    assert_eq!(busy.headers()["retry-after"], "1");
+    let refusal: Value = serde_json::from_slice(&bytes(busy).await).unwrap();
+    assert!(refusal["type"].as_str().unwrap().ends_with("/overloaded"));
+    assert!(refusal["detail"]
+        .as_str()
+        .unwrap()
+        .contains("download.disk_bytes"));
+    let metrics = crate::metrics::render(&state);
+    assert!(metrics.contains(&format!("munarium_download_disk_bytes {}\n", data.len())));
+    assert!(metrics.contains(&format!(
+        "munarium_download_disk_peak_bytes {}\n",
+        data.len()
+    )));
+    assert!(metrics.contains("munarium_download_disk_refusals_total 1\n"));
+    assert!(metrics.contains("munarium_limit_refusals_total{limit=\"download.disk_bytes\"} "));
+    drop(occupied);
+    assert_eq!(used(), 0);
+    let part = get(&app, &direct, &direct_reader, Some("bytes=0-0")).await;
+    assert_eq!(part.status(), 206);
+    assert_eq!(used(), 1);
+    assert_eq!(bytes(part).await, data[..1]);
+    assert_eq!(used(), 0);
     let reader = token(&tenant, 2, "published");
     let governed = format!(
         "/v1.2/collections/{}/originals/{source}/{hash}?index_version={}&publication_id=edition",
@@ -176,7 +209,9 @@ async fn check_original(store: SourceStoreConfig, url: String) {
     let first = stream.next().await.unwrap().unwrap();
     assert_eq!(first.len(), 65536);
     assert_eq!(&first[..], &data[..65536]);
+    assert_eq!(used(), data.len() as u64);
     drop(stream);
+    assert_eq!(used(), 0);
 
     use munarium_proto::mmp::v1::{self as pb, server_api_service_server::ServerApiService};
     let grpc = crate::grpc_api::ServerApiSvc::new(state.clone());
@@ -196,7 +231,21 @@ async fn check_original(store: SourceStoreConfig, url: String) {
     input
         .metadata_mut()
         .insert("authorization", format!("Bearer {reader}").parse().unwrap());
+    let held = get(&app, &governed, &reader, None).await;
+    assert_eq!(held.status(), 200);
+    let mut duplicate = tonic::Request::new(input.get_ref().clone());
+    *duplicate.metadata_mut() = input.metadata().clone();
+    let refusal = grpc.download_original(duplicate).await.err().unwrap();
+    assert_eq!(refusal.code(), tonic::Code::Unavailable);
+    assert!(refusal.message().contains("download.disk_bytes"));
+    drop(held);
+    assert_eq!(used(), 0);
     let reply = grpc.download_original(input).await.unwrap();
+    assert_eq!(used(), data.len() as u64);
+    // Publication has changed the required clearance. Capacity must not
+    // disclose that a protected original exists to a former reader.
+    assert_eq!(get(&app, &direct, &direct_reader, None).await.status(), 404);
+    assert_eq!(get(&app, &governed, &reader, None).await.status(), 503);
     assert_eq!(
         reply.metadata().get("x-content-sha256").unwrap(),
         hash.as_str()
@@ -210,6 +259,7 @@ async fn check_original(store: SourceStoreConfig, url: String) {
         received.extend(piece.body);
     }
     assert_eq!(received, data);
+    assert_eq!(used(), 0);
     for invalid in [
         token("elsewhere", 2, "published"),
         token(&tenant, 1, "published"),

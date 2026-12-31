@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A process has one large-buffer pool shared by the listeners. Each admitted
-//! request also has a small working allowance, independent of this pool.
+//! Each process has separate buffer and download disk pools. Only memory
+//! reservations have a small working allowance outside their pool.
 use crate::error::{ApiError, CustomError};
 use axum::{
     body::Body,
@@ -20,6 +20,7 @@ pub const PUBLIC: usize = Limit::SmallBody.max() as usize;
 
 #[derive(Debug)]
 pub struct Budget {
+    resource: Limit,
     pub limit: u64,
     pub default: u64,
     pub source: &'static str,
@@ -60,7 +61,27 @@ impl Budget {
             _ if container.is_some() => (default, "upgrade_floor"),
             _ => (default, "default"),
         };
-        Ok(Arc::new(Self {
+        Ok(Self::pool(Limit::RequestMemory, limit, default, source))
+    }
+
+    pub fn disk(configured: Option<&str>) -> Result<Arc<Self>, String> {
+        let default = Limit::DownloadDisk.default_value();
+        let (limit, source) = match configured.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(v) => {
+                let n = v
+                    .parse::<u64>()
+                    .map_err(|_| "MUNARIUM_DOWNLOAD_DISK_BYTES must be a positive byte count")?;
+                Limit::DownloadDisk.check(n)?;
+                (n, "environment")
+            }
+            None => (default, "default"),
+        };
+        Ok(Self::pool(Limit::DownloadDisk, limit, default, source))
+    }
+
+    fn pool(resource: Limit, limit: u64, default: u64, source: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            resource,
             limit,
             default,
             source,
@@ -68,7 +89,7 @@ impl Budget {
             current: 0.into(),
             peak: 0.into(),
             refusals: 0.into(),
-        }))
+        })
     }
 
     fn publish(&self, total: u128) {
@@ -95,7 +116,7 @@ impl Budget {
         bytes: usize,
         count: usize,
     ) -> Result<Reservation, CustomError> {
-        self.reserve(if bytes <= SMALL {
+        self.reserve(if self.resource == Limit::RequestMemory && bytes <= SMALL {
             0
         } else {
             bytes.saturating_mul(count)
@@ -122,7 +143,8 @@ impl Reservation {
     /// Charge the full allocation once it no longer fits in the small allowance.
     /// A failed increase leaves the existing reservation intact.
     pub fn grow_to(&mut self, size: usize) -> Result<(), CustomError> {
-        if size <= SMALL || size as u64 <= self.held {
+        if (self.pool.resource == Limit::RequestMemory && size <= SMALL) || size as u64 <= self.held
+        {
             return Ok(());
         }
         let extra = size as u64 - self.held;
@@ -138,7 +160,7 @@ impl Reservation {
             self.pool.refusals.store(n, Relaxed);
             drop(total);
             return Err(CustomError::at_capacity(
-                Limit::RequestMemory,
+                self.pool.resource,
                 self.pool.limit as usize,
             ));
         }
@@ -149,7 +171,8 @@ impl Reservation {
     }
 
     pub fn grow_reply(&mut self, size: usize) {
-        if size <= SMALL || size as u64 <= self.held {
+        if (self.pool.resource == Limit::RequestMemory && size <= SMALL) || size as u64 <= self.held
+        {
             return;
         }
         let extra = size as u64 - self.held;

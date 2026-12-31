@@ -1,3 +1,4 @@
+download.disk_bytes bytes 1 137438953472 none
 request.memory_bytes bytes 1 1073741824 none
 request.small_bytes bytes 0 65536 65536
 upload.bytes bytes 0 268435456 268435456

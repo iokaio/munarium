@@ -885,9 +885,10 @@ historical publication. Historical clearance still applies.
 Each request checks current authorization, membership and retention, verifies
 the complete stored length and SHA-256, then rechecks access. Replacement at
 a logical path does not preserve the old bytes. Server reads 64 KiB at a time
-and stages the requested bytes in an anonymous temporary file until the
-response is dropped. Budget local temporary storage for the sum of concurrent
-downloads. Even a small range reads the entire stored file.
+and stages the requested bytes in an anonymous temporary file. Even a small
+range reads the entire stored file, but it reserves only the range length.
+If the [temporary disk budget](../ops/admission.md#temporary-disk-for-original-downloads)
+is full, Server returns 503 `overloaded` before writing any file bytes.
 
 A full GET returns 200. Supply one `Range: bytes=0-65535`, open-ended or suffix
 range, or the equivalent `range` query value, for 206 with `Content-Range`.

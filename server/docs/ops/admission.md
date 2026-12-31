@@ -180,3 +180,25 @@ replica, is in `GET /v1/reports/scale` and on the console Health page
 - A gRPC slot is released when the response head is returned, as in v1.4; a REST
   streaming turn holds its slot until the stream ends.
 - The heavy list comes from traced call sites, not from measurement.
+
+## Temporary disk for original downloads
+
+`MUNARIUM_DOWNLOAD_DISK_BYTES` sets a positive byte count per Server process.
+The default is 137,438,953,472 bytes (128 GiB). The 512 default REST slots
+can each stage a full 256 MiB original. The gRPC `DownloadOriginal` bridge
+uses the same REST slots, so the calculation counts each request once.
+The default covers that workload without preallocating any files.
+
+Check `download.disk_bytes` in `GET /v1/limits`. When several processes use
+one volume, budget for the sum of their limits, filesystem overhead and
+other users of that volume. The limit counts file contents. It cannot
+guarantee free space on the volume.
+
+After checking access, Server reserves the full length of the requested
+range before opening its temporary file. A request that does not fit gets
+503 `overloaded` with the limit name and value. Try a smaller range or
+wait for other readers to finish. A failed check, completion or disconnect
+closes the file and releases its reservation once any pending file operation
+finishes. The file is anonymous. The operating system closes its handle on
+process exit. A new process starts with no reservations and never sweeps
+another process's files.

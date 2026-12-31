@@ -200,6 +200,7 @@ impl Limit {
 }
 
 limits! {
+    DownloadDisk, "download.disk_bytes", "bytes", SharedResource, Deployment, 1, 137438953472, None, "Temporary files for original downloads across REST and gRPC";
     RequestMemory, "request.memory_bytes", "bytes", SharedResource, Deployment, 1, 1073741824, None, "Process-wide large request and response buffer pool";
     SmallBody, "request.small_bytes", "bytes", SharedResource, Fixed, 0, 65536, Some(65536), "Public sign-in form and public RPC byte ceiling";
     UploadBytes, "upload.bytes", "bytes", Acceptance, Fixed, 0, 268_435_456, Some(268_435_456), "Upload request including multipart framing";

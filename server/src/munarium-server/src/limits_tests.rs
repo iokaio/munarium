@@ -340,3 +340,31 @@ async fn changed_admission_bounds_move_the_report_and_the_refusal_together() {
         );
     }
 }
+
+#[tokio::test]
+async fn download_disk_limit_reports_process_capacity() {
+    let state = test_state_with_auth(
+        None,
+        AuthMode::Static(vec![("read".into(), "t".into(), StaticRole::Ro)]),
+    )
+    .await;
+    let mut state = std::sync::Arc::into_inner(state).unwrap();
+    state.download_disk = crate::body_budget::Budget::disk(Some("65537")).unwrap();
+    let (status, body) = fetch(
+        &crate::rest::router(std::sync::Arc::new(state)),
+        Some("read"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let row = body["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "download.disk_bytes")
+        .expect("disk setting absent");
+    assert_eq!(row["value"], 65_537);
+    assert_eq!(row["source"], "environment");
+    assert_eq!(row["default"], 137_438_953_472_u64);
+    assert_eq!(row["minimum"], 1);
+    assert_eq!(row["scope"], "deployment");
+}
