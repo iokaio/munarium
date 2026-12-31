@@ -314,13 +314,14 @@ impl Provider {
 }
 
 async fn visit(state: &Arc<AppState>, path: &str, cookie: &str) -> Response {
+    let (scheme_header, scheme) = crate::test_support::FORWARDED_HTTP[0];
     send(
         state,
         Request::builder()
             .uri(path)
             .header("host", "incoming.invalid")
             .header("x-forwarded-host", "other.invalid")
-            .header("x-forwarded-proto", "http")
+            .header(scheme_header, scheme)
             .header("cookie", cookie)
             .body(Body::empty())
             .unwrap(),
