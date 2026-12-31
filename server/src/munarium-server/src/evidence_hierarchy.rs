@@ -249,7 +249,8 @@ async fn resolve_selections(
             view.contract
         );
         let mut rb = state
-            .matrix_http
+            .matrix
+            .http
             .get(&url)
             .timeout(std::time::Duration::from_secs(10))
             .header("X-Munarium-Uid", "munarium-server");

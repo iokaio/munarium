@@ -45,7 +45,8 @@ impl<'a> Page<'a> {
         let admin = admin_auth_for_page(state, headers, uri.query()).await?;
         let path = uri.path_and_query().map_or(uri.path(), |p| p.as_str());
         let client = state
-            .matrix_management
+            .matrix
+            .management
             .as_ref()
             .filter(|_| state.config.matrix_base_url.is_some());
         let Some(client) = client else {

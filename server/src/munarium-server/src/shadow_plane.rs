@@ -29,7 +29,6 @@ use munarium_retrieval::shadow_exec::{
 };
 
 use crate::datastore_serving::DatastoreParts;
-use crate::state::AppState;
 
 /// Counters over every shadow decision this process made.
 ///
@@ -156,11 +155,9 @@ impl ShadowPlane {
     /// mode a missing prerequisite logs at error level and still returns
     /// `None` — the mode's contract is that PostgreSQL serves regardless, so a
     /// half-configured shadow disables itself rather than degrading requests.
-    pub fn build(state: &AppState) -> Option<Arc<Self>> {
-        if state.retrieval_mode_str() != "shadow" {
-            return None;
-        }
-
+    pub fn build(
+        parts: Option<&Arc<crate::datastore_serving::DatastoreParts>>,
+    ) -> Option<Arc<Self>> {
         let sample_one_in = std::env::var("MUNARIUM_DATASTORE_SHADOW_SAMPLE_RATE")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -175,7 +172,7 @@ impl ShadowPlane {
             );
         }
 
-        let Some(parts) = state.datastore_parts() else {
+        let Some(parts) = parts else {
             // The parts builder already logged exactly what was missing.
             tracing::error!("shadow plane disabled: no datastore infrastructure");
             return None;

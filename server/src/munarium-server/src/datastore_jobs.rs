@@ -262,27 +262,20 @@ impl BuilderSettings {
 /// in-flight build is told to stop at its next safe boundary.
 const DRAIN_CHECK: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// The builder loop: claim, execute, complete, repeat. Spawned only where the
-/// operator enabled it. The loop's handle is kept on the state so shutdown
-/// can wait for it (SCALE-2).
-pub fn spawn_builder(state: &Arc<AppState>) {
-    let settings = match BuilderSettings::from_env() {
-        None => return,
-        Some(Ok(s)) => s,
-        Some(Err(e)) => {
-            tracing::error!(error = %e, "the builder was not started");
-            return;
+/// Resolve once so the limits page and the running loop agree. Invalid
+/// settings disable this worker without changing the serving role.
+pub(crate) fn builder_settings(has_postgres: bool) -> Option<BuilderSettings> {
+    match BuilderSettings::from_env()? {
+        Ok(settings) if has_postgres => Some(settings),
+        Ok(_) => {
+            tracing::error!("MUNARIUM_DATASTORE_BUILDER=enabled requires the postgres store");
+            None
         }
-    };
-    let Some(pool) = state.pg_pool().cloned() else {
-        tracing::error!("MUNARIUM_DATASTORE_BUILDER=enabled requires the postgres store");
-        return;
-    };
-    if let Some(spool) = settings.direct_spool {
-        let _ = state.spool_limits.set(spool.bounds());
+        Err(e) => {
+            tracing::error!(error = %e, "the builder was not started");
+            None
+        }
     }
-    let handle = spawn_builder_with(state, pool, settings);
-    *state.builder_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
 }
 
 /// The loop itself, with explicit settings.
@@ -533,11 +526,7 @@ pub(crate) async fn drain_builder(state: &AppState, grace: std::time::Duration) 
     state
         .draining
         .store(true, std::sync::atomic::Ordering::Release);
-    let handle = state
-        .builder_task
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take();
+    let handle = state.workers.take_builder();
     let Some(mut handle) = handle else {
         return true;
     };
@@ -558,11 +547,7 @@ pub(crate) async fn drain_builder(state: &AppState, grace: std::time::Duration) 
 
 /// Whether this process runs a builder loop that shutdown should wait for.
 pub(crate) fn has_builder(state: &AppState) -> bool {
-    state
-        .builder_task
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_some()
+    state.workers.has_builder()
 }
 
 /// The failure a builder records for a job (ClearView C2): classified from
@@ -1167,7 +1152,7 @@ mod c2_tests;
 
 #[cfg(test)]
 #[path = "datastore_jobs_drain_tests.rs"]
-mod drain_tests;
+pub(crate) mod drain_tests;
 
 #[cfg(test)]
 mod tests {

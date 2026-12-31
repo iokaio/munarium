@@ -123,17 +123,56 @@ pub(crate) fn compiled_engines() -> Vec<String> {
     vec!["tantivy".to_string(), "munarium-flat".to_string()]
 }
 
+/// Both readiness routes use the same snapshot of the instance's live
+/// signals. Neither handler needs the tenant registries or credentials.
+#[derive(Clone)]
+pub(crate) struct Readiness {
+    pool: Option<sqlx::PgPool>,
+    draining: Arc<std::sync::atomic::AtomicBool>,
+    datastore: Arc<crate::datastore_serving::DatastoreReadiness>,
+}
+
+impl axum::extract::FromRef<Arc<AppState>> for Readiness {
+    fn from_ref(state: &Arc<AppState>) -> Self {
+        Self {
+            pool: state.pg_pool().cloned(),
+            draining: state.draining.clone(),
+            datastore: state.retrieval.readiness.clone(),
+        }
+    }
+}
+
+impl Readiness {
+    pub(crate) fn draining(&self) -> bool {
+        self.draining.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) async fn ready(&self) -> bool {
+        store_ready(self.pool.as_ref()).await && self.datastore.admits()
+    }
+}
+
+async fn store_ready(pool: Option<&sqlx::PgPool>) -> bool {
+    match pool {
+        Some(pool) => tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            sqlx::query("SELECT 1").execute(pool),
+        )
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false),
+        None => true,
+    }
+}
+
 pub struct AppState {
+    pub(crate) workers: crate::lifecycle::Workers,
     pub config: Config,
     pub installation: crate::recovery_epoch::Installation,
     pub(crate) answer_limits: crate::answers_api::AnswerLimits,
     pub(crate) curation: crate::curation::Records,
     pub platform: Option<crate::platform_api::PlatformRuntime>,
-    stores: StoreRegistry,
-    /// Idempotency records for the MEMORY store only — pg mode is
-    /// table-backed (idempotency_keys, shared across instances and pruned
-    /// by the janitor task AppState::new spawns; MUNARIUM_IDEMPOTENCY_TTL_SECS).
-    idem: Mutex<HashMap<(String, String), IdemRecord>>,
+    ledger: Ledger,
     /// Published shapes; pg mode also persists to the shapes table and
     /// lazy-loads per tenant, re-reading after MUNARIUM_REGISTRY_TTL_SECS so a
     /// shape applied on another instance converges here within the TTL.
@@ -146,49 +185,10 @@ pub struct AppState {
     pub max_tokens: crate::max_tokens_api::MaxTokensRegistry,
     /// Interaction capture: the bounded channel to the writer task.
     pub interactions_tx: crate::interactions::InteractionSender,
-    /// Where raw document bytes live. One instance for every tenant — the
-    /// tenant is part of the blob key, and the Azure backend's token cache
-    /// is worth sharing.
-    sources: Arc<dyn SourceStore>,
-    /// The sealed evidence plane. One instance for every tenant —
-    /// the tenant is a column on every row and a parameter on every trait
-    /// method, exactly as the source store treats it.
-    evidence: Arc<dyn munarium_core::evidence::EvidenceStore>,
+    documents: Documents,
     pub(crate) evidence_rows: crate::evidence_api::EvidenceRowCache,
-    /// Daily token budget ledger (spending caps). Follows the ledger store
-    /// like evidence does: a memory-ledger deployment gets the memory ledger
-    /// (single replica by validation, so its mutex is the whole story), a
-    /// Postgres deployment shares one table across every replica.
-    budgets: Arc<dyn munarium_core::budget::BudgetStore>,
-    /// Optional document-intelligence escalation. None by default; one
-    /// instance shared by every tenant.
-    doc_intel: Option<Arc<dyn DocumentIntelligence>>,
-    /// Text extractors shared by every tenant. With
-    /// `MUNARIUM_PDF_EXTRACTION=isolated`, the admission cap covers PDF and
-    /// eligible `exact@1` workbook extraction across the process.
-    extractors: Arc<munarium_extract::ExtractorRegistry>,
-    extraction_reuse: bool,
-    /// Which engine serves retrieval. Resolved once at startup and carried on
-    /// every coordinator handle, so a request cannot observe a mode change
-    /// halfway through. `Postgres` unless configured otherwise.
-    retrieval_mode: munarium_retrieval::RetrievalMode,
-    /// What this process can actually do, given its configuration and the
-    /// infrastructure present. Resolved once at startup for the same reason as
-    /// the mode: a capability that could change under a request is one a
-    /// request cannot be reasoned about.
-    datastore_capabilities: munarium_retrieval::capabilities::DatastoreCapabilities,
-    /// The shadow plane, armed after construction and only in `shadow` mode.
-    /// A `OnceLock` because the plane's store factory needs a built AppState,
-    /// so it is set beside the reconciler spawn rather than in `new` — and a
-    /// request that races the arming simply sees no plane, which is the same
-    /// as a shed sample.
-    shadow: std::sync::OnceLock<Option<std::sync::Arc<crate::shadow_plane::ShadowPlane>>>,
-    /// The shared datastore infrastructure (one L1 cache, one store factory),
-    /// armed after construction in `shadow` and `datastore` modes.
-    datastore_parts:
-        std::sync::OnceLock<Option<std::sync::Arc<crate::datastore_serving::DatastoreParts>>>,
-    /// Maintained by the readiness warmer; read (never computed) by /readyz.
-    datastore_readiness: std::sync::Arc<crate::datastore_serving::DatastoreReadiness>,
+    pub(crate) extraction: Extraction,
+    retrieval: Retrieval,
     /// The optional inference endpoint (ClearView IR-1 to IR-4). Off unless
     /// `MUNARIUM_INFERENCE=enabled`; even then nothing is sent until an
     /// operator probes a configuration and enrolls a collection.
@@ -199,17 +199,9 @@ pub struct AppState {
     /// holds a clone (it outlives no AppState borrow). See metrics.rs for
     /// the cardinality rules.
     pub metrics: Arc<crate::metrics::Metrics>,
-    /// One pooled HTTP client and ONE circuit breaker per instance, for the
-    /// Matrix evidence provider. Per-turn versions of either would be
-    /// useless: a fresh client discards the connection pool, and a fresh
-    /// breaker never sees a second failure so it never trips.
-    pub matrix_http: reqwest::Client,
-    pub(crate) matrix_management: Option<crate::matrix_mgmt::Client>,
+    pub(crate) matrix: Matrix,
     pub(crate) settings: crate::dashboard::StartupSettings,
-    pub(crate) pdf_extraction: crate::config::PdfExtractionConfig,
     pub(crate) inference_concurrency: usize,
-    pub(crate) spool_limits: std::sync::OnceLock<(usize, usize, u64)>,
-    pub matrix_breaker: Arc<crate::evidence_providers::CircuitBreaker>,
     /// Load-shed ceilings (MUNARIUM_MAX_CONCURRENCY, one per plane): the
     /// capture middleware try-acquires a permit per /v1 (REST) or /mmp.v1.
     /// (gRPC) request and refuses 503 `overloaded` / RESOURCE_EXHAUSTED at
@@ -227,14 +219,7 @@ pub struct AppState {
     /// Set by main's shutdown watcher the moment a stop signal fires; both
     /// planes' /readyz flip to 503 "draining" so load balancers stop
     /// routing while in-flight work finishes under the grace window.
-    pub draining: std::sync::atomic::AtomicBool,
-    /// The build-job builder loop, when this process runs one
-    /// (`MUNARIUM_DATASTORE_BUILDER=enabled`). Taken by main's shutdown path,
-    /// which waits for the loop to finish or release its claim (SCALE-2).
-    pub(crate) builder_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// Chronology rules assets in MEMORY-store mode only (dev/tests); pg
-    /// mode persists to the chronology_rules table. (tenant, name) -> yaml.
-    chrono_rules_mem: Mutex<HashMap<(String, String), String>>,
+    pub draining: Arc<std::sync::atomic::AtomicBool>,
     /// Per-boot random secret for the /admin CSRF synchronizer token (the
     /// dashboard's mutating forms). Stateless by design: a restart
     /// invalidates in-flight forms, which re-render — an accepted caveat
@@ -258,6 +243,505 @@ pub struct AppState {
 pub struct IdemRecord {
     pub request_hash: String,
     pub response_json: String,
+}
+
+pub(crate) struct Extraction {
+    /// Optional document-intelligence escalation. None by default; one
+    /// instance shared by every tenant.
+    doc_intel: Option<Arc<dyn DocumentIntelligence>>,
+    /// Text extractors shared by every tenant. With
+    /// `MUNARIUM_PDF_EXTRACTION=isolated`, the admission cap covers PDF and
+    /// eligible `exact@1` workbook extraction across the process.
+    extractors: Arc<munarium_extract::ExtractorRegistry>,
+    extraction_reuse: bool,
+    pub(crate) pdf_extraction: crate::config::PdfExtractionConfig,
+}
+
+impl Extraction {
+    fn initialize(config: &Config, extraction_reuse: bool) -> Result<Self> {
+        let doc_intel = build_doc_intel(config)?;
+        match &doc_intel {
+            Some(p) => tracing::info!(provider = p.id(), "document intelligence enabled"),
+            None => tracing::info!(
+                "document intelligence disabled (MUNARIUM_DOCINTEL=none) — local extraction only"
+            ),
+        }
+        let pdf_extraction =
+            crate::config::pdf_extraction_from_env().map_err(KernelError::InvalidInput)?;
+        let extractors = build_extractors(pdf_extraction)?;
+        match pdf_extraction {
+            crate::config::PdfExtractionConfig::Inline => {}
+            crate::config::PdfExtractionConfig::Isolated(limits, policy) => tracing::info!(
+                extractors = %extractors.version(),
+                os_limits = munarium_extract::isolated::os_limits(),
+                max_concurrent = limits.max_concurrent,
+                queue_wait_secs = limits.queue_wait.as_secs(),
+                escalate_over_budget = policy.escalate_over_budget,
+                deferred = policy.deferred.as_str(),
+                "isolated PDF extraction enabled (MUNARIUM_PDF_EXTRACTION=isolated). \
+                 On 64-bit Linux this also enables exact@1 workbook extraction. \
+                 Indexes keep their identity until rebuilt, verified and activated."
+            ),
+        }
+        Ok(Self {
+            doc_intel,
+            extractors,
+            extraction_reuse,
+            pdf_extraction,
+        })
+    }
+}
+
+pub(crate) struct Matrix {
+    /// One pooled HTTP client and ONE circuit breaker per instance, for the
+    /// Matrix evidence provider. Per-turn versions of either would be
+    /// useless: a fresh client discards the connection pool, and a fresh
+    /// breaker never sees a second failure so it never trips.
+    pub(crate) http: reqwest::Client,
+    pub(crate) management: Option<crate::matrix_mgmt::Client>,
+    pub(crate) breaker: Arc<crate::evidence_providers::CircuitBreaker>,
+}
+
+impl Matrix {
+    fn initialize(config: &Config) -> Result<(Self, Arc<crate::body_budget::Budget>)> {
+        let matrix_http = crate::evidence_providers::MatrixProvider::client(
+            std::time::Duration::from_secs(5),
+            &config.outbound,
+        )?;
+        if config.matrix_admin_url.is_some() {
+            tracing::warn!(
+                "MUNARIUM_MATRIX_ADMIN_URL is ignored. Use the Matrix pages in the Server console."
+            );
+        }
+        let memory = crate::body_budget::Budget::from_env().map_err(KernelError::InvalidInput)?;
+        let matrix_management = crate::matrix_mgmt::Client::from_config(config, memory.clone())
+            .map_err(KernelError::InvalidInput)?;
+        let matrix_breaker = Arc::new(crate::evidence_providers::CircuitBreaker::default());
+
+        Ok((
+            Self {
+                http: matrix_http,
+                management: matrix_management,
+                breaker: matrix_breaker,
+            },
+            memory,
+        ))
+    }
+}
+
+pub(crate) fn deployment_environment_id() -> String {
+    std::env::var("MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID").unwrap_or_else(|_| "local".to_string())
+}
+
+struct Retrieval {
+    capabilities: munarium_retrieval::capabilities::DatastoreCapabilities,
+    parts: Option<Arc<crate::datastore_serving::DatastoreParts>>,
+    shadow: Option<Arc<crate::shadow_plane::ShadowPlane>>,
+    readiness: Arc<crate::datastore_serving::DatastoreReadiness>,
+    builder: Option<crate::datastore_jobs::BuilderSettings>,
+}
+
+impl Retrieval {
+    fn initialize(
+        capabilities: munarium_retrieval::capabilities::DatastoreCapabilities,
+        stores: &StoreRegistry,
+        config: &Config,
+        workers: &crate::lifecycle::Workers,
+        metrics: &Arc<crate::metrics::Metrics>,
+    ) -> Self {
+        use munarium_retrieval::RetrievalMode;
+        if capabilities.effective_mode != RetrievalMode::Postgres {
+            if let StoreRegistry::Pg(base) = stores {
+                crate::datastore_builds::spawn_reconciler(
+                    workers,
+                    base.pool().clone(),
+                    config,
+                    metrics.clone(),
+                );
+            }
+        }
+        // The shared datastore parts: one L1 cache, one store
+        // factory, for whichever of the shadow and serving planes this mode
+        // arms. None in postgres/mirror mode, and None with a logged error
+        // when a prerequisite is missing.
+        let parts = match capabilities.effective_mode {
+            munarium_retrieval::RetrievalMode::Shadow
+            | munarium_retrieval::RetrievalMode::Datastore => {
+                match crate::datastore_serving::DatastoreParts::build(config) {
+                    Ok(p) => Some(p),
+                    Err(why) => {
+                        tracing::error!(%why, "datastore infrastructure unavailable");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        let shadow = if capabilities.effective_mode == RetrievalMode::Shadow {
+            crate::shadow_plane::ShadowPlane::build(parts.as_ref())
+        } else {
+            None
+        };
+        let builder =
+            crate::datastore_jobs::builder_settings(matches!(stores, StoreRegistry::Pg(_)));
+        Self {
+            capabilities,
+            parts,
+            shadow,
+            readiness: Default::default(),
+            builder,
+        }
+    }
+
+    fn start(&self, state: &Arc<AppState>) {
+        // A PostgreSQL builder is independent of the serving mode.
+        if let (Some(settings), Some(pool)) = (self.builder, state.pg_pool()) {
+            let handle = crate::datastore_jobs::spawn_builder_with(state, pool.clone(), settings);
+            state.workers.register_builder(handle);
+        }
+        // The readiness warmer. Datastore mode only: it is what
+        // holds /readyz false until every selected scope's serving-required
+        // set is open, and what heartbeats this node into the fleet table.
+        if self.capabilities.effective_mode == munarium_retrieval::RetrievalMode::Datastore {
+            match &self.parts {
+                Some(parts) => crate::datastore_serving::spawn_warmer(state, parts.clone()),
+                None => {
+                    // No infrastructure in datastore mode: this replica can
+                    // never prove any selected scope open, so it must never
+                    // admit. Recording one phantom "selected scope" with the
+                    // reason keeps /readyz false without inventing a second
+                    // state machine.
+                    self.readiness.mark_infrastructure_missing();
+                }
+            }
+        }
+    }
+}
+
+struct Documents {
+    /// Where raw document bytes live. One instance for every tenant — the
+    /// tenant is part of the blob key, and the Azure backend's token cache
+    /// is worth sharing.
+    sources: Arc<dyn SourceStore>,
+    /// The sealed evidence plane. One instance for every tenant —
+    /// the tenant is a column on every row and a parameter on every trait
+    /// method, exactly as the source store treats it.
+    evidence: Arc<dyn munarium_core::evidence::EvidenceStore>,
+    /// Daily token budget ledger (spending caps). Follows the ledger store
+    /// like evidence does: a memory-ledger deployment gets the memory ledger
+    /// (single replica by validation, so its mutex is the whole story), a
+    /// Postgres deployment shares one table across every replica.
+    budgets: Arc<dyn munarium_core::budget::BudgetStore>,
+}
+
+impl Documents {
+    fn initialize(
+        config: &Config,
+        stores: &StoreRegistry,
+        workers: &crate::lifecycle::Workers,
+    ) -> Result<Self> {
+        let sources = build_source_store(config, stores)?;
+        if let StoreRegistry::Pg(base) = stores {
+            let pool = base.pool().clone();
+            workers.start(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    if let Err(error) = munarium_store_pg::source_retention::sweep(&pool).await {
+                        tracing::warn!(%error, "source original cleanup remains pending");
+                    }
+                }
+            });
+        }
+        tracing::info!(backend = sources.backend_id(), "source bytes store");
+        // Evidence metadata follows the LEDGER store, not the bytes store: an
+        // artifact's authorization class and retention clock are database
+        // facts, and a deployment running the memory ledger must not silently
+        // persist evidence to Postgres (or vice versa).
+        let evidence: Arc<dyn munarium_core::evidence::EvidenceStore> = match stores {
+            StoreRegistry::Pg(base) => {
+                Arc::new(munarium_store_pg::PgEvidenceStore::new(base.pool().clone()))
+            }
+            StoreRegistry::Mem(_) => Arc::new(munarium_store_mem::MemEvidenceStore::new()),
+        };
+        // The spending-cap ledger follows the ledger store for the same
+        // reason evidence does: which replica answered must not change which
+        // ledger was consulted.
+        let budgets: Arc<dyn munarium_core::budget::BudgetStore> = match stores {
+            StoreRegistry::Pg(base) => {
+                Arc::new(munarium_store_pg::PgBudgetStore::new(base.pool().clone()))
+            }
+            StoreRegistry::Mem(_) => Arc::new(munarium_store_mem::MemBudgetStore::new()),
+        };
+        Ok(Self {
+            sources,
+            evidence,
+            budgets,
+        })
+    }
+
+    fn start(state: &Arc<AppState>) {
+        // The evidence retention janitor. Spawned AFTER the
+        // state exists because it needs both the evidence store and the bytes
+        // store, and it holds a Weak so a dropped AppState stops the loop
+        // instead of keeping the process alive by itself.
+        //
+        // Jittered like the session janitor: N replicas sweeping in lockstep
+        // would all contend on the same due rows every interval. The work is
+        // idempotent, so contention costs effort rather than correctness — but
+        // there is no reason to pay it.
+        //
+        // 0 disables, and that is the default: a janitor nobody configured,
+        // deleting regulated data on a schedule nobody chose, is worse than a
+        // janitor that never runs.
+        let secs = state.config.evidence_purge_interval_secs;
+        if secs > 0 {
+            let weak = Arc::downgrade(state);
+            let interval = std::time::Duration::from_secs(secs.max(60));
+            let jitter =
+                std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 60) as u64);
+            state.workers.start(async move {
+                tokio::time::sleep(jitter).await;
+                loop {
+                    let Some(st) = weak.upgrade() else { break };
+                    match crate::evidence_api::purge_once(&st, crate::evidence_api::PURGE_BATCH)
+                        .await
+                    {
+                        Ok(0) => {}
+                        Ok(n) => tracing::info!(purged = n, "evidence retention janitor"),
+                        Err(e) => {
+                            tracing::warn!(error = %e, "evidence retention sweep failed")
+                        }
+                    }
+                    drop(st);
+                    tokio::time::sleep(interval).await;
+                }
+            });
+            tracing::info!(
+                interval_secs = secs.max(60),
+                "evidence retention janitor enabled"
+            );
+        } else {
+            tracing::info!(
+                "evidence retention janitor disabled (MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS=0)"
+            );
+        }
+
+        // Stale-reservation janitor for the spending-cap ledger: stamps held
+        // reservations older than six hours settled at their estimate (the
+        // crashed-holder direction is spent, never free — the provider may
+        // have been reached). Unconditional, unlike the evidence janitor: it
+        // deletes nothing, and an empty table makes each pass a no-op. This
+        // wires the sweep Matrix defined and never called.
+        {
+            let budgets = state.budgets().clone();
+            let jitter =
+                std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 300) as u64);
+            state.workers.start(async move {
+                tokio::time::sleep(jitter).await;
+                loop {
+                    match budgets.sweep_stale(6 * 3600).await {
+                        Ok(0) => {}
+                        Ok(n) => tracing::info!(swept = n, "budget reservation janitor"),
+                        Err(e) => tracing::warn!(error = %e, "budget reservation sweep failed"),
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                }
+            });
+        }
+    }
+}
+
+struct Ledger {
+    stores: StoreRegistry,
+    /// Idempotency records for the MEMORY store only — pg mode is
+    /// table-backed (idempotency_keys, shared across instances and pruned
+    /// by the janitor task AppState::new spawns; MUNARIUM_IDEMPOTENCY_TTL_SECS).
+    idem: Mutex<HashMap<(String, String), IdemRecord>>,
+    /// Chronology rules assets in MEMORY-store mode only (dev/tests); pg
+    /// mode persists to the chronology_rules table. (tenant, name) -> yaml.
+    chrono_rules_mem: Mutex<HashMap<(String, String), String>>,
+}
+
+impl Ledger {
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        match &self.stores {
+            StoreRegistry::Pg(base) => Some(base.pool()),
+            StoreRegistry::Mem(_) => None,
+        }
+    }
+
+    async fn initialize(config: &Config) -> Result<Self> {
+        let stores = match config.store {
+            StoreKind::Memory => StoreRegistry::Mem(RwLock::new(HashMap::new())),
+            StoreKind::Postgres => {
+                // Config::from_env refuses a postgres store without a URL;
+                // a Config built any other way gets the same answer here.
+                let url = config.database_url.clone().ok_or_else(|| {
+                    KernelError::InvalidInput(
+                        "MUNARIUM_STORE=postgres requires MUNARIUM_DATABASE_URL".into(),
+                    )
+                })?;
+                StoreRegistry::Pg(
+                    PgStore::connect_with_pool_size(
+                        &url,
+                        munarium_store_pg::DEFAULT_TENANT,
+                        config.db_max_conns,
+                    )
+                    .await?,
+                )
+            }
+        };
+        Ok(Self {
+            stores,
+            idem: Default::default(),
+            chrono_rules_mem: Default::default(),
+        })
+    }
+
+    async fn open_platform(
+        &self,
+        config: &Config,
+    ) -> Result<Option<crate::platform_api::PlatformRuntime>> {
+        let platform = match &config.platform {
+            Some(settings) => {
+                if config.replica_count != 1 {
+                    return Err(KernelError::InvalidInput(
+                        "platform-v1 requires one instance and an external restore checkpoint"
+                            .into(),
+                    ));
+                }
+                let postgres = match &self.stores {
+                    StoreRegistry::Pg(pg) => Some(pg),
+                    _ => None,
+                };
+                Some(crate::platform_api::PlatformRuntime::open(settings, postgres).await?)
+            }
+            None => {
+                if let StoreRegistry::Pg(pg) = &self.stores {
+                    let enrolled: bool =
+                        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform_authority)")
+                            .fetch_one(pg.pool())
+                            .await
+                            .map_err(|_| {
+                                KernelError::Storage("authority profile check unavailable".into())
+                            })?;
+                    if enrolled {
+                        return Err(KernelError::Forbidden(
+                            "an enrolled platform database cannot start in the legacy profile"
+                                .into(),
+                        ));
+                    }
+                }
+                None
+            }
+        };
+        Ok(platform)
+    }
+
+    fn start(&self, config: &Config, workers: &crate::lifecycle::Workers) {
+        // Idempotency janitor (pg mode; the comment above `idem` was a
+        // promise from 2026-08-10 that only became true 2026-08-17): prune
+        // records older than MUNARIUM_IDEMPOTENCY_TTL_SECS. Every instance runs
+        // one — the DELETEs are disjoint-or-idempotent, so N concurrent
+        // janitors are harmless. The first tick is jittered so a fleet
+        // restarted together does not sweep in lockstep.
+        if let StoreRegistry::Pg(base) = &self.stores {
+            let ttl = config.idempotency_ttl_secs;
+            if ttl > 0 {
+                let pool = base.pool().clone();
+                let interval = std::time::Duration::from_secs((ttl / 24).max(300));
+                let jitter =
+                    std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 60) as u64);
+                workers.start(async move {
+                    tokio::time::sleep(jitter).await;
+                    loop {
+                        let result = sqlx::query(
+                            "DELETE FROM idempotency_keys
+                              WHERE created_at < now() - make_interval(secs => $1)",
+                        )
+                        .bind(ttl as f64)
+                        .execute(&pool)
+                        .await;
+                        match result {
+                            Ok(r) if r.rows_affected() > 0 => tracing::info!(
+                                pruned = r.rows_affected(),
+                                "idempotency janitor pruned expired records"
+                            ),
+                            Ok(_) => {}
+                            Err(e) => {
+                                tracing::warn!(error = %e, "idempotency janitor sweep failed")
+                            }
+                        }
+                        if let Err(e) = crate::command_recovery::prune_completed(&pool, ttl).await {
+                            tracing::warn!(error = %e, "guarded command receipt sweep failed");
+                        }
+                        tokio::time::sleep(interval).await;
+                    }
+                });
+            }
+        }
+        // Idle-session expiry sweep (pg mode; 2026-08-18 — the deferred
+        // half of the session-lifecycle close). Same janitor shape as the
+        // idempotency pruner: jittered, N-replica-safe (the UPDATE is
+        // idempotent), disabled at ttl=0. An expired session's next turn
+        // answers 409 `session-not-open` — the refusal path already
+        // enforces whatever the column says.
+        if let StoreRegistry::Pg(base) = &self.stores {
+            let ttl = config.session_idle_ttl_secs;
+            if ttl > 0 {
+                let pool = base.pool().clone();
+                let interval = std::time::Duration::from_secs((ttl / 24).max(60));
+                let jitter =
+                    std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 60) as u64);
+                workers.start(async move {
+                    tokio::time::sleep(jitter).await;
+                    loop {
+                        let result = sqlx::query(
+                            "UPDATE sessions SET state = 'expired'
+                              WHERE state = 'open'
+                                AND COALESCE(last_turn_at, created_at)
+                                    < now() - make_interval(secs => $1)",
+                        )
+                        .bind(ttl as f64)
+                        .execute(&pool)
+                        .await;
+                        match result {
+                            Ok(r) if r.rows_affected() > 0 => tracing::info!(
+                                expired = r.rows_affected(),
+                                "session janitor expired idle sessions"
+                            ),
+                            Ok(_) => {}
+                            Err(e) => {
+                                tracing::warn!(error = %e, "session janitor sweep failed")
+                            }
+                        }
+                        tokio::time::sleep(interval).await;
+                    }
+                });
+            }
+        }
+        // ledger_events partition maintenance (pg mode): one sweep now and
+        // one per day. Advisory-locked inside the sweep, so N instances are
+        // safe; must run BEFORE overflow into the default partition (the
+        // module header in munarium-store-pg/src/partitions.rs has the story).
+        if let StoreRegistry::Pg(base) = &self.stores {
+            let pool = base.pool().clone();
+            workers.start(async move {
+                loop {
+                    match munarium_store_pg::partitions::ensure_ledger_partitions(&pool).await {
+                        Ok(Some(name)) => {
+                            tracing::info!(partition = %name, "created next ledger_events partition")
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            tracing::error!(error = %e, "ledger partition maintenance failed")
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
+                }
+            });
+        }
+    }
 }
 
 enum StoreRegistry {
@@ -444,14 +928,28 @@ impl AppState {
             proxy,
         )
         .await?;
-        if state.console.proxy.is_some()
-            && crate::replica_fleet::session_epoch(&state).await?.is_none()
-        {
-            return Err(KernelError::InvalidInput(
-                "console identity sign-on requires the enabled console fleet mode".into(),
-            ));
-        }
+        state.check_console_startup().await?;
         Ok(state)
+    }
+
+    pub(crate) async fn check_console_startup(&self) -> Result<()> {
+        if self.console.proxy.is_some() {
+            let check = crate::replica_fleet::session_epoch(self)
+                .await
+                .and_then(|epoch| {
+                    epoch.ok_or_else(|| {
+                        KernelError::InvalidInput(
+                            "console identity sign-on requires the enabled console fleet mode"
+                                .into(),
+                        )
+                    })
+                });
+            if let Err(error) = check {
+                self.workers.shutdown();
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -589,225 +1087,19 @@ impl AppState {
             }
         };
         let mcp = crate::mcp::McpRuntime::new(mcp, admission.ordinary());
-        let stores = match config.store {
-            StoreKind::Memory => StoreRegistry::Mem(RwLock::new(HashMap::new())),
-            StoreKind::Postgres => {
-                // Config::from_env refuses a postgres store without a URL;
-                // a Config built any other way gets the same answer here.
-                let url = config.database_url.clone().ok_or_else(|| {
-                    KernelError::InvalidInput(
-                        "MUNARIUM_STORE=postgres requires MUNARIUM_DATABASE_URL".into(),
-                    )
-                })?;
-                StoreRegistry::Pg(
-                    PgStore::connect_with_pool_size(
-                        &url,
-                        munarium_store_pg::DEFAULT_TENANT,
-                        config.db_max_conns,
-                    )
-                    .await?,
-                )
-            }
-        };
-        let platform = match &config.platform {
-            Some(settings) => {
-                if config.replica_count != 1 {
-                    return Err(KernelError::InvalidInput(
-                        "platform-v1 requires one instance and an external restore checkpoint"
-                            .into(),
-                    ));
-                }
-                let postgres = match &stores {
-                    StoreRegistry::Pg(pg) => Some(pg),
-                    _ => None,
-                };
-                Some(crate::platform_api::PlatformRuntime::open(settings, postgres).await?)
-            }
-            None => {
-                if let StoreRegistry::Pg(pg) = &stores {
-                    let enrolled: bool =
-                        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM platform_authority)")
-                            .fetch_one(pg.pool())
-                            .await
-                            .map_err(|_| {
-                                KernelError::Storage("authority profile check unavailable".into())
-                            })?;
-                    if enrolled {
-                        return Err(KernelError::Forbidden(
-                            "an enrolled platform database cannot start in the legacy profile"
-                                .into(),
-                        ));
-                    }
-                }
-                None
-            }
-        };
+        let ledger = Ledger::initialize(&config).await?;
+        let stores = &ledger.stores;
+        let platform = ledger.open_platform(&config).await?;
+        let workers = crate::lifecycle::Workers::default();
         let interactions_tx = crate::interactions::spawn_writer(
-            match &stores {
-                StoreRegistry::Pg(base) => Some(base.pool().clone()),
-                StoreRegistry::Mem(_) => None,
-            },
+            &workers,
+            ledger.pg_pool().cloned(),
             metrics.clone(),
             config.instance_id.clone(),
         );
-        // Idempotency janitor (pg mode; the comment above `idem` was a
-        // promise from 2026-08-10 that only became true 2026-08-17): prune
-        // records older than MUNARIUM_IDEMPOTENCY_TTL_SECS. Every instance runs
-        // one — the DELETEs are disjoint-or-idempotent, so N concurrent
-        // janitors are harmless. The first tick is jittered so a fleet
-        // restarted together does not sweep in lockstep.
-        if let StoreRegistry::Pg(base) = &stores {
-            let ttl = config.idempotency_ttl_secs;
-            if ttl > 0 {
-                let pool = base.pool().clone();
-                let interval = std::time::Duration::from_secs((ttl / 24).max(300));
-                let jitter =
-                    std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 60) as u64);
-                tokio::spawn(async move {
-                    tokio::time::sleep(jitter).await;
-                    loop {
-                        let result = sqlx::query(
-                            "DELETE FROM idempotency_keys
-                              WHERE created_at < now() - make_interval(secs => $1)",
-                        )
-                        .bind(ttl as f64)
-                        .execute(&pool)
-                        .await;
-                        match result {
-                            Ok(r) if r.rows_affected() > 0 => tracing::info!(
-                                pruned = r.rows_affected(),
-                                "idempotency janitor pruned expired records"
-                            ),
-                            Ok(_) => {}
-                            Err(e) => {
-                                tracing::warn!(error = %e, "idempotency janitor sweep failed")
-                            }
-                        }
-                        if let Err(e) = crate::command_recovery::prune_completed(&pool, ttl).await {
-                            tracing::warn!(error = %e, "guarded command receipt sweep failed");
-                        }
-                        tokio::time::sleep(interval).await;
-                    }
-                });
-            }
-        }
-        // Idle-session expiry sweep (pg mode; 2026-08-18 — the deferred
-        // half of the session-lifecycle close). Same janitor shape as the
-        // idempotency pruner: jittered, N-replica-safe (the UPDATE is
-        // idempotent), disabled at ttl=0. An expired session's next turn
-        // answers 409 `session-not-open` — the refusal path already
-        // enforces whatever the column says.
-        if let StoreRegistry::Pg(base) = &stores {
-            let ttl = config.session_idle_ttl_secs;
-            if ttl > 0 {
-                let pool = base.pool().clone();
-                let interval = std::time::Duration::from_secs((ttl / 24).max(60));
-                let jitter =
-                    std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 60) as u64);
-                tokio::spawn(async move {
-                    tokio::time::sleep(jitter).await;
-                    loop {
-                        let result = sqlx::query(
-                            "UPDATE sessions SET state = 'expired'
-                              WHERE state = 'open'
-                                AND COALESCE(last_turn_at, created_at)
-                                    < now() - make_interval(secs => $1)",
-                        )
-                        .bind(ttl as f64)
-                        .execute(&pool)
-                        .await;
-                        match result {
-                            Ok(r) if r.rows_affected() > 0 => tracing::info!(
-                                expired = r.rows_affected(),
-                                "session janitor expired idle sessions"
-                            ),
-                            Ok(_) => {}
-                            Err(e) => {
-                                tracing::warn!(error = %e, "session janitor sweep failed")
-                            }
-                        }
-                        tokio::time::sleep(interval).await;
-                    }
-                });
-            }
-        }
-        // ledger_events partition maintenance (pg mode): one sweep now and
-        // one per day. Advisory-locked inside the sweep, so N instances are
-        // safe; must run BEFORE overflow into the default partition (the
-        // module header in munarium-store-pg/src/partitions.rs has the story).
-        if let StoreRegistry::Pg(base) = &stores {
-            let pool = base.pool().clone();
-            tokio::spawn(async move {
-                loop {
-                    match munarium_store_pg::partitions::ensure_ledger_partitions(&pool).await {
-                        Ok(Some(name)) => {
-                            tracing::info!(partition = %name, "created next ledger_events partition")
-                        }
-                        Ok(None) => {}
-                        Err(e) => {
-                            tracing::error!(error = %e, "ledger partition maintenance failed")
-                        }
-                    }
-                    tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
-                }
-            });
-        }
-        let sources = build_source_store(&config, &stores)?;
-        if let StoreRegistry::Pg(base) = &stores {
-            let pool = base.pool().clone();
-            tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                    if let Err(error) = munarium_store_pg::source_retention::sweep(&pool).await {
-                        tracing::warn!(%error, "source original cleanup remains pending");
-                    }
-                }
-            });
-        }
-        tracing::info!(backend = sources.backend_id(), "source bytes store");
-        // Evidence metadata follows the LEDGER store, not the bytes store: an
-        // artifact's authorization class and retention clock are database
-        // facts, and a deployment running the memory ledger must not silently
-        // persist evidence to Postgres (or vice versa).
-        let evidence: Arc<dyn munarium_core::evidence::EvidenceStore> = match &stores {
-            StoreRegistry::Pg(base) => {
-                Arc::new(munarium_store_pg::PgEvidenceStore::new(base.pool().clone()))
-            }
-            StoreRegistry::Mem(_) => Arc::new(munarium_store_mem::MemEvidenceStore::new()),
-        };
-        // The spending-cap ledger follows the ledger store for the same
-        // reason evidence does: which replica answered must not change which
-        // ledger was consulted.
-        let budgets: Arc<dyn munarium_core::budget::BudgetStore> = match &stores {
-            StoreRegistry::Pg(base) => {
-                Arc::new(munarium_store_pg::PgBudgetStore::new(base.pool().clone()))
-            }
-            StoreRegistry::Mem(_) => Arc::new(munarium_store_mem::MemBudgetStore::new()),
-        };
-        let doc_intel = build_doc_intel(&config)?;
-        match &doc_intel {
-            Some(p) => tracing::info!(provider = p.id(), "document intelligence enabled"),
-            None => tracing::info!(
-                "document intelligence disabled (MUNARIUM_DOCINTEL=none) — local extraction only"
-            ),
-        }
-        let pdf_extraction =
-            crate::config::pdf_extraction_from_env().map_err(KernelError::InvalidInput)?;
-        let extractors = build_extractors(pdf_extraction)?;
-        match pdf_extraction {
-            crate::config::PdfExtractionConfig::Inline => {}
-            crate::config::PdfExtractionConfig::Isolated(limits, policy) => tracing::info!(
-                extractors = %extractors.version(),
-                os_limits = munarium_extract::isolated::os_limits(),
-                max_concurrent = limits.max_concurrent,
-                queue_wait_secs = limits.queue_wait.as_secs(),
-                escalate_over_budget = policy.escalate_over_budget,
-                deferred = policy.deferred.as_str(),
-                "isolated PDF extraction enabled (MUNARIUM_PDF_EXTRACTION=isolated). \
-                 On 64-bit Linux this also enables exact@1 workbook extraction. \
-                 Indexes keep their identity until rebuilt, verified and activated."
-            ),
-        }
+        ledger.start(&config, &workers);
+        let documents = Documents::initialize(&config, stores, &workers)?;
+        let extraction = Extraction::initialize(&config, extraction_reuse)?;
         let admission = crate::admission::Admission::new(admission);
         let inference_settings =
             crate::inference::InferenceSettings::from_env().map_err(KernelError::InvalidInput)?;
@@ -823,29 +1115,14 @@ impl AppState {
         let inference = Arc::new(crate::inference::InferenceRuntime::new(
             inference_settings,
             config.outbound.clone(),
-            match &stores {
-                StoreRegistry::Pg(base) => Some(base.pool().clone()),
-                StoreRegistry::Mem(_) => None,
-            },
-            budgets.clone(),
+            ledger.pg_pool().cloned(),
+            documents.budgets.clone(),
         ));
         // The outbound rule (1.6.0, S-22), installed at composition. The
         // governed clients take it explicitly; the provider kinds outside the
         // rule read only its trust anchors from the installed copy.
         log_outbound_policy(&config.outbound);
-        let matrix_http = crate::evidence_providers::MatrixProvider::client(
-            std::time::Duration::from_secs(5),
-            &config.outbound,
-        )?;
-        if config.matrix_admin_url.is_some() {
-            tracing::warn!(
-                "MUNARIUM_MATRIX_ADMIN_URL is ignored. Use the Matrix pages in the Server console."
-            );
-        }
-        let memory = crate::body_budget::Budget::from_env().map_err(KernelError::InvalidInput)?;
-        let matrix_management = crate::matrix_mgmt::Client::from_config(&config, memory.clone())
-            .map_err(KernelError::InvalidInput)?;
-        let matrix_breaker = Arc::new(crate::evidence_providers::CircuitBreaker::default());
+        let (matrix, memory) = Matrix::initialize(&config)?;
 
         // Resolved once, here, rather than read per request: a mode that could
         // change under a request is a mode a request cannot be reasoned about.
@@ -861,202 +1138,74 @@ impl AppState {
         }
 
         let datastore_capabilities =
-            Self::resolve_datastore_capabilities(configured_mode, &stores, &config);
-        // The EFFECTIVE mode is what every handle carries. A mirror that cannot
-        // build degrades here, once, rather than failing per request.
-        let retrieval_mode = datastore_capabilities.effective_mode;
-
+            Self::resolve_datastore_capabilities(configured_mode, stores, &config);
+        let installation = crate::recovery_epoch::Installation::startup(config.store);
+        let answer_limits = crate::answers_api::AnswerLimits::from_env()?;
+        let curation = crate::curation::Records::from_env()?;
+        let statement_support = crate::statement_support::Settings::parse(
+            &crate::settings::STATEMENT_SUPPORT_LIMITS.text_or(""),
+        )
+        .map_err(KernelError::InvalidInput)?;
+        let mut sessions = crate::console_sessions::ConsoleSessions::new(console);
+        sessions.proxy = proxy;
+        let fleet = crate::replica_fleet::FleetIdentity::from_env();
+        // Two v4 UUIDs = 256 bits of CSPRNG-backed entropy.
+        let boot_secret = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let retrieval =
+            Retrieval::initialize(datastore_capabilities, stores, &config, &workers, &metrics);
         let state = Arc::new(Self {
-            installation: crate::recovery_epoch::Installation::startup(config.store),
+            workers,
+            installation,
             platform,
-            matrix_http,
-            matrix_management,
+            matrix,
             settings,
-            matrix_breaker,
             config,
-            stores,
-            answer_limits: crate::answers_api::AnswerLimits::from_env()?,
-            curation: crate::curation::Records::from_env()?,
-            idem: Mutex::new(HashMap::new()),
+            ledger,
+            answer_limits,
+            curation,
             shapes: munarium_shapes::ShapeRegistry::default(),
             shapes_loaded: Mutex::new(HashMap::new()),
             providers: crate::providers_api::ProviderRegistry::default(),
             max_tokens: crate::max_tokens_api::MaxTokensRegistry::default(),
             interactions_tx,
-            sources,
-            evidence,
+            documents,
             evidence_rows: Default::default(),
-            budgets,
-            doc_intel,
-            extractors,
-            extraction_reuse,
-            retrieval_mode,
-            datastore_capabilities,
-            shadow: std::sync::OnceLock::new(),
-            datastore_parts: std::sync::OnceLock::new(),
-            datastore_readiness: std::sync::Arc::new(
-                crate::datastore_serving::DatastoreReadiness::default(),
-            ),
+            extraction,
+            retrieval,
             metrics,
             memory,
             admission,
-            pdf_extraction,
             inference_concurrency,
-            spool_limits: Default::default(),
             inference,
-            statement_support: crate::statement_support::Settings::parse(
-                &crate::settings::STATEMENT_SUPPORT_LIMITS.text_or(""),
-            )
-            .map_err(KernelError::InvalidInput)?,
-            draining: std::sync::atomic::AtomicBool::new(false),
-            builder_task: std::sync::Mutex::new(None),
-            console: {
-                let mut sessions = crate::console_sessions::ConsoleSessions::new(console);
-                sessions.proxy = proxy;
-                sessions
-            },
-            console_audit: crate::console_audit::MemoryStore::default(),
-            fleet: crate::replica_fleet::FleetIdentity::from_env(),
+            statement_support,
+            draining: Default::default(),
+            console: sessions,
+            console_audit: Default::default(),
+            fleet,
             mcp,
-            chrono_rules_mem: Mutex::new(HashMap::new()),
-            // Two v4 UUIDs = 256 bits of CSPRNG-backed entropy.
-            boot_secret: format!(
-                "{}{}",
-                uuid::Uuid::new_v4().simple(),
-                uuid::Uuid::new_v4().simple()
-            ),
+            boot_secret,
         });
 
-        // The evidence retention janitor. Spawned AFTER the
-        // state exists because it needs both the evidence store and the bytes
-        // store, and it holds a Weak so a dropped AppState stops the loop
-        // instead of keeping the process alive by itself.
-        //
-        // Jittered like the session janitor: N replicas sweeping in lockstep
-        // would all contend on the same due rows every interval. The work is
-        // idempotent, so contention costs effort rather than correctness — but
-        // there is no reason to pay it.
-        //
-        // 0 disables, and that is the default: a janitor nobody configured,
-        // deleting regulated data on a schedule nobody chose, is worse than a
-        // janitor that never runs.
-        // Interrupted mirror builds (datastore §7.4). No-op in postgres mode.
-        crate::datastore_builds::spawn_reconciler(&state);
+        state.retrieval.start(&state);
+        Documents::start(&state);
+        state.start_mcp();
+        Ok(state)
+    }
 
-        // The shared datastore parts: one L1 cache, one store
-        // factory, for whichever of the shadow and serving planes this mode
-        // arms. None in postgres/mirror mode, and None with a logged error
-        // when a prerequisite is missing.
-        let parts = match state.retrieval_mode {
-            munarium_retrieval::RetrievalMode::Shadow
-            | munarium_retrieval::RetrievalMode::Datastore => {
-                match crate::datastore_serving::DatastoreParts::build(&state) {
-                    Ok(p) => Some(p),
-                    Err(why) => {
-                        tracing::error!(%why, "datastore infrastructure unavailable");
-                        None
-                    }
-                }
-            }
-            _ => None,
-        };
-        let _ = state.datastore_parts.set(parts.clone());
-
-        // The shadow plane. None in every mode but `shadow`, and
-        // None in `shadow` mode too when a prerequisite is missing — the
-        // build logs why, and PostgreSQL serves regardless.
-        let _ = state
-            .shadow
-            .set(crate::shadow_plane::ShadowPlane::build(&state));
-
-        // The builder loop: claims durable build jobs where the
-        // operator enabled it. Independent of retrieval mode — a builder is
-        // any process with PostgreSQL and staging configuration.
-        crate::datastore_jobs::spawn_builder(&state);
-
-        // The readiness warmer. Datastore mode only: it is what
-        // holds /readyz false until every selected scope's serving-required
-        // set is open, and what heartbeats this node into the fleet table.
-        if state.retrieval_mode == munarium_retrieval::RetrievalMode::Datastore {
-            match parts {
-                Some(parts) => crate::datastore_serving::spawn_warmer(&state, parts),
-                None => {
-                    // No infrastructure in datastore mode: this replica can
-                    // never prove any selected scope open, so it must never
-                    // admit. Recording one phantom "selected scope" with the
-                    // reason keeps /readyz false without inventing a second
-                    // state machine.
-                    state.datastore_readiness.mark_infrastructure_missing();
-                }
-            }
-        }
-
-        let secs = state.config.evidence_purge_interval_secs;
-        if secs > 0 {
-            let weak = Arc::downgrade(&state);
-            let interval = std::time::Duration::from_secs(secs.max(60));
-            let jitter =
-                std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 60) as u64);
-            tokio::spawn(async move {
-                tokio::time::sleep(jitter).await;
-                loop {
-                    let Some(st) = weak.upgrade() else { break };
-                    match crate::evidence_api::purge_once(&st, crate::evidence_api::PURGE_BATCH)
-                        .await
-                    {
-                        Ok(0) => {}
-                        Ok(n) => tracing::info!(purged = n, "evidence retention janitor"),
-                        Err(e) => {
-                            tracing::warn!(error = %e, "evidence retention sweep failed")
-                        }
-                    }
-                    drop(st);
-                    tokio::time::sleep(interval).await;
-                }
-            });
-            tracing::info!(
-                interval_secs = secs.max(60),
-                "evidence retention janitor enabled"
-            );
-        } else {
-            tracing::info!(
-                "evidence retention janitor disabled (MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS=0)"
-            );
-        }
-
-        // Stale-reservation janitor for the spending-cap ledger: stamps held
-        // reservations older than six hours settled at their estimate (the
-        // crashed-holder direction is spent, never free — the provider may
-        // have been reached). Unconditional, unlike the evidence janitor: it
-        // deletes nothing, and an empty table makes each pass a no-op. This
-        // wires the sweep Matrix defined and never called.
-        {
-            let weak = Arc::downgrade(&state);
-            let jitter =
-                std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 300) as u64);
-            tokio::spawn(async move {
-                tokio::time::sleep(jitter).await;
-                loop {
-                    let Some(st) = weak.upgrade() else { break };
-                    match st.budgets().sweep_stale(6 * 3600).await {
-                        Ok(0) => {}
-                        Ok(n) => tracing::info!(swept = n, "budget reservation janitor"),
-                        Err(e) => tracing::warn!(error = %e, "budget reservation sweep failed"),
-                    }
-                    drop(st);
-                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-                }
-            });
-        }
+    fn start_mcp(&self) {
         // MCP operation-key janitor (ClearView §5.3): only on an enabled
         // endpoint with the durable store. Deletes keys a day past their
         // immutable expiry, judged on the database clock; an expired key is
         // refused whether or not its row remains, so pruning reopens nothing.
-        if state.mcp.settings.enabled {
-            if let Some(pool) = state.pg_pool().cloned() {
+        if self.mcp.settings.enabled {
+            if let Some(pool) = self.pg_pool().cloned() {
                 let jitter =
                     std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 300) as u64);
-                tokio::spawn(async move {
+                self.workers.start(async move {
                     tokio::time::sleep(jitter).await;
                     loop {
                         match crate::mcp_store::prune_keys(&pool, 86_400).await {
@@ -1074,7 +1223,6 @@ impl AppState {
                 );
             }
         }
-        Ok(state)
     }
 
     /// Readiness ≠ liveness: probe the backing store so orchestrators stop
@@ -1082,30 +1230,18 @@ impl AppState {
     /// Shared by BOTH readyz handlers — the REST plane's and the ops
     /// plane's — so the two planes cannot disagree about readiness.
     pub async fn store_ready(&self) -> bool {
-        match self.pg_pool() {
-            Some(pool) => tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                sqlx::query("SELECT 1").execute(pool),
-            )
-            .await
-            .map(|r| r.is_ok())
-            .unwrap_or(false),
-            None => true,
-        }
+        store_ready(self.pg_pool()).await
     }
 
     /// The shared pg pool when running on postgres (retrieval + shape
     /// persistence live there); None on the memory store.
     pub fn pg_pool(&self) -> Option<&sqlx::PgPool> {
-        match &self.stores {
-            StoreRegistry::Pg(base) => Some(base.pool()),
-            StoreRegistry::Mem(_) => None,
-        }
+        self.ledger.pg_pool()
     }
 
     /// Concrete PostgreSQL handle for coordinated transactions.
     pub(crate) async fn pg_store_for(&self, tenant: &str) -> munarium_core::Result<PgStore> {
-        match &self.stores {
+        match &self.ledger.stores {
             StoreRegistry::Pg(base) => base.with_tenant(tenant).await,
             StoreRegistry::Mem(_) => Err(munarium_core::KernelError::InvalidInput(
                 "this endpoint requires the postgres store (MUNARIUM_STORE=postgres)".into(),
@@ -1116,41 +1252,47 @@ impl AppState {
     /// The evidence plane. Handlers reach it through here so there is one
     /// place the backend choice is made.
     pub fn evidence(&self) -> &Arc<dyn munarium_core::evidence::EvidenceStore> {
-        &self.evidence
+        &self.documents.evidence
     }
 
     /// The daily token budget ledger (spending caps).
     pub fn budgets(&self) -> &Arc<dyn munarium_core::budget::BudgetStore> {
-        &self.budgets
+        &self.documents.budgets
     }
 
     /// The bytes store, for artifact blobs under the reserved keyspace.
     pub fn source_store(&self) -> &Arc<dyn SourceStore> {
-        &self.sources
+        &self.documents.sources
     }
 
     /// The retrieval mode this process resolved at startup, for display.
     pub fn retrieval_mode_str(&self) -> &'static str {
-        self.retrieval_mode.as_str()
+        self.retrieval.capabilities.effective_mode.as_str()
     }
 
-    /// The shadow plane, when this process has one. `None` outside `shadow`
-    /// mode, before arming, or when arming found a prerequisite missing.
+    pub(crate) fn spool_limits(&self) -> Option<(usize, usize, u64)> {
+        self.retrieval
+            .builder?
+            .direct_spool
+            .map(|spool| spool.bounds())
+    }
+
+    /// Only available in shadow mode with all prerequisites present.
     pub fn shadow_plane(&self) -> Option<&std::sync::Arc<crate::shadow_plane::ShadowPlane>> {
-        self.shadow.get().and_then(|p| p.as_ref())
+        self.retrieval.shadow.as_ref()
     }
 
     /// The shared datastore infrastructure, when this mode armed it.
     pub fn datastore_parts(
         &self,
     ) -> Option<&std::sync::Arc<crate::datastore_serving::DatastoreParts>> {
-        self.datastore_parts.get().and_then(|p| p.as_ref())
+        self.retrieval.parts.as_ref()
     }
 
     /// The maintained datastore readiness state (§9.2). Meaningful in
     /// `datastore` mode; trivially admitting elsewhere.
     pub fn datastore_readiness(&self) -> &crate::datastore_serving::DatastoreReadiness {
-        &self.datastore_readiness
+        &self.retrieval.readiness
     }
 
     /// What this process can actually do. Read-only: the admin console renders
@@ -1158,7 +1300,7 @@ impl AppState {
     pub fn datastore_capabilities(
         &self,
     ) -> &munarium_retrieval::capabilities::DatastoreCapabilities {
-        &self.datastore_capabilities
+        &self.retrieval.capabilities
     }
 
     /// Resolve configuration against the infrastructure actually present.
@@ -1263,7 +1405,7 @@ impl AppState {
     /// `local` so a developer's server writes somewhere obviously not shared
     /// with a real deployment.
     pub fn deployment_environment_id(&self) -> String {
-        std::env::var("MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID").unwrap_or_else(|_| "local".to_string())
+        deployment_environment_id()
     }
 
     /// A tenant-scoped retrieval coordinator.
@@ -1282,22 +1424,25 @@ impl AppState {
         let mut pg = munarium_retrieval_pg::PgRetrieval::with_source_store(
             pool.clone(),
             tenant_id,
-            self.sources.clone(),
+            self.documents.sources.clone(),
         )
-        .with_doc_intel(self.doc_intel.clone())
-        .with_extractors(Arc::clone(&self.extractors))
-        .with_extraction_reuse(self.extraction_reuse);
+        .with_doc_intel(self.extraction.doc_intel.clone())
+        .with_extractors(Arc::clone(&self.extraction.extractors))
+        .with_extraction_reuse(self.extraction.extraction_reuse);
         if self.metrics.index_build_enabled() {
             pg = pg.with_index_build_observer(self.metrics.clone());
         }
         // Every collection read consults the binding table (one primary-key
         // lookup); an unbound collection keeps the v1.4 path.
-        let mut retrieval = munarium_retrieval::Retrieval::new(pg, self.retrieval_mode)
-            .with_inference(Arc::new(crate::inference::Governor {
-                runtime: self.inference.clone(),
-                tenant: tenant_id.to_string(),
-            }));
-        if self.retrieval_mode == munarium_retrieval::RetrievalMode::Datastore {
+        let mut retrieval =
+            munarium_retrieval::Retrieval::new(pg, self.retrieval.capabilities.effective_mode)
+                .with_inference(Arc::new(crate::inference::Governor {
+                    runtime: self.inference.clone(),
+                    tenant: tenant_id.to_string(),
+                }));
+        if self.retrieval.capabilities.effective_mode
+            == munarium_retrieval::RetrievalMode::Datastore
+        {
             if let Some(parts) = self.datastore_parts() {
                 retrieval = retrieval.with_serving(parts.serving_plane(pool, tenant_id));
             }
@@ -1390,7 +1535,8 @@ impl AppState {
             .await
             .map_err(|e| KernelError::Storage(e.to_string()))?;
         } else {
-            self.chrono_rules_mem
+            self.ledger
+                .chrono_rules_mem
                 .lock()
                 .await
                 .insert((tenant_id.to_string(), name.to_string()), yaml.to_string());
@@ -1415,6 +1561,7 @@ impl AppState {
             Ok(row.map(|(y,)| y))
         } else {
             Ok(self
+                .ledger
                 .chrono_rules_mem
                 .lock()
                 .await
@@ -1441,7 +1588,7 @@ impl AppState {
             .map_err(|e| KernelError::Storage(e.to_string()))?;
             Ok(rows.into_iter().map(|(n, c)| (n, Some(c))).collect())
         } else {
-            let map = self.chrono_rules_mem.lock().await;
+            let map = self.ledger.chrono_rules_mem.lock().await;
             let mut out: Vec<(String, Option<String>)> = map
                 .keys()
                 .filter(|(t, _)| t == tenant_id)
@@ -1514,25 +1661,25 @@ impl AppState {
             .collect();
         Some(crate::evidence_providers::MatrixProvider {
             memory: self.memory.clone(),
-            http: self.matrix_http.clone(),
+            http: self.matrix.http.clone(),
             base_url,
             token: std::env::var("MUNARIUM_MATRIX_TOKEN").ok(),
             auth,
             views,
-            breaker: self.matrix_breaker.clone(),
+            breaker: self.matrix.breaker.clone(),
             metrics: self.metrics.clone(),
         })
     }
 
     pub(crate) async fn review_ledger(&self, tenant: &str) -> Option<Arc<MemStore>> {
-        match &self.stores {
+        match &self.ledger.stores {
             StoreRegistry::Mem(map) => map.read().await.get(tenant).cloned(),
             StoreRegistry::Pg(_) => None,
         }
     }
 
     pub async fn store_for(&self, tenant_id: &str) -> Result<Arc<dyn StorageBackend>> {
-        match &self.stores {
+        match &self.ledger.stores {
             StoreRegistry::Mem(map) => {
                 if let Some(s) = map.read().await.get(tenant_id) {
                     return Ok(s.clone());
@@ -1653,7 +1800,7 @@ impl AppState {
                 None => Ok(None),
             };
         }
-        let map = self.idem.lock().await;
+        let map = self.ledger.idem.lock().await;
         match map.get(&(tenant.to_string(), key.to_string())) {
             Some(rec) if rec.request_hash == request_hash => Ok(Some(rec.response_json.clone())),
             Some(_) => Err(KernelError::IdempotencyMismatch),
@@ -1685,7 +1832,7 @@ impl AppState {
             crate::crash_recovery::barrier("receipt_persisted");
             return;
         }
-        self.idem.lock().await.insert(
+        self.ledger.idem.lock().await.insert(
             (tenant.to_string(), key.to_string()),
             IdemRecord {
                 request_hash: request_hash.to_string(),

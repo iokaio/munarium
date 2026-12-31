@@ -243,7 +243,7 @@ impl Export {
         for slot in self.destinations {
             let pool = pool.clone();
             let client = self.client.clone();
-            tokio::spawn(async move {
+            state.workers.start(async move {
                 loop {
                     let fast = match tick(&pool, &slot, &slot.definition, &client).await {
                         Ok(fast) => fast,

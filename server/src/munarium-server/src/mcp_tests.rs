@@ -9756,6 +9756,88 @@ async fn operator_set_pg_pages_unknown_work_across_equal_times() {
 }
 
 #[tokio::test]
+async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
+    use crate::replica_fleet::{beat, large_vocabularies, live_replicas, HEARTBEAT_INTERVAL};
+    use std::time::Duration;
+    let Some(url) = database() else { return };
+    let tenant = format!("heartbeat-{}", uuid::Uuid::new_v4().simple());
+    let settings = McpSettings {
+        generation: policy(&tenant, Some("library"), Some(100_000), Some(1_000_000)),
+        tool_sets_file: Some(Arc::new(crate::mcp_tool_sets::ToolSetsFile::parse(
+            br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"research","enabled":false}]}"#
+        ).unwrap())),
+        ..split_policy(&tenant)
+    };
+    let mut cfg = config(Some(url.clone()), &tenant, "configured");
+    cfg.matrix_base_url = Some("https://matrix.example".into());
+    let state = AppState::new_with_mcp(cfg, settings).await.unwrap();
+    state.fleet.set_environment(&tenant);
+    let pool = state.pg_pool().unwrap();
+    let mut tasks = crate::Planes::new();
+    let shutdown = crate::lifecycle::tests::listeners()
+        .start(&state, &mut tasks, None, None)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !large_vocabularies(&state, pool).await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let live = live_replicas(&state).await.unwrap();
+    assert_eq!(live.len(), 1);
+    let mine = &live[0];
+    assert!(mine.capabilities.iter().any(|c| c == "indexed-vocabulary"));
+    let settings = &state.mcp.settings;
+    assert_eq!(
+        mine.mcp_generation_policy_sha256.as_deref().unwrap(),
+        settings.generation.digest().unwrap()
+    );
+    assert_eq!(
+        mine.mcp_tool_sets_file_sha256.as_deref().unwrap(),
+        settings.tool_sets_file.as_ref().unwrap().digest()
+    );
+    assert_eq!(
+        mine.mcp_set_policy_sha256.as_ref().unwrap(),
+        &settings.set_policy.as_ref().unwrap().digest
+    );
+
+    shutdown.request();
+    assert!(!crate::drain(&state, tasks, shutdown).await);
+    let next = AppState::new_with_mcp(config(Some(url), &tenant, "default"), enabled())
+        .await
+        .unwrap();
+    next.fleet.set_environment(&tenant);
+    beat(&next).await.unwrap();
+    let access = munarium_access::AccessCtx::unrestricted("reader", &tenant);
+    let status = crate::mcp_operator::read(&state, &access, "status", &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(status["server"]["state"], "not_ready");
+    for field in [
+        "set_policy_mismatch",
+        "tool_sets_mismatch",
+        "generation_policy_mismatch",
+    ] {
+        assert_eq!(status["replicas"][field], true, "{field}");
+    }
+    assert_eq!(
+        status["matrix"],
+        json!({"state":"circuit_closed","consecutive_failures":0})
+    );
+
+    // Keep the old state alive past a renewal. A detached heartbeat would
+    // make the old replica live again and prevent the new one serving alone.
+    assert!(!large_vocabularies(&next, pool).await.unwrap());
+    sqlx::query("UPDATE server_replica_heartbeats SET expires_at=now()-interval '1 second' WHERE environment_id=$1 AND replica_id=$2")
+        .bind(&tenant).bind(&state.fleet.replica_id).execute(pool).await.unwrap();
+    tokio::time::sleep(HEARTBEAT_INTERVAL + Duration::from_secs(1)).await;
+    assert!(large_vocabularies(&next, pool).await.unwrap());
+    assert!(!large_vocabularies(&state, pool).await.unwrap());
+}
+
+#[tokio::test]
 async fn operator_set_pg_projects_only_tenant_counts_and_times() {
     let Some(url) = database() else {
         return;

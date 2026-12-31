@@ -360,9 +360,9 @@ pub(super) async fn sweep(pool: &PgPool) -> DbResult<u64> {
     Ok(passed + expired as u64)
 }
 
-pub(crate) fn spawn_cleanup(pool: &PgPool) {
+pub(crate) fn spawn_cleanup(workers: &crate::lifecycle::Workers, pool: &PgPool) {
     let pool = pool.clone();
-    tokio::spawn(async move {
+    workers.start(async move {
         loop {
             let pause = match sweep(&pool).await {
                 Ok(2048..) => Duration::from_millis(100),

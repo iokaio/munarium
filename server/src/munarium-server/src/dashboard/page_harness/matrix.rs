@@ -144,7 +144,7 @@ async fn s11_live_query_document_principal_and_tenant_guard() {
     let admin = crate::dashboard::admin_auth(&state, auth.headers())
         .await
         .unwrap();
-    let client = state.matrix_management.as_ref().unwrap();
+    let client = state.matrix.management.as_ref().unwrap();
     let journal = client
         .journal(
             &admin,

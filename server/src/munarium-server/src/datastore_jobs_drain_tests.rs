@@ -58,6 +58,18 @@ fn config(store: StoreKind, database_url: Option<String>) -> Config {
     }
 }
 
+/// A whole service, including its export cursor and cleanup loop, needs an
+/// isolated database. Keep the guard until the last replica has stopped.
+pub(crate) async fn isolated_postgres() -> Option<(impl Drop, Config)> {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: lifecycle test needs PostgreSQL");
+        return None;
+    };
+    let db = ScratchDatabase::create(&url).await;
+    let cfg = config(StoreKind::Postgres, Some(db.url.clone()));
+    Some((db, cfg))
+}
+
 async fn memory_state() -> Arc<AppState> {
     AppState::new(config(StoreKind::Memory, None))
         .await
@@ -458,7 +470,7 @@ async fn shutdown_waits_for_the_builder_within_the_grace_period() {
 
     let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = finished.clone();
-    *state.builder_task.lock().unwrap() = Some(tokio::spawn(async move {
+    state.workers.register_builder(tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(200)).await;
         flag.store(true, Ordering::Release);
     }));
@@ -469,7 +481,7 @@ async fn shutdown_waits_for_the_builder_within_the_grace_period() {
 
     let stuck = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = stuck.clone();
-    *state.builder_task.lock().unwrap() = Some(tokio::spawn(async move {
+    state.workers.register_builder(tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(3600)).await;
         flag.store(true, Ordering::Release);
     }));
@@ -713,4 +725,128 @@ async fn a_drain_in_the_last_backfill_version_releases_the_job() {
     drop(state);
     pool.close().await;
     drop(db);
+}
+
+// Isolate the process-wide retrieval and builder settings from parallel tests.
+// Each PostgreSQL child owns its queue so an enabled builder cannot claim
+// another test's work.
+#[test]
+fn lifecycle_roles() {
+    for (store, modes) in [
+        ("memory", &["postgres", "shadow", "datastore"][..]),
+        (
+            "postgres",
+            &["postgres", "mirror", "shadow", "datastore"][..],
+        ),
+    ] {
+        if store == "postgres" && std::env::var_os("MUNARIUM_TEST_DATABASE_URL").is_none() {
+            eprintln!("SKIPPED: PostgreSQL lifecycle roles require MUNARIUM_TEST_DATABASE_URL");
+            continue;
+        }
+        for mode in modes {
+            let root = tempfile::tempdir().unwrap();
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().starts_with("MUNARIUM_")
+                    && name != "MUNARIUM_TEST_DATABASE_URL"
+                {
+                    cmd.env_remove(name);
+                }
+            }
+            cmd.args([
+                "--exact",
+                "datastore_jobs::drain_tests::lifecycle_child",
+                "--ignored",
+            ])
+            .env("MUNARIUM_STORE", store)
+            .env("MUNARIUM_RETRIEVAL_MODE", mode);
+            if store == "postgres" {
+                cmd.env("MUNARIUM_DATASTORE_LOCAL_ROOT", root.path())
+                    .env("MUNARIUM_DATASTORE_ARTIFACT_STORE", "file");
+            }
+            if *mode != "shadow" {
+                cmd.env("MUNARIUM_DATASTORE_BUILDER", "enabled");
+            }
+            let output = cmd.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{store}/{mode}: {stdout}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "run by lifecycle_roles in a process with isolated settings"]
+async fn lifecycle_child() {
+    let pg = std::env::var("MUNARIUM_STORE").unwrap() == "postgres";
+    let mode = std::env::var("MUNARIUM_RETRIEVAL_MODE").unwrap();
+    let db = if pg {
+        Some(ScratchDatabase::create(&std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap()).await)
+    } else {
+        None
+    };
+    let config = match &db {
+        Some(db) => config(StoreKind::Postgres, Some(db.url.clone())),
+        None => config(StoreKind::Memory, None),
+    };
+    let state = AppState::new(config).await.unwrap();
+    let effective = if !pg && mode == "shadow" {
+        "postgres"
+    } else {
+        &mode
+    };
+    assert_eq!(state.retrieval_mode_str(), effective);
+    assert_eq!(
+        state.datastore_parts().is_some(),
+        pg && matches!(effective, "shadow" | "datastore")
+    );
+    assert_eq!(state.shadow_plane().is_some(), pg && effective == "shadow");
+    assert_eq!(
+        state.datastore_readiness().admits(),
+        pg || effective != "datastore"
+    );
+    assert_eq!(has_builder(&state), pg && mode != "shadow");
+    assert!(drain_builder(&state, Duration::from_secs(5)).await);
+    assert!(!has_builder(&state));
+    assert!(state.draining.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn lifecycle_memory_restarts_with_fresh_readiness_and_registries() {
+    use tower::ServiceExt;
+    for _ in 0..2 {
+        let state = memory_state().await;
+        assert_eq!(state.interactions_tx.max_capacity(), 1024);
+        assert!(state
+            .idem_check("tenant", "key", "hash")
+            .await
+            .unwrap()
+            .is_none());
+        state.idem_store("tenant", "key", "hash", "stored").await;
+        for expected in [200, 503] {
+            for app in [
+                crate::ops::router(state.clone()),
+                crate::rest::router(state.clone()),
+            ] {
+                let request = axum::http::Request::get("/readyz")
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                assert_eq!(app.oneshot(request).await.unwrap().status(), expected);
+            }
+            state.draining.store(true, Ordering::Release);
+        }
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_stops_the_writer_even_when_a_sender_survives() {
+    let state = memory_state().await;
+    let sender = state.interactions_tx.clone();
+    assert!(!sender.is_closed());
+    drop(state);
+    tokio::time::timeout(Duration::from_secs(2), sender.closed())
+        .await
+        .expect("a sender kept the previous instance's worker running");
 }

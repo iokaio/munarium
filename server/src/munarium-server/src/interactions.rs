@@ -106,12 +106,13 @@ pub fn record(state: &crate::state::AppState, rec: InteractionRecord) {
 /// row is stamped with this instance's id (MUNARIUM_INSTANCE_ID resolution) so
 /// N-replica debugging can tell which instance served a call.
 pub fn spawn_writer(
+    workers: &crate::lifecycle::Workers,
     pool: Option<sqlx::PgPool>,
     metrics: std::sync::Arc<crate::metrics::Metrics>,
     instance_id: String,
 ) -> InteractionSender {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<InteractionRecord>(1024);
-    tokio::spawn(async move {
+    workers.start(async move {
         while let Some(rec) = rx.recv().await {
             let Some(pool) = pool.as_ref() else {
                 tracing::debug!(uid = %rec.uid, method = %rec.method, "interaction (memory store; not persisted)");

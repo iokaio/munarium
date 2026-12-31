@@ -122,7 +122,8 @@ pub(super) async fn products(state: &Arc<AppState>, admin: &AdminCtx) -> (String
             }
         }
         if state
-            .matrix_management
+            .matrix
+            .management
             .as_ref()
             .is_some_and(Client::control_uses_plaintext)
         {
@@ -224,7 +225,7 @@ fn matrix_reason(error: &matrix_mgmt::Error) -> String {
 }
 
 async fn matrix(state: &AppState, admin: &AdminCtx) -> (String, Vec<Check>) {
-    let Some(client) = &state.matrix_management else {
+    let Some(client) = &state.matrix.management else {
         return (
             optional_tile("Matrix", "Set MUNARIUM_MATRIX_BASE_URL to connect Matrix."),
             Vec::new(),
@@ -246,7 +247,7 @@ async fn matrix(state: &AppState, admin: &AdminCtx) -> (String, Vec<Check>) {
     );
     use matrix_mgmt::Error;
     let reachability = match &version {
-        _ if state.matrix_breaker.is_open() => Ok(1),
+        _ if state.matrix.breaker.is_open() => Ok(1),
         Err(_) | Ok(Err(Error::Unreachable { .. })) => Ok(1),
         Ok(Err(e)) => Err(matrix_reason(e)),
         Ok(Ok(_)) => Ok(0),

@@ -1371,17 +1371,8 @@ async fn healthz() -> Json<dto::OkResponse> {
     responses((status = 200, body = dto::OkResponse),
               (status = 503, body = dto::OkResponse, description = "backing store unreachable")),
     tag = "meta")]
-async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    // One readiness probe for both planes: AppState::store_ready (the ops
-    // plane's /readyz calls the same fn, so they cannot disagree). A
-    // draining instance reports not-ready immediately.
-    // Datastore admission (§9.2) joins the probe in datastore mode: a
-    // replica with selected scopes whose serving-required set is not yet open
-    // must not receive traffic. The check reads maintained state — the warmer
-    // does the I/O, never this handler.
-    let ready = !state.draining.load(std::sync::atomic::Ordering::Relaxed)
-        && state.store_ready().await
-        && state.datastore_readiness().admits();
+async fn readyz(State(state): State<crate::state::Readiness>) -> impl IntoResponse {
+    let ready = !state.draining() && state.ready().await;
     let status = if ready {
         axum::http::StatusCode::OK
     } else {

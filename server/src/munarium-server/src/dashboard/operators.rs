@@ -85,7 +85,7 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
 
 pub(super) async fn comparison(state: &AppState, admin: &AdminCtx) -> String {
     let request_id = uuid::Uuid::new_v4().to_string();
-    let identity = match &state.matrix_management {
+    let identity = match &state.matrix.management {
         Some(client) => client.whoami(admin, &request_id).await,
         None => Err(Error::NotConfigured("MUNARIUM_MATRIX_BASE_URL")),
     };

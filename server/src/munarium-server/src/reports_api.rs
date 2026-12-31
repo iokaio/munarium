@@ -1814,8 +1814,8 @@ pub async fn op_matrix_report(state: &AppState, tenant: &str) -> Result<dto::Mat
     Ok(dto::MatrixReportResponse {
         // Not configured and configured-but-failing must not read the same.
         configured: state.config.matrix_base_url.is_some(),
-        circuit_open: state.matrix_breaker.is_open(),
-        consecutive_failures: state.matrix_breaker.consecutive_failures(),
+        circuit_open: state.matrix.breaker.is_open(),
+        consecutive_failures: state.matrix.breaker.consecutive_failures(),
         data_views,
     })
 }

@@ -434,6 +434,28 @@ async fn direct_console_postgres() {
         let auth = settings(&path, &provider.url, ("", ""), &sessions).unwrap();
         AppState::new_with_console_proxy(cfg.clone(), sessions, auth)
     };
+    // Keep the state alive to distinguish explicit rollback from dropping
+    // the last sender on the error path. Check a disabled and an unreadable fleet.
+    for unreadable in [false, true] {
+        let failed = replica().await.unwrap();
+        failed.fleet.set_environment(&tenant);
+        if unreadable {
+            failed.pg_pool().unwrap().close().await;
+        }
+        let error = failed.check_console_startup().await.unwrap_err();
+        assert_eq!(
+            error
+                .to_string()
+                .contains("console identity sign-on requires the enabled console fleet mode"),
+            !unreadable
+        );
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            failed.interactions_tx.closed(),
+        )
+        .await
+        .expect("writer survived failed console startup");
+    }
     let a = replica().await.unwrap();
     let b = replica().await.unwrap();
     for state in [&a, &b] {
@@ -442,6 +464,8 @@ async fn direct_console_postgres() {
     let pool = a.pg_pool().unwrap();
     sqlx::query("INSERT INTO console_fleet_mode (environment_id,mode,epoch,changed_by) VALUES ($1,'enabled',0,'test')")
         .bind(&tenant).execute(pool).await.unwrap();
+    a.check_console_startup().await.unwrap();
+    assert!(!a.interactions_tx.is_closed());
     let output = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let writer = output.clone();
     let subscriber = tracing_subscriber::fmt()

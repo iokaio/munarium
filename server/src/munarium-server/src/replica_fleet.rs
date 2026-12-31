@@ -245,7 +245,7 @@ pub fn spawn_heartbeat(state: &Arc<AppState>) {
         return;
     }
     let weak = Arc::downgrade(state);
-    tokio::spawn(async move {
+    state.workers.start(async move {
         loop {
             let Some(state) = weak.upgrade() else { return };
             if let Err(e) = beat(&state).await {

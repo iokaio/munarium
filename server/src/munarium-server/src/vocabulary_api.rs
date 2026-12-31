@@ -838,19 +838,18 @@ pub(crate) async fn automatic_batch(state: &AppState, tenant: &str) -> Result<()
 
 /// Resume across restarts and replicas. A short lease claims work; no database
 /// transaction or connection remains open while a model call is in progress.
-pub async fn worker(state: Arc<AppState>) {
-    let Some(pool) = state.pg_pool() else {
-        return;
-    };
+pub async fn worker(weak: std::sync::Weak<AppState>, pool: sqlx::PgPool) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        let Some(state) = weak.upgrade() else { return };
+
         if state.draining.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let tenants: std::result::Result<Vec<String>, _> = sqlx::query_scalar(
             "SELECT DISTINCT tenant_id FROM collections WHERE status='active' ORDER BY tenant_id",
         )
-        .fetch_all(pool)
+        .fetch_all(&pool)
         .await;
         let Ok(tenants) = tenants else {
             tracing::warn!("vocabulary worker catalog read failed");

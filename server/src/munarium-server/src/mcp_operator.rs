@@ -167,8 +167,8 @@ async fn status(state: &AppState, tenant: &str) -> Value {
     let matrix = if state.config.matrix_base_url.is_none() {
         json!({"state":"not_configured"})
     } else {
-        json!({"state":if state.matrix_breaker.is_open() {"circuit_open"} else {"circuit_closed"},
-            "consecutive_failures":state.matrix_breaker.consecutive_failures()})
+        json!({"state":if state.matrix.breaker.is_open() {"circuit_open"} else {"circuit_closed"},
+            "consecutive_failures":state.matrix.breaker.consecutive_failures()})
     };
     json!({"server":{"state":server},"replicas":replicas,"matrix":matrix,"inference":inference.ok().flatten().unwrap_or_else(unknown)})
 }

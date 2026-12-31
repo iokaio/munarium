@@ -65,11 +65,11 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
         Some(pool) => !crate::replica_fleet::large_vocabularies(state, pool).await?,
         None => false,
     };
-    let pdf = match state.pdf_extraction {
+    let pdf = match state.extraction.pdf_extraction {
         PdfExtractionConfig::Inline => None,
         PdfExtractionConfig::Isolated(profile, _) => Some(profile),
     };
-    let spool = state.spool_limits.get();
+    let spool = state.spool_limits();
     let mcp = &state.mcp;
     let cfg = &state.config;
     let (filter_values, filter_bytes) =

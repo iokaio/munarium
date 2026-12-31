@@ -1426,6 +1426,73 @@ async fn vocabulary_scenario(grpc: bool) {
         json!({"collections":[governed.id],"question":"PO","filter":{"publication_ids":["missing"]}})).await;
     assert_eq!(code, StatusCode::OK, "{answer}");
     assert_eq!(answer["vocabulary_truncated"], true);
+    if !grpc {
+        // Pause an automatic refresh after it has committed a lease. Drive
+        // one batch directly so this check need not wait for a polling tick.
+        use std::time::Duration;
+        let pool = state.pg_pool().unwrap();
+        let (extra, _, _) = retrieval
+            .put_source(
+                "",
+                "text/plain",
+                "manuals/extra.txt",
+                None,
+                b"More purchase order instructions.",
+            )
+            .await
+            .unwrap();
+        retrieval
+            .bind_source(&automatic.id, &extra, None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE collection_sources SET bound_at=now()-interval '2 minutes' WHERE tenant_id=$1 AND collection_id=$2")
+            .bind(&tenant).bind(&automatic.id).execute(pool).await.unwrap();
+        let expire = async || {
+            sqlx::query("UPDATE collection_vocabularies SET attempted_at=now()-interval '11 minutes',lease_until=now()-interval '1 minute' WHERE tenant_id=$1 AND collection_id=$2")
+                .bind(&tenant).bind(&automatic.id).execute(pool).await.unwrap();
+        };
+        expire().await;
+        pause_model.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (finished, result) = tokio::sync::oneshot::channel();
+        let current = state.clone();
+        let owner = tenant.clone();
+        state.workers.start(async move {
+            let _ = finished.send(crate::vocabulary_api::automatic_batch(&current, &owner).await);
+        });
+        tokio::time::timeout(Duration::from_secs(10), model_entered.notified())
+            .await
+            .unwrap();
+        let shutdown = crate::Shutdown::install(&state.workers).unwrap();
+        shutdown.request();
+        assert!(!crate::drain(&state, crate::Planes::new(), shutdown).await);
+        assert!(tokio::time::timeout(Duration::from_secs(2), result)
+            .await
+            .unwrap()
+            .is_err());
+        model_release.notify_one();
+        let snapshot = async || {
+            sqlx::query_as::<_,(i64,i64,bool)>("SELECT revision,indexed_revision,COALESCE(lease_until>now(),false) FROM collection_vocabularies WHERE tenant_id=$1 AND collection_id=$2")
+                .bind(&tenant).bind(&automatic.id).fetch_one(pool).await.unwrap()
+        };
+        let before = automatic_result.revision;
+        assert_eq!(snapshot().await, (before, before, true));
+        let next = AppState::new(state.config.clone()).await.unwrap();
+        crate::vocabulary_api::automatic_batch(&next, &tenant)
+            .await
+            .unwrap();
+        assert_eq!(snapshot().await, (before, before, true));
+        expire().await;
+        crate::vocabulary_api::automatic_batch(&next, &tenant)
+            .await
+            .unwrap();
+        assert_eq!(snapshot().await, (before + 1, before + 1, false));
+        assert_eq!(
+            crate::vocabulary_api::revision(&next, &tenant, &collection.id)
+                .await
+                .unwrap(),
+            retained["revision"].as_i64().unwrap() + 1
+        );
+    }
     task.abort();
     if let Some(task) = grpc_task {
         task.abort();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::lifecycle::tests::listeners;
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
 
@@ -491,6 +492,119 @@ async fn every_source_column_has_an_explicit_decision() {
     cleanup(pool).await;
 }
 
+async fn sender_stopped(slot: &Arc<Slot>) {
+    // The monitor and this test both retain the slot after shutdown.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while Arc::strong_count(slot) > 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("export task outlived its server");
+}
+
+#[tokio::test]
+async fn lifecycle_failed_bind_stops_export() {
+    let Some((_db, cfg)) = crate::datastore_jobs::drain_tests::isolated_postgres().await else {
+        return;
+    };
+    let state = crate::AppState::new(cfg).await.unwrap();
+    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = occupied.local_addr().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let export = config(dir.path(), &format!("http://{addr}/"), "https", "test").await;
+    let slot = export.destinations[0].clone();
+    let error = listeners()
+        .run(&state, Some(addr), Some(export))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("bind gRPC"), "{error}");
+    assert!(state.metrics.export.enabled());
+    sender_stopped(&slot).await;
+}
+
+#[tokio::test]
+async fn lifecycle_unacknowledged_export_survives_stop_and_cleanup() {
+    use tokio::time::timeout;
+    let Some((_db, cfg)) = crate::datastore_jobs::drain_tests::isolated_postgres().await else {
+        return;
+    };
+    let state = crate::AppState::new(cfg.clone()).await.unwrap();
+    let pool = state.pg_pool().unwrap();
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let (url, mut received, receiver) = batch_receiver(0, Some(hold.clone())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let export = config(dir.path(), &url, "https", "test").await;
+    let slot = export.destinations[0].clone();
+    let client = export.client.clone();
+    assert!(!prepare(pool, &slot, &slot.definition).await.unwrap());
+    insert(&mut pool.acquire().await.unwrap(), "test", 200).await;
+    eligible(pool).await;
+    assert!(prepare(pool, &slot, &slot.definition).await.unwrap());
+    let frozen = pending(pool).await;
+    let mut guard = pool.begin().await.unwrap();
+    sqlx::query(store::PREPARE_LOCK)
+        .execute(&mut *guard)
+        .await
+        .unwrap();
+    let mut tasks = crate::Planes::new();
+    let shutdown = listeners()
+        .start(&state, &mut tasks, None, Some(export))
+        .await
+        .unwrap();
+    let first = timeout(Duration::from_secs(5), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.as_ref(), frozen);
+    shutdown.request();
+    timeout(Duration::from_secs(2), async {
+        assert!(!crate::drain(&state, tasks, shutdown).await);
+        sender_stopped(&slot).await;
+    })
+    .await
+    .expect("stop waited for the receiver");
+    let count = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_export_events")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(count().await, 1);
+    guard.commit().await.unwrap();
+    // Cleanup must run even without a configured destination.
+    let next = crate::AppState::new(cfg).await.unwrap();
+    let mut tasks = crate::Planes::new();
+    let shutdown = listeners()
+        .start(&next, &mut tasks, None, None)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), async {
+        while count().await != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("cleanup did not resume");
+    assert_eq!(pending(pool).await, frozen);
+    hold.notify_one();
+    let replay = tick(next.pg_pool().unwrap(), &slot, &slot.definition, &client);
+    let check = async {
+        assert_eq!(received.recv().await.unwrap().as_ref(), frozen);
+        hold.notify_one();
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(replay, check)
+    })
+    .await
+    .unwrap();
+    assert!(result.unwrap());
+    assert!(slot.update(|s| s.last_success.is_some()));
+    shutdown.request();
+    assert!(!crate::drain(&next, tasks, shutdown).await);
+    receiver.abort();
+}
+
 async fn pending(pool: &PgPool) -> Vec<u8> {
     sqlx::query_scalar("SELECT pending FROM audit_export_destinations")
         .fetch_one(pool)
@@ -714,7 +828,7 @@ async fn byte_bound_resumes_at_the_first_unpacked_record() {
     let dir = tempfile::tempdir().unwrap();
     // A short UTF-8 field can take many more bytes after JSON encoding.
     let t = "\u{1}".repeat(256);
-    let (url, mut received, receiver) = batch_receiver(0).await;
+    let (url, mut received, receiver) = batch_receiver(0, None).await;
     let cfg = config(dir.path(), &url, "otlp", &t).await;
     let slot = &cfg.destinations[0];
     assert!(!prepare(&pool, slot, &slot.definition).await.unwrap());
@@ -934,6 +1048,7 @@ fn recorded_console_keys_are_listed() {
 
 async fn batch_receiver(
     rejected: i64,
+    hold: Option<Arc<tokio::sync::Notify>>,
 ) -> (
     String,
     tokio::sync::mpsc::Receiver<axum::body::Bytes>,
@@ -948,8 +1063,12 @@ async fn batch_receiver(
         "/",
         axum::routing::post(move |body: axum::body::Bytes| {
             let sent = sent.clone();
+            let hold = hold.clone();
             async move {
                 sent.try_send(body).unwrap();
+                if let Some(hold) = hold {
+                    hold.notified().await;
+                }
                 let reply = if rejected > 0 {
                     json!({"partialSuccess":{"rejectedLogRecords":rejected.to_string()}})
                 } else {
@@ -1002,7 +1121,7 @@ fn log_records(bytes: &[u8]) -> Vec<Value> {
 async fn rejecting_every_record_does_not_starve_the_remaining_events() {
     let Some(pool) = database().await else { return };
     let dir = tempfile::tempdir().unwrap();
-    let (url, mut received, receiver) = batch_receiver(999).await;
+    let (url, mut received, receiver) = batch_receiver(999, None).await;
     let tenant = unique();
     let cfg = config(dir.path(), &url, "otlp", &tenant).await;
     let slot = &cfg.destinations[0];
@@ -1057,7 +1176,7 @@ async fn rejecting_every_record_does_not_starve_the_remaining_events() {
 async fn one_rejection_per_batch_resets_the_pause_but_preserves_failure() {
     let Some(pool) = database().await else { return };
     let dir = tempfile::tempdir().unwrap();
-    let (url, mut received, receiver) = batch_receiver(1).await;
+    let (url, mut received, receiver) = batch_receiver(1, None).await;
     let tenant = unique();
     let cfg = config(dir.path(), &url, "otlp", &tenant).await;
     let slot = &cfg.destinations[0];

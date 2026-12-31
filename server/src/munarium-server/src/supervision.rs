@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::task::JoinSet;
 
-type PlaneExit = (&'static str, Result<(), String>);
+pub(crate) type PlaneExit = (&'static str, Result<(), String>);
 
 /// Returns true on an unexpected plane exit, panic, or failed drain. The caller
 /// maps that to process exit 1 so its supervisor can restart the whole service.

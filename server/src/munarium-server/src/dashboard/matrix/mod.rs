@@ -82,7 +82,7 @@ impl<'a> MatrixPage<'a> {
     ) -> Result<Self, Response> {
         Ok(Self {
             admin: super::admin_auth(state, headers).await?,
-            client: state.matrix_management.as_ref(),
+            client: state.matrix.management.as_ref(),
             request_id: crate::middleware::new_request_id(),
             path,
             active,

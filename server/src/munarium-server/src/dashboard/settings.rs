@@ -177,7 +177,7 @@ pub(super) fn opt_out(text: &str) -> String {
 }
 
 async fn matrix(state: &AppState, admin: &AdminCtx) -> String {
-    let Some(client) = &state.matrix_management else {
+    let Some(client) = &state.matrix.management else {
         return matrix_failure(&Error::NotConfigured("MUNARIUM_MATRIX_BASE_URL"));
     };
     let id = uuid::Uuid::new_v4().to_string();

@@ -72,6 +72,23 @@ The system is four layers plus one cross-cutting gateway. Each layer scales by a
 
 **Design tenets.** The model proposes; the mesh disposes — governance is a property of the command path, never an API to call or skip. Retrieval answers carry provenance (document ids, content hashes, index version and event watermark). Source storage keeps the current bytes per tenant and logical path; a changed re-upload replaces them. Retained index versions preserve chunk text and source hashes for historical retrieval, while ledger `as_of_seq` pins facts. Retirement reclaims chunks for inactive versions beyond the newest configured count; collection retirement keeps the semantic index and prior rollback index named by an inference binding. A retired version cannot be rebuilt from current sources if their bytes have changed; retain the matching source revisions or backups when reconstruction is required. No proprietary service is required in the path — every managed cloud service is a substitution at a protocol seam, never a dependency.
 
+### Starting and stopping a replica
+
+[AppState::build](../../src/munarium-server/src/state.rs) constructs the
+ledger, document stores, extraction, Matrix and retrieval handles in dependency
+order. A subsystem starts its background work through the instance's
+[worker owner](../../src/munarium-server/src/lifecycle.rs) as soon as its
+inputs are available. A loop that needs the whole state holds a weak reference
+between iterations. The REST and ops readiness handlers use just the pool,
+drain flag and datastore readiness.
+
+[Listener startup](../../src/munarium-server/src/main.rs) binds REST, optional
+direct gRPC and then ops. A failed required bind stops earlier workers and
+listeners. An unavailable ops port still allows serving. On a stop request
+or unexpected plane exit, the listeners and optional job builder drain
+concurrently. Background tasks stop at the end of that drain without a second
+grace period.
+
 ---
 
 ## 3. Rust Workspace
