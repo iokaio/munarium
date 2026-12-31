@@ -787,3 +787,96 @@ Related guides: [Observability](../observability.md), [Clustering](../ops/cluste
 [Managing keys and secrets](managing-key-and-secrets.md),
 [Deployment](../ops/deployment-runbook.md), [REST reference](../api/rest.md) and
 [Server configuration](../../README.md#configuration-env-vars).
+
+## 13. Run a named Server workload
+
+Use [capacity.py](../../tools/capacity.py) from the repository root with
+Python 3.10 or later. The [workload file](../../tools/capacity.json) fixes the
+seed, sizes, duration per phase and objectives. Choose `smoke` for a functional
+check. Reserve `small`, `medium` and `large` for an isolated, quiet machine with
+an optimized build. The [first scale target](../../../docs/roadmap/scaling.md#decisions-needed)
+defines what those runs test.
+
+Use a disposable, single-replica PostgreSQL Server you own with its PostgreSQL
+source store, static authentication, capability signing and
+`MUNARIUM_TOKEN_REVOCATION_CHECK=true`. Run the client on the Server host in
+the same network namespace. It starts a temporary Ollama stand-in on loopback
+and registers only that endpoint for the answer. No model, model key, Matrix
+or Lens is needed. Keep the ops listener private. Both URLs default to
+loopback-only access. For a named HTTPS listener supply its exact hostname
+again with `--allow-host`. Use a trusted certificate. No redirects are followed.
+
+Supply a private JSON array via `CAPACITY_CREDENTIALS` or `--credentials FILE`.
+Each object has two string fields, `rw` and `mgmt`, holding the static tokens of
+one fresh tenant. Put the busy tenant first. Use one pair per tenant, with
+a second pair for the foreign read check on the single-tenant workload.
+Smoke needs two pairs. Keep the file outside the checkout. Set the shell
+variables below to the deployed binary's SHA-256, available CPU count and
+memory in MiB. Supply the actual PostgreSQL major version and initial cache
+state. These are operator inputs. The runner reads the Server version, live
+limit values, admission capacities and pool ceiling independently.
+
+```sh
+python server/tools/capacity.py smoke --target http://127.0.0.1:8080 \
+  --ops http://127.0.0.1:9090 --server-sha256 "$SERVER_SHA256" \
+  --cpus "$CPUS" --memory-mib "$MEMORY_MIB" --postgres 16 --cache cold \
+  --output smoke.json
+```
+
+Choose a new output path for each run. The runner creates fresh names, uploads
+fictional documents, checks chunk counts before approving each verified cutover
+and leaves the durable records for inspection. It closes its own connections
+and stand-in. Dispose of the isolated deployment when finished. There is no
+collection delete API. Never point a later application at a fixture runbook.
+
+### Read a receipt
+
+- Check `state`, `stage`, `checks` and `objectives` first. Exit 0 means complete,
+  1 means a failed check, missed objective or run error, 3 means interrupted or
+  incomplete. Invalid arguments or an existing output path give 2. A running
+  file left by an abrupt stop provides no result. Smoke has no objectives.
+- Compare `phase` and `tenant` in `raw`. A small tenant runs alone at one
+  retrieval per second, then at that rate alongside the busy tenant. Each
+  second in the mixed phase offers one slot per small tenant and the rest to
+  the busy tenant. Compare the p95 of each neighbor with its own baseline.
+  The mixed phase supplies the model-free p95 and p99 objectives. The error
+  fraction covers all started load retrievals, including timeouts.
+- Each deadline is fixed before waiting. A start at least one interval late
+  counts as `not_started`. The driver records `delay_ms` separately from
+  request time. `offered` includes these misses. `started` splits into
+  `completed`, `refused` (typed 503 `overloaded`), `failed` and `timed_out`.
+  No overload observed leaves the typed-refusal objective unmeasured.
+  Goodput divides correct work by elapsed seconds including drain time.
+- As in [frozen evaluation](frozen-evaluation.md), keep the raw outcomes,
+  canonical JSON hashes and exclusive output. Check `id` by removing it and
+  hashing the sorted UTF-8 object with compact separators. The workload file
+  hash normalizes CRLF to LF. The dataset hash covers the ordered document
+  ordinals, collection slots and content hashes, independent of the run prefix.
+  This separate schema adds generator delay, typed outcomes and p99. Nearest
+  rank uses correct work only. Below 2, 20 or 100 samples respectively, p50,
+  p95 or p99 is null and any dependent objective is `not measured`. This
+  receipt cannot substitute for a frozen qualification bundle.
+- `overlap` counts completed retrievals intersecting the synchronous rebuild
+  request. Freshness runs from the extra upload to finding its passage after
+  automated approval. An explicit earlier index must still return identical
+  passages. The driver also checks foreign and restricted collection reads,
+  revocation, ledger growth and pinned history, and hit provenance. Any failed
+  assertion fails the run. `answer.server_and_transport_ms` subtracts stand-in
+  processing time from round trip and still includes transport and client
+  overhead. It has no objective.
+- Match captured request IDs, users and statuses to paged audit reports with
+  a ten-second drain allowance per batch. Report reads used for this check
+  and overload before capture are excluded. Rising dropped or failed-insert
+  counters also fail the check. Keep the replica isolated to attribute them.
+
+### Capacity signals still needed
+
+The inventory below distinguishes exposed data from missing measurements.
+The source counts in the workload file describe future Matrix inputs only.
+The runner uploads documents directly and records Matrix as `not measured`.
+
+| Product | Existing observations | Missing or limited |
+|---|---|---|
+| Server | [Process metrics](#process-metrics-live-per-replica) include `munarium_admission_slots_in_use`, `munarium_admission_shed_total`, `munarium_db_pool_idle`, `munarium_index_build_oldest_pending_seconds`, `munarium_pg_index_build_goodput_chunks_total` when enabled, and `munarium_http_request_duration_seconds`. [Reports](../api/rest.md) include `/v1/reports/budgets` for held and settled tokens. | Pool acquisition wait, database I/O and lock waits need separate instrumentation. HTTP timing includes other work. Recall needs labels. Extraction hits do not give cache residency or hydration time. Staging and retained bytes and reservation wait pressure lack dedicated series. |
+| Matrix | [Management reports](../../../matrix/src/munarium-matrix-server/src/management.rs) expose `/v1/reports/queues` (state, count, oldest_age_seconds), `/v1/jobs` (kind, state, attempts, age_seconds), `/v1/reports/sync-runs` (records_read, records_excluded, watermark, refusal), `/v1/reports/refusals` and `/v1/reports/checkpoints` (updated_at, event_position). | Derive active and completed work by kind from job pages and checkpoint age from timestamps. Attempts and refusals give partial retry and throttle evidence. No uniform source-head lag, store/source connection pressure, bytes per pass or coverage fraction. |
+| Lens | [Admission](../../../lens/src/admission.rs) bounds running and queued work. [Responses](../../../lens/src/lib.rs) expose stage on `overloaded` and `usage.total_tokens`. Count request items at the caller. | Queue depth and running counts by stage, separate queue expiry, tokenization and execution durations, execution batch sizes, model load time, process and device memory and device utilization lack dedicated series. |
