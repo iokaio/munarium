@@ -1394,6 +1394,7 @@ no evidence rows appear here.
 | RevokeToken | ServerApiRequest | ServerApiResponse | POST /v1/access-tokens/{jti}/revoke |
 | ListAnswerFeedback | ServerApiRequest | ServerApiResponse | GET /v1/answer-feedback |
 | CreateAnswerFeedback | ServerApiRequest | ServerApiResponse | POST /v1/answer-feedback |
+| ManageApplicationGrants | ServerApiRequest | ServerApiResponse | POST /v1/application-grants |
 | ExchangeApplicationKey | ServerApiRequest | ServerApiResponse | POST /v1/application-tokens |
 | ManageApplication | ServerApiRequest | ServerApiResponse | POST /v1/applications |
 | TraceAnswer | ServerApiRequest | ServerApiResponse | GET /v1/audit/sessions/{session_id}/turns/{ordinal} |

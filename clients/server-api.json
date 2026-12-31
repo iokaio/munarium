@@ -186,6 +186,14 @@
       "streaming": false
     },
     {
+      "name": "manage_application_grants",
+      "rpc": "ManageApplicationGrants",
+      "method": "POST",
+      "path": "/v1/application-grants",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "exchange_application_key",
       "rpc": "ExchangeApplicationKey",
       "method": "POST",

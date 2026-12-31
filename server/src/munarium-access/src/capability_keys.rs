@@ -112,14 +112,20 @@ impl CapabilityKeys {
                 validation.leeway = 0;
                 let claims: AccessClaims =
                     signed.claims(key, validation).map_err(|e| refusal(&e))?;
-                if !claims.jti.starts_with("app-") && !claims.jti.starts_with("ed-") {
+                if !claims.jti.starts_with("app-")
+                    && !claims.jti.starts_with("grant-")
+                    && !claims.jti.starts_with("ed-")
+                {
                     return Err(invalid());
                 }
                 Ok(claims)
             }
             Algorithm::HS256 if signed.key_id().is_none() => {
                 let claims = super::verify(legacy.ok_or_else(invalid)?, token)?;
-                if claims.jti.starts_with("app-") || claims.jti.starts_with("ed-") {
+                if claims.jti.starts_with("app-")
+                    || claims.jti.starts_with("grant-")
+                    || claims.jti.starts_with("ed-")
+                {
                     return Err(invalid());
                 }
                 Ok(claims)
@@ -143,6 +149,31 @@ mod tests {
             CapabilityKeys::parse(&input.to_string()).unwrap(),
             pair.public_key().as_ref().to_vec(),
         )
+    }
+
+    #[test]
+    fn grant_ids_require_ed25519() {
+        let (keys, _) = fixture("grant-signing");
+        let secret = [42; 32];
+        let claims = crate::prepare_claims(
+            "principal",
+            "tenant",
+            1,
+            vec![],
+            vec!["query".into()],
+            Some(vec![]),
+            None,
+            60,
+            "grant-test".into(),
+        )
+        .unwrap();
+        let issued = keys.sign(&claims).unwrap();
+        let legacy = crate::mint(&secret, &claims).unwrap();
+        let outcomes = (
+            keys.verify(Some(&secret), &issued).is_ok(),
+            keys.verify(Some(&secret), &legacy).is_ok(),
+        );
+        assert_eq!(outcomes, (true, false));
     }
 
     #[test]

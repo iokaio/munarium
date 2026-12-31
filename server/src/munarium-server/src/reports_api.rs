@@ -1393,7 +1393,7 @@ pub async fn op_revoke_token(
         jti: jti.clone(),
         revoked: true,
         revocation_check_enabled: state.config.token_revocation_check
-            || jti.starts_with("app-")
+            || crate::applications::is_application_token(&jti)
             || jti.starts_with("ed-"),
     })
 }

@@ -287,12 +287,13 @@ async fn every_registered_operation_has_its_own_body_rule() {
 }
 
 #[tokio::test]
-async fn only_key_exchange_uses_the_public_allowance() {
+async fn application_key_routes_use_the_public_allowance() {
     use crate::body_budget::PUBLIC;
     let state = state_with(4, 0, 0, static_auth()).await;
     let app = Router::new()
         .route("/v1/applications", post(|| async { "registered" }))
         .route("/v1/application-tokens", post(|| async { "exchange" }))
+        .route("/v1/application-grants", post(|| async { "grants" }))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::middleware::capture,
@@ -302,6 +303,8 @@ async fn only_key_exchange_uses_the_public_allowance() {
         ("/v1/applications", "m", PUBLIC, 200),
         ("/v1/application-tokens", "application-key", PUBLIC, 200),
         ("/v1/application-tokens", "application-key", PUBLIC + 1, 413),
+        ("/v1/application-grants", "application-key", PUBLIC, 200),
+        ("/v1/application-grants", "application-key", PUBLIC + 1, 413),
     ] {
         let body = if status == 200 {
             Body::from(vec![0u8; len])

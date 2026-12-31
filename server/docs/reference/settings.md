@@ -52,6 +52,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_REQUIRE_UID` | boolean | true | no | yes | Requires an asserted user ID on authenticated data-plane requests. |
 | `MUNARIUM_TOKEN_TTL_SECS` | seconds | 3600 | no | yes | Default lifetime of a newly issued capability token. |
 | `MUNARIUM_TOKEN_REVOCATION_CHECK` | boolean | true | no | yes | Checks HS256 revocation in PostgreSQL. Ed25519 checks are mandatory. |
+| `MUNARIUM_GRANT_POLICY_FILE` | file path | unset | no | yes | JSON tenant grant rules, issuer bindings and service identities. See the application credential guide. |
 | `MUNARIUM_TOKEN_ED25519` | credential | unset | yes | yes | JSON capability signing and verification keys. See the application credential guide. |
 | `MUNARIUM_TOKEN_ED25519_FILE` | file path | unset | no | yes | File containing the Ed25519 key bundle when the inline setting is absent. |
 | `MUNARIUM_STATIC_TOKENS` | token list | unset | yes | yes | Comma-separated static credentials in token:tenant:role form. |

@@ -73,6 +73,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn create_answer_feedback(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/answer-feedback", "application/json").await
     }
+    async fn manage_application_grants(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/application-grants", "application/json").await
+    }
     async fn exchange_application_key(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/application-tokens", "application/json").await
     }
@@ -523,6 +526,7 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "RevokeToken" => Some(("POST", "/v1/access-tokens/{jti}/revoke")),
         "ListAnswerFeedback" => Some(("GET", "/v1/answer-feedback")),
         "CreateAnswerFeedback" => Some(("POST", "/v1/answer-feedback")),
+        "ManageApplicationGrants" => Some(("POST", "/v1/application-grants")),
         "ExchangeApplicationKey" => Some(("POST", "/v1/application-tokens")),
         "ManageApplication" => Some(("POST", "/v1/applications")),
         "TraceAnswer" => Some(("GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}")),

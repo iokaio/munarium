@@ -31,6 +31,7 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     ("provider-error", None),
     ("storage-error", None),
     ("datastore-unavailable", Some((false, "retry_later"))),
+    ("issuer-keys-unavailable", Some((false, "retry_later"))),
     // A fleet block clears only after an ART2 repair: no automated action.
     ("artifact-blocked", None),
     ("extraction-deferred", Some((false, "retry_later"))),

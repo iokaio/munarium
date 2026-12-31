@@ -45,6 +45,12 @@ pub(crate) struct Claims {
     pub(crate) sub: String,
     #[serde(rename = "iat")]
     issued_at: i64,
+    #[serde(default)]
+    exp: serde_json::Value,
+    #[serde(default)]
+    aud: serde_json::Value,
+    #[serde(default)]
+    pub(crate) jti: serde_json::Value,
     pub(crate) nonce: Option<String>,
     azp: Option<String>,
     #[serde(rename = "nbf")]
@@ -64,6 +70,16 @@ pub(crate) struct Claims {
 }
 
 impl Claims {
+    pub(crate) fn check_grant_clock(&self, now: i64) -> Result<(), Refusal> {
+        if self.exp.as_i64().is_none_or(|exp| exp <= now) {
+            return Err(Refusal::Expired);
+        }
+        if !(now - 600..=now + 60).contains(&self.issued_at) {
+            return Err(Refusal::Age);
+        }
+        Ok(())
+    }
+
     /// Only mapping inputs and the existing display label survive exchange.
     pub(crate) fn mapping_inputs(&self, audience: &str) -> serde_json::Value {
         serde_json::json!({"iss":self.iss,"aud":audience,"sub":self.sub,"name":self.display(),
@@ -100,6 +116,7 @@ pub(crate) enum Refusal {
     Audience,
     Algorithm,
     Expired,
+    Age,
     UnknownKey,
     KeysUnavailable,
 }
@@ -112,6 +129,7 @@ impl Refusal {
             Self::Audience => "wrong_audience",
             Self::Algorithm => "wrong_algorithm",
             Self::Expired => "token_expired",
+            Self::Age => "token_age",
             Self::UnknownKey => "unknown_key",
             Self::KeysUnavailable => "issuer_keys_unavailable",
         }
@@ -215,6 +233,12 @@ impl Verifier {
     }
 
     pub(crate) fn enable_direct(&mut self) -> Result<(), String> {
+        self.require_secure_transport()?;
+        self.direct_discovery = Some(Mutex::default());
+        Ok(())
+    }
+
+    pub(crate) fn require_secure_transport(&self) -> Result<(), String> {
         let url = check_url(&self.outbound, "MUNARIUM_CONSOLE_OIDC_ISSUER", &self.issuer)?;
         if url.scheme() != "https" && !loopback(&url) {
             return Err(
@@ -227,7 +251,6 @@ impl Verifier {
         }) {
             return Err("MUNARIUM_CONSOLE_OIDC_JWKS_URL requires HTTPS for this issuer".into());
         }
-        self.direct_discovery = Some(Mutex::default());
         Ok(())
     }
 
@@ -260,7 +283,7 @@ impl Verifier {
         Ok((discovery, keys))
     }
 
-    async fn fetch_keys(&self) -> Result<JwkSet, Refusal> {
+    async fn fetch_keys(&self, grant: bool) -> Result<JwkSet, Refusal> {
         let url = match &self.jwks_url {
             Some(url) => url.clone(),
             None if self.direct_discovery.is_some() => {
@@ -271,6 +294,9 @@ impl Verifier {
             }
             None => self.discovery().await?.1,
         };
+        if grant && url.scheme() != "https" && !loopback(&url) {
+            return Err(Refusal::KeysUnavailable);
+        }
         let keys: JwkSet = self.fetch(url.clone()).await?;
         if !(1..=64).contains(&keys.keys.len()) || keys.keys.iter().any(names_unknown_algorithm) {
             return Err(Refusal::KeysUnavailable);
@@ -294,7 +320,7 @@ impl Verifier {
             .is_none();
         if (stale || unknown) && cache.attempted.is_none_or(|at| at.elapsed() >= RETRY) {
             cache.attempted = Some(Instant::now());
-            match self.fetch_keys().await {
+            match self.fetch_keys(false).await {
                 Ok(keys) => {
                     cache.keys = Some(keys);
                     cache.loaded = Some(Instant::now());
@@ -308,13 +334,22 @@ impl Verifier {
             return Err(Refusal::KeysUnavailable);
         }
         let keys = cache.keys.as_ref().ok_or(Refusal::KeysUnavailable)?;
+        Self::matching_key(keys, kid, alg, self.direct_discovery.is_some())
+    }
+
+    fn matching_key(
+        keys: &JwkSet,
+        kid: &str,
+        alg: Algorithm,
+        precise: bool,
+    ) -> Result<DecodingKey, Refusal> {
         let mut matching = keys
             .keys
             .iter()
             .filter(|jwk| jwk.common.key_id.as_deref() == Some(kid));
         let key = matching.next().ok_or(Refusal::UnknownKey)?;
         if !key_fits(key, alg) {
-            return Err(if self.direct_discovery.is_some() {
+            return Err(if precise {
                 Refusal::Algorithm
             } else {
                 Refusal::Invalid
@@ -327,6 +362,16 @@ impl Verifier {
     }
 
     pub(crate) async fn verify(&self, token: &str) -> Result<Claims, Refusal> {
+        self.verify_token(token, false).await
+    }
+
+    /// Each new delegation, including a renewal, requires a working issuer.
+    /// Existing grants are checked against shared state without network IO.
+    pub(crate) async fn verify_grant(&self, token: &str) -> Result<Claims, Refusal> {
+        self.verify_token(token, true).await
+    }
+
+    async fn verify_token(&self, token: &str, grant: bool) -> Result<Claims, Refusal> {
         if token.len() > MAX_TOKEN {
             return Err(Refusal::Invalid);
         }
@@ -334,7 +379,7 @@ impl Verifier {
             tracing::error!("another token signature provider is installed in this process");
             return Err(Refusal::KeysUnavailable);
         }
-        let direct = self.direct_discovery.is_some();
+        let direct = grant || self.direct_discovery.is_some();
         let algorithm_error = if direct {
             Refusal::Algorithm
         } else {
@@ -349,7 +394,12 @@ impl Verifier {
             .key_id()
             .filter(|kid| !kid.is_empty())
             .ok_or(Refusal::Invalid)?;
-        let key = self.key(kid, alg).await?;
+        let key = if grant {
+            let keys = self.fetch_keys(true).await?;
+            Self::matching_key(&keys, kid, alg, true)?
+        } else {
+            self.key(kid, alg).await?
+        };
         let mut validation = Validation::new(alg);
         validation.set_issuer(&[&self.issuer]);
         validation.set_audience(&[&self.audience]);
@@ -370,6 +420,20 @@ impl Verifier {
             || claims.azp.as_ref().is_some_and(|azp| azp != &self.audience)
         {
             return Err(Refusal::Invalid);
+        }
+        if grant {
+            let audience = claims.aud.as_str().or_else(|| {
+                let list = claims.aud.as_array()?;
+                if list.len() == 1 {
+                    list[0].as_str()
+                } else {
+                    None
+                }
+            });
+            if audience != Some(self.audience.as_str()) {
+                return Err(Refusal::Audience);
+            }
+            claims.check_grant_clock(chrono::Utc::now().timestamp())?;
         }
         Ok(claims)
     }
@@ -563,6 +627,97 @@ pub(crate) mod tests {
             )
             .unwrap()
         }
+    }
+
+    #[tokio::test]
+    async fn delegated_proof_checks_use_the_issuer_and_clock() {
+        let issuer = Issuer::start().await;
+        let verifier = issuer.verifier(None);
+        let now = chrono::Utc::now().timestamp();
+        let mut baseline = issuer.claims("alice");
+        baseline["jti"] = json!("assertion-1");
+        let proof = issuer.sign(&baseline, "issuer-key");
+        let mut actual = Vec::new();
+        let mut expected = Vec::new();
+        for (name, field, value, key, result) in [
+            ("valid", "iat", json!(now), "issuer-key", None),
+            (
+                "expired",
+                "exp",
+                json!(now - 1),
+                "issuer-key",
+                Some("token_expired"),
+            ),
+            (
+                "old",
+                "iat",
+                json!(now - 601),
+                "issuer-key",
+                Some("token_age"),
+            ),
+            (
+                "future",
+                "iat",
+                json!(now + 120),
+                "issuer-key",
+                Some("token_age"),
+            ),
+            (
+                "issuer",
+                "iss",
+                json!("https://other.example"),
+                "issuer-key",
+                Some("wrong_issuer"),
+            ),
+            (
+                "audience",
+                "aud",
+                json!("other"),
+                "issuer-key",
+                Some("wrong_audience"),
+            ),
+            (
+                "additional audience",
+                "aud",
+                json!(["console-test", "other"]),
+                "issuer-key",
+                Some("wrong_audience"),
+            ),
+            (
+                "authorized party",
+                "azp",
+                json!("other"),
+                "issuer-key",
+                Some("token_invalid"),
+            ),
+            (
+                "unknown key",
+                "iat",
+                json!(now),
+                "other",
+                Some("unknown_key"),
+            ),
+        ] {
+            let mut claims = baseline.clone();
+            claims[field] = value;
+            let signed = issuer.sign(&claims, key);
+            let outcome = verifier.verify_grant(&signed).await.err().map(|e| e.code());
+            actual.push((name, outcome));
+            expected.push((name, result));
+        }
+        let mut wrong_key = issuer.keys.clone();
+        wrong_key["keys"][0]["alg"] = json!("ES256");
+        let (url, _server) = serve_keys(wrong_key).await;
+        let mismatch = issuer.verifier(Some(url)).verify_grant(&proof).await;
+        actual.push(("algorithm", mismatch.err().map(|e| e.code())));
+        expected.push(("algorithm", Some("wrong_algorithm")));
+        drop(issuer);
+        actual.push((
+            "outage",
+            verifier.verify_grant(&proof).await.err().map(|e| e.code()),
+        ));
+        expected.push(("outage", Some("issuer_keys_unavailable")));
+        assert_eq!(actual, expected);
     }
 
     #[tokio::test]

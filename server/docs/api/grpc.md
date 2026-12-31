@@ -21,10 +21,12 @@ See [admission](../ops/admission.md) for the shared process budget.
 ## Services
 
 For [application credentials](../guides/application-credentials.md),
-`ServerApiService.ManageApplication` takes management authorization and
-`ExchangeApplicationKey` takes the application key in bearer metadata.
-The latter needs no `munarium-uid`. Both use the same JSON, operation IDs,
-receipts and refusal slugs as REST.
+`ServerApiService.ManageApplication` takes management authorization.
+`ExchangeApplicationKey` and `ManageApplicationGrants` take the application
+key in bearer metadata and need no `munarium-uid`. Both use the small
+64 KiB frame limit. For a user, pass the identity token only in the
+exchange body's `grant.identity_token` field. The three methods use the same
+JSON, operation IDs, receipts and refusal slugs as REST.
 
 Optional monetary accounting is available through `ServerApiService`:
 `MonetaryPrices`, `AddMonetaryPrice`, `AddMonetaryObservation`, and

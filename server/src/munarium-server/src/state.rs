@@ -166,6 +166,7 @@ async fn store_ready(pool: Option<&sqlx::PgPool>) -> bool {
 }
 
 pub struct AppState {
+    pub(crate) grant_policies: std::sync::OnceLock<crate::applications::Policies>,
     pub(crate) workers: crate::lifecycle::Workers,
     pub config: Config,
     pub installation: crate::recovery_epoch::Installation,
@@ -1087,8 +1088,16 @@ impl AppState {
             }
         };
         let mcp = crate::mcp::McpRuntime::new(mcp, admission.ordinary());
+        let grant_policies = crate::applications::Policies::load(&config.outbound)
+            .map_err(KernelError::InvalidInput)?;
         let ledger = Ledger::initialize(&config).await?;
         let stores = &ledger.stores;
+        if let Some(policies) = &grant_policies {
+            let pool = ledger.pg_pool().ok_or_else(|| {
+                KernelError::InvalidInput("application grant policies require PostgreSQL".into())
+            })?;
+            policies.activate(pool).await?;
+        }
         let platform = ledger.open_platform(&config).await?;
         let workers = crate::lifecycle::Workers::default();
         let interactions_tx = crate::interactions::spawn_writer(
@@ -1158,6 +1167,9 @@ impl AppState {
         let retrieval =
             Retrieval::initialize(datastore_capabilities, stores, &config, &workers, &metrics);
         let state = Arc::new(Self {
+            grant_policies: grant_policies
+                .map(std::sync::OnceLock::from)
+                .unwrap_or_default(),
             workers,
             installation,
             platform,
@@ -1750,7 +1762,7 @@ impl AppState {
     pub async fn check_revocation(&self, access: &munarium_access::AccessCtx) -> Result<()> {
         let tenant_id = &access.tenant_id;
         let jti = &access.jti;
-        if jti.starts_with("app-") {
+        if crate::applications::is_application_token(jti) {
             return crate::applications::check_live(self, access).await;
         }
         if !self.config.token_revocation_check && !jti.starts_with("ed-") {

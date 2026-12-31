@@ -33,6 +33,11 @@
   before using this option. Older servers may ignore new turn fields.
 
 - The complete Server API clients for Rust, Python, .NET and Java add
+  [read grants](../server/docs/guides/application-credentials.md#read-grants-for-a-user-or-a-scheduled-service)
+  on REST and gRPC. Exchange an application key for user or service access.
+  Use `ManageApplicationGrants` to list, reconcile and revoke the application's grants.
+
+- The complete Server API clients for Rust, Python, .NET and Java add
   [application administration and key exchange](../server/docs/guides/application-credentials.md)
   on REST and gRPC. Replaying an operation returns a receipt without the key or token.
 

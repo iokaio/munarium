@@ -45,6 +45,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.1 (unreleased)
 
+- [Issue read grants](docs/guides/application-credentials.md#read-grants-for-a-user-or-a-scheduled-service)
+  for signed-in users and scheduled services. Applications can list and
+  revoke their own grants. Upgrade all replicas through migration 0121
+  before configuring tenant rules. Issued grants expire within 15 minutes
+  and require current authority on every use.
+
 - [Register applications](docs/guides/application-credentials.md), rotate expiring
   keys, exchange them for scoped Ed25519 capabilities and revoke credentials on
   every replica. Migration 0109 adds registration, audit and reconciliation rows.

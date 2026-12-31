@@ -262,7 +262,9 @@ async fn insert(
         "INSERT INTO interactions
            (tenant_id, id, uid, session_id, request_id, plane, method,
             runbook_ref, collection_ids, token_jti, request, response,
-            status, latency_ms, instance_id, route_template) ",
+            status, latency_ms, instance_id, route_template, application_id, grant_subject)
+         SELECT r.*, a.application_id, coalesce(a.grant_subject, a.application_id)
+         FROM (",
     );
     query.push_values(rows, |mut b, rec| {
         b.push_bind(&rec.tenant_id)
@@ -282,6 +284,13 @@ async fn insert(
             .push_bind(instance_id)
             .push_bind(&rec.route_template);
     });
+    query.push(
+        ") AS r(tenant_id, id, uid, session_id, request_id, plane, method,
+                runbook_ref, collection_ids, token_jti, request, response,
+                status, latency_ms, instance_id, route_template)
+         LEFT JOIN access_tokens a
+           ON a.tenant_id = r.tenant_id AND a.jti = r.token_jti AND a.uid = r.uid",
+    );
     query.build().execute(pool).await?;
     Ok(())
 }

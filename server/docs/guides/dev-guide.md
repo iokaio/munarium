@@ -14294,6 +14294,7 @@ the problem slugs.
 | `/v1.2/vocabulary-settings` | GET · PUT | vocabulary | rest.md |
 | `/v1/applications` | POST | access-tokens | [Application credentials](application-credentials.md) |
 | `/v1/application-tokens` | POST | access-tokens | [Application credentials](application-credentials.md) |
+| `/v1/application-grants` | POST | access-tokens | [Read grants](application-credentials.md#list-reconcile-and-revoke) |
 | `/v1/access-tokens` | GET · POST | access-tokens | §20 |
 | `/v1/access-tokens/{jti}/revoke` | POST | access-tokens | §20 |
 | `/v1/reviews` | GET | review | rest.md |

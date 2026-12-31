@@ -98,7 +98,7 @@ same names (`"true"`/`"false"` and the action string):
 | Slug | `retryable` | `retry_action` | Meaning |
 |---|---|---|---|
 | `overloaded` | `true` | `repeat` | Shed at admission before any handler ran. The identical request may be repeated after `Retry-After`. A large request can also be shed when its buffer reservation would exceed the process memory budget. |
-| `rate-limited`, `daily-cap-reached`, `extraction-deferred`, `run-locked`, `datastore-unavailable`, `inference-stage-unavailable`, `mcp-audit-unavailable`, `mcp-allowance-exhausted`, `mcp-accounting-unavailable` | `false` | `retry_later` | Wait for the limiting condition to clear. Repeat only a safe read or a request under a documented idempotency key. Otherwise decide again later. |
+| `rate-limited`, `daily-cap-reached`, `extraction-deferred`, `run-locked`, `datastore-unavailable`, `issuer-keys-unavailable`, `inference-stage-unavailable`, `mcp-audit-unavailable`, `mcp-allowance-exhausted`, `mcp-accounting-unavailable` | `false` | `retry_later` | Wait for the limiting condition to clear. Repeat only a safe read or a request under a documented idempotency key. Otherwise decide again later. |
 | `head-conflict`, `inference-not-qualified` | `false` | `reread` | Read the current head (or the collection's inference state) and make a fresh decision. Never replay the stale request. |
 | `command-unresolved` | `false` | `inspect_outcome` | The guarded command's outcome is unknown. Inspect it ([guarded command recovery](../ops/command-recovery.md)) before explicitly authorizing a new key. Never replay automatically. |
 
@@ -179,6 +179,7 @@ overload from other failures.
 | `uid-mismatch`<a id="problem-uid-mismatch"></a> | 403 | `PERMISSION_DENIED` | the asserted uid differs from the capability token's `sub` claim. |
 | `token-expired`<a id="problem-token-expired"></a> | 401 | `UNAUTHENTICATED` | The verified token, key or registration has expired. HS256 retains 30 seconds of leeway. |
 | `token-revoked`<a id="problem-token-revoked"></a> | 401 | `UNAUTHENTICATED` | The token, key or application is revoked. Only HS256 can opt out of revocation checks. |
+| `issuer-keys-unavailable`<a id="problem-issuer-keys-unavailable"></a> | 503 | `UNAVAILABLE` | The [grant exchange](../guides/application-credentials.md) could not verify the issuer's current keys. Check for an existing receipt by operation ID. A new grant requires fresh proof. |
 | `application-suspended`<a id="problem-application-suspended"></a> | 401 | `UNAUTHENTICATED` | The verified credential belongs to a suspended application. An unknown or incorrect credential receives only `unauthenticated`. |
 | `scope-missing`<a id="problem-scope-missing"></a> | 403 | `PERMISSION_DENIED` | the capability token lacks the scope the endpoint requires (`review` for the review queue, `query` for sessions, turns and answer feedback, `vocabulary` for proposals, `ingest` for file ingestion, `findings` for filing findings, `evidence` for the evidence plane). |
 | `override-not-allowed`<a id="problem-override-not-allowed"></a> | 403 | `PERMISSION_DENIED` | an API model override named a provider the runbook's `models.allowOverrides` policy does not permit. |

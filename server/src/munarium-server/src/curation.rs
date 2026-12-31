@@ -245,6 +245,9 @@ async fn create(
         Submission::Vocabulary(_) => SCOPE_VOCABULARY,
     };
     let access = caller(state, &headers, &uid, scope).await?;
+    if access.jti.starts_with("grant-") {
+        return Err(KernelError::Forbidden("a read grant cannot submit feedback".into()).into());
+    }
     let key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())

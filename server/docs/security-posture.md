@@ -75,9 +75,17 @@ different user without detection.
 `POST /v1/access-tokens` (callable **only** with a static `mgmt`-role token)
 mints an Ed25519 JWT when a signing key is configured and otherwise uses HS256.
 [Registered applications](guides/application-credentials.md) use an expiring
-key for exchange only. Their tokens always require Ed25519 and a live
-PostgreSQL registration. The application ID supplies the subject. No caller
-can select a user to represent. The capability claims have this shape.
+key for exchange and grant management. Their tokens always require Ed25519
+and a live PostgreSQL registration. The default subject is the application.
+A separate user registration requires a fresh, single-use assertion for
+this Server from a tenant-configured issuer. The signed subject and groups
+are the source of user authority at exchange. Server makes no directory
+query. Changes at the issuer alone can take up to the grant lifetime to
+take effect after issuance. An unattended service has its own identity,
+owner and review deadline. Both modes restrict grants to read scopes for
+at most 15 minutes. Server checks the shared registration and policy
+revisions on each use. See the [rollout and restore instructions](guides/application-credentials.md#read-grants-for-a-user-or-a-scheduled-service).
+The capability claims have this shape.
 
 ```json
 { "sub": "<uid>", "ten": "<tenant>", "lvl": 2, "cmp": ["eng"],

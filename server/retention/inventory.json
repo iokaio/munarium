@@ -1555,16 +1555,25 @@
         "application_revision": "bigint",
         "application_key_id": "text",
         "signing_id": "text",
-        "application_ttl": "bigint"
+        "application_ttl": "bigint",
+        "grant_kind": "text",
+        "grant_subject": "text",
+        "grant_issuer": "text",
+        "grant_owner": "text",
+        "grant_purpose": "text",
+        "grant_rule": "text",
+        "grant_revision": "bigint",
+        "grant_proof_digest": "text"
       },
-      "content": "Uid/jti, level/compartments/scopes/runbooks/mcp_sets, issuer, expiry/revocation; no JWT bytes. Issuance audit/deny-list persists. Application, revision, key and signing identifiers and lifetime link each exchange to its registration.",
+      "content": "Uid/jti, level/compartments/scopes/runbooks/mcp_sets, issuer, expiry/revocation; no JWT bytes. Issuance audit/deny-list persists. Application, revision, key and signing identifiers and lifetime link each exchange to its registration. Grants retain the principal type, issuer and subject, service owner, purpose, rule, policy revision and one-use proof digest. Restore consumption and revocation history before serving.",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "interactions",
       "origins": [
         "src/munarium-store-pg/migrations/0010_identity_interactions.sql",
         "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql",
-        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql",
+        "src/munarium-store-pg/migrations/0121_application_grants.sql"
       ]
     },
     "interactions": {
@@ -1585,9 +1594,11 @@
         "latency_ms": "integer",
         "created_at": "timestamptz",
         "instance_id": "text",
-        "route_template": "text"
+        "route_template": "text",
+        "application_id": "text",
+        "grant_subject": "text"
       },
-      "content": "Capped request/response or hash/length summaries plus uid/session/token/collection/instance ids/status/latency and the matched REST route template.",
+      "content": "Capped request/response or hash/length summaries plus uid/session/token/collection/instance ids/status/latency and the matched REST route template. Application requests carry the application and subject when the matching issuance is known. Credential bodies are omitted or redacted.",
       "json_content": {
         "request": "Inbound DTO/body including queries and source text; oversized capture becomes sha256/bytes_len.",
         "response": "Outbound DTO/body including quotes/answers/evidence; oversized capture becomes sha256/bytes_len."
@@ -1597,7 +1608,8 @@
       "origins": [
         "src/munarium-store-pg/migrations/0010_identity_interactions.sql",
         "src/munarium-store-pg/migrations/0016_interactions_instance.sql",
-        "src/munarium-store-pg/migrations/0095_interactions_route_template.sql"
+        "src/munarium-store-pg/migrations/0095_interactions_route_template.sql",
+        "src/munarium-store-pg/migrations/0121_application_grants.sql"
       ]
     },
     "collections": {
@@ -1767,9 +1779,10 @@
         "created_at": "timestamptz",
         "hierarchy": "jsonb",
         "skipped": "jsonb",
-        "mcp_invocation_id": "text"
+        "mcp_invocation_id": "text",
+        "application_jti": "text"
       },
-      "content": "Query, hits, envelopes, completion and hierarchy may copy source text/generated answers/sealed evidence.",
+      "content": "Query, hits, envelopes, completion and hierarchy may copy source text/generated answers/sealed evidence. The application token identifier links an answer to the admitting principal.",
       "json_content": {
         "hits": "Serialized collection hits and citation text.",
         "envelope": "Collection provenance envelopes, pinned versions and source references.",
@@ -1783,7 +1796,8 @@
         "src/munarium-store-pg/migrations/0013_sessions.sql",
         "src/munarium-store-pg/migrations/0024_turn_hierarchy.sql",
         "src/munarium-store-pg/migrations/0097_session_turn_skipped.sql",
-        "src/munarium-store-pg/migrations/0114_audit_trace.sql"
+        "src/munarium-store-pg/migrations/0114_audit_trace.sql",
+        "src/munarium-store-pg/migrations/0121_application_grants.sql"
       ]
     },
     "gate_findings": {
@@ -3671,7 +3685,7 @@
       },
       "content": "Actor-scoped operation fingerprint and durable reconciliation receipt.",
       "json_content": {
-        "receipt": "Operation result containing only identifiers, state, revision and timestamps. No credentials."
+        "receipt": "Operation result containing only identifiers, state, revision and timestamps. No credentials. Grant receipts can identify a user or service, purpose and policy revision."
       },
       "owner": "Tenant credential administrator and database operator.",
       "policy": "interactions",
@@ -3692,14 +3706,17 @@
         "operation_id": "text",
         "recorded_at": "timestamptz",
         "refusal_window": "timestamptz",
-        "attempt_count": "bigint"
+        "attempt_count": "bigint",
+        "request_id": "text",
+        "grant_subject": "text"
       },
-      "content": "Restricted application history. Failed key proofs are counted per tenant, application and event in fixed five-minute windows. A key ID is a sample. Refused token uses are counted per tenant, token and event. Successful operations and refusals after a matching key each retain one row.",
+      "content": "Restricted application history. Failed, expired, suspended and revoked keys and refused grants are counted by application and reason in five-minute windows. Refused token uses are counted by token and reason. Issue and revocation records include request and subject attribution where available. A key ID is a sample on a counted row.",
       "json_content": {},
       "owner": "Tenant credential administrator and database operator.",
       "policy": "interactions",
       "origins": [
-        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql",
+        "src/munarium-store-pg/migrations/0121_application_grants.sql"
       ]
     },
     "audit_export_events": {
@@ -3764,6 +3781,20 @@
       "policy": "audit_export",
       "origins": [
         "src/munarium-store-pg/migrations/0119_audit_export.sql"
+      ]
+    },
+    "application_grant_policies": {
+      "columns": {
+        "tenant_id": "text",
+        "revision": "bigint",
+        "digest": "text"
+      },
+      "content": "Current tenant rule revision and digest only. Reconcile against current policy before serving restored data.",
+      "json_content": {},
+      "owner": "Tenant credential administrator and database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0121_application_grants.sql"
       ]
     }
   },

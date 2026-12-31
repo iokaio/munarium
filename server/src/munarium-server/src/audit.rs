@@ -139,8 +139,10 @@ async fn trace(state: &AppState, access: &AccessCtx, session: &str, ordinal: i32
         "SELECT t.uid, t.created_at, t.query, t.collections_searched, t.hits,
                 t.envelope, t.completion, t.hierarchy, s.runbook_ref,
                 i.invocation_id, i.tool_set, i.tool_set_version, i.protocol_version,
-                i.outcome, i.client_name
+                i.outcome, i.client_name, a.application_id, coalesce(a.grant_subject,a.application_id) AS grant_subject,
+                a.grant_kind, a.grant_purpose, a.grant_revision
            FROM session_turns t
+           LEFT JOIN access_tokens a ON a.tenant_id=t.tenant_id AND a.jti=t.application_jti AND a.uid=t.uid
            JOIN sessions s ON s.tenant_id=t.tenant_id AND s.id=t.session_id AND s.uid=t.uid
            LEFT JOIN mcp_invocations i ON i.tenant_id=t.tenant_id AND i.uid=t.uid
                 AND i.tool='ask' AND i.form='execute'
@@ -352,7 +354,11 @@ async fn trace(state: &AppState, access: &AccessCtx, session: &str, ordinal: i32
         "citations": if hits.is_array() { json!(citations) } else { missing() },
         "evidence": if hierarchy.is_null() { missing() } else { json!(evidence) },
         "client": recorded("client_name"),
-        "application_id": missing(),
+        "application_id": recorded("application_id"),
+        "subject": recorded("grant_subject"),
+        "principal_type": recorded("grant_kind"),
+        "purpose": recorded("grant_purpose"),
+        "policy_revision": field(&json!(row.get::<Option<i64>,_>("grant_revision"))),
         "invocation_id": invocation.map(Value::String).unwrap_or_else(missing),
         "tool_set": recorded("tool_set"),
         "tool_set_version": field(&json!(row.get::<Option<i64>,_>("tool_set_version"))),
@@ -453,7 +459,7 @@ pub(crate) async fn read(
             "interactions",
             "created_at",
             "id",
-            "id, uid, session_id, request_id, plane, route_template, runbook_ref,
+            "id, uid, application_id, grant_subject, session_id, request_id, plane, route_template, runbook_ref,
              status, latency_ms, created_at",
         ),
         "mcp_activity" => (

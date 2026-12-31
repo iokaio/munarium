@@ -44,6 +44,7 @@ pub(crate) fn retry_hint(slug: &str) -> Option<(bool, &'static str)> {
         | "extraction-deferred"
         | "daily-cap-reached"
         | "run-locked"
+        | "issuer-keys-unavailable"
         | "datastore-unavailable"
         | "inference-stage-unavailable"
         | "mcp-audit-unavailable"

@@ -307,6 +307,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def manage_application_grants(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/application-grants"""
+        return self._call(
+            "ManageApplicationGrants",
+            "POST",
+            "/v1/application-grants",
+            "application/json",
+            request,
+        )
+
     def exchange_application_key(
         self,
         request: ApiRequest | None = None,
@@ -2438,6 +2451,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "CreateAnswerFeedback",
             "POST",
             "/v1/answer-feedback",
+            "application/json",
+            request,
+        )
+
+    async def manage_application_grants(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/application-grants"""
+        return await self._call(
+            "ManageApplicationGrants",
+            "POST",
+            "/v1/application-grants",
             "application/json",
             request,
         )

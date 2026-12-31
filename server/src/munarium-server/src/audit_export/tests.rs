@@ -93,9 +93,11 @@ async fn insert(c: &mut PgConnection, tenant: &str, status: i32) {
     sqlx::query(
         "INSERT INTO interactions
         (tenant_id,id,uid,method,plane,status,route_template,request,response,
-         session_id,request_id,runbook_ref,collection_ids,token_jti,instance_id)
+         session_id,request_id,runbook_ref,collection_ids,token_jti,instance_id,
+         application_id,grant_subject)
         VALUES ($1,$2,'marker','GET /marker','rest',$3,'GET /v1/collections',
-         '\"marker\"','\"marker\"','marker','marker','marker','{marker}','marker','marker')",
+         '\"marker\"','\"marker\"','marker','marker','marker','{marker}','marker','marker',
+         'application-marker','subject-marker')",
     )
     .bind(tenant)
     .bind(unique())
@@ -448,7 +450,7 @@ async fn every_source_column_has_an_explicit_decision() {
         (
             "interactions",
             "tenant_id id created_at plane status latency_ms route_template method",
-            "uid session_id request_id runbook_ref collection_ids token_jti request response instance_id",
+            "uid session_id request_id runbook_ref collection_ids token_jti request response instance_id application_id grant_subject",
         ),
         (
             "console_actions",

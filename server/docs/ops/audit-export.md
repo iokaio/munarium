@@ -147,6 +147,11 @@ skip and can go backwards. Only batch numbers are consecutive.
 | `audit_trace_reads` | Admission metadata only, if the table exists when the migration runs. |
 | `capture` | A destination-specific `gap` of `capture_dropped` or `insert_failed` and its `count`, aggregated over selected interaction tenants. Also counted gaps for `retention` and `receiver_rejected`, and a `capture_off` interval with `start` and `end`. |
 
+The export omits application IDs and grant subjects from interactions.
+Application key and grant events in `application_audit` stay in the local
+audit record. They identify callers and fall outside the metadata sources
+listed above.
+
 Unknown routes, methods, actions and tools appear as `unlisted`. Their
 text never replaces a missing catalogue entry. When cleanup removes
 unread positions, the next available batch reports `retention` and the

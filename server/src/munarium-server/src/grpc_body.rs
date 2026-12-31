@@ -26,7 +26,9 @@ pub fn limit(path: &str) -> usize {
         return body_budget::PUBLIC;
     }
     if let Some((_, route)) = grpc_api::route(path) {
-        if !route.starts_with("/v1") || route == "/v1/application-tokens" {
+        if !route.starts_with("/v1")
+            || matches!(route, "/v1/application-tokens" | "/v1/application-grants")
+        {
             return body_budget::PUBLIC;
         }
         let cap = match route {
@@ -390,7 +392,7 @@ pub async fn bridge(
         return Err(Status::permission_denied("platform peer required"));
     }
     if !platform
-        && route != "/v1/application-tokens"
+        && !matches!(route, "/v1/application-tokens" | "/v1/application-grants")
         && (route.starts_with("/v1") || route == "/healthai")
     {
         let uid = if route.starts_with("/v1") {

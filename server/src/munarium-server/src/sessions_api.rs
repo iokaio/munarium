@@ -1405,7 +1405,7 @@ pub(crate) fn require_snapshot(
     compartments: &[String],
     runbook: &str,
 ) -> Result<()> {
-    if access.jti.starts_with("app-")
+    if crate::applications::is_application_token(&access.jti)
         && (!access.permits(level, compartments)
             || !access.permits_runbook(runbook.split('@').next().unwrap_or_default()))
     {
@@ -2196,11 +2196,11 @@ pub async fn op_turn_covered(
         let inserted: std::result::Result<i32, sqlx::Error> = sqlx::query_scalar(
             "INSERT INTO session_turns
                 (tenant_id, session_id, ordinal, uid, query, collections_searched,
-                 hits, envelope, completion, hierarchy, skipped, mcp_invocation_id)
+                 hits, envelope, completion, hierarchy, skipped, mcp_invocation_id, application_jti)
              VALUES ($1,$2,
                      (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM session_turns
                        WHERE tenant_id = $1 AND session_id = $2),
-                     $3,$4,$5,$6,$7,$8,$9,$10,$11)
+                     $3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
              RETURNING ordinal",
         )
         .bind(tenant)
@@ -2216,6 +2216,7 @@ pub async fn op_turn_covered(
         .bind(&hierarchy_json)
         .bind(&skipped_json)
         .bind(crate::mcp_generation::current().map(|ctx| ctx.invocation_id.clone()))
+        .bind(crate::applications::is_application_token(&access.jti).then_some(&access.jti))
         .fetch_one(crate::runbooks_api::pool(state)?)
         .await;
         match inserted {

@@ -49,6 +49,8 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ListAnswerFeedbackAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ListAnswerFeedback", "GET", "/v1/answer-feedback", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/answer-feedback</summary>
     public Task<ApiResponse> CreateAnswerFeedbackAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("CreateAnswerFeedback", "POST", "/v1/answer-feedback", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/application-grants</summary>
+    public Task<ApiResponse> ManageApplicationGrantsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ManageApplicationGrants", "POST", "/v1/application-grants", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/application-tokens</summary>
     public Task<ApiResponse> ExchangeApplicationKeyAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ExchangeApplicationKey", "POST", "/v1/application-tokens", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/applications</summary>

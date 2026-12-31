@@ -1044,6 +1044,56 @@
         }
       }
     },
+    "/v1/application-grants": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "access-tokens"
+        ],
+        "operationId": "manage_application_grants",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Own grants or a public operation receipt. No bearer values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Application key refused"
+          },
+          "404": {
+            "description": "No such grant or operation"
+          },
+          "422": {
+            "description": "Operation ID reused with other inputs"
+          }
+        }
+      }
+    },
     "/v1/application-tokens": {
       "parameters": [
         {
@@ -1083,13 +1133,16 @@
             }
           },
           "401": {
-            "description": "Invalid, expired or revoked credential"
+            "description": "Credential or identity proof refused, expired, revoked or already used"
           },
           "403": {
-            "description": "Requested rights exceed the registration"
+            "description": "Request exceeds the registration or current grant authority"
           },
           "422": {
             "description": "Operation ID reused with other inputs"
+          },
+          "503": {
+            "description": "Issuer keys unavailable"
           }
         }
       }
@@ -7922,6 +7975,70 @@
         },
         "additionalProperties": false
       },
+      "Action": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "list"
+                ]
+              },
+              "after": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "jti",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "revoke"
+                ]
+              },
+              "jti": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "receipt"
+                ]
+              },
+              "operation_id": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
       "AdmissionPoolUsage": {
         "type": "object",
         "description": "One admission pool on one plane (R7/B3, `docs/ops/admission.md`).",
@@ -8470,6 +8587,16 @@
             "items": {
               "type": "string"
             }
+          },
+          "grant": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GrantRequest"
+              }
+            ]
           },
           "operation_id": {
             "type": "string"
@@ -12024,6 +12151,57 @@
           }
         }
       },
+      "GrantCommand": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Action"
+          },
+          {
+            "type": "object",
+            "required": [
+              "tenant",
+              "application_id"
+            ],
+            "properties": {
+              "application_id": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "GrantKind": {
+        "type": "string",
+        "enum": [
+          "user",
+          "service"
+        ]
+      },
+      "GrantRequest": {
+        "type": "object",
+        "required": [
+          "purpose",
+          "rule_id"
+        ],
+        "properties": {
+          "identity_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "HeadResponse": {
         "type": "object",
         "required": [
@@ -15542,6 +15720,17 @@
             "type": "integer",
             "format": "int64",
             "description": "Unix seconds. Set this to the review deadline when review is required."
+          },
+          "grant_kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GrantKind",
+                "description": "When present, this key can only issue the specified kind of read grant."
+              }
+            ]
           },
           "max_ttl_secs": {
             "type": "integer",

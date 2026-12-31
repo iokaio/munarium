@@ -54,6 +54,7 @@ settings! {
         REQUIRE_UID: Boolean, "true", Value, "Requires an asserted user ID on authenticated data-plane requests.";
         TOKEN_TTL_SECS: Seconds, "3600", Value, "Default lifetime of a newly issued capability token.";
         TOKEN_REVOCATION_CHECK: Boolean, "true", Value, "Checks HS256 revocation in PostgreSQL. Ed25519 checks are mandatory.";
+        GRANT_POLICY_FILE: File, UNSET, File, "JSON tenant grant rules, issuer bindings and service identities. See the application credential guide.";
         TOKEN_ED25519: Credential, UNSET, Secret, "JSON capability signing and verification keys. See the application credential guide.";
         TOKEN_ED25519_FILE: File, UNSET, File, "File containing the Ed25519 key bundle when the inline setting is absent.";
         STATIC_TOKENS: TokenList, UNSET, Secret, "Comma-separated static credentials in token:tenant:role form.";

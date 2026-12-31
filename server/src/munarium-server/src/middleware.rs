@@ -500,9 +500,18 @@ pub async fn capture(
             .unwrap_or(axum::http::HeaderValue::from_static("req-invalid")),
     );
 
+    let (tenant_id, uid, token_jti) =
+        match res_parts.extensions.get::<crate::applications::Issuance>() {
+            Some(issued) => (
+                issued.tenant.clone(),
+                issued.uid.clone(),
+                Some(issued.jti.clone()),
+            ),
+            None => (tenant_id, uid, token_jti),
+        };
     let credentials = matches!(
         route.as_str(),
-        "/v1/applications" | "/v1/application-tokens"
+        "/v1/applications" | "/v1/application-tokens" | "/v1/application-grants"
     );
     // These bodies contain tenant-authored text, including on failed requests.
     // Keep attribution, route, outcome and latency without a second content copy.

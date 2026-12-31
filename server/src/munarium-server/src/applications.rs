@@ -1,7 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tenant application credentials. Each operation commits its public receipt
 //! with the change. The returned credential exists only in the first response.
+mod grant;
+mod policy;
 mod rights;
+pub(crate) use policy::Policies;
+pub mod management;
+
+pub(crate) fn is_application_token(jti: &str) -> bool {
+    jti.starts_with("app-") || jti.starts_with("grant-")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantKind {
+    User,
+    Service,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GrantRequest {
+    purpose: String,
+    rule_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity_token: Option<String>,
+}
+
 use crate::{
     error::ApiError,
     interactions::InteractionMeta,
@@ -25,6 +50,9 @@ use utoipa::ToSchema;
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Registration {
+    /// When present, this key can only issue the specified kind of read grant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grant_kind: Option<GrantKind>,
     name: String,
     owner: String,
     scopes: Vec<String>,
@@ -56,6 +84,8 @@ impl Registration {
             || !text(&self.owner)
             || self.access_level < 0
             || self.scopes.is_empty()
+            || (self.grant_kind.is_some()
+                && (!policy::read_scopes(&self.scopes) || self.max_ttl_secs > 900))
             || munarium_access::requires_named_person(&self.scopes)
             || !self
                 .scopes
@@ -178,6 +208,13 @@ pub enum ApplicationCommand {
     },
 }
 
+#[derive(Clone)]
+pub(crate) struct Issuance {
+    pub tenant: String,
+    pub uid: String,
+    pub jti: String,
+}
+
 fn response(value: Value) -> Response {
     let mut response = Json(value).into_response();
     response.headers_mut().insert(
@@ -249,6 +286,23 @@ impl Operation<'_> {
             .bind(self.tenant).bind(self.actor).bind(self.operation).bind(receipt).execute(db).await.map_err(storage("save_receipt"))?;
         Ok(())
     }
+    async fn audit_grant(
+        &self,
+        db: &mut PgConnection,
+        revision: i64,
+        event: &str,
+        receipt: &Value,
+        request_id: &str,
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO application_audit(tenant_id,application_id,revision,actor,event,operation_id,key_id,jti,signing_id,request_id,grant_subject)
+            SELECT $1,$2,$3,$2,$4,$5,$6,$7,$8,$9,grant_subject FROM access_tokens
+            WHERE tenant_id=$1 AND application_id=$2 AND jti=$7")
+            .bind(self.tenant).bind(self.actor).bind(revision).bind(event).bind(self.operation)
+            .bind(receipt["key_id"].as_str()).bind(receipt["jti"].as_str()).bind(receipt["signing_id"].as_str())
+            .bind(request_id).execute(db).await.map_err(storage("audit_grant"))?;
+        Ok(())
+    }
+
     async fn audit(
         &self,
         db: &mut PgConnection,
@@ -419,6 +473,9 @@ pub async fn manage_application(
             } => {
                 row.can_change(*revision)?;
                 registration.validate()?;
+                if registration.grant_kind != row.registration.grant_kind {
+                    return Err(invalid().into());
+                }
                 sqlx::query("UPDATE application_registrations SET registration=$3, expires_at=to_timestamp($4), revision=revision+1
                     WHERE tenant_id=$1 AND application_id=$2").bind(tenant).bind(app)
                     .bind(sqlx::types::Json(registration)).bind(registration.expires_at as f64).execute(&mut *tx).await.map_err(storage("replace_registration"))?;
@@ -467,16 +524,7 @@ struct Current {
 }
 impl Current {
     fn active(&self) -> Result<()> {
-        if self.state == "suspended" {
-            return Err(suspended());
-        }
-        if self.state != "active" {
-            return Err(revoked());
-        }
-        if self.expired {
-            return Err(expired());
-        }
-        Ok(())
+        active(false, false, &self.state, self.expired)
     }
     fn can_change(&self, expected: i64) -> Result<()> {
         if self.state == "revoked" || self.revision != expected {
@@ -501,6 +549,8 @@ async fn lock_registration(db: &mut PgConnection, tenant: &str, app: &str) -> Re
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplicationExchange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grant: Option<GrantRequest>,
     operation_id: String,
     tenant: String,
     application_id: String,
@@ -511,103 +561,112 @@ pub struct ApplicationExchange {
     ttl_secs: u64,
 }
 
-#[utoipa::path(post,path="/v1/application-tokens",tag="access-tokens",request_body=ApplicationExchange,
-    responses((status=200,description="Token receipt. The first response includes the bearer.",body=Object),
-    (status=401,description="Invalid, expired or revoked credential"),(status=403,description="Requested rights exceed the registration"),
-    (status=422,description="Operation ID reused with other inputs")))]
-pub async fn exchange_application_key(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    input: std::result::Result<Json<ApplicationExchange>, axum::extract::rejection::JsonRejection>,
-) -> std::result::Result<Response, ApiError> {
-    let Json(req) = input.map_err(|_| invalid())?;
-    if matches!(state.config.auth, crate::config::AuthMode::Disabled) {
-        return Err(refused().into());
-    }
-    let key = rest::bearer(&headers).ok_or_else(refused)?;
-    let (key_id, _) = key.split_once('.').ok_or_else(refused)?;
-    let tenant = &req.tenant;
-    let app = &req.application_id;
-    let db = pool(&state)?;
-    // A plain MVCC read can authenticate the key without waiting behind
-    // registration edits. A missing application leaves no audit record.
-    let (revision, digest): (i64, Option<String>) = sqlx::query_as(
-        "SELECT r.revision,k.digest FROM application_registrations r
-         LEFT JOIN application_keys k ON k.tenant_id=r.tenant_id
-           AND k.application_id=r.application_id AND k.key_id=$3
-         WHERE r.tenant_id=$1 AND r.application_id=$2",
-    )
-    .bind(tenant)
-    .bind(app)
-    .bind(key_id)
-    .fetch_optional(db)
-    .await
-    .map_err(storage("read_application_key"))?
-    .ok_or_else(refused)?;
-    let supplied = request_hash(key.as_bytes());
-    if !digest
-        .as_deref()
-        .is_some_and(|hash| crate::state::constant_time_eq(hash, &supplied))
-    {
-        let event = if digest.is_some() {
-            "exchange_refused_invalid"
-        } else {
-            "exchange_refused_unknown"
-        };
-        // Only sample handles in the issued format. Neither the sample nor
-        // the caller's operation ID can increase the number of audit rows.
-        let sample = key_id
-            .strip_prefix("key-")
-            .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            .map(|_| key_id);
-        sqlx::query(
+// Bound refusal history by application and reason, independently of the
+// operation ID and sampled key handle. Replicas use the database clock.
+async fn count_key_refusal<'e>(
+    db: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    tenant: &str,
+    app: &str,
+    revision: i64,
+    event: &str,
+    sample: Option<&str>,
+) -> Result<()> {
+    let actor = match event {
+        "exchange_refused_unknown" | "exchange_refused_invalid" => "unknown",
+        _ => sample.unwrap_or("unknown"),
+    };
+    sqlx::query(
             "INSERT INTO application_audit
                 (tenant_id,application_id,revision,actor,event,key_id,recorded_at,refusal_window)
-             VALUES ($1,$2,$3,'unknown',$4,$5,statement_timestamp(),date_bin('5 minutes',statement_timestamp(),timestamptz 'epoch'))
+             VALUES ($1,$2,$3,$6,$4,$5,statement_timestamp(),date_bin('5 minutes',statement_timestamp(),timestamptz 'epoch'))
              ON CONFLICT (tenant_id,application_id,event,refusal_window)
              WHERE jti IS NULL AND refusal_window IS NOT NULL
              DO UPDATE SET attempt_count=application_audit.attempt_count+1"
-        ).bind(tenant).bind(app).bind(revision).bind(event).bind(sample)
+        ).bind(tenant).bind(app).bind(revision).bind(event).bind(sample).bind(actor)
           .execute(db).await.map_err(storage("count_exchange_refusal"))?;
-        return Err(refused().into());
+    Ok(())
+}
+
+// A plain read comes first, including for receipt and revocation requests.
+// No transaction or database connection is held across an issuer request.
+struct VerifiedKey<'a> {
+    tenant: &'a str,
+    app: &'a str,
+    key_id: &'a str,
+    digest: String,
+    mode: Option<String>,
+    revision: i64,
+}
+
+impl<'a> VerifiedKey<'a> {
+    async fn read(
+        state: &AppState,
+        headers: &'a HeaderMap,
+        tenant: &'a str,
+        app: &'a str,
+    ) -> std::result::Result<Self, ApiError> {
+        if matches!(state.config.auth, crate::config::AuthMode::Disabled) {
+            return Err(refused().into());
+        }
+        let key = rest::bearer(headers).ok_or_else(refused)?;
+        let (key_id, _) = key.split_once('.').ok_or_else(refused)?;
+        let db = pool(state)?;
+        let row = sqlx::query(
+            "SELECT r.revision, r.state, r.registration->>'grant_kind' AS mode, r.expires_at<=clock_timestamp() AS expired,
+                    k.digest, k.revoked_at IS NOT NULL AS key_revoked, k.expires_at<=clock_timestamp() AS key_expired
+             FROM application_registrations r
+             LEFT JOIN application_keys k ON k.tenant_id=r.tenant_id
+               AND k.application_id=r.application_id AND k.key_id=$3
+             WHERE r.tenant_id=$1 AND r.application_id=$2",
+        )
+        .bind(tenant).bind(app).bind(key_id)
+        .fetch_optional(db).await.map_err(storage("read_application_key"))?.ok_or_else(refused)?;
+        let digest = request_hash(key.as_bytes());
+        let revision = row.get("revision");
+        let stored = row.get::<Option<String>, _>("digest");
+        if !stored
+            .as_deref()
+            .is_some_and(|hash| crate::state::constant_time_eq(hash, &digest))
+        {
+            let event = if stored.is_some() {
+                "exchange_refused_invalid"
+            } else {
+                "exchange_refused_unknown"
+            };
+            let sample = key_id
+                .strip_prefix("key-")
+                .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(|_| key_id);
+            count_key_refusal(db, tenant, app, revision, event, sample).await?;
+            return Err(refused().into());
+        }
+        let checked = Self {
+            tenant,
+            app,
+            key_id,
+            digest,
+            mode: row.get("mode"),
+            revision,
+        };
+        if let Err(e) = active(
+            row.get("key_revoked"),
+            row.get("key_expired"),
+            row.get("state"),
+            row.get("expired"),
+        ) {
+            checked.count(db, revision, &e).await?;
+            return Err(rest::promote_auth_error(e));
+        }
+        Ok(checked)
     }
 
-    // Only proof of possession reaches this lock. The first read grants
-    // nothing. Recheck the registration and key after any concurrent revoke.
-    let mut tx = db.begin().await.map_err(storage("begin_exchange"))?;
-    let row = match lock_registration(&mut tx, tenant, app).await {
-        Err(KernelError::NotFound { .. }) => return Err(refused().into()),
-        other => other?,
-    };
-    let (current_digest, is_revoked, is_expired): (String, bool, bool) = sqlx::query_as(
-        "SELECT digest, revoked_at IS NOT NULL, expires_at<=clock_timestamp()
-        FROM application_keys WHERE tenant_id=$1 AND application_id=$2 AND key_id=$3",
-    )
-    .bind(tenant)
-    .bind(app)
-    .bind(key_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(storage("recheck_application_key"))?
-    .ok_or_else(refused)?;
-    if !crate::state::constant_time_eq(&current_digest, &supplied) {
-        return Err(refused().into());
-    }
-    let mut receipt = json!({"application_id":app,"revision":row.revision,"operation_id":req.operation_id,"key_id":key_id});
-    let op = Operation {
-        tenant,
-        actor: key_id,
-        operation: &req.operation_id,
-    };
-    let credential = if is_revoked {
-        Err(revoked())
-    } else if is_expired {
-        Err(expired())
-    } else {
-        row.active()
-    };
-    if let Err(error) = credential {
-        let event = match &error {
+    async fn count<'e>(
+        &self,
+        db: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        revision: i64,
+        error: &KernelError,
+    ) -> Result<()> {
+        let event = match error {
             KernelError::Unauthenticated(reason) if reason == TOKEN_EXPIRED_DETAIL => {
                 "exchange_refused_expired"
             }
@@ -618,17 +677,133 @@ pub async fn exchange_application_key(
             }
             _ => "exchange_refused_revoked",
         };
-        op.audit(&mut tx, app, row.revision, event, &receipt)
-            .await?;
-        tx.commit().await.map_err(storage("commit_key_refusal"))?;
-        return Err(rest::promote_auth_error(error));
+        count_key_refusal(
+            db,
+            self.tenant,
+            self.app,
+            revision,
+            event,
+            Some(self.key_id),
+        )
+        .await
     }
-    // This registration is locked across all exchanges for its keys.
-    // Reconcile before applying today's ceiling to a *new* issuance.
+
+    async fn lock(
+        &self,
+        db: &sqlx::PgPool,
+    ) -> std::result::Result<(sqlx::Transaction<'static, sqlx::Postgres>, Current), ApiError> {
+        let mut tx = db.begin().await.map_err(storage("begin_exchange"))?;
+        let row = match lock_registration(&mut tx, self.tenant, self.app).await {
+            Err(KernelError::NotFound { .. }) => return Err(refused().into()),
+            other => other?,
+        };
+        let (current_digest, is_revoked, is_expired): (String, bool, bool) = sqlx::query_as(
+            "SELECT digest, revoked_at IS NOT NULL, expires_at<=clock_timestamp()
+            FROM application_keys WHERE tenant_id=$1 AND application_id=$2 AND key_id=$3",
+        )
+        .bind(self.tenant)
+        .bind(self.app)
+        .bind(self.key_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(storage("recheck_application_key"))?
+        .ok_or_else(refused)?;
+        if !crate::state::constant_time_eq(&current_digest, &self.digest) {
+            return Err(refused().into());
+        }
+        if let Err(error) = active(is_revoked, is_expired, &row.state, row.expired) {
+            self.count(&mut *tx, row.revision, &error).await?;
+            tx.commit().await.map_err(storage("commit_key_refusal"))?;
+            return Err(rest::promote_auth_error(error));
+        }
+        Ok((tx, row))
+    }
+}
+
+fn active(
+    key_revoked: bool,
+    key_expired: bool,
+    state: &str,
+    registration_expired: bool,
+) -> Result<()> {
+    if key_revoked {
+        return Err(revoked());
+    }
+    if key_expired {
+        return Err(expired());
+    }
+    if state == "suspended" {
+        return Err(suspended());
+    }
+    if state != "active" {
+        return Err(revoked());
+    }
+    if registration_expired {
+        return Err(expired());
+    }
+    Ok(())
+}
+
+#[utoipa::path(post,path="/v1/application-tokens",tag="access-tokens",request_body=ApplicationExchange,
+    responses((status=200,description="Token receipt. The first response includes the bearer.",body=Object),
+    (status=401,description="Credential or identity proof refused, expired, revoked or already used"),
+    (status=403,description="Request exceeds the registration or current grant authority"),
+    (status=503,description="Issuer keys unavailable"),
+    (status=422,description="Operation ID reused with other inputs")))]
+pub async fn exchange_application_key(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::Extension(request_id): axum::Extension<crate::middleware::RequestId>,
+    input: std::result::Result<Json<ApplicationExchange>, axum::extract::rejection::JsonRejection>,
+) -> std::result::Result<Response, ApiError> {
+    let Json(req) = input.map_err(|_| invalid())?;
+    let tenant = &req.tenant;
+    let app = &req.application_id;
+    let key = VerifiedKey::read(&state, &headers, tenant, app).await?;
+    let db = pool(&state)?;
+    let key_id = key.key_id;
+    let op = Operation {
+        tenant,
+        actor: if req.grant.is_some() { app } else { key_id },
+        operation: &req.operation_id,
+    };
     if !text(&req.operation_id) {
         return Err(invalid().into());
     }
     let fingerprint = request_hash(&serde_json::to_vec(&req).map_err(|_| invalid())?);
+    // An earlier receipt can be recovered even when the issuer is offline.
+    // Only a locked recheck of the key can release the public response.
+    let grant = if let Some(request) = &req.grant {
+        let prior=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM application_operations WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3)")
+            .bind(tenant).bind(app).bind(&req.operation_id).fetch_one(db).await.map_err(storage("find_grant_receipt"))?;
+        if prior {
+            let (mut tx, _) = key.lock(db).await?;
+            return Ok(response(
+                op.replay(&mut tx, &fingerprint)
+                    .await?
+                    .ok_or_else(refused)?,
+            ));
+        }
+        match grant::Grant::prepare(&state, &key, request).await {
+            Ok(g) => Some(g),
+            Err(error) => {
+                count_key_refusal(
+                    db,
+                    tenant,
+                    app,
+                    key.revision,
+                    "grant_refused_proof",
+                    Some(key_id),
+                )
+                .await?;
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    let (mut tx, row) = key.lock(db).await?;
+    let mut receipt = json!({"application_id":app,"revision":row.revision,"operation_id":req.operation_id,"key_id":key_id});
     if let Some(prior) = op.replay(&mut tx, &fingerprint).await? {
         return Ok(response(prior));
     }
@@ -639,8 +814,27 @@ pub async fn exchange_application_key(
         runbooks: &req.runbooks,
         seconds: req.ttl_secs,
     };
-    let issue_time = chrono::Utc::now().timestamp();
-    if !row.registration.permits(&rights)
+    let issue_time = match &grant {
+        Some(g) => match g.confirm(&mut tx, &key, &row, &rights).await {
+            Ok(now) => now,
+            Err(error) => {
+                count_key_refusal(
+                    &mut *tx,
+                    tenant,
+                    app,
+                    row.revision,
+                    "grant_refused_authority",
+                    Some(key_id),
+                )
+                .await?;
+                tx.commit().await.map_err(storage("commit_grant_refusal"))?;
+                return Err(error);
+            }
+        },
+        None => chrono::Utc::now().timestamp(),
+    };
+    if row.registration.grant_kind.is_some() != grant.is_some()
+        || !row.registration.permits(&rights)
         || issue_time + req.ttl_secs as i64 > row.registration.expires_at
     {
         op.audit(
@@ -663,7 +857,7 @@ pub async fn exchange_application_key(
         KernelError::InvalidInput("application exchange requires an Ed25519 signing key".into())
     })?;
     let mut claims = munarium_access::prepare_claims(
-        app,
+        grant.as_ref().map_or(app.as_str(), |g| g.uid.as_str()),
         tenant,
         req.access_level,
         req.compartments,
@@ -671,19 +865,38 @@ pub async fn exchange_application_key(
         Some(req.runbooks),
         None,
         req.ttl_secs,
-        id("app"),
+        id(if grant.is_some() { "grant" } else { "app" }),
     )
     .map_err(|_| invalid())?;
     // Use the same instant as the absolute-deadline check.
     claims.iat = issue_time;
     claims.exp = issue_time + req.ttl_secs as i64;
     let token = keys.sign(&claims).map_err(|_| invalid())?;
-    sqlx::query("INSERT INTO access_tokens(tenant_id,jti,uid,access_level,compartments,scopes,runbook_refs,issued_by,expires_at,
-        application_id,application_revision,application_key_id,signing_id,application_ttl)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,to_timestamp($9),$3,$10,$8,$11,$12)")
-        .bind(tenant).bind(&claims.jti).bind(app).bind(claims.lvl).bind(&claims.cmp).bind(&claims.scopes)
-        .bind(&claims.rb).bind(key_id).bind(claims.exp as f64).bind(row.revision).bind(signing_id).bind(claims.exp-claims.iat)
+    let g = grant.as_ref();
+    let inserted=sqlx::query("INSERT INTO access_tokens(tenant_id,jti,uid,access_level,compartments,scopes,runbook_refs,issued_by,expires_at,
+        application_id,application_revision,application_key_id,signing_id,application_ttl,
+        grant_kind,grant_subject,grant_issuer,grant_owner,grant_purpose,grant_rule,grant_revision,grant_proof_digest)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,to_timestamp($9),$10,$11,$8,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+        ON CONFLICT (grant_proof_digest) WHERE grant_proof_digest IS NOT NULL DO NOTHING")
+        .bind(tenant).bind(&claims.jti).bind(&claims.sub).bind(claims.lvl).bind(&claims.cmp).bind(&claims.scopes)
+        .bind(&claims.rb).bind(key_id).bind(claims.exp as f64).bind(app).bind(row.revision).bind(signing_id).bind(claims.exp-claims.iat)
+        .bind(g.map(|g|g.kind)).bind(g.map(|g|&g.subject)).bind(g.and_then(|g|g.issuer.as_deref()))
+        .bind(g.and_then(|g|g.owner)).bind(g.map(|g|&g.rule.purpose)).bind(g.map(|g|&g.rule.id))
+        .bind(g.map(|g|g.policy.revision)).bind(g.and_then(|g|g.proof.as_deref()))
         .execute(&mut *tx).await.map_err(storage("issue_application_token"))?;
+    if inserted.rows_affected() != 1 {
+        count_key_refusal(
+            &mut *tx,
+            tenant,
+            app,
+            row.revision,
+            "grant_refused_reuse",
+            Some(key_id),
+        )
+        .await?;
+        tx.commit().await.map_err(storage("commit_proof_reuse"))?;
+        return Err(KernelError::Unauthenticated("identity proof already used".into()).into());
+    }
     sqlx::query(
         "UPDATE application_keys SET last_used_at=clock_timestamp()
         WHERE tenant_id=$1 AND application_id=$2 AND key_id=$3 AND
@@ -698,14 +911,30 @@ pub async fn exchange_application_key(
     receipt["jti"] = json!(claims.jti);
     receipt["signing_id"] = json!(signing_id);
     receipt["expires_at"] = json!(claims.exp);
-    op.audit(&mut tx, app, row.revision, "token_issued", &receipt)
+    if let Some(g) = grant {
+        receipt["kind"] = json!(g.kind);
+        receipt["subject"] = json!(g.subject);
+        receipt["uid"] = json!(g.uid);
+        receipt["purpose"] = json!(g.rule.purpose);
+        receipt["policy_revision"] = json!(g.policy.revision);
+        op.audit_grant(
+            &mut tx,
+            row.revision,
+            "grant_issued",
+            &receipt,
+            &request_id.0,
+        )
         .await?;
+    } else {
+        op.audit(&mut tx, app, row.revision, "token_issued", &receipt)
+            .await?;
+    }
     sqlx::query(
         "INSERT INTO application_operations(tenant_id,actor,operation_id,fingerprint,receipt)
         VALUES($1,$2,$3,$4,$5)",
     )
     .bind(tenant)
-    .bind(key_id)
+    .bind(op.actor)
     .bind(&req.operation_id)
     .bind(fingerprint)
     .bind(&receipt)
@@ -714,7 +943,13 @@ pub async fn exchange_application_key(
     .map_err(storage("save_exchange_receipt"))?;
     tx.commit().await.map_err(storage("commit_exchange"))?;
     receipt["token"] = json!(token);
-    Ok(response(receipt))
+    let mut out = response(receipt);
+    out.extensions_mut().insert(Issuance {
+        tenant: tenant.clone(),
+        uid: claims.sub,
+        jti: claims.jti,
+    });
+    Ok(out)
 }
 
 // Always consult the shared issuance row. A change to the owner or a key
@@ -729,11 +964,15 @@ pub(crate) async fn check_live(
     let db = pool(state)?;
     let row = sqlx::query(
         "SELECT t.application_id,t.application_revision,t.application_key_id,t.signing_id,
-        t.access_level,t.scopes,t.compartments,t.runbook_refs,t.application_ttl,
+        t.access_level,t.scopes,t.compartments,t.runbook_refs,t.application_ttl,t.uid,
+        t.grant_kind,t.grant_subject,t.grant_issuer,t.grant_rule,t.grant_purpose,t.grant_revision,
+        r.revision AS current_revision,p.revision AS policy_revision,p.digest AS policy_digest,
+        floor(extract(epoch from clock_timestamp()))::bigint AS now_seconds,
         t.revoked_at IS NOT NULL AS revoked,
         t.expires_at<=clock_timestamp() OR r.expires_at<=clock_timestamp() AS expired,
         r.state, r.registration
         FROM access_tokens t JOIN application_registrations r USING (tenant_id,application_id)
+        LEFT JOIN application_grant_policies p ON p.tenant_id=t.tenant_id
         WHERE t.tenant_id=$1 AND t.jti=$2",
     )
     .bind(tenant)
@@ -764,10 +1003,12 @@ pub(crate) async fn check_live(
         )
         .map_err(|_| refused())?,
     };
-    if access.uid
-        != row
-            .try_get::<String, _>("application_id")
-            .map_err(storage("decode_live_grant"))?
+    let delegated = jti.starts_with("grant-");
+    if delegated != row.get::<Option<&str>, _>("grant_kind").is_some()
+        || access.uid != row.get::<&str, _>("uid")
+        || (!delegated
+            && (registration.grant_kind.is_some()
+                || access.uid != row.get::<&str, _>("application_id")))
         || access.level != rights.level
         || access.compartments != rights.compartments
         || access.scopes != rights.scopes
@@ -796,6 +1037,11 @@ pub(crate) async fn check_live(
         .map_err(storage("decode_live_grant"))?
     {
         (expired(), "token_refused_expired")
+    } else if delegated && !grant::permits(state, access, &row, &registration, &rights) {
+        (
+            KernelError::Forbidden("grant authority changed or review overdue".into()),
+            "grant_refused_policy",
+        )
     } else if !registration.permits(&rights) {
         (
             KernelError::Forbidden("issued rights exceed the application registration".into()),
@@ -805,8 +1051,8 @@ pub(crate) async fn check_live(
         return Ok(());
     };
     sqlx::query("INSERT INTO application_audit
-        (tenant_id,application_id,revision,key_id,jti,signing_id,actor,event,recorded_at,refusal_window)
-        SELECT tenant_id,application_id,application_revision,application_key_id,jti,signing_id,uid,$3,statement_timestamp(),
+        (tenant_id,application_id,revision,key_id,jti,signing_id,actor,event,grant_subject,recorded_at,refusal_window)
+        SELECT tenant_id,application_id,application_revision,application_key_id,jti,signing_id,uid,$3,grant_subject,statement_timestamp(),
                date_bin('5 minutes',statement_timestamp(),timestamptz 'epoch')
         FROM access_tokens WHERE tenant_id=$1 AND jti=$2
         ON CONFLICT (tenant_id,jti,event,refusal_window)

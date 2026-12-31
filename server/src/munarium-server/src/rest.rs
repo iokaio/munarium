@@ -42,7 +42,7 @@ pub const LARGE_BODY_ROUTES: &[&str] = &[
 /// The body ceiling the capture middleware buffers a request under, by
 /// matched route template. Unmatched paths get the small ceiling.
 pub fn body_limit_for_route(route: &str) -> munarium_limits::Limit {
-    if route == "/v1/application-tokens" {
+    if matches!(route, "/v1/application-tokens" | "/v1/application-grants") {
         munarium_limits::Limit::SmallBody
     } else if LARGE_BODY_ROUTES.contains(&route) {
         munarium_limits::Limit::UploadBytes
@@ -1775,6 +1775,10 @@ pub(crate) fn native_routes() -> NativeRoutes {
         .route(
             "/v1/runs/{run_id}/steps/{ordinal}/approve",
             post(crate::runbooks_api::approve_step),
+        )
+        .route(
+            "/v1/application-grants",
+            post(crate::applications::management::manage_application_grants),
         )
         .route(
             "/v1/application-tokens",
