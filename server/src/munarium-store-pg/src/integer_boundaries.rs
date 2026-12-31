@@ -362,7 +362,7 @@ async fn reservation_amounts_and_reporting_totals_preserve_boundaries() {
         assert_eq!(evidence.accounted_units, value);
         let rows = budget.ledger(&tenant).await.unwrap();
         let row = rows.iter().find(|row| row.config == config).unwrap();
-        assert_eq!(row.held_units, value);
+        assert_eq!(row.held_units, u128::from(value));
         assert!(
             matches!(budget.reserve(&tenant, &config, "answer", 1, Some(value)).await.unwrap(),
             BudgetOutcome::Exhausted { requested: 1, remaining: 0, limit } if limit == value)
@@ -373,7 +373,7 @@ async fn reservation_amounts_and_reporting_totals_preserve_boundaries() {
         let rows = budget.ledger(&tenant).await.unwrap();
         let row = rows.iter().find(|row| row.config == config).unwrap();
         assert_eq!(row.held_units, 0);
-        assert_eq!(row.settled_units, value);
+        assert_eq!(row.settled_units, u128::from(value));
         assert_range_error(
             budget.settle(&reservation, Some(u64::MAX)).await,
             "budget units",
@@ -385,6 +385,62 @@ async fn reservation_amounts_and_reporting_totals_preserve_boundaries() {
             .await,
         "budget units",
     );
+}
+
+/// Sums on both sides of `BIGINT`, and above `u64`: the budget is exhausted for every
+/// limit, and the report has the exact total. The memory store has the same rule.
+#[tokio::test]
+async fn a_budget_sum_above_bigint_is_exhausted_and_reported_exactly() {
+    use munarium_core::budget::{BudgetOutcome, BudgetStore};
+
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("UNAVAILABLE: budget sum boundaries require MUNARIUM_TEST_DATABASE_URL");
+        return;
+    };
+    let tenant = format!("budget-sum-{}", uuid::Uuid::new_v4().simple());
+    let store = PgStore::connect(&url, &tenant).await.unwrap();
+    let budget = PgBudgetStore::new(store.pool.clone());
+    let max = i64::MAX as u64;
+    for (config, settled, exact) in [
+        ("a", vec![max - 1, 1], "9223372036854775807"),
+        ("b", vec![max, 1], "9223372036854775808"),
+        ("c", vec![max, max, max], "27670116110564327421"),
+    ] {
+        let mut open = Vec::new();
+        for _ in &settled {
+            let BudgetOutcome::Granted(reservation) = budget
+                .reserve(&tenant, config, "all", 1, Some(100))
+                .await
+                .unwrap()
+            else {
+                panic!("fixture reservation was not granted")
+            };
+            open.push(reservation);
+        }
+        for (reservation, units) in open.iter().zip(&settled) {
+            budget.settle(reservation, Some(*units)).await.unwrap();
+        }
+        for limit in [100, max, u64::MAX] {
+            assert!(
+                matches!(
+                    budget
+                        .reserve(&tenant, config, "all", 1, Some(limit))
+                        .await
+                        .unwrap(),
+                    BudgetOutcome::Exhausted {
+                        requested: 1,
+                        remaining: 0,
+                        ..
+                    }
+                ),
+                "{config} {limit}"
+            );
+        }
+        let rows = budget.ledger(&tenant).await.unwrap();
+        let row = rows.iter().find(|row| row.config == config).unwrap();
+        assert_eq!(row.settled_units.to_string(), exact, "{config}");
+        assert_eq!(row.reservations, settled.len() as u64, "{config}");
+    }
 }
 
 #[tokio::test]

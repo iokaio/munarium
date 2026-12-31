@@ -10,6 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use munarium_api_types as dto;
+use munarium_core::budget::{reported_tokens, tokens_left, MAX_TOKEN_ALLOWANCE};
 use munarium_core::{KernelError, Result};
 use std::sync::Arc;
 
@@ -451,21 +452,25 @@ pub async fn cost(
 /// read through the store's own window expression — the report and the
 /// enforcer must never disagree about which day it is — and a configured cap
 /// with no traffic yet still gets a zero row, because "0 of 1,000,000" is
-/// the row an operator looks for.
+/// the row an operator looks for. The report shows the ceiling that is enforced: a
+/// stored configuration with a larger one acts as `MAX_TOKEN_ALLOWANCE`.
 pub async fn op_budgets(state: &AppState, tenant: &str) -> Result<Vec<dto::BudgetRow>> {
     let ledger = state.budgets().ledger(tenant).await?;
     let mut limits: std::collections::HashMap<(String, String), u64> =
         std::collections::HashMap::new();
     for entry in state.providers.list(state, tenant).await? {
         if let Some(limit) = entry.doc.spec.budgets.daily_total_tokens {
-            limits.insert((entry.doc.metadata.name.clone(), "all".into()), limit);
+            limits.insert(
+                (entry.doc.metadata.name.clone(), "all".into()),
+                limit.min(MAX_TOKEN_ALLOWANCE),
+            );
         }
         let caps = &entry.doc.spec.budgets.daily_tokens;
         for tier in munarium_providers::ModelTier::ALL {
             if let Some(limit) = caps.for_tier(tier) {
                 limits.insert(
                     (entry.doc.metadata.name.clone(), tier.as_str().to_string()),
-                    limit,
+                    limit.min(MAX_TOKEN_ALLOWANCE),
                 );
             }
         }
@@ -476,20 +481,21 @@ pub async fn op_budgets(state: &AppState, tenant: &str) -> Result<Vec<dto::Budge
         let key = (row.config.clone(), row.tier.clone());
         let limit = limits.get(&key).copied();
         seen.insert(key);
-        let used = row
-            .held_units
-            .checked_add(row.settled_units)
-            .ok_or_else(|| KernelError::Storage("budget report total exceeds u64".into()))?;
+        let used = row.held_units.saturating_add(row.settled_units);
+        let (held_tokens, held_tokens_exact) = reported_tokens(row.held_units);
+        let (settled_tokens, settled_tokens_exact) = reported_tokens(row.settled_units);
         rows.push(dto::BudgetRow {
             config: row.config,
             tier: row.tier,
             day: row.day,
-            held_tokens: budget_report_integer(row.held_units)?,
-            settled_tokens: budget_report_integer(row.settled_units)?,
+            held_tokens,
+            held_tokens_exact,
+            settled_tokens,
+            settled_tokens_exact,
             reservations: budget_report_integer(row.reservations)?,
             limit: limit.map(budget_report_integer).transpose()?,
             remaining: limit
-                .map(|l| budget_report_integer(l.saturating_sub(used)))
+                .map(|l| budget_report_integer(tokens_left(used, l)))
                 .transpose()?,
         });
     }
@@ -501,7 +507,9 @@ pub async fn op_budgets(state: &AppState, tenant: &str) -> Result<Vec<dto::Budge
                 tier: tier.clone(),
                 day: today.clone(),
                 held_tokens: 0,
+                held_tokens_exact: None,
                 settled_tokens: 0,
+                settled_tokens_exact: None,
                 reservations: 0,
                 limit: Some(budget_report_integer(*limit)?),
                 remaining: Some(budget_report_integer(*limit)?),
@@ -513,8 +521,9 @@ pub async fn op_budgets(state: &AppState, tenant: &str) -> Result<Vec<dto::Budge
 }
 
 // v1 reports use signed integer fields even though the budget trait uses u64.
-// Unrepresentable persisted/configured values are storage errors, never negative
-// usage or silently saturated totals.
+// Limits, balances and counts always fit; one that does not is a storage error,
+// never a negative number. Token totals go through `reported_tokens`, which adds the
+// exact text when the field cannot hold the total.
 fn budget_report_integer(value: u64) -> Result<i64> {
     i64::try_from(value)
         .map_err(|_| KernelError::Storage("budget report value exceeds signed-64 range".into()))

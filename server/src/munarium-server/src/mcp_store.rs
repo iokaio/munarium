@@ -624,6 +624,9 @@ pub async fn record_outcome(
 
 /// Spend observed for an original invocation: settled usage, outstanding
 /// (unsettled or uncertain) reservations and the attempt count. Read-only.
+///
+/// Like the budget report, a total above `i64::MAX` is sent as `i64::MAX` with the exact
+/// decimal text in `settled_tokens_exact` or `outstanding_reserved_tokens_exact`.
 pub async fn spend(
     state: &crate::state::AppState,
     tenant: &str,
@@ -632,10 +635,10 @@ pub async fn spend(
     let Some(pool) = state.pg_pool() else {
         return Ok(json!({"attempts": 0, "settled_tokens": 0, "outstanding_reserved_tokens": 0}));
     };
-    let (attempts, settled, outstanding): (i64, i64, i64) = sqlx::query_as(
+    let (attempts, settled, outstanding): (i64, String, String) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE state <> 'released'),
-                COALESCE(sum(settled_units) FILTER (WHERE state = 'settled'), 0)::bigint,
-                COALESCE(sum(bound_units) FILTER (WHERE state IN ('reserved', 'uncertain')), 0)::bigint
+                COALESCE(sum(settled_units) FILTER (WHERE state = 'settled'), 0)::text,
+                COALESCE(sum(bound_units) FILTER (WHERE state IN ('reserved', 'uncertain')), 0)::text
            FROM mcp_token_attempts WHERE tenant_id = $1 AND invocation_id = $2",
     )
     .bind(tenant)
@@ -643,11 +646,19 @@ pub async fn spend(
     .fetch_one(pool)
     .await
     .map_err(storage)?;
-    Ok(json!({
-        "attempts": attempts,
-        "settled_tokens": settled,
-        "outstanding_reserved_tokens": outstanding,
-    }))
+    let mut spend = json!({ "attempts": attempts });
+    for (field, sum) in [
+        ("settled_tokens", settled),
+        ("outstanding_reserved_tokens", outstanding),
+    ] {
+        let total = munarium_store_pg::budget::token_total(&sum)?;
+        let (tokens, exact) = munarium_core::budget::reported_tokens(total);
+        spend[field] = json!(tokens);
+        if let Some(exact) = exact {
+            spend[format!("{field}_exact")] = json!(exact);
+        }
+    }
+    Ok(spend)
 }
 
 /// Delete operation keys past their expiry by more than `grace_secs`, on the

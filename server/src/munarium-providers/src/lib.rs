@@ -327,7 +327,7 @@ pub struct Budgets {
     /// Daily token ceilings per tier (UTC day, input + output combined),
     /// enforced against the shared store so every replica sees one ledger.
     /// Absent = unlimited, matching the house rule that an undecided policy
-    /// defaults to off.
+    /// defaults to off. See [`Budgets::check_tier_ceilings`] for the largest.
     #[serde(default, rename = "dailyTokens")]
     pub daily_tokens: DailyTokenCaps,
     /// ClearView I2: the part of `dailyTotalTokens` set aside for explicitly
@@ -350,6 +350,30 @@ impl Budgets {
     pub fn serving_daily_limit(&self) -> Option<u64> {
         self.daily_total_tokens
             .map(|total| total.saturating_sub(self.shadow_daily_tokens.unwrap_or(0)))
+    }
+
+    /// A tier ceiling above the largest storable amount cannot be enforced. A new
+    /// configuration with one is refused. This is separate from
+    /// [`parse_provider_config`] because a configuration that an earlier version
+    /// stored must still load: skipping it would remove the provider, or let the
+    /// default rule choose one without a ceiling. The ceiling then acts as
+    /// `munarium_core::budget::MAX_TOKEN_ALLOWANCE`.
+    pub fn check_tier_ceilings(&self) -> std::result::Result<(), String> {
+        for tier in ModelTier::ALL {
+            if let Some(limit) = self
+                .daily_tokens
+                .for_tier(tier)
+                .filter(|limit| *limit > munarium_core::budget::MAX_TOKEN_ALLOWANCE)
+            {
+                return Err(format!(
+                    "budgets.dailyTokens.{} must be at most {} tokens, got {limit}; \
+                     omit it for no ceiling",
+                    tier.as_str(),
+                    munarium_core::budget::MAX_TOKEN_ALLOWANCE
+                ));
+            }
+        }
+        Ok(())
     }
 }
 

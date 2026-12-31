@@ -101,7 +101,16 @@ fn wire_integer_json_fields_remain_exact_numeric_tokens() {
         ] {
             assert_eq!(row[field].as_i64(), Some(value));
         }
+        for field in ["held_tokens_exact", "settled_tokens_exact"] {
+            assert!(
+                row.get(field).is_none(),
+                "{field} is only for larger totals"
+            );
+        }
     }
+    // A total above the signed range is text, beside the integer at its limit.
+    let large = json!({"config":"fixture", "tier":"fast", "day":"2026-01-01", "held_tokens":1, "settled_tokens":i64::MAX, "settled_tokens_exact":"9223372036854775808", "reservations":2, "remaining":0});
+    assert_eq!(round_trip::<dto::BudgetRow>(large.clone()), large);
 }
 
 #[test]

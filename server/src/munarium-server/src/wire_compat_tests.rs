@@ -128,49 +128,62 @@ async fn wire_bulk_lengths_reject_signed_overflow_before_database_access() {
     }
 }
 
+/// A total above the signed limit keeps the report readable: the exact total is sent
+/// as text and the integer that cannot hold it is left out.
 #[tokio::test]
-async fn wire_budget_report_rejects_signed_overflow() {
+async fn wire_budget_report_stays_readable_above_the_signed_limit() {
     let state = state().await;
-    for amount in [i64::MAX as u64 + 1, u64::MAX] {
-        let tenant = format!("report-{amount}");
-        state
-            .budgets()
-            .reserve(&tenant, "fixture", "fast", amount, Some(u64::MAX))
+    let max = i64::MAX as u64;
+    for (settled, exact) in [
+        (vec![max], None),
+        (vec![max, 1], Some("9223372036854775808")),
+        (vec![u64::MAX], Some("18446744073709551615")),
+        (vec![u64::MAX, 1], Some("18446744073709551616")),
+    ] {
+        let tenant = format!("report-{}", exact.unwrap_or("at-limit"));
+        let mut open = Vec::new();
+        for _ in &settled {
+            let BudgetOutcome::Granted(reservation) = state
+                .budgets()
+                .reserve(&tenant, "fixture", "fast", 1, Some(100))
+                .await
+                .unwrap()
+            else {
+                panic!("fixture reservation was not granted")
+            };
+            open.push(reservation);
+        }
+        for (reservation, units) in open.iter().zip(&settled) {
+            state
+                .budgets()
+                .settle(reservation, Some(*units))
+                .await
+                .unwrap();
+        }
+        assert!(
+            matches!(
+                state
+                    .budgets()
+                    .reserve(&tenant, "fixture", "fast", 1, Some(max))
+                    .await
+                    .unwrap(),
+                BudgetOutcome::Exhausted { remaining: 0, .. }
+            ),
+            "{exact:?}"
+        );
+        let report = crate::reports_api::op_budgets(&state, &tenant)
             .await
             .unwrap();
-        assert!(matches!(
-            crate::reports_api::op_budgets(&state, &tenant).await,
-            Err(KernelError::Storage(_))
-        ));
+        let mut row = serde_json::to_value(&report[0]).unwrap();
+        let row = row.as_object_mut().unwrap();
+        assert_eq!(row["settled_tokens"], i64::MAX);
+        assert_eq!(
+            row.remove("settled_tokens_exact"),
+            exact.map(serde_json::Value::from)
+        );
+        assert_eq!(row["held_tokens"], 0);
+        assert!(!row.contains_key("held_tokens_exact"));
     }
-}
-
-#[tokio::test]
-async fn wire_budget_report_rejects_combined_overflow() {
-    let state = state().await;
-    let tenant = "combined-report";
-    let first = state
-        .budgets()
-        .reserve(tenant, "fixture", "fast", 1, Some(u64::MAX))
-        .await
-        .unwrap();
-    state
-        .budgets()
-        .reserve(tenant, "fixture", "fast", 1, Some(u64::MAX))
-        .await
-        .unwrap();
-    let BudgetOutcome::Granted(first) = first else {
-        panic!("fixture reservation was not granted")
-    };
-    state
-        .budgets()
-        .settle(&first, Some(u64::MAX))
-        .await
-        .unwrap();
-    assert!(matches!(
-        crate::reports_api::op_budgets(&state, tenant).await,
-        Err(KernelError::Storage(_))
-    ));
 }
 
 #[tokio::test]
@@ -330,25 +343,40 @@ async fn wire_budget_report_retains_exact_supported_values() {
     }
 }
 
+/// A ceiling that no store can enforce is refused when it is applied, for every
+/// tier, and the message names the setting.
 #[tokio::test]
-async fn wire_budget_report_validates_configured_limits_without_traffic() {
+async fn wire_provider_ceilings_must_fit_the_signed_limit() {
     let state = state().await;
-    for amount in [
-        (1u64 << 53) + 1,
-        i64::MAX as u64,
-        i64::MAX as u64 + 1,
-        u64::MAX,
-    ] {
-        let tenant = format!("configured-limit-{amount}");
-        let yaml = format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: ollama\n  endpoint: http://127.0.0.1:1\n  models: {{ fast: fixture }}\n  budgets:\n    dailyTokens: {{ fast: {amount} }}\n");
-        state.providers.apply(&state, &tenant, &yaml).await.unwrap();
-        let result = crate::reports_api::op_budgets(&state, &tenant).await;
-        if let Ok(expected) = i64::try_from(amount) {
-            let rows = result.unwrap();
-            assert_eq!(rows[0].limit, Some(expected));
-            assert_eq!(rows[0].remaining, Some(expected));
-        } else {
-            assert!(matches!(result, Err(KernelError::Storage(_))));
+    for tier in ["fast", "capable", "frontier"] {
+        for amount in [
+            (1u64 << 53) + 1,
+            i64::MAX as u64,
+            i64::MAX as u64 + 1,
+            u64::MAX,
+        ] {
+            let tenant = format!("configured-limit-{tier}-{amount}");
+            let yaml = format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: ollama\n  endpoint: http://127.0.0.1:1\n  models: {{ fast: fixture }}\n  budgets:\n    dailyTokens: {{ {tier}: {amount} }}\n");
+            let applied = state.providers.apply(&state, &tenant, &yaml).await;
+            let rows = crate::reports_api::op_budgets(&state, &tenant)
+                .await
+                .unwrap();
+            if let Ok(expected) = i64::try_from(amount) {
+                applied.unwrap();
+                assert_eq!(rows[0].tier, tier);
+                assert_eq!(rows[0].limit, Some(expected));
+                assert_eq!(rows[0].remaining, Some(expected));
+            } else {
+                let Err(KernelError::InvalidInput(message)) = applied else {
+                    panic!("{tier} {amount}: {applied:?}")
+                };
+                assert!(
+                    message.contains(&format!("dailyTokens.{tier}"))
+                        && message.contains("9223372036854775807"),
+                    "{message}"
+                );
+                assert!(rows.is_empty(), "{tier} {amount}: nothing was applied");
+            }
         }
     }
 }

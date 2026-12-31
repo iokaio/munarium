@@ -276,6 +276,28 @@ migrator does not know migration 0038. Retain the schema and use a binary that
 recognizes it; never remove migration history or evidence to make rollback start.
 Prefer a roll-forward fix when these accounting methods or estimator are required.
 
+## Large totals
+
+One stored amount holds at most 9223372036854775807 tokens, so this is also the
+largest ceiling. `dailyTotalTokens` and each `dailyTokens` tier above it are refused
+when you apply a provider configuration. Omit a setting for no ceiling. A
+configuration that an earlier version stored with a larger tier value keeps working.
+Its ceiling acts as 9223372036854775807, the report shows that number, and Server
+logs a warning that names the setting. A stored configuration with a larger
+`dailyTotalTokens` is still not loaded, and Server now logs why.
+
+A day's amounts can add up to more. The budget is then exhausted: calls get
+`daily-cap-reached` until midnight UTC, and `remaining` is 0.
+`GET /v1/reports/budgets` stays readable. `held_tokens` and `settled_tokens` are
+signed 64-bit integers and cannot hold such a total. The integer is then
+9223372036854775807 and means "at least this many", and `held_tokens_exact` or
+`settled_tokens_exact` has the exact total as decimal text. Show the text whenever it
+is present. The integer stays so that existing typed clients can still decode the
+report. Reports without such a total are unchanged. MCP receipts
+[report spend the same way](ops/mcp.md#interrupted-calls-and-operation-keys-53).
+
+A budget that cannot be read is still `storage-error`.
+
 ## Dispatch accounting inventory
 
 The following describes the implemented policy, including uncapped paths.

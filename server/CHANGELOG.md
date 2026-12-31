@@ -31,6 +31,23 @@ for registry availability, digests and public signing instructions. The detailed
   columns with no changes to public APIs or SDKs.
   [Whole-table evidence reads](docs/ops/mcp.md#whole-table-evidence-reads)
 
+- Recorded token spend above 9223372036854775807 now counts as an exhausted
+  allowance. MCP calls get `mcp-allowance-exhausted` (429) instead of
+  `mcp-accounting-unavailable`, and provider budgets get `daily-cap-reached`
+  (429) instead of `storage-error`. The budget report and MCP receipts stay
+  readable: when a total does not fit its integer field, that field is
+  9223372036854775807 and means "at least", and the exact total is text in
+  `settled_tokens_exact`, `held_tokens_exact` or
+  `outstanding_reserved_tokens_exact`.
+  [Large totals](docs/tokenbudgets.md#large-totals)
+
+- **Check your allowances before upgrading.** Server does not start when an
+  MCP generation policy has `request_tokens` or `daily_tokens` above
+  9223372036854775807, and it refuses a provider configuration with a larger
+  `dailyTokens` tier. The error names the setting. A provider configuration that
+  is already stored keeps working with 9223372036854775807 as its ceiling.
+  Omit a tier for no ceiling.
+
 ## 1.6.0
 
 - Console OIDC discovery and key fetches preserve IPv4 and IPv6 DNS

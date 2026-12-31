@@ -346,6 +346,112 @@ fn settings_default_off_and_validate() {
     assert!(McpSettings::default().check_compatible(&c).is_ok());
 }
 
+/// Startup reads the policy file through this function. An allowance that the store
+/// cannot hold stops it, and the message names the variable and the setting.
+#[test]
+fn a_policy_allowance_above_the_signed_limit_stops_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = |daily: &str| {
+        let path = dir.path().join("policy.json");
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"version":1,"collections":[{{"tenant":"acme","collection":"legal",
+                "budget_owner":"shared","request_tokens":2000,"daily_tokens":{daily}}}]}}"#
+            ),
+        )
+        .unwrap();
+        McpSettings::from_lookup(|k| {
+            (k == "MUNARIUM_MCP_GENERATION_POLICY").then(|| path.to_string_lossy().into_owned())
+        })
+    };
+    assert_eq!(load("9223372036854775807").unwrap().generation.len(), 1);
+    let error = load("9223372036854775808").unwrap_err();
+    for part in ["MUNARIUM_MCP_GENERATION_POLICY", "daily_tokens", "'legal'"] {
+        assert!(error.contains(part), "{error}");
+    }
+}
+
+/// D20-4: the spend of an affected invocation is readable, exactly, by the caller
+/// entitled to it. Everyone else still gets the response for an absent key.
+#[tokio::test]
+async fn a_receipt_reads_spend_above_the_signed_limit_for_its_caller_only() {
+    let Some(url) = database() else { return };
+    let f = fixture(url, enabled()).await;
+    let (_, r) = replica(
+        &f,
+        McpSettings {
+            generation: policy(&f.tenant, Some("o"), Some(100_000), Some(1_000_000)),
+            ..paid()
+        },
+        "mcp-limit",
+    )
+    .await;
+    let uid = "limit-user";
+    let tok = f.reader(uid);
+    let key = fresh_key();
+    let asked = tool(&r, &tok, "ask", json!({"operation_key": key.clone(), "question": "What is described?", "collections": ["alpha"]})).await;
+    assert_eq!(asked["isError"], false, "{asked}");
+    let recover = |token: String| {
+        let (r, key) = (r.clone(), key.clone());
+        async move { tool(&r, &token, "ask", json!({"operation_key": key})).await }
+    };
+    let ordinary = recover(tok.clone()).await["structuredContent"].clone();
+    let spend = &ordinary["spend"];
+    let base = spend["settled_tokens"].as_u64().unwrap();
+    assert!(
+        spend.get("settled_tokens_exact").is_none(),
+        "an ordinary receipt is unchanged: {spend}"
+    );
+
+    // Two more attempts of the same invocation settle at the largest stored value.
+    let pool = f.a.pg_pool().unwrap();
+    let c = ctx(
+        &f.tenant,
+        ordinary["invocation_id"].as_str().unwrap(),
+        shared(1_000_000, &[("collection", &f.alpha, 1_000_000)]),
+    );
+    let mut attempts = Vec::new();
+    for _ in 0..2 {
+        attempts.push(
+            crate::mcp_generation::admit_attempt(Some(pool), &c, "fixture", "m", 100)
+                .await
+                .unwrap(),
+        );
+    }
+    for attempt in &attempts {
+        crate::mcp_generation::settle(Some(pool), attempt, Some(i64::MAX as u64))
+            .await
+            .unwrap();
+    }
+    let exact = (2 * u128::from(i64::MAX as u64) + u128::from(base)).to_string();
+    let entitled = recover(f.reader(uid)).await["structuredContent"].clone();
+    assert_eq!(entitled["status"], "completed", "{entitled}");
+    assert_eq!(
+        entitled["spend"],
+        json!({
+            "attempts": spend["attempts"].as_i64().unwrap() + 2,
+            "settled_tokens": i64::MAX,
+            "settled_tokens_exact": exact,
+            "outstanding_reserved_tokens": 0,
+        })
+    );
+
+    // Another user, another tenant, and the same user without the collection's scope.
+    let foreign = token("another-tenant", uid, 0, &["mcp", "query"], None);
+    for (who, token) in [("user", f.reader("limit-other")), ("tenant", foreign)] {
+        let other = recover(token).await;
+        assert_eq!(
+            other["structuredContent"],
+            json!({"kind": "operation_receipt", "tool": "ask",
+                   "operation_key": entitled["operation_key"], "status": "not_found"}),
+            "{who}"
+        );
+        assert!(!other.to_string().contains(&exact), "{who}");
+        assert!(!other.to_string().contains("settled_tokens"), "{who}");
+    }
+}
+
 #[test]
 fn tool_sets_settings_and_file_validate_even_when_mcp_is_off() {
     let dir = tempfile::tempdir().unwrap();

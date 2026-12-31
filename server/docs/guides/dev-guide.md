@@ -12546,6 +12546,7 @@ gateway's rate limits.
 **Daily caps.** A provider config declares `spec.budgets.dailyTokens`
 per tier — `{ fast, capable, frontier }`, input + output combined, UTC day;
 absent = unlimited, the house rule that an undecided policy defaults to off.
+The largest cap is 9223372036854775807.
 Enforcement is in `op_complete`, the single completion funnel, as a
 **reserve → work → settle-or-release** ledger ported from Matrix
 (`munarium-core::budget`, memory and Postgres stores, migration 0029,

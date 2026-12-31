@@ -394,6 +394,9 @@ replica's heartbeat to expire.
 `collection` matches a collection id or name. An index override must give both
 allowances, or startup fails (the A8 inheritance recommendation, implemented
 here). Without an override the pinned index inherits the collection's pair.
+Each allowance is a whole number from 0 to 9223372036854775807, the largest that
+PostgreSQL can store. Startup fails on any other number, and the error names the
+tenant, the collection, the index if it has one, and the setting.
 
 **Contributors.** Server identifies a call's contributors before dispatch (an
 open choice in hub record 0026, chosen here). A stateless `ask` uses the
@@ -419,20 +422,43 @@ of framing and the permitted output. A refusal
 reserves nothing anywhere and is a tool error: `mcp-generation-not-authorized`
 (no opt-in, owner, allowance or common payer), `mcp-allowance-exhausted`, or
 `mcp-accounting-unavailable`. Each attempt is settled once from the provider's
-reported input and output counts; missing or unreliable usage keeps the full
-reservation against its original day. An attempt the provider answered with
-an error, whose transport failed, or that a retry replaced may still have
-run: it is settled `uncertain` at its full bound when the model call ends, so
-no attempt is left `reserved` and nothing is charged twice. Reliable usage
-above the estimate is charged in full and recorded atomically in
-`mcp_bound_violations`. The excess increments
-`munarium_mcp_generation_excess_tokens_total`. Later attempts use the reduced
-request and daily balances. An attempt can overshoot a request allowance by
-its own estimate error. If usage is unavailable, the reservation remains the
-recorded charge.
+reported input and output counts against its original day. The accounting guide
+defines which replies have
+[reliable counts](../guides/monetary-accounting.md#unknown-prices-and-token-budgets).
+
+| Reported usage | MCP settlement | State |
+|---|---|---|
+| Both counts reported, reliable, `u64` sum fits | Reported sum (stored up to PostgreSQL `BIGINT` max, `i64::MAX`) | `settled` |
+| Both counts reported, unreliable, `u64` sum above the reservation | Reported sum (stored up to `i64::MAX`) | `settled` |
+| Both counts reported, unreliable, `u64` sum at or below the reservation | Exact reservation | `uncertain` |
+| Missing usage, one count missing, or sum above `u64` | Exact reservation | `uncertain` |
+
+An attempt the provider answered with an error, whose transport failed, or that
+a retry replaced may still have run: it is settled `uncertain` at its full bound
+when the model call ends, so no attempt is left `reserved` and nothing is
+charged twice. When a settled charge is above the reservation — including when
+the counts are unreliable — the charge is recorded atomically in
+`mcp_bound_violations`, and the excess above the reservation increments
+`munarium_mcp_generation_excess_tokens_total`. Because an unreliable sum above
+the reservation is stored as `settled`, `mcp_token_attempts` and invocation
+spend totals do not distinguish it from reliable settled usage. An attempt can
+overshoot a request allowance by its own estimate error.
+
+A row in `mcp_bound_violations` does not stop later calls, also while its
+`cleared_at` is empty. Later attempts are admitted or refused only against the
+reduced request and daily balances. The row stays in the table for you to review,
+and no route clears it. The comment in migration `0070_mcp_endpoint` says that
+such a row blocks its provider configuration and model until an operator clears it.
+That comment is superseded, and applied migrations are not edited.
+
+Spend can add up to more than 9223372036854775807 tokens when a provider reports
+very large counts. Such a sum is above every allowance, so the next call is refused
+with `mcp-allowance-exhausted`. A request allowance stays exhausted for that call,
+and a daily allowance until midnight UTC. `mcp-accounting-unavailable` means that
+the spend could not be read or the reservation could not be stored.
 
 The native token budgets (`dailyTokens`, `dailyTotalTokens`) still apply to
-the same calls, unchanged.
+the same calls. They [treat large sums the same way](../tokenbudgets.md#large-totals).
 
 ## Interrupted calls and operation keys (§5.3)
 
@@ -482,7 +508,9 @@ A receipt holds identifiers, status and spend only: `status` is `pending`,
 `completed`, `refused`, `not_executed` or `unknown` (pending past the work
 deadline); `outcome` carries the HTTP status, problem type, session id, turn
 ordinal and result size, with `content: "not_retained"`. `ask` adds `spend` (`attempts`, `settled_tokens`,
-`outstanding_reserved_tokens`).
+`outstanding_reserved_tokens`). When a total is above 9223372036854775807, its
+integer is that number and means "at least", and the exact total is text in
+`settled_tokens_exact` or `outstanding_reserved_tokens_exact`.
 Read a recovered turn with `get_session` and its ordinal. A client must never
 extend a key or mint a new one automatically after an interruption.
 

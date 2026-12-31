@@ -7867,7 +7867,14 @@
           "held_tokens": {
             "type": "integer",
             "format": "int64",
-            "description": "Tokens reserved by in-flight calls (estimates, not yet settled)."
+            "description": "Tokens reserved by in-flight calls (estimates, not yet settled). When\n`held_tokens_exact` is present, this is 9223372036854775807 and means \"at\nleast this many\"."
+          },
+          "held_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The exact total as decimal text, only when `held_tokens` cannot hold it."
           },
           "limit": {
             "type": [
@@ -7875,7 +7882,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "The configured daily ceiling; absent = this scope is unlimited (rows\nexist for unlimited scopes only when they saw capped traffic earlier\nin the day, before a config change)."
+            "description": "The enforced daily ceiling; absent = this scope is unlimited (rows\nexist for unlimited scopes only when they saw capped traffic earlier\nin the day, before a config change)."
           },
           "remaining": {
             "type": [
@@ -7892,7 +7899,14 @@
           "settled_tokens": {
             "type": "integer",
             "format": "int64",
-            "description": "Tokens settled (provider actuals where reported, else estimates)."
+            "description": "Tokens settled (provider actuals where reported, else estimates). When\n`settled_tokens_exact` is present, this is 9223372036854775807 and means \"at\nleast this many\"."
+          },
+          "settled_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The exact total as decimal text, only when `settled_tokens` cannot hold it."
           },
           "tier": {
             "type": "string",

@@ -24,11 +24,21 @@
 //! UTC day is the database's. The reservation estimates input tokens from
 //! serialized bytes and the model's bytes-per-token ratio, then adds fixed
 //! framing and the permitted output. Refusal leaves no partial
-//! reservation. Settlement uses provider-reported input and output counts
-//! once; uncertain usage keeps the full reservation. Recorded usage above
-//! the estimate is charged in full and reduces the remaining allowances.
+//! reservation. Each attempt settles once from the provider-reported input and
+//! output counts. A missing count, a sum above `u64`, or unreliable counts whose
+//! sum is at or below the reservation keep the full reservation. Reliable counts,
+//! and unreliable counts whose sum is above the reservation, are charged at their
+//! sum, stored as at most `i64::MAX`. The excess above the reservation is recorded
+//! and also reduces the remaining allowances. The recorded excess stops nothing by
+//! itself: only the balances decide.
+//!
+//! Sums are read without a cast to `BIGINT`. One above `i64::MAX` is above every
+//! allowance the policy accepts, so the call is refused as exhausted. A sum that
+//! cannot be read is unavailable accounting.
 
+use munarium_core::budget::{tokens_fit, tokens_left, MAX_TOKEN_ALLOWANCE};
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::budget::token_total;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,9 +92,9 @@ struct CollectionEntry {
     #[serde(default)]
     budget_owner: Option<String>,
     #[serde(default)]
-    request_tokens: Option<u64>,
+    request_tokens: Option<serde_json::Number>,
     #[serde(default)]
-    daily_tokens: Option<u64>,
+    daily_tokens: Option<serde_json::Number>,
     #[serde(default)]
     indexes: Vec<IndexEntry>,
 }
@@ -94,9 +104,26 @@ struct CollectionEntry {
 struct IndexEntry {
     index_version: String,
     #[serde(default)]
-    request_tokens: Option<u64>,
+    request_tokens: Option<serde_json::Number>,
     #[serde(default)]
-    daily_tokens: Option<u64>,
+    daily_tokens: Option<serde_json::Number>,
+}
+
+/// An allowance setting. It is read as a JSON number first, so that every value
+/// outside the range is refused by name, including one above `u64`.
+fn allowance(
+    value: Option<serde_json::Number>,
+    setting: &str,
+    of: &str,
+) -> std::result::Result<Option<u64>, String> {
+    let Some(value) = value else { return Ok(None) };
+    match value.as_u64() {
+        Some(tokens) if tokens <= MAX_TOKEN_ALLOWANCE => Ok(Some(tokens)),
+        _ => Err(format!(
+            "{setting} of {of} must be a whole number of tokens from 0 to \
+             {MAX_TOKEN_ALLOWANCE}, got {value}"
+        )),
+    }
 }
 
 /// One collection's policy as loaded. Incomplete entries load (and refuse
@@ -137,9 +164,16 @@ impl GenerationPolicy {
             if c.tenant.trim().is_empty() || c.collection.trim().is_empty() {
                 return Err("every entry names a tenant and a collection".into());
             }
+            let of = format!("tenant '{}' collection '{}'", c.tenant, c.collection);
+            let request_tokens = allowance(c.request_tokens, "request_tokens", &of)?;
+            let daily_tokens = allowance(c.daily_tokens, "daily_tokens", &of)?;
             let mut indexes = BTreeMap::new();
             for i in c.indexes {
-                match (i.request_tokens, i.daily_tokens) {
+                let of = format!("index '{}' of {of}", i.index_version);
+                match (
+                    allowance(i.request_tokens, "request_tokens", &of)?,
+                    allowance(i.daily_tokens, "daily_tokens", &of)?,
+                ) {
                     (Some(r), Some(d)) => {
                         if indexes.insert(i.index_version.clone(), (r, d)).is_some() {
                             return Err(format!(
@@ -161,8 +195,8 @@ impl GenerationPolicy {
             let key = (c.tenant.clone(), c.collection.clone());
             let policy = CollectionPolicy {
                 budget_owner: c.budget_owner.filter(|o| !o.trim().is_empty()),
-                request_tokens: c.request_tokens,
-                daily_tokens: c.daily_tokens,
+                request_tokens,
+                daily_tokens,
                 indexes,
             };
             if entries.insert(key, policy).is_some() {
@@ -393,8 +427,8 @@ pub async fn admit_attempt(
             .await
             .map_err(accounting)?;
     }
-    let used: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(sum(COALESCE(settled_units, bound_units)), 0)::bigint
+    let used: String = sqlx::query_scalar(
+        "SELECT COALESCE(sum(COALESCE(settled_units, bound_units)), 0)::text
            FROM mcp_token_attempts WHERE tenant_id = $1 AND invocation_id = $2",
     )
     .bind(&ctx.tenant)
@@ -402,17 +436,18 @@ pub async fn admit_attempt(
     .fetch_one(&mut *tx)
     .await
     .map_err(accounting)?;
-    let used = used.max(0) as u64;
-    if used.saturating_add(bound) > policy.request_ceiling {
+    let used = token_total(&used).map_err(accounting)?;
+    // `parse` refuses a larger allowance; the stored ceiling must equal the enforced one.
+    let ceiling = policy.request_ceiling.min(MAX_TOKEN_ALLOWANCE);
+    if !tokens_fit(used, bound, ceiling) {
         return Err(exhausted(&format!(
-            "this request has {} of {} tokens left and the next model call reserves {bound}",
-            policy.request_ceiling.saturating_sub(used),
-            policy.request_ceiling
+            "this request has {} of {ceiling} tokens left and the next model call reserves {bound}",
+            tokens_left(used, ceiling),
         )));
     }
     for ((kind, id), allowance) in &policy.daily {
-        let day_used: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(sum(COALESCE(a.settled_units, a.bound_units)), 0)::bigint
+        let day_used: String = sqlx::query_scalar(
+            "SELECT COALESCE(sum(COALESCE(a.settled_units, a.bound_units)), 0)::text
                FROM mcp_token_attempt_scopes s
                JOIN mcp_token_attempts a ON a.attempt_id = s.attempt_id
               WHERE s.tenant_id = $1 AND s.scope_kind = $2 AND s.scope_id = $3
@@ -424,7 +459,8 @@ pub async fn admit_attempt(
         .fetch_one(&mut *tx)
         .await
         .map_err(accounting)?;
-        if (day_used.max(0) as u64).saturating_add(bound) > *allowance {
+        let day_used = token_total(&day_used).map_err(accounting)?;
+        if !tokens_fit(day_used, bound, (*allowance).min(MAX_TOKEN_ALLOWANCE)) {
             // Scoped to the caller's authority: contributors are collections
             // this caller is authorized to use, but the detail stays generic.
             return Err(exhausted(&format!(
@@ -445,7 +481,7 @@ pub async fn admit_attempt(
     .bind(&policy.payer)
     .bind(provider_config)
     .bind(model)
-    .bind(policy.request_ceiling as i64)
+    .bind(ceiling as i64)
     .bind(bound as i64)
     .execute(&mut *tx)
     .await
@@ -648,6 +684,60 @@ mod tests {
         assert!(GenerationPolicy::parse(r#"{"version":1}"#)
             .unwrap()
             .is_empty());
+    }
+
+    /// PostgreSQL stores tokens as `BIGINT`, so a larger allowance cannot be kept or
+    /// enforced. Each of the four settings is refused by name, also above `u64`.
+    #[test]
+    fn allowances_above_the_signed_limit_are_refused_by_name() {
+        let with = |field: &str, value: &str| {
+            let mut limits = [
+                ("request_tokens", "1"),
+                ("daily_tokens", "1"),
+                ("indexes.request_tokens", "1"),
+                ("indexes.daily_tokens", "1"),
+            ];
+            limits
+                .iter_mut()
+                .find(|(name, _)| *name == field)
+                .unwrap()
+                .1 = value;
+            GenerationPolicy::parse(&format!(
+                r#"{{"version":1,"collections":[{{"tenant":"t","collection":"legal",
+                "budget_owner":"o","request_tokens":{},"daily_tokens":{},"indexes":[
+                {{"index_version":"iv-1","request_tokens":{},"daily_tokens":{}}}]}}]}}"#,
+                limits[0].1, limits[1].1, limits[2].1, limits[3].1
+            ))
+        };
+        for field in [
+            "request_tokens",
+            "daily_tokens",
+            "indexes.request_tokens",
+            "indexes.daily_tokens",
+        ] {
+            for accepted in ["0", "9223372036854775806", "9223372036854775807"] {
+                assert!(with(field, accepted).is_ok(), "{field} {accepted}");
+            }
+            for refused in [
+                "9223372036854775808",
+                "18446744073709551615",
+                "18446744073709551616",
+                "1e30",
+                "-1",
+                "1.5",
+            ] {
+                let error = with(field, refused).expect_err(&format!("{field} {refused}"));
+                let name = field.trim_start_matches("indexes.");
+                for part in [name, "'legal'", "9223372036854775807"] {
+                    assert!(error.contains(part), "{field} {refused}: {error}");
+                }
+                assert_eq!(
+                    error.contains("'iv-1'"),
+                    field.starts_with("indexes."),
+                    "{error}"
+                );
+            }
+        }
     }
 
     #[test]

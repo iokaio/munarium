@@ -113,7 +113,7 @@ async fn total_cap_case(state: Arc<AppState>) {
     let rows = state.budgets().ledger(&tenant).await.unwrap();
     assert_eq!(
         (rows[0].tier.as_str(), rows[0].held_units),
-        ("all", reserve)
+        ("all", u128::from(reserve))
     );
 
     state
@@ -291,7 +291,7 @@ async fn total_cap_two_postgres_instances_admit_one_http_attempt() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         second.budgets().ledger(&tenant).await.unwrap()[0].settled_units,
-        units
+        u128::from(units)
     );
 }
 
@@ -337,13 +337,13 @@ async fn total_cap_cancelled_submission_retains_estimate() {
     let rows = state.budgets().ledger("cancel").await.unwrap();
     assert_eq!(
         rows[0].held_units,
-        fixture_estimate("fixture", None).total().unwrap()
+        u128::from(fixture_estimate("fixture", None).total().unwrap())
     );
     state.budgets().sweep_stale(0).await.unwrap();
     let rows = state.budgets().ledger("cancel").await.unwrap();
     assert_eq!(
         rows[0].settled_units,
-        fixture_estimate("fixture", None).total().unwrap()
+        u128::from(fixture_estimate("fixture", None).total().unwrap())
     );
 }
 
@@ -528,7 +528,11 @@ async fn settlement_case(
     }
     let ledger = state.budgets().ledger(&tenant).await.unwrap();
     assert_eq!(ledger.len(), 1);
-    assert_eq!(ledger[0].settled_units, accounted, "{family} {model}");
+    assert_eq!(
+        ledger[0].settled_units,
+        u128::from(accounted),
+        "{family} {model}"
+    );
     assert_eq!(ledger[0].held_units, 0);
     let again =
         complete_with_schema(state, &tenant, store.as_ref(), "fixture", request(), schema).await;
@@ -550,7 +554,7 @@ async fn settlement_case(
         use munarium_core::budget::BudgetStore;
         assert_eq!(
             reopened.ledger(&tenant).await.unwrap()[0].settled_units,
-            accounted
+            u128::from(accounted)
         );
         let id: String = sqlx::query_scalar("SELECT id FROM token_budget_reservations WHERE tenant_id = $1 ORDER BY created_at LIMIT 1")
             .bind(&tenant).fetch_one(&pool).await.unwrap();
@@ -765,16 +769,16 @@ async fn dispatch_retries_cancellation_and_uncapped_policy() {
                 }
                 "denied" => {
                     assert_eq!(physical, 0);
-                    assert_eq!(ledger[0].held_units, reserved);
+                    assert_eq!(ledger[0].held_units, u128::from(reserved));
                 }
                 "cancel" => {
                     assert_eq!(physical, 1);
-                    assert_eq!(ledger[0].held_units, reserved);
+                    assert_eq!(ledger[0].held_units, u128::from(reserved));
                     assert_eq!(ledger[0].settled_units, 0);
                 }
                 "exhausted" => {
                     assert_eq!(physical, 3);
-                    assert_eq!(ledger[0].settled_units, reserved);
+                    assert_eq!(ledger[0].settled_units, u128::from(reserved));
                 }
                 _ => {
                     assert_eq!(physical, 2);

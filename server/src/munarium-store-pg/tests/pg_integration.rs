@@ -1417,7 +1417,7 @@ mod budget {
         store.settle(&r, Some(maximum)).await.unwrap();
         assert_eq!(
             store.ledger(&tenant).await.unwrap()[0].settled_units,
-            maximum
+            u128::from(maximum)
         );
         assert!(matches!(
             store

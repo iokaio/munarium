@@ -1563,12 +1563,22 @@ pub struct BudgetRow {
     pub tier: String,
     /// The UTC day the row counts, `YYYY-MM-DD`.
     pub day: String,
-    /// Tokens reserved by in-flight calls (estimates, not yet settled).
+    /// Tokens reserved by in-flight calls (estimates, not yet settled). When
+    /// `held_tokens_exact` is present, this is 9223372036854775807 and means "at
+    /// least this many".
     pub held_tokens: i64,
-    /// Tokens settled (provider actuals where reported, else estimates).
+    /// The exact total as decimal text, only when `held_tokens` cannot hold it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_tokens_exact: Option<String>,
+    /// Tokens settled (provider actuals where reported, else estimates). When
+    /// `settled_tokens_exact` is present, this is 9223372036854775807 and means "at
+    /// least this many".
     pub settled_tokens: i64,
+    /// The exact total as decimal text, only when `settled_tokens` cannot hold it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_tokens_exact: Option<String>,
     pub reservations: i64,
-    /// The configured daily ceiling; absent = this scope is unlimited (rows
+    /// The enforced daily ceiling; absent = this scope is unlimited (rows
     /// exist for unlimited scopes only when they saw capped traffic earlier
     /// in the day, before a config change).
     #[serde(default, skip_serializing_if = "Option::is_none")]

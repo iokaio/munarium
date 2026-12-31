@@ -184,6 +184,10 @@ const EMBED_CACHE_MAX_ENTRIES: usize = 10_000;
 impl ProviderRegistry {
     pub async fn apply(&self, state: &AppState, tenant: &str, yaml: &str) -> Result<String> {
         let doc = parse_provider_config(yaml).map_err(KernelError::InvalidInput)?;
+        doc.spec
+            .budgets
+            .check_tier_ceilings()
+            .map_err(KernelError::InvalidInput)?;
         // The outbound rule (1.6.0, S-22): a plain http:// openai-compatible
         // endpoint is refused under MUNARIUM_OUTBOUND_TLS=required.
         munarium_providers::openai_compatible::check_endpoint_policy(
@@ -367,10 +371,21 @@ impl ProviderRegistry {
                     .map_err(|e| KernelError::Storage(e.to_string()))?;
             for (yaml,) in rows {
                 let hash = crate::state::request_hash(yaml.as_bytes());
-                if let Ok(doc) = parse_provider_config(&yaml) {
+                let parsed = parse_provider_config(&yaml);
+                if let Err(e) = &parsed {
+                    tracing::warn!(tenant, "stored provider config is not loaded: {e}");
+                }
+                if let Ok(doc) = parsed {
                     let key = (tenant.to_string(), doc.metadata.name.clone());
                     if self.yaml_hashes.lock().await.get(&key) == Some(&hash) {
                         continue; // unchanged — keep the entry and its budget window
+                    }
+                    if let Err(e) = doc.spec.budgets.check_tier_ceilings() {
+                        tracing::warn!(
+                            tenant,
+                            config = %doc.metadata.name,
+                            "stored provider config: {e}. It acts as the largest ceiling"
+                        );
                     }
                     let entry = Arc::new(ProviderEntry {
                         budget: RateBudget::new_shared(

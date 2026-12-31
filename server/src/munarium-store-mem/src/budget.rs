@@ -9,8 +9,8 @@
 use crate::determinism::{random_ids, system_clock, Clock, IdGenerator};
 use async_trait::async_trait;
 use munarium_core::budget::{
-    BudgetAdjustment, BudgetCorrection, BudgetEvidence, BudgetLedgerRow, BudgetOutcome,
-    BudgetReservation, BudgetStore,
+    tokens_fit, tokens_left, BudgetAdjustment, BudgetCorrection, BudgetEvidence, BudgetLedgerRow,
+    BudgetOutcome, BudgetReservation, BudgetStore, MAX_TOKEN_ALLOWANCE,
 };
 use munarium_core::Result;
 use tokio::sync::Mutex;
@@ -124,10 +124,11 @@ impl BudgetStore for MemBudgetStore {
         let Some(limit) = limit else {
             return Ok(BudgetOutcome::Unlimited);
         };
+        let limit = limit.min(MAX_TOKEN_ALLOWANCE);
         let mut rows = self.rows.lock().await;
         let now = (self.clock)();
         let day = now.format("%Y-%m-%d").to_string();
-        let active = rows
+        let active: u128 = rows
             .iter()
             .filter(|r| {
                 r.tenant == tenant
@@ -136,14 +137,12 @@ impl BudgetStore for MemBudgetStore {
                     && r.day == day
                     && r.state != RowState::Released
             })
-            .try_fold(0u64, |total, r| total.checked_add(r.units))
-            .ok_or_else(|| {
-                munarium_core::KernelError::Storage("budget total exceeds u64".into())
-            })?;
-        if active.checked_add(units).is_none_or(|total| total > limit) {
+            .map(|r| u128::from(r.units))
+            .sum();
+        if !tokens_fit(active, units, limit) {
             return Ok(BudgetOutcome::Exhausted {
                 requested: units,
-                remaining: limit.saturating_sub(active),
+                remaining: tokens_left(active, limit),
                 limit,
             });
         }
@@ -338,9 +337,7 @@ impl BudgetStore for MemBudgetStore {
             } else {
                 &mut entry.held_units
             };
-            *total = total.checked_add(r.units).ok_or_else(|| {
-                munarium_core::KernelError::Storage("budget total exceeds u64".into())
-            })?;
+            *total += u128::from(r.units);
             entry.reservations += 1;
         }
         Ok(grouped.into_values().collect())
@@ -429,7 +426,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aggregate_overflow_fails_admission_and_reporting() {
+    async fn a_sum_above_u64_is_exhausted_and_reported_exactly() {
         let store = MemBudgetStore::new();
         let mut reservations = Vec::new();
         for _ in 0..2 {
@@ -445,11 +442,18 @@ mod tests {
         for r in reservations {
             store.settle(&r, Some(u64::MAX)).await.unwrap();
         }
-        assert!(store
-            .reserve("overflow", "cfg", "fast", 1, Some(10))
-            .await
-            .is_err());
-        assert!(store.ledger("overflow").await.is_err());
+        for limit in [10, i64::MAX as u64, u64::MAX] {
+            assert!(matches!(
+                store
+                    .reserve("overflow", "cfg", "fast", 1, Some(limit))
+                    .await
+                    .unwrap(),
+                BudgetOutcome::Exhausted { remaining: 0, .. }
+            ));
+        }
+        let rows = store.ledger("overflow").await.unwrap();
+        assert_eq!(rows[0].settled_units.to_string(), "36893488147419103230");
+        assert_eq!(rows[0].reservations, 2);
     }
 
     #[tokio::test]
