@@ -78,6 +78,11 @@ question set. Expose the same results to operators and authorized clients.
 
 **Size.** M.
 
+**1.7.2 CLI progress.** [mmctl eval](../../server/docs/guides/evaluation-cli.md)
+runs a local set through fresh sessions, checks visible index versions, reports
+measures and accepts separate expert grades. A small set measures only that
+set. QA3 remains open for the console page after console sign-in and custom roles.
+
 ## Q3 Quality in the product
 
 **What.** Show the same quality measures for a live deployment.

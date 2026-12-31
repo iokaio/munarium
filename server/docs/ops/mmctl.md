@@ -24,6 +24,11 @@ Common commands are listed below. The [Datastore guide](../guides/datastore.md)
 covers the additional build, verification, promotion and rollout commands.
 
 ```text
+mmctl eval run|resume SET BOOK@VERSION DIR --max-calls N --extra-calls-per-turn N [--passages]
+mmctl eval report SET DIR
+mmctl eval grade KEY RAW
+mmctl eval export RESULT SHEET
+mmctl eval import RESULT SHEET GRADES
 mmctl apply -f <file.yaml>                # kind-sniffed: Shape | ProviderConfig | Runbook | ChronologyRules
 mmctl run <runbook> [--version-id V] [--watch]
 mmctl approve <run-id> <step-ordinal>
@@ -170,7 +175,21 @@ deployment tooling, driving these same routes. The per-call token budgets (`/v1/
 [../tokenbudgets.md](../tokenbudgets.md)) have no `mmctl` verb yet; use the
 two-line `curl` in that page.
 
+## Evaluate answers
+
+See [Evaluate a collection](../guides/evaluation-cli.md) for the version 1
+local set, externally bounded call allowance, resume rules and expert sheet.
+`eval grade` grades saved [QA1](../../../docs/benchmark/README.md)
+key and raw files offline. It uses the public scorecard, including latency
+over passing rows. A live evaluation reports latency over completed work.
+Evaluation commands create new files exclusively.
+
 ## Exit codes
+
+For `eval`, 0 means the checks passed or a sheet operation succeeded,
+1 means a failure or changed pin, 2 means invalid input, usage or local
+file error, and 3 means incomplete coverage without a failure.
+The following table applies to other commands.
 
 | Code | Meaning |
 |---|---|

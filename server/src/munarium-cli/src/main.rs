@@ -40,6 +40,7 @@
     )
 )]
 
+mod eval;
 mod matrix;
 
 use std::time::Duration;
@@ -68,6 +69,12 @@ const CA_BUNDLE: &str = "MUNARIUMCTL_CA_BUNDLE_FILE";
 /// built-in roots alone. Verification of the chain and the host name is
 /// never turned off.
 pub(crate) fn http_client(bundle: Option<&str>) -> Result<reqwest::blocking::Client, String> {
+    http_builder(bundle)?
+        .build()
+        .map_err(|e| format!("could not build the HTTP client: {e}"))
+}
+
+fn http_builder(bundle: Option<&str>) -> Result<reqwest::blocking::ClientBuilder, String> {
     let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(600));
     if let Some(path) = bundle {
         let pem = std::fs::read(path).map_err(|e| format!("{CA_BUNDLE} {path}: {e}"))?;
@@ -80,9 +87,7 @@ pub(crate) fn http_client(bundle: Option<&str>) -> Result<reqwest::blocking::Cli
             builder = builder.add_root_certificate(root);
         }
     }
-    builder
-        .build()
-        .map_err(|e| format!("could not build the HTTP client: {e}"))
+    Ok(builder)
 }
 
 /// `MUNARIUMCTL_CA_BUNDLE_FILE`, when set to a non-empty value.
@@ -1276,6 +1281,7 @@ fn main() {
                 "usage: mmctl datastore status <index-version-id> | verify <index-version-id> |                  rebuild <index-version-id> | backfill <collection-id> |                  bind <index-version-id> <staged|shadow> <artifact-id> [--expect <g>] [--reason <text>] |                  promote <index-version-id> --staged <g> [--serving <g>] |                  rollout get|set ... | jobs enqueue|get|list|cancel ...",
             ),
         },
+        Some("eval") => eval::dispatch(&args[1..]),
         // One CLI for GitOps across both trees: every
         // `mmctl matrix` call is a REST call to Matrix's own API, forwarded
         // verbatim. No matrix/ crate is linked — ground rule 1.
@@ -1285,6 +1291,7 @@ fn main() {
             eprintln!(
                 "  apply -f <file.yaml>                    (Shape | ProviderConfig | Runbook)"
             );
+            eprintln!("  eval run | resume | report | grade | export | import");
             eprintln!("  run <runbook> [--version-id V] [--watch]");
             eprintln!("  approve <run-id> <step-ordinal>");
             eprintln!("  get run <run-id>");
