@@ -1334,9 +1334,10 @@
         "built_at": "timestamptz",
         "collection_id": "text",
         "activated_at": "timestamptz",
-        "deactivated_at": "timestamptz"
+        "deactivated_at": "timestamptz",
+        "filter_sources_sha256": "text"
       },
-      "content": "Manifest holds source set/build/provenance data; current pointer differs from immutable history.",
+      "content": "Manifest holds source set/build/provenance data; current pointer differs from immutable history. The optional digest identifies the filter metadata captured for this index version.",
       "json_content": {
         "manifest": "Source identities, build settings and provenance, including location_coverage_sources for exact-span indexes and retention_exclusions mapping each excluded journal source ID to its denied path."
       },
@@ -1346,7 +1347,8 @@
         "src/munarium-store-pg/migrations/0006_retrieval.sql",
         "src/munarium-store-pg/migrations/0011_collections.sql",
         "src/munarium-store-pg/migrations/0028_index_version_activation.sql",
-        "src/munarium-store-pg/migrations/0030_index_version_deactivation.sql"
+        "src/munarium-store-pg/migrations/0030_index_version_deactivation.sql",
+        "src/munarium-store-pg/migrations/0110_index_filter_sources.sql"
       ]
     },
     "index_chunks": {
@@ -3371,6 +3373,59 @@
       "origins": [
         "src/munarium-store-pg/migrations/0098_console_bootstrap.sql",
         "src/munarium-server/src/console_bootstrap.rs"
+      ]
+    },
+    "server_installation": {
+      "columns": {
+        "singleton": "boolean",
+        "installation_id": "uuid",
+        "recovery_epoch": "bigint"
+      },
+      "content": "Singleton installation UUID and recovery epoch. Compare the restored pair with the independent operator record and advance the epoch after recovery. The witness stays outside the backup.",
+      "json_content": {},
+      "owner": "Database operator responsible for installation identity, recovery and the independent witness.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0106_server_installation.sql"
+      ]
+    },
+    "original_reads": {
+      "columns": {
+        "id": "bigint",
+        "recorded_at": "timestamptz",
+        "tenant_id": "text",
+        "uid": "text",
+        "collection_id": "text",
+        "index_version": "text",
+        "source_id": "text",
+        "source_hash": "text",
+        "publication_id": "text",
+        "requested_range": "text",
+        "outcome": "text"
+      },
+      "content": "Original download audit by tenant, caller, collection, index, source and digest, with optional publication and range, time and outcome. Authorization does not prove delivery. Original cleanup does not erase this audit.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0108_original_reads.sql"
+      ]
+    },
+    "index_filter_sources": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "source_id": "text",
+        "source_path": "text",
+        "media_type": "text",
+        "source_hash": "text"
+      },
+      "content": "Source identity, path, media type and digest fixed for the selected index version. The rows follow the version and cascade on its deletion. They contain no original document bytes.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0110_index_filter_sources.sql"
       ]
     }
   },
