@@ -8,7 +8,7 @@
 //! one authorization primitive (level + compartments — Bell-LaPadula
 //! "simple security" with categories). See docs/security-posture.md.
 //!
-//! HS256 with one server-held secret; verification is local (no JWKS, no
+//! HS256 and rotating Ed25519 keys; verification is local (no JWKS, no
 //! OIDC, no introspection). Like munarium-core, this crate must never depend
 //! on sqlx/axum/tonic/reqwest — CI greps the dependency tree.
 
@@ -31,6 +31,8 @@ use jsonwebtoken::errors::{Error as TokenError, ErrorKind};
 use jsonwebtoken::{encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 
+mod capability_keys;
+pub use capability_keys::CapabilityKeys;
 pub mod signed_token;
 pub mod token_crypto;
 
@@ -399,6 +401,34 @@ pub fn issue_with_mcp_sets(
     ttl_secs: u64,
     jti: String,
 ) -> Result<(String, AccessClaims), AccessError> {
+    let claims = prepare_claims(
+        uid,
+        tenant_id,
+        level,
+        compartments,
+        scopes,
+        runbooks,
+        mcp_sets,
+        ttl_secs,
+        jti,
+    )?;
+    let token = mint(secret, &claims)?;
+    Ok((token, claims))
+}
+
+/// Validate and stamp claims before choosing the configured signing algorithm.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_claims(
+    uid: &str,
+    tenant_id: &str,
+    level: i32,
+    compartments: Vec<String>,
+    scopes: Vec<String>,
+    runbooks: Option<Vec<String>>,
+    mcp_sets: Option<Vec<String>>,
+    ttl_secs: u64,
+    jti: String,
+) -> Result<AccessClaims, AccessError> {
     if uid.trim().is_empty() {
         return Err(AccessError::Invalid("uid is required".into()));
     }
@@ -434,12 +464,38 @@ pub fn issue_with_mcp_sets(
         iat: now,
         exp: now + ttl as i64,
     };
-    let token = mint(secret, &claims)?;
-    Ok((token, claims))
+    Ok(claims)
 }
 
 #[cfg(test)]
 mod token_table_tests;
+#[cfg(test)]
+// This is the capability signer registered with B7, not an independent issuer.
+#[test]
+fn operator_ed25519_signs_through_the_token_library() {
+    use ring::{
+        rand::SystemRandom,
+        signature::{Ed25519KeyPair, KeyPair},
+    };
+    assert!(token_crypto::ready());
+    let der = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let pair = Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap();
+    let mut header = Header::new(Algorithm::EdDSA);
+    header.kid = Some("primary".into());
+    let token = encode(
+        &header,
+        &serde_json::json!({"exp":4102444800_i64}),
+        &EncodingKey::from_ed_der(der.as_ref()),
+    )
+    .expect("Ed25519 signer");
+    let parsed = signed_token::SignedToken::parse(&token).unwrap();
+    assert_eq!(parsed.key_id(), Some("primary"));
+    let key = DecodingKey::from_ed_der(pair.public_key().as_ref());
+    assert!(parsed
+        .claims::<serde_json::Value>(&key, Validation::new(Algorithm::EdDSA))
+        .is_ok());
+    assert!(verify(&[42; 32], &token).is_err());
+}
 
 #[cfg(test)]
 mod tests {

@@ -70,6 +70,10 @@ service ServerApiService {
   rpc ListAnswerFeedback(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/answer-feedback
   rpc CreateAnswerFeedback(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/application-tokens
+  rpc ExchangeApplicationKey(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/applications
+  rpc ManageApplication(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/authoring/drafts
   rpc ListDrafts(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/authoring/drafts

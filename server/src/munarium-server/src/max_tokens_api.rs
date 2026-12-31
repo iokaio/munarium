@@ -343,6 +343,7 @@ mod tests {
                 ),
             ]),
             shutdown_grace_secs: 1,
+            token_keys: Default::default(),
             token_secret: Some(b"max-tokens-test-secret-32-bytes!!!".to_vec()),
             token_ttl_secs: 3600,
             require_uid: false,

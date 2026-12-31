@@ -42,6 +42,7 @@ fn config(database_url: Option<String>, tenant: &str, instance: &str) -> Config 
             crate::config::StaticRole::Rw,
         )]),
         shutdown_grace_secs: 1,
+        token_keys: Default::default(),
         token_secret: Some(SECRET.to_vec()),
         token_ttl_secs: 3600,
         require_uid: false,

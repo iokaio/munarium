@@ -898,7 +898,7 @@
             }
           },
           "400": {
-            "description": "invalid request or token secret not configured"
+            "description": "invalid request or no signing key configured"
           },
           "403": {
             "description": "caller is not the management plane (mgmt role required)"
@@ -922,7 +922,7 @@
         "tags": [
           "access-tokens"
         ],
-        "summary": "POST /v1/access-tokens/{jti}/revoke — deny-list entry; enforced at verify\ntime only when MUNARIUM_TOKEN_REVOCATION_CHECK=true (the response says which).",
+        "summary": "POST /v1/access-tokens/{jti}/revoke records revocation. The response\nreports enforcement for this token. Only HS256 checks can be disabled.",
         "operationId": "revoke_token",
         "parameters": [
           {
@@ -1040,6 +1040,103 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/application-tokens": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "access-tokens"
+        ],
+        "operationId": "exchange_application_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplicationExchange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Token receipt. The first response includes the bearer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired or revoked credential"
+          },
+          "403": {
+            "description": "Requested rights exceed the registration"
+          },
+          "422": {
+            "description": "Operation ID reused with other inputs"
+          }
+        }
+      }
+    },
+    "/v1/applications": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "access-tokens"
+        ],
+        "operationId": "manage_application",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplicationCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Public receipt. A newly issued key appears once.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Static management credential required"
+          },
+          "422": {
+            "description": "Operation ID reused with other inputs"
           }
         }
       }
@@ -7913,6 +8010,243 @@
           }
         }
       },
+      "ApplicationCommand": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "registration",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "register"
+                ]
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "registration": {
+                "$ref": "#/components/schemas/Registration"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "application_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "describe"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "revision",
+              "registration",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "replace"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "registration": {
+                "$ref": "#/components/schemas/Registration"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "revision",
+              "state",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "set_state"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "state": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "key_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "revoke_key"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "key_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "jti",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "revoke_token"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "jti": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "expires_at",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "issue_key"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "expires_at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "operation_id": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "ApplicationExchange": {
+        "type": "object",
+        "required": [
+          "operation_id",
+          "tenant",
+          "application_id",
+          "scopes",
+          "access_level",
+          "compartments",
+          "runbooks",
+          "ttl_secs"
+        ],
+        "properties": {
+          "access_level": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "application_id": {
+            "type": "string"
+          },
+          "compartments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "runbooks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "ttl_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "AppliedDocDto": {
         "type": "object",
         "required": [
@@ -14671,6 +15005,60 @@
           }
         ]
       },
+      "Registration": {
+        "type": "object",
+        "required": [
+          "name",
+          "owner",
+          "scopes",
+          "access_level",
+          "compartments",
+          "runbooks",
+          "max_ttl_secs",
+          "expires_at"
+        ],
+        "properties": {
+          "access_level": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "compartments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds. Set this to the review deadline when review is required."
+          },
+          "max_ttl_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "runbooks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "RemovalConfirmRequest": {
         "type": "object",
         "required": [
@@ -14884,7 +15272,7 @@
           },
           "revocation_check_enabled": {
             "type": "boolean",
-            "description": "The deny-list is only consulted when MUNARIUM_TOKEN_REVOCATION_CHECK=true."
+            "description": "Whether this replica checks revocation for this token. Only HS256 can opt out."
           },
           "revoked": {
             "type": "boolean"

@@ -80,8 +80,8 @@ pub struct Config {
     /// tenant configurations with a daily total cap instead of env defaults.
     pub managed_provider_diagnostics: bool,
     pub shutdown_grace_secs: u64,
-    /// HS256 secret for capability JWTs. None = token issuance and
-    /// JWT auth are unavailable (endpoints answer invalid-input).
+    pub token_keys: munarium_access::CapabilityKeys,
+    /// Legacy HS256 secret. Retain during a mixed-version rollout.
     pub token_secret: Option<Vec<u8>>,
     /// Default TTL for issued tokens; issuance clamps to munarium_access::MAX_TTL_SECS.
     pub token_ttl_secs: u64,
@@ -92,7 +92,7 @@ pub struct Config {
     /// {sha256, bytes_len} summary instead of verbatim JSON.
     pub interaction_body_max: usize,
     /// Check the access_tokens deny-list on every JWT verify (one indexed
-    /// lookup). Off by default so verification stays pure CPU.
+    /// lookup). The opt-out applies only to HS256.
     pub token_revocation_check: bool,
     /// Base URL of the Munarium Matrix REST plane. None = the
     /// structured-evidence plane is not configured, and a runbook that
@@ -610,6 +610,22 @@ impl Config {
                 );
             }
         }
+        let token_keys = match std::env::var("MUNARIUM_TOKEN_ED25519") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => std::env::var_os("MUNARIUM_TOKEN_ED25519_FILE")
+                .map(|path| {
+                    std::fs::read_to_string(path)
+                        .map_err(|_| "cannot read MUNARIUM_TOKEN_ED25519_FILE")
+                })
+                .transpose()?,
+            Err(_) => return Err("invalid MUNARIUM_TOKEN_ED25519".into()),
+        }
+        .map(|value| {
+            munarium_access::CapabilityKeys::parse(&value)
+                .map_err(|_| "invalid MUNARIUM_TOKEN_ED25519 key bundle")
+        })
+        .transpose()?
+        .unwrap_or_default();
         let require_uid = values::REQUIRE_UID.read()?;
         let (outbound, matrix_base_url) = outbound_from_lookup(|k| std::env::var(k).ok())?;
         let matrix_management =
@@ -630,6 +646,7 @@ impl Config {
             platform: crate::platform_api::PlatformConfig::from_env()?,
             managed_provider_diagnostics: values::MANAGED_PROVIDER_DIAGNOSTICS.read()?,
             shutdown_grace_secs: values::SHUTDOWN_GRACE_SECS.read()?,
+            token_keys,
             token_secret,
             token_ttl_secs: values::TOKEN_TTL_SECS.read()?,
             require_uid,
@@ -1930,6 +1947,8 @@ mod role_and_core_parsing_pin_tests {
         "MUNARIUM_STATIC_TOKENS",
         "MUNARIUM_STATIC_TOKEN_FILE",
         "MUNARIUM_CONSOLE_BOOTSTRAP",
+        "MUNARIUM_TOKEN_ED25519",
+        "MUNARIUM_TOKEN_ED25519_FILE",
         "MUNARIUM_TOKEN_SECRET",
         "MUNARIUM_TOKEN_SECRET_FILE",
         "MUNARIUM_REQUIRE_UID",
@@ -1990,7 +2009,7 @@ mod role_and_core_parsing_pin_tests {
         assert_eq!(cfg.token_ttl_secs, 3600);
         assert!(cfg.require_uid);
         assert_eq!(cfg.interaction_body_max, 32768);
-        assert!(!cfg.token_revocation_check);
+        assert!(cfg.token_revocation_check);
         assert!(!cfg.managed_provider_diagnostics);
         assert_eq!(cfg.max_concurrency, 512);
         assert_eq!(cfg.db_max_conns, 10);

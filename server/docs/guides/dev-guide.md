@@ -2497,8 +2497,8 @@ one posture: secrets are resolved at the moment of use, never stored.
 **`munarium-access`** is deliberately small, and its header leads with what
 it is not: "munarium-server is NOT the identity provider." The platform
 API-management layer authenticates humans and exchanges its `mgmt` token
-for "a short-lived, least-privilege JWT minted here." It uses HS256 with
-one server-held secret and is verified locally, with "no JWKS, no OIDC,
+for "a short-lived, least-privilege JWT minted here." It uses Ed25519 or HS256
+and is verified locally, with "no JWKS, no OIDC,
 no introspection." The one authorization primitive is level plus
 compartments, described as "Bell-LaPadula 'simple security' with
 categories." It also uses scopes (`query`, `ingest`) and a hard TTL
@@ -8808,15 +8808,15 @@ curl -s http://127.0.0.1:18080/v1/access-tokens \
   "expires_at": "2026-08-12T03:48:21Z" }
 ```
 
-Three fields have three jobs. `token` is the credential itself. It is an
-HS256 JWT that is never stored server-side. The manager forwards it as the
+Three fields have three jobs. `token` is the credential itself. It is a
+capability JWT that is never stored server-side. The manager forwards it as the
 bearer on the user's calls.
 
 `jti` is the token's identity for everything *about* it. This includes the
 issuance audit row in the `access_tokens` table, which records who minted
 it, for whom, and with what claims. It also supports per-request attribution
-in interaction capture and serves as the revocation key if you enable the
-deny-list. `expires_at` defines the token's full lifecycle. There is no
+in interaction capture and serves as the revocation key.
+`expires_at` defines the token's full lifecycle. There is no
 refresh. The manager mints a new token when its own session rules say the
 user is still present.
 
@@ -8870,8 +8870,7 @@ clamped (the cap is hard-coded in the server; the default when you send no
 ```
 
 Short lifetimes are the primary bound on a stolen token. Revocation is
-optional (one deny-list lookup per verify, off by default), so `exp` is the
-mechanism your threat model should lean on. Match the TTL to your manager's
+checked by default with one indexed PostgreSQL lookup per use. Match the TTL to your manager's
 session length, and prefer shorter.
 
 **Step 2: the token at work, and the uid it carries.** For the token to
@@ -9007,8 +9006,8 @@ If the mesh grew a second login system, you would
 have two sources of identity truth to keep synchronized, two credential
 stores to defend, and an audit trail that is ambiguous about who decided
 what. So the server refuses the job: no login, no user store, no JWKS, no
-federation, and no token introspection. Verification is a local HS256 check
-against one server-held secret. The manager *asserts* identity (the uid,
+federation, and no token introspection. Signature verification uses a local
+HS256 secret or Ed25519 public key. The manager *asserts* identity (the uid,
 and the level/compartments it bakes into the mint request); the mesh
 *enforces data governance* for that asserted identity and records the
 evidence.
@@ -11982,7 +11981,7 @@ the alternate ports (18080/19090, per the Introduction's two-world rule)
 over the compose Postgres, with a **fresh tenant** so the reports start
 empty. The boot is §14's two-role rig. It uses an `rw` token for the operator
 plane, a `mgmt` token for the manager plane, and a token secret to arm
-minting, with one planned omission you will notice later:
+minting. This example opts out of the HS256 revocation check to reproduce the historical transcript.
 
 ```powershell
 $env:MUNARIUM_HTTP_ADDR = '127.0.0.1:18080'
@@ -11994,7 +11993,7 @@ $env:MUNARIUM_SOURCE_STORE = 'pg'
 $env:MUNARIUM_AUTH_MODE = 'static'
 $env:MUNARIUM_STATIC_TOKENS = 'ops20:ch20-tenant:rw,mgmt20:ch20-tenant:mgmt'
 $env:MUNARIUM_TOKEN_SECRET = 'dev-guide-ch20-secret-32-bytes-min!!'
-# MUNARIUM_TOKEN_REVOCATION_CHECK deliberately left at its default (false) — act one below.
+$env:MUNARIUM_TOKEN_REVOCATION_CHECK = 'false'  # HS256 compatibility exercise only
 cargo run -p munarium-server
 ```
 
@@ -12027,9 +12026,8 @@ HS256 signature and an audit insert. A token per session or even per hour
 costs little. Short TTLs are the main limit on a stolen token, not just a
 useful default. They make the next trade-off acceptable.
 
-**The revocation trade-off, demonstrated.** Revocation is *optional* on
-this platform, and that surprises security reviewers, so run the experiment
-before the meeting. Mint a token for alice, then revoke it by `jti` using the
+**The revocation trade-off, demonstrated.** This HS256 example explicitly opts out of the default revocation check.
+Ed25519 tokens always use the check in PostgreSQL. Mint a token for alice, then revoke it by `jti` using the
 mgmt-plane kill switch:
 
 ```bash
@@ -12045,7 +12043,7 @@ curl -s -X POST http://127.0.0.1:18080/v1/access-tokens/$JTI/revoke \
 
 Read the third field carefully: the deny-list entry was written, and the
 response is telling you the server is **not checking it**. On this boot
-(the planned omission above), the revoked token keeps working. Here it is
+(the explicit HS256 opt-out above), the revoked token keeps working. Here it is
 opening a session against `advisor-desk`, the one-collection demo runbook
 the next section's activity publishes:
 
@@ -12067,20 +12065,19 @@ call:
   "detail": "the access token has been revoked" }
 ```
 
-That is the whole trade-off. With the check off, which is the default, JWT
+That is the whole trade-off. With the check off, HS256
 verification uses only CPU and has no hot-path database dependency. A
 revoked token dies only at its `exp`, and the deny-list serves as an audit
 record.
 
-With the check on, each verification adds one indexed primary-key lookup
-against `access_tokens` (`state.rs:434`, `check_revocation`). Revocation then
-takes effect at once. The lookup is cheap. The real question is your
-security posture.
+With the default check on, each verification adds an indexed lookup
+against `access_tokens` (`check_revocation` in `state.rs`). Revocation then
+takes effect at the next use.
 
 If your compliance rules require a clear kill switch for events such as a
-terminated employee or incident response, turn the check on. Use the
+terminated employee or incident response, keep the check on. Use the
 transcript above as evidence. If your TTLs are short and your threat model
-accepts "a stolen token dies within the hour," the default keeps
+accepts "a stolen token dies within the hour," the HS256 opt-out keeps
 verification self-contained. Record the choice for each environment. The
 deployment checklist in
 [security-posture.md](../security-posture.md) has a line item for exactly
@@ -12089,16 +12086,16 @@ same way as `token-expired` either way: both are 401s whose remedy is
 "mint a new token" (the client libraries already map both to their
 re-authenticate error kind).
 
-**Key rotation.** The signing secret (`MUNARIUM_TOKEN_SECRET` /
+**HS256 key rotation.** The signing secret (`MUNARIUM_TOKEN_SECRET` /
 `MUNARIUM_TOKEN_SECRET_FILE`, ≥ 32 bytes) is the one credential the mesh
 holds for this scheme. In deployments, it comes from a vault and never a
 compose file. Rotating it invalidates every active token at once. Short TTLs
 limit the effect because every user will mint again within the hour at
 worst.
 
-A dual-secret rotation window, where the old key verifies and the new key
-signs, is the M16 hardening item **[gap]**. Until it lands, rotate during a
-window that can handle a burst of new token requests.
+HS256 supports one secret at a time. Rotate during a window that can
+handle a burst of new token requests. For overlapping verification keys,
+follow the [Ed25519 rotation procedure](application-credentials.md#prepare-the-replicas).
 
 ### Auditability as a feature
 
@@ -14295,6 +14292,8 @@ the problem slugs.
 | `/v1.2/query` | POST | answers | rest.md |
 | `/v1.2/search` | POST | retrieval | rest.md |
 | `/v1.2/vocabulary-settings` | GET · PUT | vocabulary | rest.md |
+| `/v1/applications` | POST | access-tokens | [Application credentials](application-credentials.md) |
+| `/v1/application-tokens` | POST | access-tokens | [Application credentials](application-credentials.md) |
 | `/v1/access-tokens` | GET · POST | access-tokens | §20 |
 | `/v1/access-tokens/{jti}/revoke` | POST | access-tokens | §20 |
 | `/v1/answer-feedback` | GET · POST | curation | rest.md |

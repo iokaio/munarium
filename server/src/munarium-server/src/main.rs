@@ -35,6 +35,9 @@ mod admission;
 #[cfg(test)]
 mod admission_tests;
 mod answers_api;
+#[cfg(test)]
+mod application_tests;
+mod applications;
 mod artifact_damage;
 #[cfg(test)]
 mod artifact_damage_tests;

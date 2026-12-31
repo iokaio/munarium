@@ -1509,19 +1509,25 @@
         "compartments": "text[]",
         "scopes": "text[]",
         "runbook_refs": "text[]",
-        "mcp_sets": "text[]",
         "issued_by": "text",
         "issued_at": "timestamptz",
         "expires_at": "timestamptz",
-        "revoked_at": "timestamptz"
+        "revoked_at": "timestamptz",
+        "mcp_sets": "text[]",
+        "application_id": "text",
+        "application_revision": "bigint",
+        "application_key_id": "text",
+        "signing_id": "text",
+        "application_ttl": "bigint"
       },
-      "content": "Uid/jti, level/compartments/scopes/runbooks/mcp_sets, issuer, expiry/revocation; no JWT bytes. Issuance audit/deny-list persists.",
+      "content": "Uid/jti, level/compartments/scopes/runbooks/mcp_sets, issuer, expiry/revocation; no JWT bytes. Issuance audit/deny-list persists. Application, revision, key and signing identifiers and lifetime link each exchange to its registration.",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "interactions",
       "origins": [
         "src/munarium-store-pg/migrations/0010_identity_interactions.sql",
-        "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql"
+        "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql",
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
       ]
     },
     "interactions": {
@@ -3512,6 +3518,85 @@
       "policy": "catalog",
       "origins": [
         "src/munarium-store-pg/migrations/0110_index_filter_sources.sql"
+      ]
+    },
+    "application_registrations": {
+      "columns": {
+        "tenant_id": "text",
+        "application_id": "text",
+        "created_by": "text",
+        "revision": "bigint",
+        "state": "text",
+        "registration": "jsonb",
+        "expires_at": "timestamptz"
+      },
+      "content": "Tenant registration, accountable owner, current grant ceiling, state and revision.",
+      "json_content": {
+        "registration": "Name, owner, scopes, clearance, compartments, runbooks, lifetime and expiry."
+      },
+      "owner": "Tenant credential administrator and database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
+      ]
+    },
+    "application_keys": {
+      "columns": {
+        "tenant_id": "text",
+        "application_id": "text",
+        "key_id": "text",
+        "digest": "text",
+        "expires_at": "timestamptz",
+        "revoked_at": "timestamptz",
+        "last_used_at": "timestamptz"
+      },
+      "content": "Public key identifier, digest, expiration, last use and revocation. No key material.",
+      "json_content": {},
+      "owner": "Tenant credential administrator and database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
+      ]
+    },
+    "application_operations": {
+      "columns": {
+        "tenant_id": "text",
+        "actor": "text",
+        "operation_id": "text",
+        "fingerprint": "text",
+        "receipt": "jsonb"
+      },
+      "content": "Actor-scoped operation fingerprint and durable reconciliation receipt.",
+      "json_content": {
+        "receipt": "Operation result containing only identifiers, state, revision and timestamps. No credentials."
+      },
+      "owner": "Tenant credential administrator and database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
+      ]
+    },
+    "application_audit": {
+      "columns": {
+        "tenant_id": "text",
+        "application_id": "text",
+        "revision": "bigint",
+        "key_id": "text",
+        "jti": "text",
+        "signing_id": "text",
+        "actor": "text",
+        "event": "text",
+        "operation_id": "text",
+        "recorded_at": "timestamptz",
+        "refusal_window": "timestamptz",
+        "attempt_count": "bigint"
+      },
+      "content": "Restricted application history. Failed key proofs are counted per tenant, application and event in fixed five-minute windows. A key ID is a sample. Refused token uses are counted per tenant, token and event. Successful operations and refusals after a matching key each retain one row.",
+      "json_content": {},
+      "owner": "Tenant credential administrator and database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
       ]
     }
   },

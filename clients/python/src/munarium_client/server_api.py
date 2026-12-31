@@ -307,6 +307,32 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def exchange_application_key(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/application-tokens"""
+        return self._call(
+            "ExchangeApplicationKey",
+            "POST",
+            "/v1/application-tokens",
+            "application/json",
+            request,
+        )
+
+    def manage_application(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/applications"""
+        return self._call(
+            "ManageApplication",
+            "POST",
+            "/v1/applications",
+            "application/json",
+            request,
+        )
+
     def list_drafts(
         self,
         request: ApiRequest | None = None,
@@ -2360,6 +2386,32 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "CreateAnswerFeedback",
             "POST",
             "/v1/answer-feedback",
+            "application/json",
+            request,
+        )
+
+    async def exchange_application_key(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/application-tokens"""
+        return await self._call(
+            "ExchangeApplicationKey",
+            "POST",
+            "/v1/application-tokens",
+            "application/json",
+            request,
+        )
+
+    async def manage_application(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/applications"""
+        return await self._call(
+            "ManageApplication",
+            "POST",
+            "/v1/applications",
             "application/json",
             request,
         )

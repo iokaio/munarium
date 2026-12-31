@@ -1334,8 +1334,8 @@ pub async fn op_list_tokens(
         .collect())
 }
 
-/// POST /v1/access-tokens/{jti}/revoke — deny-list entry; enforced at verify
-/// time only when MUNARIUM_TOKEN_REVOCATION_CHECK=true (the response says which).
+/// POST /v1/access-tokens/{jti}/revoke records revocation. The response
+/// reports enforcement for this token. Only HS256 checks can be disabled.
 #[utoipa::path(post, path = "/v1/access-tokens/{jti}/revoke",
     params(("jti" = String, Path)),
     responses((status = 200, body = dto::RevokeTokenResponse),
@@ -1372,9 +1372,11 @@ pub async fn op_revoke_token(
         });
     }
     Ok(dto::RevokeTokenResponse {
-        jti,
+        jti: jti.clone(),
         revoked: true,
-        revocation_check_enabled: state.config.token_revocation_check,
+        revocation_check_enabled: state.config.token_revocation_check
+            || jti.starts_with("app-")
+            || jti.starts_with("ed-"),
     })
 }
 

@@ -59,6 +59,7 @@ impl TenantCtx {
 /// token-expired / token-revoked problem slugs (state.rs stays KernelError-only
 /// so store code never depends on transport types).
 pub const TOKEN_EXPIRED_DETAIL: &str = "access token expired";
+pub const APPLICATION_SUSPENDED_DETAIL: &str = "application suspended";
 pub const TOKEN_REVOKED_DETAIL: &str = "access token revoked";
 
 /// The authenticated caller: a static (control/management-plane) token or a
@@ -1568,12 +1569,11 @@ impl AppState {
                     }));
                 }
                 // Not a static token: try the JWT arm when configured.
-                let secret = self
+                match self
                     .config
-                    .token_secret
-                    .as_ref()
-                    .ok_or_else(|| KernelError::Unauthenticated("invalid token".into()))?;
-                match munarium_access::verify(secret, token) {
+                    .token_keys
+                    .verify(self.config.token_secret.as_deref(), token)
+                {
                     Ok(claims) => Ok(Principal::Access(claims.into())),
                     Err(munarium_access::AccessError::Expired) => {
                         Err(KernelError::Unauthenticated(TOKEN_EXPIRED_DETAIL.into()))
@@ -1586,10 +1586,14 @@ impl AppState {
         }
     }
 
-    /// Optional revocation check (MUNARIUM_TOKEN_REVOCATION_CHECK): one indexed
-    /// PK lookup against access_tokens. No-op on the memory store.
-    pub async fn check_revocation(&self, tenant_id: &str, jti: &str) -> Result<()> {
-        if !self.config.token_revocation_check {
+    /// Consult the shared issuance record. Only HS256 can opt out.
+    pub async fn check_revocation(&self, access: &munarium_access::AccessCtx) -> Result<()> {
+        let tenant_id = &access.tenant_id;
+        let jti = &access.jti;
+        if jti.starts_with("app-") {
+            return crate::applications::check_live(self, access).await;
+        }
+        if !self.config.token_revocation_check && !jti.starts_with("ed-") {
             return Ok(());
         }
         let Some(pool) = self.pg_pool() else {
@@ -1678,7 +1682,7 @@ impl AppState {
     }
 }
 
-fn constant_time_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;

@@ -305,9 +305,9 @@ impl McpSettings {
                     .into(),
             );
         }
-        if config.token_secret.is_none() {
+        if config.token_secret.is_none() && !config.token_keys.configured() {
             return Err(
-                "MUNARIUM_MCP=enabled requires MUNARIUM_TOKEN_SECRET: MCP accepts only \
+                "MUNARIUM_MCP=enabled requires MUNARIUM_TOKEN_SECRET or MUNARIUM_TOKEN_ED25519: MCP accepts only \
                         capability JWTs, which cannot be verified without it"
                     .into(),
             );
@@ -595,7 +595,7 @@ pub(crate) async fn authorize_caller(
         )));
     }
     state
-        .check_revocation(&access.tenant_id, &access.jti)
+        .check_revocation(access)
         .await
         .map_err(|e| api_problem(crate::rest::promote_auth_error(e)))?;
     if !access.has_scope(munarium_access::SCOPE_MCP) {

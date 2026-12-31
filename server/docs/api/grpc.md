@@ -9,6 +9,12 @@ CI checks the reference against the compiled descriptors.
 
 ## Services
 
+For [application credentials](../guides/application-credentials.md),
+`ServerApiService.ManageApplication` takes management authorization and
+`ExchangeApplicationKey` takes the application key in bearer metadata.
+The latter needs no `munarium-uid`. Both use the same JSON, operation IDs,
+receipts and refusal slugs as REST.
+
 Optional monetary accounting is available through `ServerApiService`:
 `MonetaryPrices`, `AddMonetaryPrice`, `AddMonetaryObservation`, and
 `MonetaryReport`. They use the same management authorization, tenant isolation,
@@ -147,7 +153,7 @@ reaches gRPC through the 443 gateway plane instead.
 |---|---|---|
 | `authorization` | all | `Bearer <token>`; tenant scope derives from the token |
 | `idempotency-key` | all Command RPCs and both record creates | required; replay-same-request returns the recorded outcome; replay-different-request fails `INVALID_ARGUMENT` (mmp:idempotency-mismatch) |
-| `munarium-uid` | all `mmp.v1.*` RPCs | required end-user id asserted by the API-management layer; missing → `INVALID_ARGUMENT` (mmp:uid-required) unless the bearer is a capability JWT, whose `sub` then supplies the uid; when present it must equal that `sub` → `PERMISSION_DENIED` (mmp:uid-mismatch). gRPC interaction rows record the call envelope (method, uid, tenant, latency) — full body capture is the REST plane. |
+| `munarium-uid` | `mmp.v1.*` RPCs except `ExchangeApplicationKey` | required end-user id asserted by the API-management layer; missing → `INVALID_ARGUMENT` (mmp:uid-required) unless the bearer is a capability JWT, whose `sub` then supplies the uid; when present it must equal that `sub` → `PERMISSION_DENIED` (mmp:uid-mismatch). gRPC interaction rows record the call envelope (method, uid, tenant, latency) — full body capture is the REST plane. |
 
 Set appropriate deadlines on bounded reads (`grpcurl -max-time`, tonic
 `Request::set_timeout`). The Server sheds requests at its concurrency limit

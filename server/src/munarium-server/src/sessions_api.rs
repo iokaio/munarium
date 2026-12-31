@@ -4,7 +4,8 @@
 //!
 //! Access model: a session pins the runbook name@version and snapshots the
 //! caller's access level + compartments at creation (a mid-session token or
-//! runbook change never alters an ongoing conversation). Every turn filters
+//! runbook change never widens an ongoing conversation). An application must
+//! still cover the snapshot on every read, close and turn. Every turn filters
 //! the runbook's collections through the snapshot (`permits`) and merges
 //! per-collection hybrid results by RRF score; each collection keeps its own
 //! ProvenanceEnvelope.
@@ -1326,6 +1327,26 @@ pub async fn op_turn(
         .map(|(response, meta)| (response.turn, meta))
 }
 
+/// An application session's snapshot may be narrower than its current grant,
+/// never wider. The data-plane guard has already checked the presented grant
+/// against the current registration on this replica's database connection.
+pub(crate) fn require_snapshot(
+    access: &AccessCtx,
+    level: i32,
+    compartments: &[String],
+    runbook: &str,
+) -> Result<()> {
+    if access.jti.starts_with("app-")
+        && (!access.permits(level, compartments)
+            || !access.permits_runbook(runbook.split('@').next().unwrap_or_default()))
+    {
+        return Err(KernelError::Forbidden(
+            "session exceeds current application clearance".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The turn with its C1 coverage. `coverage` is `None` unless the request
 /// selected a `collection_availability` policy.
 pub async fn op_turn_covered(
@@ -1342,6 +1363,12 @@ pub async fn op_turn_covered(
             "session belongs to a different uid".into(),
         )));
     }
+    require_snapshot(
+        access,
+        session.access_level,
+        &session.compartments,
+        &session.runbook_ref,
+    )?;
     if session.state != "open" {
         // Typed refusal (2026-08-17): clients read the slug + state
         // extension, never the message text (errors.md discipline).
@@ -2026,6 +2053,31 @@ pub(crate) fn skipped_records(skipped: &[String]) -> Vec<dto::SkippedCollectionD
         .collect()
 }
 
+/// Only load history after the transport has verified the live grant.
+pub(crate) async fn authorized_history(
+    state: &AppState,
+    tenant: &str,
+    id: &str,
+    access: Option<&AccessCtx>,
+) -> Result<dto::SessionResponse> {
+    let response = op_get_session(state, tenant, id).await?;
+    if let Some(access) = access {
+        crate::statement_support::check_history(access, &response)?;
+        if access.uid != response.uid {
+            return Err(KernelError::Forbidden(
+                "session belongs to a different uid".into(),
+            ));
+        }
+        require_snapshot(
+            access,
+            response.access_level,
+            &response.compartments,
+            &response.runbook_ref,
+        )?;
+    }
+    Ok(response)
+}
+
 #[allow(clippy::type_complexity)]
 pub async fn op_get_session(
     state: &AppState,
@@ -2402,7 +2454,6 @@ pub async fn close_session(
         .authenticate_principal(crate::rest::bearer(&headers))
         .map_err(crate::rest::promote_auth_error)?;
     let tenant = principal.tenant_id().to_string();
-    let current = op_get_session(&state, &tenant, &id).await?;
     match &principal {
         crate::state::Principal::Static(ctx) if ctx.role == crate::config::ServerRole::Ro => {
             return Err(ApiError::Mesh(KernelError::Forbidden(
@@ -2410,15 +2461,8 @@ pub async fn close_session(
             )));
         }
         crate::state::Principal::Access(_) => {
-            // Same guard chain as a turn (scope + revocation), then own-uid.
-            let uid = uid_of(uid.as_ref());
-            let access = auth_query(&state, &headers, &uid).await?;
-            crate::statement_support::check_history(&access, &current)?;
-            if access.uid != current.uid {
-                return Err(ApiError::Mesh(KernelError::Forbidden(
-                    "session belongs to a different uid".into(),
-                )));
-            }
+            let access = auth_query(&state, &headers, &uid_of(uid.as_ref())).await?;
+            authorized_history(&state, &tenant, &id, Some(&access)).await?;
         }
         _ => {}
     }
@@ -2476,19 +2520,12 @@ pub async fn get_session(
         .authenticate_principal(crate::rest::bearer(&headers))
         .map_err(crate::rest::promote_auth_error)?;
     let tenant = principal.tenant_id().to_string();
-    let resp = op_get_session(&state, &tenant, &id).await?;
-    if let crate::state::Principal::Access(_) = &principal {
-        // Go through the same guard as turns (scope + revocation), then the
-        // own-uid check.
-        let uid = uid_of(uid.as_ref());
-        let access = auth_query(&state, &headers, &uid).await?;
-        crate::statement_support::check_history(&access, &resp)?;
-        if access.uid != resp.uid {
-            return Err(ApiError::Mesh(KernelError::Forbidden(
-                "session belongs to a different uid".into(),
-            )));
-        }
-    }
+    let access = if let crate::state::Principal::Access(_) = principal {
+        Some(auth_query(&state, &headers, &uid_of(uid.as_ref())).await?)
+    } else {
+        None
+    };
+    let resp = authorized_history(&state, &tenant, &id, access.as_ref()).await?;
     munarium_store_pg::source_retention::assert_session(
         crate::runbooks_api::pool(&state)?,
         &tenant,

@@ -78,6 +78,12 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/answer-feedback */
     public ApiResponse createAnswerFeedback(ApiRequest request) { return call("CreateAnswerFeedback", "POST", "/v1/answer-feedback", "application/json", request); }
     public CompletableFuture<ApiResponse> createAnswerFeedbackAsync(ApiRequest request) { return async(() -> createAnswerFeedback(request)); }
+    /** POST /v1/application-tokens */
+    public ApiResponse exchangeApplicationKey(ApiRequest request) { return call("ExchangeApplicationKey", "POST", "/v1/application-tokens", "application/json", request); }
+    public CompletableFuture<ApiResponse> exchangeApplicationKeyAsync(ApiRequest request) { return async(() -> exchangeApplicationKey(request)); }
+    /** POST /v1/applications */
+    public ApiResponse manageApplication(ApiRequest request) { return call("ManageApplication", "POST", "/v1/applications", "application/json", request); }
+    public CompletableFuture<ApiResponse> manageApplicationAsync(ApiRequest request) { return async(() -> manageApplication(request)); }
     /** GET /v1/authoring/drafts */
     public ApiResponse listDrafts(ApiRequest request) { return call("ListDrafts", "GET", "/v1/authoring/drafts", "application/json", request); }
     public CompletableFuture<ApiResponse> listDraftsAsync(ApiRequest request) { return async(() -> listDrafts(request)); }

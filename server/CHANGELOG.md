@@ -7,6 +7,14 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.1 (unreleased)
 
+- [Register applications](docs/guides/application-credentials.md), rotate expiring
+  keys, exchange them for scoped Ed25519 capabilities and revoke credentials on
+  every replica. Migration 0109 adds registration, audit and reconciliation rows.
+- **Upgrade impact.** Revocation now defaults to on, adding an indexed PostgreSQL
+  read per capability use. Only HS256 accepts `MUNARIUM_TOKEN_REVOCATION_CHECK=false`.
+  Keep existing HS256 and static credentials through the 1.7.x rollout. Upgrade
+  every serving replica before enabling Ed25519 signing.
+
 - Server validates tokens with `jsonwebtoken` 10.4.0, which refuses a
   wrongly typed `exp` or `nbf`
   ([GHSA-h395-gr6q-cpjc](https://github.com/advisories/GHSA-h395-gr6q-cpjc)).

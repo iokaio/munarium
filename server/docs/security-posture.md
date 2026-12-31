@@ -73,7 +73,11 @@ different user without detection.
 ## 4. Capability tokens (what they are, and what they are NOT)
 
 `POST /v1/access-tokens` (callable **only** with a static `mgmt`-role token)
-mints an HS256 JWT with claims:
+mints an Ed25519 JWT when a signing key is configured and otherwise uses HS256.
+[Registered applications](guides/application-credentials.md) use an expiring
+key for exchange only. Their tokens always require Ed25519 and a live
+PostgreSQL registration. The application ID supplies the subject. No caller
+can select a user to represent. The capability claims have this shape.
 
 ```json
 { "sub": "<uid>", "ten": "<tenant>", "lvl": 2, "cmp": ["eng"],
@@ -178,14 +182,16 @@ as metadata:
 
 - No login, no user store, no password/OTP handling.
 - The capability-token API uses no JWKS, OIDC federation, or introspection endpoint. Verification
-  is a local HS256 check against one server-held secret
-  (`MUNARIUM_TOKEN_SECRET` / `MUNARIUM_TOKEN_SECRET_FILE`, ≥ 32 bytes, injected
-  from your secret store).
+  uses local Ed25519 public keys selected by key ID or the separate HS256
+  secret (`MUNARIUM_TOKEN_SECRET` or `MUNARIUM_TOKEN_SECRET_FILE`, ≥ 32 bytes).
+  Keep the private key in the deployment secret store.
 - No per-object ACLs, roles, or policy engine. Levels + compartments, nothing
   else.
-- Revocation is *optional* (`MUNARIUM_TOKEN_REVOCATION_CHECK=true` adds one
-  indexed deny-list lookup per verify; default off keeps verification pure
-  CPU). The primary bound on a stolen token is its `exp`.
+- PostgreSQL checks revocation by default with an indexed lookup at use.
+  `MUNARIUM_TOKEN_REVOCATION_CHECK=false` applies only to HS256. An application
+  token requires a matching issuance record and an active registration covering
+  all its rights. A missing or unreadable record refuses the request. Session
+  reads and turns require the admitted token to cover the saved clearance.
 
 **Why not duplicate real auth here?** Two systems asserting identity means
 two sources of truth, two credential stores to defend, and drift between
@@ -232,8 +238,7 @@ Its security properties, each covered by a named test in `mcp_tests.rs`:
   inaccessible keys alike. Receipts hold no bodies, transcripts, answers or
   evidence.
 - **Residual risks.** `mcp` is not a confinement: the same token's `query`
-  scope works on native routes. Revocation applies to MCP only with
-  `MUNARIUM_TOKEN_REVOCATION_CHECK=true`. Tool results are untrusted content
+  scope works on native routes. MCP applies the same revocation rules as the native routes. Tool results are untrusted content
   for the agent's model; prompt-injection resistance belongs to the client.
   The generation policy file is trusted configuration; protect it like other
   deployment secrets' configuration. Real-client interoperability is not yet
@@ -307,7 +312,7 @@ enabling it anywhere new.
 - [ ] Exactly one `mgmt` token, held only by the API-management layer.
 - [ ] Network policy: :8080/:50051 reachable only from the manager; :9090 ops reachable only from the platform.
 - [ ] `MUNARIUM_TOKEN_TTL_SECS` tuned to the manager's session length (shorter is better).
-- [ ] Decide `MUNARIUM_TOKEN_REVOCATION_CHECK` per compliance posture.
+- [ ] Keep `MUNARIUM_TOKEN_REVOCATION_CHECK` enabled unless the HS256 compatibility case requires an opt-out.
 - [ ] Leave `MUNARIUM_MCP` unset unless agents need the endpoint; if enabled, set `MUNARIUM_TOKEN_REVOCATION_CHECK=true`, restrict `MUNARIUM_MCP_ALLOWED_ORIGINS`, and have the broker issue `mcp` only with the narrowest data-plane scopes ([operator guide](ops/mcp.md)).
 - [ ] Postgres credentials distinct from any app secret; the DBA deletion runbook (`docs/ops/index-deletion-runbook.md`) gated by change control.
 

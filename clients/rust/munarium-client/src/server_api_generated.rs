@@ -94,6 +94,14 @@ impl ServerApiClient {
     pub async fn create_answer_feedback(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("CreateAnswerFeedback", "POST", "/v1/answer-feedback", "application/json", request).await
     }
+    /// POST /v1/application-tokens
+    pub async fn exchange_application_key(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ExchangeApplicationKey", "POST", "/v1/application-tokens", "application/json", request).await
+    }
+    /// POST /v1/applications
+    pub async fn manage_application(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ManageApplication", "POST", "/v1/applications", "application/json", request).await
+    }
     /// GET /v1/authoring/drafts
     pub async fn list_drafts(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ListDrafts", "GET", "/v1/authoring/drafts", "application/json", request).await

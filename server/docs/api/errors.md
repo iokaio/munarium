@@ -150,7 +150,7 @@ overload from other failures.
 | `not-found`<a id="problem-not-found"></a> | 404 | `NOT_FOUND` | extensions: `kind`, `id`. |
 | `invalid-input`<a id="problem-invalid-input"></a> | 400 | `INVALID_ARGUMENT` | malformed request outside schema concerns. [Document filters](rest.md#document-filters) also return this code for unknown keys, unsupported scope, empty or oversized lists, invalid paths, unavailable date ranges or missing index metadata. |
 | `unauthenticated`<a id="problem-unauthenticated"></a> | 401 | `UNAUTHENTICATED` | missing/invalid bearer token. |
-| `forbidden`<a id="problem-forbidden"></a> | 403 | `PERMISSION_DENIED` | valid token, wrong tenant/role. |
+| `forbidden`<a id="problem-forbidden"></a> | 403 | `PERMISSION_DENIED` | Valid token with the wrong tenant or role, a request or issued grant outside the current registration, or an application token that cannot cover the open session. |
 | `rate-limited`<a id="problem-rate-limited"></a> | 429 | `RESOURCE_EXHAUSTED` | per-tenant limits or provider budget (rpm/tpm) exhausted — including an upstream provider 429 that survived the retry policy (2026-09-01; previously flattened into `provider-error`). REST responses carry `Retry-After: 60` (the rpm window's upper bound). |
 | `daily-cap-reached`<a id="problem-daily-cap-reached"></a> | 429 | `RESOURCE_EXHAUSTED` | the (provider config × tier) daily token cap is exhausted (spending caps, 2026-09-01: `spec.budgets.dailyTokens`, UTC-day window, migration 0029). The detail names the config, tier, remaining/limit and the reset; REST responses carry `Retry-After` = seconds to midnight UTC. Recovery differs from `rate-limited`: wait for the window, or re-send on a cheaper tier. |
 | `extraction-deferred`<a id="problem-extraction-deferred"></a> | 429 | `RESOURCE_EXHAUSTED` | An isolated PDF did not acquire an extraction slot before the queue deadline and the build policy is `MUNARIUM_PDF_EXTRACTION_DEFERRED=fail`. Retry after extraction capacity returns. A queued build records `extraction_deferred`. |
@@ -167,8 +167,9 @@ overload from other failures.
 |---|---|---|---|
 | `uid-required`<a id="problem-uid-required"></a> | 400 | `INVALID_ARGUMENT` | `X-Munarium-Uid` header (REST) / `munarium-uid` metadata (gRPC) missing on a `/v1` / `mmp.v1` call while `MUNARIUM_REQUIRE_UID=true` (the default) **and** the bearer is not a capability JWT — when it is, the token's `sub` supplies the uid and the call proceeds. Feedback and proposals always require a named uid. |
 | `uid-mismatch`<a id="problem-uid-mismatch"></a> | 403 | `PERMISSION_DENIED` | the asserted uid differs from the capability token's `sub` claim. |
-| `token-expired`<a id="problem-token-expired"></a> | 401 | `UNAUTHENTICATED` | the capability JWT's `exp` has passed (30 s leeway); request a new token from the management plane. |
-| `token-revoked`<a id="problem-token-revoked"></a> | 401 | `UNAUTHENTICATED` | the capability JWT's `jti` is revoked (only when `MUNARIUM_TOKEN_REVOCATION_CHECK=true`). |
+| `token-expired`<a id="problem-token-expired"></a> | 401 | `UNAUTHENTICATED` | The verified token, key or registration has expired. HS256 retains 30 seconds of leeway. |
+| `token-revoked`<a id="problem-token-revoked"></a> | 401 | `UNAUTHENTICATED` | The token, key or application is revoked. Only HS256 can opt out of revocation checks. |
+| `application-suspended`<a id="problem-application-suspended"></a> | 401 | `UNAUTHENTICATED` | The verified credential belongs to a suspended application. An unknown or incorrect credential receives only `unauthenticated`. |
 | `scope-missing`<a id="problem-scope-missing"></a> | 403 | `PERMISSION_DENIED` | the capability token lacks the scope the endpoint requires (`query` for sessions, turns and answer feedback, `vocabulary` for proposals, `ingest` for file ingestion, `findings` for filing findings, `evidence` for the evidence plane). |
 | `override-not-allowed`<a id="problem-override-not-allowed"></a> | 403 | `PERMISSION_DENIED` | an API model override named a provider the runbook's `models.allowOverrides` policy does not permit. |
 | `removal-not-confirmed`<a id="problem-removal-not-confirmed"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | runbook removal is double-pass: no pending request, wrong `removal_id`, or the 15-minute confirmation window expired. |
@@ -206,7 +207,8 @@ tool result with `isError: true` whose structured content is the problem and
 whose `_meta["io.munarium/problem"]` is the slug. The two generation slugs and
 `mcp-accounting-unavailable` are raised only under an MCP tool call; native
 routes never return any of these. Entry refusals (`unauthenticated`,
-`token-expired`, `token-revoked`, `scope-missing`, `uid-mismatch`, `forbidden`,
+`token-expired`, `token-revoked`, `application-suspended`, `scope-missing`,
+`uid-mismatch`, `forbidden`,
 `mcp-set-not-granted`, `mcp-set-unavailable`) keep their registered meanings
 and HTTP statuses, with a `Bearer` challenge on 401.
 

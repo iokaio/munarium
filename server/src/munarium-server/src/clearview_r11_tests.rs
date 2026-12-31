@@ -40,6 +40,7 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     ("uid-mismatch", None),
     ("token-expired", None),
     ("token-revoked", None),
+    ("application-suspended", None),
     ("scope-missing", None),
     ("override-not-allowed", None),
     ("removal-not-confirmed", None),

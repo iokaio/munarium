@@ -238,6 +238,7 @@ pub async fn capture(
         // uid — use it so the require_uid=false rollout bridge works on the
         // JWT path (a missing header there is not ambiguous). Otherwise fall
         // back per policy.
+        None if route == "/v1/application-tokens" => "application-exchange".into(),
         None => match (&principal, authenticated) {
             (Some(Principal::Access(a)), _) => a.uid.clone(),
             // A bearer that FAILED authentication (expired, invalid) with no
@@ -246,7 +247,7 @@ pub async fn capture(
             // and only then learn the token is dead. Every /v1 handler
             // rejects this case anyway; this just says so first.
             (_, Err(e)) if bearer.is_some() => {
-                let r = ApiError::from(e).into_response();
+                let r = crate::rest::promote_auth_error(e).into_response();
                 record_http_metrics(
                     &state,
                     &route,
@@ -411,6 +412,10 @@ pub async fn capture(
             .unwrap_or(axum::http::HeaderValue::from_static("req-invalid")),
     );
 
+    let credentials = matches!(
+        route.as_str(),
+        "/v1/applications" | "/v1/application-tokens"
+    );
     // These bodies contain tenant-authored text, including on failed requests.
     // Keep attribution, route, outcome and latency without a second content copy.
     let private = matches!(
@@ -423,7 +428,7 @@ pub async fn capture(
         .is_some()
     {
         None
-    } else if private || meta.redact_response {
+    } else if private || credentials || meta.redact_response {
         Some(interactions::redacted())
     } else {
         interactions::body_json(&res_bytes, cap)
@@ -451,7 +456,9 @@ pub async fn capture(
             runbook_ref: meta.runbook_ref,
             collection_ids: meta.collection_ids,
             token_jti,
-            request: if private {
+            request: if credentials {
+                None
+            } else if private {
                 Some(interactions::redacted())
             } else {
                 interactions::body_json(&req_bytes, cap)
@@ -914,6 +921,7 @@ mod tests {
             platform: None,
             auth: AuthMode::Disabled,
             shutdown_grace_secs: 1,
+            token_keys: Default::default(),
             token_secret: None,
             token_ttl_secs: 3600,
             require_uid: false,

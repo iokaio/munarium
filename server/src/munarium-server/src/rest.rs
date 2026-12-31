@@ -83,6 +83,15 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// auth layer speaks KernelError, so the sentinel details promote here.
 pub(crate) fn promote_auth_error(e: KernelError) -> ApiError {
     if let KernelError::Unauthenticated(detail) = &e {
+        if detail == crate::state::APPLICATION_SUSPENDED_DETAIL {
+            return ApiError::Custom(crate::error::CustomError {
+                slug: "application-suspended",
+                status: axum::http::StatusCode::UNAUTHORIZED,
+                code: tonic::Code::Unauthenticated,
+                title: "application suspended",
+                detail: "the application registration is suspended".into(),
+            });
+        }
         if detail == crate::state::TOKEN_EXPIRED_DETAIL {
             return ApiError::Custom(crate::error::CustomError::token_expired());
         }
@@ -115,7 +124,7 @@ pub(crate) fn auth_ctx(state: &AppState, headers: &HeaderMap) -> ApiResult<Tenan
 /// Resolve the caller to a data-plane AccessCtx carrying `uid` — the ONE
 /// shared entry point for the query/ingest planes (sessions, turns, ingest)
 /// and the collection-filtered `/v1/search`. Enforces the scope, runs the
-/// optional revocation check, and promotes token-lifecycle errors. Static
+/// applicable revocation check, and promotes token-lifecycle errors. Static
 /// rw/ro tokens map to unrestricted/query-only; mgmt is refused (management
 /// stays off the data path). See docs/security-posture.md.
 pub(crate) async fn data_plane_access(
@@ -135,7 +144,7 @@ pub(crate) async fn data_plane_access(
     }
     if !access.jti.is_empty() {
         state
-            .check_revocation(&access.tenant_id, &access.jti)
+            .check_revocation(&access)
             .await
             .map_err(promote_auth_error)?;
     }
@@ -163,7 +172,7 @@ pub(crate) async fn data_plane_access_any(
     }
     if !access.jti.is_empty() {
         state
-            .check_revocation(&access.tenant_id, &access.jti)
+            .check_revocation(&access)
             .await
             .map_err(promote_auth_error)?;
     }
@@ -762,7 +771,7 @@ pub(crate) async fn record_findings(
             }
             if !a.jti.is_empty() {
                 state
-                    .check_revocation(&a.tenant_id, &a.jti)
+                    .check_revocation(a)
                     .await
                     .map_err(promote_auth_error)?;
             }
@@ -1746,6 +1755,14 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
         .route(
             "/v1/runs/{run_id}/steps/{ordinal}/approve",
             post(crate::runbooks_api::approve_step),
+        )
+        .route(
+            "/v1/application-tokens",
+            post(crate::applications::exchange_application_key),
+        )
+        .route(
+            "/v1/applications",
+            post(crate::applications::manage_application),
         )
         .route(
             "/v1/access-tokens",

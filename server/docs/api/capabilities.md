@@ -61,6 +61,11 @@ definitions when adding entries and increment `catalogue_version`.
 | `server.active.checks.1` | 1 | Active checks have verified the configured services. |
 | `server.target.comparison.1` | 1 | This installation meets the requirements of a target release. |
 
+The revocation entry reports whether the replica checks recorded revocations
+for all capability token IDs. With the HS256 check disabled, Ed25519 tokens
+still undergo revocation checks. An application token also requires a live
+registration that still permits the grant on every request.
+
 | Status | Reason | Interpretation |
 |---|---|---|
 | `enabled` | `serving`, `configured_on` | The report is being served or the local feature is enabled with its prerequisites. |

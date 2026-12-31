@@ -186,6 +186,22 @@
       "streaming": false
     },
     {
+      "name": "exchange_application_key",
+      "rpc": "ExchangeApplicationKey",
+      "method": "POST",
+      "path": "/v1/application-tokens",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "manage_application",
+      "rpc": "ManageApplication",
+      "method": "POST",
+      "path": "/v1/applications",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "list_drafts",
       "rpc": "ListDrafts",
       "method": "GET",

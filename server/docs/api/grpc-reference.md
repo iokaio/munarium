@@ -1322,6 +1322,8 @@ no evidence rows appear here.
 | RevokeToken | ServerApiRequest | ServerApiResponse | POST /v1/access-tokens/{jti}/revoke |
 | ListAnswerFeedback | ServerApiRequest | ServerApiResponse | GET /v1/answer-feedback |
 | CreateAnswerFeedback | ServerApiRequest | ServerApiResponse | POST /v1/answer-feedback |
+| ExchangeApplicationKey | ServerApiRequest | ServerApiResponse | POST /v1/application-tokens |
+| ManageApplication | ServerApiRequest | ServerApiResponse | POST /v1/applications |
 | ListDrafts | ServerApiRequest | ServerApiResponse | GET /v1/authoring/drafts |
 | CreateDraft | ServerApiRequest | ServerApiResponse | POST /v1/authoring/drafts |
 | DeleteDraft | ServerApiRequest | ServerApiResponse | DELETE /v1/authoring/drafts/{draft_id} |

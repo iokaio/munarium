@@ -74,7 +74,7 @@ The endpoint is not part of the `/v1` OpenAPI contract, like `/admin`.
    expose just this path on a separate hostname.
 
 Startup refuses an enabled endpoint without authentication
-(`MUNARIUM_AUTH_MODE=disabled`), without `MUNARIUM_TOKEN_SECRET`, or under the
+(`MUNARIUM_AUTH_MODE=disabled`), without a capability verification key, or under the
 `platform-v1` authority profile, with an actionable `config error`. On the
 memory store the endpoint starts, discovery and listing work, and **every tool
 call is refused** with `mcp-audit-unavailable`, because there is no durable
@@ -257,9 +257,9 @@ renewal never replays an interrupted tool call.
 
 **Revocation.** Revoke a token in the console (`/admin/tokens` or
 `/admin/mcp`, review then typed confirmation) or through
-`POST /v1/access-tokens/{jti}/revoke`. It stops the next MCP request **only**
-with `MUNARIUM_TOKEN_REVOCATION_CHECK=true`; otherwise the token works until
-it expires. The MCP console page states which applies.
+`POST /v1/access-tokens/{jti}/revoke`. Revocation stops the next MCP request
+by default. Only HS256 tokens can remain valid until expiry when
+`MUNARIUM_TOKEN_REVOCATION_CHECK=false`.
 
 ## Tools
 

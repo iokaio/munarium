@@ -1795,7 +1795,7 @@ pub struct TokensResponse {
 pub struct RevokeTokenResponse {
     pub jti: String,
     pub revoked: bool,
-    /// The deny-list is only consulted when MUNARIUM_TOKEN_REVOCATION_CHECK=true.
+    /// Whether this replica checks revocation for this token. Only HS256 can opt out.
     pub revocation_check_enabled: bool,
 }
 

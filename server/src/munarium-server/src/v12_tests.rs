@@ -168,6 +168,7 @@ async fn vocabulary_scenario(grpc: bool) {
             ),
         ]),
         shutdown_grace_secs: 1,
+        token_keys: Default::default(),
         token_secret: Some(vec![47; 32]),
         token_ttl_secs: 3600,
         require_uid: true,

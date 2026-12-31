@@ -51,7 +51,9 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_AUTH_MODE` | choice | static | no | yes | Selects static credential authentication or disables authentication. |
 | `MUNARIUM_REQUIRE_UID` | boolean | true | no | yes | Requires an asserted user ID on authenticated data-plane requests. |
 | `MUNARIUM_TOKEN_TTL_SECS` | seconds | 3600 | no | yes | Default lifetime of a newly issued capability token. |
-| `MUNARIUM_TOKEN_REVOCATION_CHECK` | boolean | false | no | yes | Checks token revocation on every capability token verification. |
+| `MUNARIUM_TOKEN_REVOCATION_CHECK` | boolean | true | no | yes | Checks HS256 revocation in PostgreSQL. Ed25519 checks are mandatory. |
+| `MUNARIUM_TOKEN_ED25519` | credential | unset | yes | yes | JSON capability signing and verification keys. See the application credential guide. |
+| `MUNARIUM_TOKEN_ED25519_FILE` | file path | unset | no | yes | File containing the Ed25519 key bundle when the inline setting is absent. |
 | `MUNARIUM_STATIC_TOKENS` | token list | unset | yes | yes | Comma-separated static credentials in token:tenant:role form. |
 | `MUNARIUM_STATIC_TOKEN_FILE` | file path | unset | file contents | yes | File containing static credentials when the inline setting is absent. |
 | `MUNARIUM_TOKEN_SECRET` | credential | unset | yes | yes | Signing key for data-plane capability tokens. |

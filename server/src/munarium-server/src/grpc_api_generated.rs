@@ -73,6 +73,12 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn create_answer_feedback(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/answer-feedback", "application/json").await
     }
+    async fn exchange_application_key(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/application-tokens", "application/json").await
+    }
+    async fn manage_application(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/applications", "application/json").await
+    }
     async fn list_drafts(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/authoring/drafts", "application/json").await
     }

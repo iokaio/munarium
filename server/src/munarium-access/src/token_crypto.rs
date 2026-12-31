@@ -47,9 +47,27 @@ impl JwtSigner for Hs256 {
     }
 }
 
-/// Server signs capability tokens only, with HS256.
+struct Ed25519(ring_signature::Ed25519KeyPair);
+
+impl Signer<Vec<u8>> for Ed25519 {
+    fn try_sign(&self, message: &[u8]) -> std::result::Result<Vec<u8>, SignatureError> {
+        Ok(self.0.sign(message).as_ref().to_vec())
+    }
+}
+
+impl JwtSigner for Ed25519 {
+    fn algorithm(&self) -> Algorithm {
+        Algorithm::EdDSA
+    }
+}
+
 fn signer(algorithm: &Algorithm, key: &EncodingKey) -> Result<Box<dyn JwtSigner>> {
     match algorithm {
+        Algorithm::EdDSA if key.family() == algorithm.family() => {
+            let pair = ring_signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(key.inner())
+                .map_err(|_| new_error(ErrorKind::InvalidKeyFormat))?;
+            Ok(Box::new(Ed25519(pair)))
+        }
         Algorithm::HS256 => Ok(Box::new(Hs256(hmac::Key::new(
             hmac::HMAC_SHA256,
             key.try_get_hmac_secret()?,

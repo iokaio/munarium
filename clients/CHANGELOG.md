@@ -27,6 +27,10 @@
   `search_disclosed`, `turn_covered` or `turn_stream_covered`. Upgrade Server
   before using this option. Older servers may ignore new turn fields.
 
+- The complete Server API clients for Rust, Python, .NET and Java add
+  [application administration and key exchange](../server/docs/guides/application-credentials.md)
+  on REST and gRPC. Replaying an operation returns a receipt without the key or token.
+
 - Read or count a whole sealed evidence table in one call: Rust
   `all_evidence_rows` / `count_evidence_rows`, Python `all_rows` / `count_rows`
   (sync and async), .NET `AllRowsAsync` / `CountRowsAsync`, Java

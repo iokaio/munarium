@@ -76,7 +76,7 @@ pub(crate) async fn data_plane_access(
     }
     if !access.jti.is_empty() {
         state
-            .check_revocation(&access.tenant_id, &access.jti)
+            .check_revocation(&access)
             .await
             .map_err(|e| crate::rest::promote_auth_error(e).into_status())?;
     }
@@ -344,22 +344,22 @@ impl pb::session_service_server::SessionService for SessionSvc {
             .map_err(|e| crate::rest::promote_auth_error(e).into_status())?;
         let tenant = principal.tenant_id().to_string();
         let inner_id = req.get_ref().session_id.clone();
-        let resp = crate::sessions_api::op_get_session(&self.state, &tenant, &inner_id)
-            .await
-            .map_err(|e| to_status(&e))?;
-        // Capability tokens read only their own sessions, through the same
-        // guard chain as a turn (scope + revocation) — mirror of REST.
-        if let Principal::Access(_) = &principal {
-            let access =
+        let access = if let Principal::Access(_) = principal {
+            Some(
                 data_plane_access(&self.state, req.metadata(), munarium_access::SCOPE_QUERY)
-                    .await?;
-            crate::statement_support::check_history(&access, &resp).map_err(|e| to_status(&e))?;
-            if access.uid != resp.uid {
-                return Err(to_status(&munarium_core::KernelError::Forbidden(
-                    "session belongs to a different uid".into(),
-                )));
-            }
-        }
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let resp = crate::sessions_api::authorized_history(
+            &self.state,
+            &tenant,
+            &inner_id,
+            access.as_ref(),
+        )
+        .await
+        .map_err(|e| to_status(&e))?;
         munarium_store_pg::source_retention::assert_session(
             crate::runbooks_api::pool(&self.state).map_err(|e| to_status(&e))?,
             &tenant,
@@ -380,9 +380,6 @@ impl pb::session_service_server::SessionService for SessionSvc {
             .map_err(|e| crate::rest::promote_auth_error(e).into_status())?;
         let tenant = principal.tenant_id().to_string();
         let inner_id = req.get_ref().session_id.clone();
-        let current = crate::sessions_api::op_get_session(&self.state, &tenant, &inner_id)
-            .await
-            .map_err(|e| to_status(&e))?;
         match &principal {
             Principal::Static(ctx) if ctx.role == crate::config::ServerRole::Ro => {
                 return Err(to_status(&munarium_core::KernelError::Forbidden(
@@ -393,13 +390,14 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 let access =
                     data_plane_access(&self.state, req.metadata(), munarium_access::SCOPE_QUERY)
                         .await?;
-                crate::statement_support::check_history(&access, &current)
-                    .map_err(|e| to_status(&e))?;
-                if access.uid != current.uid {
-                    return Err(to_status(&munarium_core::KernelError::Forbidden(
-                        "session belongs to a different uid".into(),
-                    )));
-                }
+                crate::sessions_api::authorized_history(
+                    &self.state,
+                    &tenant,
+                    &inner_id,
+                    Some(&access),
+                )
+                .await
+                .map_err(|e| to_status(&e))?;
             }
             _ => {}
         }
