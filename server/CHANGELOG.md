@@ -5,6 +5,15 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
+## 1.7.3 (unreleased)
+
+- PostgreSQL deployments can [export audit metadata](docs/ops/audit-export.md)
+  to HTTPS and OTLP receivers. Migration 0119 copies no history. Capture
+  starts at registration. The index expires after 30 days. A receiver
+  refusal retries with a bounded pause. OTLP partial replies delay the
+  next batch and report known event losses. A gap records the interval
+  when capture stopped after prolonged inactivity.
+
 ## 1.7.2 (unreleased)
 
 - Runbooks can [attribute statements to collections](docs/guides/multi-collection.md)

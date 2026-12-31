@@ -92,6 +92,9 @@ pub fn record(state: &crate::state::AppState, rec: InteractionRecord) {
         rec.route_template.clone(),
     ));
     if let Err(e) = state.interactions_tx.try_send(rec) {
+        let (tokio::sync::mpsc::error::TrySendError::Closed(record)
+        | tokio::sync::mpsc::error::TrySendError::Full(record)) = &e;
+        state.metrics.export.loss(&record.tenant_id, false);
         state
             .metrics
             .inc("munarium_interactions_dropped_total", String::new());
@@ -141,6 +144,7 @@ pub fn spawn_writer(
             .execute(pool)
             .await;
             if let Err(e) = result {
+                metrics.export.loss(&rec.tenant_id, true);
                 metrics.inc("munarium_interactions_insert_failures_total", String::new());
                 tracing::warn!(error = %e, "interaction insert failed");
             }

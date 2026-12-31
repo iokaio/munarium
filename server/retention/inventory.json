@@ -1039,6 +1039,43 @@
         "restore": "Preserve the marker and any retirement when restoring from backup.",
         "coverage": "PostgreSQL fixtures exercise retention of expired and retired records."
       }
+    },
+    "audit_export": {
+      "retrieval_exclusion": {
+        "read": "This metadata index contains no source or answer copies for retrieval.",
+        "cleanup": "A completed response clears pending bytes. Sweep indexed rows after all registered cursors pass them, at 30 days or after 30 days without a configured destination. Retain counts, destination state and one pending batch per name.",
+        "holds": "No new hold API. Coordinate retention and external copies with the operator.",
+        "restore": "Reconcile the restored chain with the receiver before enabling export. A database backup can contain pending bytes.",
+        "coverage": "Audit export PostgreSQL tests cover deletion and replay. They cannot prove removal at a receiver."
+      },
+      "access_revocation": {
+        "read": "Deployment configuration controls delivery independently of user access. Stop sending by removing the configuration and restarting replicas.",
+        "cleanup": "A completed response clears pending bytes. Sweep indexed rows after all registered cursors pass them, at 30 days or after 30 days without a configured destination. Retain counts, destination state and one pending batch per name.",
+        "holds": "No new hold API. Coordinate retention and external copies with the operator.",
+        "restore": "Reconcile the restored chain with the receiver before enabling export. A database backup can contain pending bytes.",
+        "coverage": "Audit export PostgreSQL tests cover deletion and replay. They cannot prove removal at a receiver."
+      },
+      "logical_removal": {
+        "read": "Row deletion replaces metadata and the lookup key with a gap. Already stored batches retain their original bytes.",
+        "cleanup": "A completed response clears pending bytes. Sweep indexed rows after all registered cursors pass them, at 30 days or after 30 days without a configured destination. Retain counts, destination state and one pending batch per name.",
+        "holds": "No new hold API. Coordinate retention and external copies with the operator.",
+        "restore": "Reconcile the restored chain with the receiver before enabling export. A database backup can contain pending bytes.",
+        "coverage": "Audit export PostgreSQL tests cover deletion and replay. They cannot prove removal at a receiver."
+      },
+      "physical_erasure": {
+        "read": "Each replica periodically removes passed and expired index rows. The receiver owns delivered copies. Source tables and backups have separate policies.",
+        "cleanup": "A completed response clears pending bytes. Sweep indexed rows after all registered cursors pass them, at 30 days or after 30 days without a configured destination. Retain counts, destination state and one pending batch per name.",
+        "holds": "No new hold API. Coordinate retention and external copies with the operator.",
+        "restore": "Reconcile the restored chain with the receiver before enabling export. A database backup can contain pending bytes.",
+        "coverage": "Audit export PostgreSQL tests cover deletion and replay. They cannot prove removal at a receiver."
+      },
+      "protected_retention": {
+        "read": "The index begins at registration and has a 30-day limit. One unacknowledged batch per destination survives outages and restarts independently.",
+        "cleanup": "A completed response clears pending bytes. Sweep indexed rows after all registered cursors pass them, at 30 days or after 30 days without a configured destination. Retain counts, destination state and one pending batch per name.",
+        "holds": "No new hold API. Coordinate retention and external copies with the operator.",
+        "restore": "Reconcile the restored chain with the receiver before enabling export. A database backup can contain pending bytes.",
+        "coverage": "Audit export PostgreSQL tests cover deletion and replay. They cannot prove removal at a receiver."
+      }
     }
   },
   "tables": {
@@ -3620,6 +3657,70 @@
       "policy": "interactions",
       "origins": [
         "src/munarium-store-pg/migrations/0109_application_credentials.sql"
+      ]
+    },
+    "audit_export_events": {
+      "columns": {
+        "writer": "bigint",
+        "serial": "bigint",
+        "source": "text",
+        "tenant_id": "text",
+        "row_key": "text",
+        "recorded_at": "timestamptz",
+        "indexed_at": "timestamptz",
+        "metadata": "jsonb",
+        "destination": "text"
+      },
+      "content": "Full transaction order, tenant, time, source lookup key and metadata or a retention gap. Capture loss rows identify a destination and either a count or a capture-off interval.",
+      "json_content": {
+        "metadata": "Fixed source projection of kinds, template, outcome, code, duration, loss count or capture-off start and end times. No interaction bodies or user identifiers."
+      },
+      "owner": "Database operator and deployment audit team.",
+      "policy": "audit_export",
+      "origins": [
+        "src/munarium-store-pg/migrations/0119_audit_export.sql"
+      ]
+    },
+    "audit_export_destinations": {
+      "columns": {
+        "name": "text",
+        "rejected": "bigint",
+        "writer": "bigint",
+        "serial": "bigint",
+        "number": "bigint",
+        "previous": "text",
+        "pending": "bytea",
+        "pending_hash": "text",
+        "oldest": "timestamptz",
+        "last_success": "timestamptz",
+        "failure": "text",
+        "attempts": "integer",
+        "retry_at": "timestamptz"
+      },
+      "content": "Name, rejection count, cursor, chain head, bounded pending metadata document, retry and acknowledgment state. No resolved credential.",
+      "json_content": {},
+      "owner": "Database operator and deployment audit team.",
+      "policy": "audit_export",
+      "origins": [
+        "src/munarium-store-pg/migrations/0119_audit_export.sql"
+      ]
+    },
+    "audit_export_registrations": {
+      "columns": {
+        "name": "text",
+        "definition": "text",
+        "first_serial": "bigint",
+        "tenants": "text[]",
+        "sources": "text[]",
+        "configured_at": "timestamptz",
+        "expired_count": "bigint"
+      },
+      "content": "Destination name, normalized definition digest, registration marker, tenant and source filters, last configuration refresh and number of expired events awaiting a gap. No address or credential.",
+      "json_content": {},
+      "owner": "Database operator and deployment audit team.",
+      "policy": "audit_export",
+      "origins": [
+        "src/munarium-store-pg/migrations/0119_audit_export.sql"
       ]
     }
   },

@@ -98,6 +98,7 @@ settings! {
         CURATION_MAX_RECORDS: UnsignedInteger, munarium_limits::Limit::CurationRecords.default_text(), Value, "Maximum retained feedback and vocabulary proposals combined per tenant and author.";
         CURATION_MAX_TEXT_BYTES: Bytes, munarium_limits::Limit::CurationText.default_text(), Value, "Maximum UTF-8 bytes in one feedback note or proposal reason.";
         CURATION_MAX_RECORD_BYTES: Bytes, munarium_limits::Limit::CurationRecord.default_text(), Value, "Maximum encoded bytes per submission and per stored record, including provenance.";
+        AUDIT_EXPORT_FILE: File, UNSET, File, "Versioned destination file for PostgreSQL audit export. Unset disables delivery.";
         INTERACTION_BODY_MAX: Bytes, "32768", Value, "Maximum interaction body stored verbatim before Server stores a summary.";
         IDEMPOTENCY_TTL_SECS: Seconds, "86400", Value, "Retention period for idempotency records. Zero keeps them indefinitely.";
         REGISTRY_TTL_SECS: Seconds, "15", Value, "Refresh interval for shared registries. Zero loads them once.";

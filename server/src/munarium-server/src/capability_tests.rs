@@ -136,7 +136,11 @@ async fn memory_identity_is_per_start_and_coverage_is_local() {
     assert_eq!(a.get("recovery_epoch"), Some(&Value::Null));
     assert_eq!(a["coverage"], "answering_replica");
     assert_eq!(a["report_version"], 1);
-    assert_eq!(a["catalogue_version"], 1);
+    assert_eq!(a["catalogue_version"], 2);
+    assert_eq!(
+        observation(&a, "server.audit.export.1")["status"],
+        "disabled"
+    );
     assert_eq!(a["component_versions"]["server"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         a["component_versions"]["matrix_contract"],

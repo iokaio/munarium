@@ -3,6 +3,7 @@ extract/isolated/mod.rs NOTE_CAP
 extract/isolated/mod.rs STDERR_CAP
 extract/workbook.rs CONTINUE_LIMIT
 retrieval-pg/direct.rs MAX_NOTE_BYTES
+server/audit_export/wire.rs MAX_BYTES
 server/console_identity.rs MAX_MAP_BYTES
 server/console_oidc.rs MAX_DOCUMENT
 server/console_oidc.rs MAX_TOKEN

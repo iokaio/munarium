@@ -42,6 +42,7 @@ mod artifact_damage;
 #[cfg(test)]
 mod artifact_damage_tests;
 mod audit;
+mod audit_export;
 mod authoring_api;
 mod body_access;
 mod body_budget;
@@ -462,6 +463,15 @@ async fn serve() {
         );
     }
 
+    let export = audit_export::Export::load(
+        &config.outbound,
+        config.store == config::StoreKind::Postgres,
+    )
+    .await
+    .unwrap_or_else(|message| {
+        eprintln!("config error: {message}");
+        std::process::exit(2)
+    });
     let state = match AppState::new_with_admission(config.clone(), admission).await {
         Ok(s) => s,
         Err(e) => {
@@ -504,6 +514,14 @@ async fn serve() {
     }
     let mut tasks = tokio::task::JoinSet::new();
     tokio::spawn(vocabulary_api::worker(state.clone()));
+    if let Some(pool) = state.pg_pool() {
+        audit_export::spawn_cleanup(pool);
+    }
+    if let Some(export) = export {
+        export
+            .start(&state)
+            .unwrap_or_else(|err| startup_failure(err));
+    }
     // The replica heartbeat (ClearView SCALE-3 and LOGIN1): written now and
     // every 15 s, so the scale report and the console cutover see this
     // process. Never fatal.

@@ -793,6 +793,7 @@ pub(super) async fn health(State(state): State<Arc<AppState>>, headers: HeaderMa
     let body = format!(
         r#"<div class="tiles">{}{}{}{}{}{}</div>
 {scale}
+{export}
 <h2>MCP and interaction records (this replica, all tenants, since start)</h2><div class="card">{mcp}</div>
 <p><a href="/admin/settings">Effective configuration and settings</a></p>
 <div class="notice">Process state only — never calls the paid <a href="/healthai">/healthai</a> probe.
@@ -803,6 +804,7 @@ Scrape target: <code>GET /metrics</code> on the ops plane (:9090).</div>"#,
         charts::tile("pool idle", &pool_idle, ""),
         charts::tile("audit queue depth", &depth.to_string(), "of 1024"),
         concurrency_tile(state.config.max_concurrency),
+        export = state.metrics.export.health(),
     );
     render(&admin, "health", "Health", &body)
 }

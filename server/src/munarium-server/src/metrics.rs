@@ -43,6 +43,10 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_request_memory_bytes", "gauge", "Bytes currently reserved in the process large buffer pool."),
     ("munarium_request_memory_peak_bytes", "gauge", "Highest simultaneous reservation in bytes since process start."),
     ("munarium_request_memory_refusals_total", "counter", "Large buffer reservations refused since process start."),
+    ("munarium_audit_export_delay_seconds", "gauge", "Age of the oldest event in the current audit export batch."),
+    ("munarium_audit_export_last_success_seconds", "gauge", "Unix time of the last complete acknowledgment or zero."),
+    ("munarium_audit_export_stored_batches", "gauge", "Pending durable audit batches per configured slot."),
+    ("munarium_audit_export_failure", "gauge", "Current audit export failure by bounded class and slot."),
     ("munarium_limit_refusals_total", "counter", "Refused operations by compiled limit name on this process."),
     (
         "munarium_console_signin_refused_total",
@@ -294,6 +298,7 @@ type Key = (&'static str, String);
 
 #[derive(Default)]
 pub struct Metrics {
+    pub(crate) export: crate::audit_export::Monitor,
     counters: RwLock<HashMap<Key, Arc<AtomicU64>>>,
     histograms: RwLock<HashMap<Key, Arc<Histogram>>>,
     index_build_enabled: bool,
@@ -653,7 +658,7 @@ pub fn render_with(
         state.config.replica_count
     ));
 
-    for (metric, labels, value) in extra {
+    for (metric, labels, value) in extra.iter().chain(state.metrics.export.samples().iter()) {
         help_type_once(&mut out, metric, &mut emitted);
         if labels.is_empty() {
             out.push_str(&format!("{metric} {value}\n"));

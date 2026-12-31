@@ -34,13 +34,13 @@ uncertain history. Keep the operator's record outside the backup.
 For the same tenant, installation and catalogue, compare
 `configuration_revision` for equality. This opaque value covers only
 the effective store type, revocation flag, MCP enablement and presence
-of a Matrix endpoint. It excludes secrets, addresses and provider
+of a Matrix endpoint, plus audit export enablement. It excludes secrets, addresses and provider
 configuration. It can return to an earlier value. Heartbeats and observations
 can change without a configuration change. Compare `observed_at` (UTC) and
 individual entries as well. A read keeps the normal interaction audit
 without the report body. It changes no business records.
 
-## Catalogue 1
+## Catalogue 2
 
 Each entry in `capabilities` has an `id`, integer `version`, `status`, fixed
 `reason`, `observed_at` and `stale`. The table states the proposition being
@@ -60,6 +60,7 @@ definitions when adding entries and increment `catalogue_version`.
 | `server.replica.coverage.1` | 1 | Every serving replica has been checked. |
 | `server.active.checks.1` | 1 | Active checks have verified the configured services. |
 | `server.target.comparison.1` | 1 | This installation meets the requirements of a target release. |
+| `server.audit.export.1` | 1 | This replica is configured to export audit metadata. Delivery is checked separately. |
 
 The revocation entry reports whether the replica checks recorded revocations
 for all capability token IDs. With the HS256 check disabled, Ed25519 tokens

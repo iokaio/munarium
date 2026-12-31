@@ -264,6 +264,11 @@ pub(crate) async fn begin(
     let started = Instant::now();
     let now = Utc::now();
     let (action_key, target) = action.fields();
+    #[cfg(test)]
+    assert!(
+        crate::audit_export::known_action(action_key),
+        "unlisted console action {action_key}"
+    );
     let decision = match action {
         ServerAction::Matrix { decision, .. }
         | ServerAction::MatrixAuthor { decision, .. }

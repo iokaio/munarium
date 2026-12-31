@@ -99,6 +99,7 @@ enum Evidence {
     Report,
     Revocation,
     Mcp,
+    AuditExport,
     Matrix,
     PeerVersion,
     Coverage,
@@ -114,7 +115,7 @@ struct Definition {
     evidence: Evidence,
 }
 
-const CATALOGUE_VERSION: u32 = 1;
+const CATALOGUE_VERSION: u32 = 2;
 const CATALOGUE: &[Definition] = &[
     Definition {
         id: "server.report.1",
@@ -163,6 +164,12 @@ const CATALOGUE: &[Definition] = &[
         version: 1,
         meaning: "This installation meets the requirements of a target release.",
         evidence: Evidence::Unchecked,
+    },
+    Definition {
+        id: "server.audit.export.1",
+        version: 1,
+        meaning: "This replica is configured to export audit metadata. Delivery is checked separately.",
+        evidence: Evidence::AuditExport,
     },
 ];
 
@@ -222,6 +229,7 @@ struct Facts {
     postgres: bool,
     revocation: bool,
     mcp: bool,
+    audit_export: bool,
     matrix: bool,
     heartbeats: Heartbeats,
 }
@@ -230,7 +238,14 @@ impl Facts {
     fn revision(&self) -> String {
         // An allowlist of *public* capability inputs. Never serialize Config
         // or hash the registry, token material, addresses or provider settings.
-        let flags = [self.postgres, self.revocation, self.mcp, self.matrix].map(u8::from);
+        let flags = [
+            self.postgres,
+            self.revocation,
+            self.mcp,
+            self.matrix,
+            self.audit_export,
+        ]
+        .map(u8::from);
         format!("{:x}", Sha256::digest(flags))
     }
 
@@ -245,6 +260,8 @@ impl Facts {
             Revocation => ConfiguredOn,
             Mcp if self.mcp => ConfiguredOn,
             Mcp => ConfiguredOff,
+            AuditExport if self.audit_export => ConfiguredOn,
+            AuditExport => ConfiguredOff,
             Matrix if !self.matrix => ConfiguredOff,
             Matrix | Unchecked => NotChecked,
             Coverage => PartialCoverage,
@@ -291,6 +308,7 @@ async fn observe(state: &AppState, tenant_id: String) -> Result<CapabilityReport
         postgres: state.pg_pool().is_some(),
         revocation: state.config.token_revocation_check,
         mcp: state.mcp.settings.enabled,
+        audit_export: state.metrics.export.enabled(),
         matrix: state.config.matrix_base_url.is_some(),
         heartbeats,
     };
@@ -383,10 +401,16 @@ mod tests {
     // Append a checkpoint for each new catalogue version. Preserve previous
     // prefixes, including retired definitions. The meaning includes the
     // observation rule as well as the published text.
-    const RELEASES: &[(usize, &str)] = &[(
-        8,
-        "2e3031543920aeb8256a077b602c5f0aaee1a7bb37dd9f2ae1fcba49bcbc71a8",
-    )];
+    const RELEASES: &[(usize, &str)] = &[
+        (
+            8,
+            "2e3031543920aeb8256a077b602c5f0aaee1a7bb37dd9f2ae1fcba49bcbc71a8",
+        ),
+        (
+            9,
+            "4a32cd0d50c224177535073c1bcb571cb77487db3999b5b2fc30a0145439ab79",
+        ),
+    ];
 
     fn preserves_history(entries: &[Definition]) -> bool {
         let mut seen = HashSet::new();
