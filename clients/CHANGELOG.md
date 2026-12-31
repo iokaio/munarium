@@ -26,6 +26,12 @@
   `inconsistent_row_projection`. A page marked as having more rows used to be
   recorded as `table_exceeds_export_limit` even when its total was within the
   export limit. A row page without one of its five fields publishes no package.
+- Python: `munarium-client` now declares `grpcio>=1.83.1` instead of
+  `grpcio>=1.83`. With grpcio 1.83.0, `import munarium_client` raises
+  `RuntimeError`, even for REST-only use, because it loads a generated gRPC
+  stub that requires 1.83.1. If an environment, pin, constraint or lock file
+  holds grpcio at 1.83.0, upgrade it to 1.83.1 or later. The `dev` extra's
+  `grpcio-tools` pin, used to generate the stubs, is unchanged.
 
 ## 1.6.0
 
