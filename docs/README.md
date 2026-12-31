@@ -128,6 +128,7 @@ hand.
 
 | Document | What it is |
 |---|---|
+| [Telemetry profile v1](reference/telemetry-profile.md) | [Cross-product reference](reference/README.md) for logs, headers, metrics and traces |
 | [REST](../server/docs/api/rest.md) | Authentication, uid, idempotency and the route map |
 | [gRPC](../server/docs/api/grpc.md) | Connections, metadata, plane parity and transport gaps |
 | [gRPC reference](../server/docs/api/grpc-reference.md) | Generated from the protos |

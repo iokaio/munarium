@@ -1,5 +1,9 @@
 # Lens documentation
 
+The [telemetry profile](../telemetry-profile.json) lists current log, metric and
+request ID coverage. See `docs/reference/telemetry-profile.md` at the repository
+root for the rules and examples.
+
 Munarium Lens is the optional self-hosted embedding and reranking endpoint for
 Munarium Server. Paths and commands start in `lens/` unless stated otherwise.
 See the [Munarium documentation index](https://github.com/iokaio/munarium/blob/main/docs/README.md)

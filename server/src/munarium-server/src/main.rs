@@ -133,6 +133,8 @@ mod statement_support;
 mod storage_api;
 mod supervision;
 #[cfg(test)]
+mod telemetry_profile;
+#[cfg(test)]
 mod test_support;
 mod textdiff;
 mod tls_init;

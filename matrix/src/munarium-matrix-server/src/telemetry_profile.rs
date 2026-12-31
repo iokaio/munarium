@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Observe the validator and the private Prometheus router without a database.
+#[path = "../../../telemetry_profile.rs"]
+mod profile;
+use super::{op_record, request_id, router, tests::state_with_role, VIA_API};
+use crate::config::Role;
+use axum::{body::Body, http::Request};
+use std::sync::{Arc, Mutex};
+use tower::ServiceExt;
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn telemetry_profile_requests() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::info!("profile capture started");
+    let state = state_with_role(Role::All);
+    let api = router(state.clone());
+    let id = "x-munarium-request-id";
+    let upstream = "req-profile-upstream";
+    let asset = "apiVersion: munarium.ioka.io/v1
+kind: DataSource
+metadata: { name: fictional-document-7367, version: 1 }
+spec:
+  adapter: postgres
+";
+    let req = Request::post("/v1/assets/validate?find=fictional-query-3461")
+        .header(id, upstream)
+        .header(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .header("tracestate", "fixture=one")
+        .header("authorization", "Bearer fictional-credential-4017")
+        .header("x-munarium-uid", "profile-user-7851")
+        .header("content-type", "text/yaml")
+        .body(Body::from(asset))
+        .unwrap();
+    // Use the same extraction and journal constructor as execute_contract.
+    let record = op_record("execute", request_id(req.headers()), VIA_API);
+    let response = api.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let get = |url| Request::get(url).body(Body::empty()).unwrap();
+    let health = api.oneshot(get("/healthz")).await.unwrap();
+    assert_eq!(health.status(), 200);
+    state
+        .metrics
+        .execution("ok", std::time::Duration::from_millis(42));
+    let scrape = crate::ops::router(state)
+        .oneshot(get("/metrics"))
+        .await
+        .unwrap();
+    assert_eq!(scrape.status(), 200);
+    let prometheus = scrape.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain");
+    let text = String::from_utf8(
+        axum::body::to_bytes(scrape.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("profile capture started"));
+    profile::verify(
+        "matrix",
+        "safety",
+        &[
+            (
+                "safety.markers",
+                [
+                    "fictional-query-3461",
+                    "fictional-document-7367",
+                    "fictional-credential-4017",
+                ]
+                .iter()
+                .all(|s| !text.contains(s) && !log.contains(s)),
+            ),
+            (
+                "safety.user",
+                !log.contains("profile-user-7851") && !text.contains("profile-user-7851"),
+            ),
+        ],
+    );
+    profile::verify(
+        "matrix",
+        "http",
+        &[
+            (
+                "http.accept",
+                record.request_id.as_deref() == Some(upstream),
+            ),
+            ("http.return", response.headers().contains_key(id)),
+            (
+                "http.all",
+                health.headers().contains_key(id) && response.headers().contains_key(id),
+            ),
+            ("http.log", log.contains(upstream)),
+            (
+                "http.parent",
+                response.headers().contains_key("traceparent")
+                    || log.contains("4bf92f3577b34da6a3ce929d0e0e4736"),
+            ),
+            (
+                "http.state",
+                response.headers().contains_key("tracestate") || log.contains("fixture=one"),
+            ),
+            (
+                "http.trust",
+                include_str!("config.rs").contains("TRACE_TRUST_INBOUND"),
+            ),
+        ],
+    );
+    let build = text
+        .lines()
+        .find(|l| l.starts_with("munarium_matrix_build_info{"))
+        .unwrap();
+    assert!(build.contains("version=\"") && build.contains("role=\""));
+    let counter = text
+        .lines()
+        .find(|l| l.contains("executions_total{"))
+        .unwrap();
+    let buckets: Vec<_> = text
+        .lines()
+        .filter(|l| l.contains("execute_duration_") && l.contains("_bucket{"))
+        .map(|l| l.split("le=\"").nth(1).unwrap().split('"').next().unwrap())
+        .collect();
+    assert_eq!(buckets.last(), Some(&"+Inf"));
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../../../telemetry-profile.json")).unwrap();
+    let expected: Vec<_> = spec["duration_seconds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n.as_f64().unwrap() * 1000.).to_string())
+        .collect();
+    profile::verify(
+        "matrix",
+        "metrics",
+        &[
+            ("metrics.ops", prometheus),
+            ("metrics.names", counter.starts_with("munarium_matrix_")),
+            (
+                "metrics.seconds",
+                text.contains("execute_duration_seconds_sum{"),
+            ),
+            (
+                "metrics.counters",
+                text.contains("executions_total counter"),
+            ),
+            ("metrics.buckets", buckets[..buckets.len() - 1] == expected),
+            (
+                "metrics.labels",
+                counter.ends_with("{result=\"ok\"} 1") && !text.contains(upstream),
+            ),
+            ("metrics.build", build.contains("revision=\"")),
+            ("metrics.contract", counter.contains("outcome=\"")),
+        ],
+    );
+}

@@ -1,5 +1,7 @@
 # munarium-server documentation
 
+See the [telemetry profile](../../docs/reference/telemetry-profile.md) for current log, metric and request ID coverage.
+
 Choose a starting point for your role:
 
 - **Evaluating the product:** [repository overview](../../README.md),

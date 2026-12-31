@@ -354,14 +354,7 @@ async fn execute_structured_intent(
     // against the total, and splitting them makes that a query rather than a
     // reading.
     let result = if outcome.is_ok() { "ok" } else { "refused" };
-    state
-        .metrics
-        .inc("matrix_executions_total", &[("result", result)]);
-    state.metrics.observe_ms(
-        "matrix_execute_duration_ms",
-        &[("result", result)],
-        elapsed.as_millis() as u64,
-    );
+    state.metrics.execution(result, elapsed);
 
     let base = JournalRecord::new("execute", result)
         .asset("QueryContract", contract.metadata.asset_ref())
@@ -665,14 +658,7 @@ async fn execute_metric_intent(
     }
 
     let result = if outcome.is_ok() { "ok" } else { "refused" };
-    state
-        .metrics
-        .inc("matrix_executions_total", &[("result", result)]);
-    state.metrics.observe_ms(
-        "matrix_execute_duration_ms",
-        &[("result", result)],
-        elapsed.as_millis() as u64,
-    );
+    state.metrics.execution(result, elapsed);
 
     let base = JournalRecord::new("execute", result)
         .asset(view.kind(), view.asset_ref())

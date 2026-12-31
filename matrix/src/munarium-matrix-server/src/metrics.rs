@@ -27,6 +27,15 @@ const BUCKETS_MS: &[u64] = &[
 ];
 
 impl Metrics {
+    pub(crate) fn execution(&self, result: &str, elapsed: std::time::Duration) {
+        self.inc("matrix_executions_total", &[("result", result)]);
+        self.observe_ms(
+            "matrix_execute_duration_ms",
+            &[("result", result)],
+            elapsed.as_millis() as u64,
+        );
+    }
+
     pub fn inc(&self, name: &str, labels: &[(&str, &str)]) {
         self.add(name, labels, 1);
     }
