@@ -24,6 +24,7 @@ from ._options import ClientOptions
 from ._proto.mmp.v1 import server_api_pb2 as pb
 from ._proto.mmp.v1 import server_api_pb2_grpc as stubs
 from ._tls import grpc_roots, normalize_endpoint, rest_verify
+from .rest import _retry_after_seconds
 
 MAX_BYTES = 256 * 1024 * 1024
 
@@ -102,10 +103,10 @@ class _Original:
             raise TransportError("incomplete original or SHA-256 mismatch")
 
 
-def _stream_error(status: int, body: bytes, original: bool) -> Exception:
+def _stream_error(status: int, body: bytes, original: bool, retry_after: float | None) -> Exception:
     if original and status == 404 and not body.strip():
         return TransportError("original download unavailable on this older Server")
-    return error_from_problem(status, json.loads(body))
+    return error_from_problem(status, json.loads(body), retry_after)
 
 
 class _Base:
@@ -225,7 +226,9 @@ class BaseServerApi(_Base):
                         raise TransportError("response exceeds payload budget")
                     body.extend(part)
                 if response.status_code >= 400:
-                    raise error_from_problem(response.status_code, json.loads(body))
+                    raise error_from_problem(
+                        response.status_code, json.loads(body), _retry_after_seconds(response)
+                    )
                 return ApiResponse(
                     response.status_code, response.headers.get("content-type", ""), bytes(body)
                 )
@@ -268,7 +271,12 @@ class BaseServerApi(_Base):
                 content=request.body,
             ) as response:
                 if response.status_code >= 400:
-                    raise _stream_error(response.status_code, response.read(), check is not None)
+                    raise _stream_error(
+                        response.status_code,
+                        response.read(),
+                        check is not None,
+                        _retry_after_seconds(response),
+                    )
                 if check and response.status_code != (206 if check.partial else 200):
                     raise TransportError("unexpected original response")
                 for part in response.iter_bytes():
@@ -373,7 +381,9 @@ class BaseAsyncServerApi(_Base):
                         raise TransportError("response exceeds payload budget")
                     body.extend(part)
                 if response.status_code >= 400:
-                    raise error_from_problem(response.status_code, json.loads(body))
+                    raise error_from_problem(
+                        response.status_code, json.loads(body), _retry_after_seconds(response)
+                    )
                 return ApiResponse(
                     response.status_code, response.headers.get("content-type", ""), bytes(body)
                 )
@@ -417,7 +427,10 @@ class BaseAsyncServerApi(_Base):
             ) as response:
                 if response.status_code >= 400:
                     raise _stream_error(
-                        response.status_code, await response.aread(), check is not None
+                        response.status_code,
+                        await response.aread(),
+                        check is not None,
+                        _retry_after_seconds(response),
                     )
                 if check and response.status_code != (206 if check.partial else 200):
                     raise TransportError("unexpected original response")

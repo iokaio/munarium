@@ -200,11 +200,7 @@ pub async fn capture(
         }) {
             Ok(p) => Some(p),
             Err(error) => {
-                let mut r = ApiError::Custom(error).into_response();
-                r.headers_mut().insert(
-                    axum::http::header::RETRY_AFTER,
-                    axum::http::HeaderValue::from_static("1"),
-                );
+                let r = ApiError::Custom(error).into_response();
                 record_http_metrics(
                     &state,
                     &route,

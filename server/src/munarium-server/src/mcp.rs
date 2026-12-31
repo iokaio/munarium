@@ -509,10 +509,7 @@ fn shed(state: &AppState, why: &'static str, error: CustomError) -> Response {
         "munarium_mcp_requests_total",
         crate::metrics::labels(&[("method", "(unparsed)"), ("outcome", why)]),
     );
-    let mut r = problem(error);
-    r.headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-    r
+    problem(error)
 }
 
 fn count(state: &AppState, method: &str, outcome: &str) {

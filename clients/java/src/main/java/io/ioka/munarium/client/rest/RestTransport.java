@@ -231,9 +231,10 @@ public final class RestTransport implements Transport {
     }
 
     /** {@code Retry-After} is delta-seconds or an HTTP-date; both → delay. */
-    private static Duration retryAfter(HttpResponse<?> resp) {
+    public static Duration retryAfter(HttpResponse<?> resp) {
         return resp.headers().firstValue("retry-after").map(raw -> {
             try {
+                if (raw.startsWith("+") || raw.startsWith("-")) return null;
                 return Duration.ofSeconds(Long.parseLong(raw.trim()));
             } catch (NumberFormatException e) {
                 try {
@@ -342,7 +343,7 @@ public final class RestTransport implements Transport {
                     case WRITE_ONCE -> false;
                 };
                 if (retryable && attempt <= readRetries) {
-                    Wire.sleepBackoff(attempt);
+                    Wire.sleepBackoff(attempt, e, requestTimeout);
                     continue;
                 }
                 throw e;
@@ -670,7 +671,7 @@ public final class RestTransport implements Transport {
                 throw new MunariumTransportException("interrupted", true);
             } catch (MunariumException e) {
                 if (e.isTransient() && attempt <= readRetries) {
-                    Wire.sleepBackoff(attempt);
+                    Wire.sleepBackoff(attempt, e, null);
                     continue;
                 }
                 throw e;
@@ -940,7 +941,7 @@ public final class RestTransport implements Transport {
                 throw new MunariumTransportException("interrupted", true);
             } catch (MunariumException e) {
                 if (e.isTransient() && attempt <= readRetries) {
-                    Wire.sleepBackoff(attempt);
+                    Wire.sleepBackoff(attempt, e, requestTimeout);
                     continue;
                 }
                 throw e;

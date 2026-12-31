@@ -189,8 +189,10 @@ class _Core:
                 else:
                     again = False
                 if again and attempt <= self.retries:
-                    _retry.sleep_sync(attempt)
-                    continue
+                    if _retry.sleep_sync(
+                        attempt, err.retry_after, None if exempt_deadline else self.timeout
+                    ):
+                        continue
                 raise err from None
             except Exception as e:  # noqa: BLE001 - channel-level failures
                 raise TransportError(str(e)) from None
@@ -585,8 +587,8 @@ class SyncGrpcIngest:
             except grpc.RpcError as e:
                 err = gc.decode_error(e)
                 if err.transient and attempt <= self._c.retries:
-                    _retry.sleep_sync(attempt)
-                    continue
+                    if _retry.sleep_sync(attempt, err.retry_after):
+                        continue
                 raise err from None
             return m.PutSourceResult(
                 source_id=resp.source_id,

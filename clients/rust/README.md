@@ -121,9 +121,18 @@ Errors are `MunariumError` variants keyed on the problem-slug registry;
 `HeadConflict` carries `expected`/`actual`, `PolicyRejection` carries the
 findings (+ truncation markers on gRPC), `RunLocked` is typed but NOT
 transient (a run lock lasts minutes — pace like `RateLimited`), and
-`RateLimited` carries `retry_after` when the server sends a `Retry-After`
-header (it does not today, so the hint is null in practice). `Unsupported`
-marks the documented gRPC gaps.
+`RateLimited` keeps its existing delay field. `Unsupported` marks the
+documented gRPC gaps.
+
+On REST and gRPC the client uses the Server delay to pace retries of
+`Overloaded`. You can still match `MunariumError::Overloaded { .. }` directly.
+The error does not expose the overload delay, so `retry_after()` returns
+`None` for it.
+
+`MunariumError::retry_after()` exposes the optional delay for `RateLimited`
+and `WithProblemDetails`. Only a daily cap, extraction deferral or exhausted
+MCP allowance uses `WithProblemDetails`. Use `slug()` for the reason and
+`problem()` for the underlying `Unexpected` error.
 
 Retry classes are decided by `MunariumError::is_transient` (reads) and
 `MunariumError::is_command_retry_safe` (commands): a command re-sends its

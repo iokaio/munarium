@@ -336,6 +336,43 @@ class ClearViewFieldsTest {
         assertNull(bare.retryAction());
     }
 
+    @Test
+    void serverDelayDoesNotAuthorizeMoreRequests() throws IOException {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                calls.incrementAndGet();
+                var body = "{\"type\":\"overloaded\"}".getBytes(UTF_8);
+                exchange.getResponseHeaders().add("Retry-After", "1");
+                exchange.sendResponseHeaders(503, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        var options = MunariumClientOptions.of("http://127.0.0.1:" + server.getAddress().getPort())
+                .withReadRetries(1);
+        try (var client = new RestTransport(options);
+                var bounded = new RestTransport(options.withRequestTimeout(Duration.ofMillis(800)))) {
+            var shed = io.ioka.munarium.client.errors.OverloadedException.class;
+            var error = org.junit.jupiter.api.Assertions.assertThrows(shed,
+                    () -> bounded.createVersion(null, null, "k"));
+            assertEquals(Duration.ofSeconds(1), error.retryAfter().orElseThrow());
+            assertEquals(1, calls.getAndSet(0));
+            org.junit.jupiter.api.Assertions.assertThrows(shed, () -> client.createVersion(null, null, "k"));
+            assertEquals(2, calls.getAndSet(0));
+            org.junit.jupiter.api.Assertions.assertThrows(shed, () -> client.head("v"));
+            assertEquals(2, calls.getAndSet(0));
+            org.junit.jupiter.api.Assertions.assertThrows(shed, () -> client.turn("s", Params.TurnOptions.of("q")));
+            assertEquals(1, calls.getAndSet(0));
+            org.junit.jupiter.api.Assertions.assertThrows(shed, () -> client.complete("p", Params.CompleteOptions.of("q")));
+            assertEquals(1, calls.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     // -- fixtures ------------------------------------------------------------
 
     private static RestTransport transport(Recorder server) {

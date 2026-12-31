@@ -25,7 +25,7 @@
 //!   a `ttl_secs` of `Some(0)`, and a `confidence`/`temperature` of
 //!   `Some(0.0)` are rejected as `InvalidInput` here instead of silently
 //!   meaning "absent" (REST carries them faithfully).
-use crate::error::{from_status, MunariumError, Result};
+use crate::error::{from_status, status_error, MunariumError, Result};
 use crate::new_idem_key;
 use crate::planes::*;
 use async_trait::async_trait;
@@ -164,12 +164,12 @@ impl GrpcTransport {
             match call().await {
                 Ok(v) => return Ok(v),
                 Err(status) => {
-                    let err = from_status(status);
-                    if retryable(&err) && attempt <= self.retries {
-                        crate::retry::jitter_sleep(attempt).await;
+                    let failure = status_error(status);
+                    if retryable(&failure.error) && attempt <= self.retries {
+                        failure.wait(attempt, Some(self.request_timeout)).await?;
                         continue;
                     }
-                    return Err(err);
+                    return Err(failure.error);
                 }
             }
         }
@@ -716,10 +716,10 @@ impl IngestPlane for GrpcTransport {
         loop {
             attempt += 1;
             match self.put_source_once(&meta, chunks()).await {
-                Err(e) if e.is_transient() && attempt <= self.retries => {
-                    crate::retry::jitter_sleep(attempt).await;
+                Err(e) if e.error.is_transient() && attempt <= self.retries => {
+                    e.wait(attempt, None).await?;
                 }
-                other => return other,
+                other => return other.map_err(|e| e.error),
             }
         }
     }
@@ -950,7 +950,7 @@ impl GrpcTransport {
         &self,
         meta: &SourceMeta,
         mut chunks: BoxStream<'static, Vec<u8>>,
-    ) -> Result<dto::PutSourceResponse> {
+    ) -> std::result::Result<dto::PutSourceResponse, crate::retry::AttemptError> {
         let meta = meta.clone();
         let header = pb::PutSourceRequest {
             msg: Some(pb::put_source_request::Msg::Header(pb::SourceHeader {
@@ -984,7 +984,7 @@ impl GrpcTransport {
             .ingest_svc()
             .put_source(req)
             .await
-            .map_err(from_status)?
+            .map_err(status_error)?
             .into_inner();
         Ok(dto::PutSourceResponse {
             source_id: resp.source_id,
@@ -2270,6 +2270,51 @@ mod max_tokens_tests {
             uid: None,
             request_timeout: Duration::from_secs(1),
             retries: 0,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delayed_overload_retries_only_when_it_fits() {
+        use tonic_types::{ErrorDetails, StatusExt};
+        let mut client = offline_transport();
+        client.retries = 1;
+        for command in [true, false] {
+            for secs in [None, Some(1), Some(2), Some(86_401)] {
+                let mut attempts = 0;
+                let mut call = || {
+                    attempts += 1;
+                    let mut details = ErrorDetails::with_error_info(
+                        "overloaded",
+                        "mmp.ioka.io",
+                        std::collections::HashMap::from([("retryable".into(), "true".into())]),
+                    );
+                    if let Some(d) = secs {
+                        details.set_retry_info(Some(Duration::from_secs(d)));
+                    }
+                    std::future::ready(Err::<(), _>(tonic::Status::with_error_details(
+                        tonic::Code::ResourceExhausted,
+                        "shed",
+                        details,
+                    )))
+                };
+                let start = tokio::time::Instant::now();
+                let result = if command {
+                    client.rpc_command(&mut call).await
+                } else {
+                    client.rpc_retry(&mut call).await
+                };
+                let err = result.unwrap_err();
+                assert_eq!(err.slug(), Some("overloaded"));
+                assert_eq!(err.retryable(), Some(true));
+                assert!(matches!(err, MunariumError::Overloaded { .. }), "{err:?}");
+                assert_eq!(attempts, if secs == Some(2) { 1 } else { 2 });
+                assert_eq!(err.retry_after(), None);
+                match secs {
+                    Some(2) => assert!(start.elapsed().is_zero()),
+                    Some(1) => assert_eq!(start.elapsed(), Duration::from_secs(1)),
+                    _ => assert!((50..=151).contains(&start.elapsed().as_millis())),
+                }
+            }
         }
     }
 

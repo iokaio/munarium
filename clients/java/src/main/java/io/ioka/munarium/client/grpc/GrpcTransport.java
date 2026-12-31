@@ -6,6 +6,8 @@ import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.rpc.ErrorInfo;
+import com.google.rpc.RetryInfo;
+import java.time.Duration;
 import io.grpc.ManagedChannel;
 import io.grpc.Channel;
 import io.grpc.ClientInterceptors;
@@ -169,6 +171,32 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
         return s;
     }
 
+    private static Duration retryAfter(com.google.rpc.Status status) {
+        for (Any any : status.getDetailsList()) {
+            if (!any.is(RetryInfo.class)) continue;
+            try {
+                var info = any.unpack(RetryInfo.class);
+                if (!info.hasRetryDelay()) continue;
+                var d = info.getRetryDelay();
+                if (d.getSeconds() >= 0 && d.getNanos() >= 0 && d.getNanos() < 1_000_000_000) {
+                    return Duration.ofSeconds(d.getSeconds(), d.getNanos());
+                }
+            } catch (InvalidProtocolBufferException ignored) {
+                // A malformed delay must not hide the reason.
+            }
+        }
+        return null;
+    }
+
+    private void backoff(int attempt, MunariumException error, Duration timeout) {
+        var deadline = io.grpc.Context.current().getDeadline();
+        if (deadline != null) {
+            var remaining = Duration.ofNanos(deadline.timeRemaining(TimeUnit.NANOSECONDS));
+            if (timeout == null || remaining.compareTo(timeout) < 0) timeout = remaining;
+        }
+        Wire.sleepBackoff(attempt, error, timeout);
+    }
+
     public static MunariumException decode(StatusRuntimeException e) {
         com.google.rpc.Status status = StatusProto.fromThrowable(e);
         String detail = e.getStatus().getDescription() == null ? "" : e.getStatus().getDescription();
@@ -178,7 +206,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                     try {
                         ErrorInfo info = any.unpack(ErrorInfo.class);
                         if ("mmp.ioka.io".equals(info.getDomain())) {
-                            return Problems.fromGrpcInfo(info.getReason(), detail, info.getMetadataMap());
+                            return Problems.fromGrpcInfo(info.getReason(), detail, info.getMetadataMap(), retryAfter(status));
                         }
                     } catch (InvalidProtocolBufferException ignored) {
                         // fall through to the code-based mapping
@@ -230,7 +258,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                         ? e.isTransient()
                         : e instanceof io.ioka.munarium.client.errors.OverloadedException;
                 if (retryable && attempt <= options.readRetries()) {
-                    Wire.sleepBackoff(attempt);
+                    backoff(attempt, e, options.requestTimeout());
                     continue;
                 }
                 throw e;
@@ -760,7 +788,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                 return putSourceOnce(data, meta);
             } catch (MunariumException e) {
                 if (e.isTransient() && attempt <= options.readRetries()) {
-                    Wire.sleepBackoff(attempt);
+                    backoff(attempt, e, null);
                     continue;
                 }
                 throw e;

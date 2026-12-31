@@ -56,7 +56,7 @@ bytes = { workspace = true, optional = true }
 [dev-dependencies]
 # `net` + `io-util`: the REST wire tests answer the real transport from a
 # one-exchange canned responder on loopback (no live server, no mock crate).
-tokio = { workspace = true, features = ["net", "io-util"] }
+tokio = { workspace = true, features = ["net", "io-util", "test-util"] }
 base64 = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }

@@ -203,9 +203,22 @@ command → `PERMISSION_DENIED`.
 Idempotency keys are recorded **after** a command completes, so there is no
 in-flight reservation: re-sending a command whose request may already have
 been delivered can execute it twice. `UNAVAILABLE` on an established stream
-is indistinguishable from a call the server is still running, so the official
-clients do NOT auto-retry commands on gRPC — reads retry freely. Deadline
-expiry arrives as `CANCELLED` ("Timeout expired", from the client's own
+does not tell the client whether the Server is still executing the call.
+The typed clients repeat a gRPC command with the same idempotency key only
+when `ErrorInfo.reason` is `overloaded`. This means admission refused the
+request before execution. Reads also retry transient failures within the
+configured attempt limit. Turns, provider calls and `ServerApiClient` calls
+are sent once. Rate limits, daily caps and held run locks return immediately.
+
+For an eligible retry, wait for the longer of the usual backoff and
+`google.rpc.RetryInfo.retry_delay`. This optional detail accompanies
+`ErrorInfo` whenever REST sends `Retry-After`. The [error registry](errors.md)
+lists the codes on each surface. All four clients return the error with its
+delay if the wait exceeds the timeout for an attempt. Java gRPC also checks
+the remaining context deadline. An absent or invalid hint leaves the usual
+backoff in place.
+
+Deadline expiry arrives as `CANCELLED` ("Timeout expired", from the client's own
 timeout layer) or `DEADLINE_EXCEEDED` (server-side); both are transport
 faults, and neither makes a command safe to re-send.
 

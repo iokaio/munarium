@@ -152,8 +152,8 @@ deadline-exempt like the REST file/bulk sends.
 Exceptions mirror the problem-slug registry (`HeadConflictException` with
 Expected/Actual, `PolicyRejectionException` with findings + truncation
 markers, `RunLockedException` — typed but `Transient = false`, pace it like
-a rate limit — `RateLimitedException.RetryAfter` — populated only if the
-server sends a `Retry-After` header, which it does not today).
+a rate limit — `RateLimitedException.RetryAfter`). All Server exceptions expose
+`RetryAfter` from REST `Retry-After` or gRPC `RetryInfo` when available.
 `UnsupportedTransportException` marks the documented gRPC gaps.
 
 Command retry is deliberately narrow: on REST a command re-sends its SAME

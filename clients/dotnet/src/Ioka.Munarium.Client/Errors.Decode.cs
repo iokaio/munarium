@@ -16,7 +16,10 @@ internal static class Errors
     internal static MunariumException FromParts(
         string slug, string detail, Problem ext, int? status = null, TimeSpan? retryAfter = null)
     {
+        if (retryAfter < TimeSpan.Zero || retryAfter > TimeSpan.FromDays(1)) retryAfter = null;
         var error = Typed(slug, detail, ext, status, retryAfter);
+        error.ProblemSlug = slug.Length == 0 ? null : slug;
+        error.Delay = retryAfter;
         // ClearView R11: carried verbatim beside every slug and informational
         // only; no retry decision in this client reads them.
         error.Retryable = ext.Retryable;
@@ -97,7 +100,7 @@ internal static class Errors
     internal static MunariumException FromRpc(RpcException e, CertificateRefusal? refusal = null)
     {
         var detail = e.Status.Detail;
-        var info = TryGetErrorInfo(e);
+        var (info, retryAfter) = Details(e);
         if (info is not null && info.Domain == Domain)
         {
             var md = info.Metadata;
@@ -117,9 +120,7 @@ internal static class Errors
                     : null,
                 RetryAction = md.GetValueOrDefault("retry_action"),
             };
-            // The server does not emit google.rpc.RetryInfo today, so
-            // RateLimitedException.RetryAfter stays null on gRPC.
-            return FromParts(info.Reason, detail, problem);
+            return FromParts(info.Reason, detail, problem, retryAfter: retryAfter);
         }
 
         if (CertificateFailure.Detail(e.Status.DebugException, refusal) is { } certificate)
@@ -169,22 +170,30 @@ internal static class Errors
         }
     }
 
-    private static Google.Rpc.ErrorInfo? TryGetErrorInfo(RpcException e)
+    private static (Google.Rpc.ErrorInfo?, TimeSpan?) Details(RpcException e)
     {
         var entry = e.Trailers.FirstOrDefault(t => t.Key == "grpc-status-details-bin");
-        if (entry is null) return null;
-        try
+        if (entry is null) return default;
+        Google.Rpc.Status status;
+        try { status = Google.Rpc.Status.Parser.ParseFrom(entry.ValueBytes); }
+        catch (InvalidProtocolBufferException) { return default; }
+
+        Google.Rpc.ErrorInfo? info = null;
+        TimeSpan? delay = null;
+        foreach (var any in status.Details)
         {
-            var status = Google.Rpc.Status.Parser.ParseFrom(entry.ValueBytes);
-            foreach (var any in status.Details)
+            try
             {
-                if (any.TryUnpack<Google.Rpc.ErrorInfo>(out var info)) return info;
+                if (any.TryUnpack<Google.Rpc.ErrorInfo>(out var reason)) info ??= reason;
+                if (any.TryUnpack<Google.Rpc.RetryInfo>(out var hint)
+                    && hint.RetryDelay is { Seconds: >= 0 and <= 86400, Nanos: >= 0 and < 1000000000 } d)
+                {
+                    // Round up to the next tick so we never shorten the wait.
+                    delay = TimeSpan.FromTicks(d.Seconds * TimeSpan.TicksPerSecond + (d.Nanos + 99) / 100);
+                }
             }
+            catch (InvalidProtocolBufferException) { /* Decode sibling details independently. */ }
         }
-        catch (InvalidProtocolBufferException)
-        {
-            return null;
-        }
-        return null;
+        return (info, delay);
     }
 }

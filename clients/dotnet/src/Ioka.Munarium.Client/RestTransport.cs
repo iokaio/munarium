@@ -105,7 +105,7 @@ internal sealed partial class RestTransport : ITransport
         return parts.Length == 0 ? "" : "?" + string.Join('&', parts);
     }
 
-    private static TimeSpan? RetryAfter(HttpResponseMessage resp)
+    internal static TimeSpan? RetryAfter(HttpResponseMessage resp)
     {
         var ra = resp.Headers.RetryAfter;
         if (ra is null) return null;
@@ -250,7 +250,7 @@ internal sealed partial class RestTransport : ITransport
             return await TransportGuardAsync(
                 () => decode(resp, attempt.Token), ct, classifyReach: false)
                 .ConfigureAwait(false);
-        }, ct);
+        }, ct, deadline ? _requestTimeout : null);
 
     private Task<T> SendAsync<T>(
         HttpMethod method, string pathAndQuery, Func<HttpContent>? content,

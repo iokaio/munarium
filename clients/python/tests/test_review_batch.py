@@ -177,7 +177,7 @@ def _transport(script: _Script) -> SyncRestTransport:
 
 @pytest.fixture(autouse=True)
 def _no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("munarium_client._retry.sleep_sync", lambda attempt: None)
+    monkeypatch.setattr("munarium_client._retry.time.sleep", lambda attempt: None)
 
 
 _OK_VERSION = {"version_id": "v-1"}

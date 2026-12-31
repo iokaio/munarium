@@ -11,6 +11,7 @@
 //! deadlines. A provider's Retry-After value is an input to that policy.
 //! SOURCE_WINDOW sizes one internal read buffer. It does not cap the size
 //! of the retained original or the requested range.
+//! Client retry delays depend on the reply and the remaining request time.
 
 use crate::test_support::rust_sources::{is_cfg_test, production_files};
 use munarium_limits::Limit;

@@ -151,8 +151,8 @@ reachability, keeping `configured=False` (never wired) distinct from
 Exceptions mirror the problem-slug registry (`HeadConflictError`,
 `PolicyRejectionError` with findings + truncation markers, `RunLockedError`
 — typed but NOT transient, pace it like a rate limit —
-`RateLimitedError.retry_after` — populated only if the server sends a
-`Retry-After` header, which it does not today). `UnsupportedError` marks the documented
+`RateLimitedError.retry_after` in seconds). All Server errors expose
+`retry_after` from REST `Retry-After` or gRPC `RetryInfo` when available. `UnsupportedError` marks the documented
 gRPC gaps.
 
 Command retry is deliberately narrow: on REST a command re-sends its SAME

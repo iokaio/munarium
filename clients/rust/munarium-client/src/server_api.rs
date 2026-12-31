@@ -296,6 +296,10 @@ impl ServerApiClient {
             .map_err(unsent)?;
         if response.status().is_client_error() || response.status().is_server_error() {
             let status = response.status().as_u16();
+            let delay = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| crate::rest::parse_retry_after(v.to_str().ok()?));
             let body = response
                 .bytes()
                 .await
@@ -306,7 +310,7 @@ impl ServerApiClient {
                 ));
             }
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-            return Err(MunariumError::from_problem(status, None, &body));
+            return Err(MunariumError::from_problem(status, delay, &body));
         }
         Ok(response)
     }

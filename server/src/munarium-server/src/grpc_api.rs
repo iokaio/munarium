@@ -80,11 +80,7 @@ impl ServerApiSvc {
             .await
             .map_err(|_| Status::internal("request dispatch failed"))?;
         if response.status().is_client_error() || response.status().is_server_error() {
-            let code = response.status().as_u16();
-            let body = axum::body::to_bytes(response.into_body(), rest::DEFAULT_BODY_LIMIT)
-                .await
-                .map_err(|_| Status::internal("invalid error response"))?;
-            return Err(problem_status(code, &body));
+            return Err(response_status(response).await);
         }
         Ok(response)
     }
@@ -202,7 +198,19 @@ fn request_uri(template: &str, input: &pb::ServerApiRequest) -> Result<String, S
     Ok(uri)
 }
 
-fn problem_status(status: u16, body: &[u8]) -> Status {
+async fn response_status(response: http::Response<Body>) -> Status {
+    let code = response.status().as_u16();
+    let seconds = response
+        .headers()
+        .get(http::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok()?.parse().ok());
+    match axum::body::to_bytes(response.into_body(), rest::DEFAULT_BODY_LIMIT).await {
+        Ok(body) => problem_status(code, &body, seconds),
+        Err(_) => Status::internal("invalid error response"),
+    }
+}
+
+fn problem_status(status: u16, body: &[u8], seconds: Option<u64>) -> Status {
     let value = serde_json::from_slice::<munarium_api_types::json::LiteralValue>(body)
         .map(|value| value.0)
         .unwrap_or_default();
@@ -287,6 +295,7 @@ fn problem_status(status: u16, body: &[u8]) -> Status {
     }
     let mut details = ErrorDetails::new();
     details.set_error_info(utf8_prefix(slug, 128), "mmp.ioka.io", metadata);
+    crate::error::set_retry_info(&mut details, seconds);
     Status::with_error_details(code, utf8_prefix(detail, 512), details)
 }
 
@@ -302,6 +311,95 @@ fn utf8_prefix(text: &str, limit: usize) -> &str {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn retry_delays_match_rest_on_both_grpc_surfaces() {
+        use crate::error::{ApiError, CustomError, DAILY_CAP_PREFIX, RUN_LOCKED_PREFIX};
+        use axum::response::IntoResponse;
+        use munarium_core::KernelError;
+        use tonic::Code;
+
+        for (error, slug, typed, bridge) in [
+            (
+                ApiError::Mesh(KernelError::NotFound {
+                    kind: "collection",
+                    id: "c".into(),
+                }),
+                "not-found",
+                Code::NotFound,
+                Code::NotFound,
+            ),
+            (
+                ApiError::Mesh(KernelError::InvalidInput(format!("{RUN_LOCKED_PREFIX}r"))),
+                "run-locked",
+                Code::Aborted,
+                Code::Aborted,
+            ),
+            (
+                ApiError::Mesh(KernelError::RateLimited("rpm".into())),
+                "rate-limited",
+                Code::ResourceExhausted,
+                Code::ResourceExhausted,
+            ),
+            (
+                ApiError::Mesh(KernelError::RateLimited(format!("{DAILY_CAP_PREFIX}cap"))),
+                "daily-cap-reached",
+                Code::ResourceExhausted,
+                Code::ResourceExhausted,
+            ),
+            (
+                ApiError::Mesh(KernelError::ExtractionDeferred("busy".into())),
+                "extraction-deferred",
+                Code::ResourceExhausted,
+                Code::ResourceExhausted,
+            ),
+            (
+                ApiError::Custom(CustomError::overloaded()),
+                "overloaded",
+                Code::ResourceExhausted,
+                Code::Unavailable,
+            ),
+        ] {
+            let before = chrono::Utc::now().timestamp();
+            let native = match &error {
+                ApiError::Mesh(e) => crate::error::to_status(e),
+                ApiError::Custom(e) => e.to_status(),
+            };
+            let response = error.into_response();
+            let after = chrono::Utc::now().timestamp();
+            let seconds = response
+                .headers()
+                .get(http::header::RETRY_AFTER)
+                .map(|v| v.to_str().unwrap().parse::<u64>().unwrap());
+            match slug {
+                "not-found" => assert_eq!(seconds, None),
+                "run-locked" => {
+                    assert_eq!(response.status(), 409);
+                    assert_eq!(seconds, None);
+                }
+                "overloaded" => assert_eq!(seconds, Some(1)),
+                "daily-cap-reached" => assert!(matches!(seconds, Some(1..=86_400))),
+                _ => assert_eq!(seconds, Some(60)),
+            }
+            let bridged = response_status(response).await;
+            for (status, expected_code, same_response) in
+                [(native, typed, false), (bridged, bridge, true)]
+            {
+                assert_eq!(status.code(), expected_code);
+                let details = status.get_error_details();
+                assert_eq!(details.error_info().unwrap().reason, slug);
+                assert_eq!(details.error_info().unwrap().domain, "mmp.ioka.io");
+                let delay = details.retry_info().and_then(|r| r.retry_delay);
+                // The two independently rendered responses can straddle a second.
+                if slug == "daily-cap-reached" && before != after && !same_response {
+                    assert!(matches!(delay.map(|d| d.as_secs()), Some(1..=86_400)));
+                } else {
+                    assert_eq!(delay, seconds.map(std::time::Duration::from_secs), "{slug}");
+                }
+                assert!(status.details().len() < 4096);
+            }
+        }
+    }
+
     #[test]
     fn native_error_findings_keep_literal_json_members() {
         let detail = serde_json::json!({
@@ -313,7 +411,7 @@ mod tests {
             "gate_findings": [{"rule_id":"fixture","severity":"warn","message":"fixture","detail":detail}]
         }))
         .unwrap();
-        let status = problem_status(422, &body);
+        let status = problem_status(422, &body, None);
         let errors = status.get_error_details();
         let info = errors.error_info().unwrap();
         let findings = serde_json::from_str::<munarium_api_types::json::LiteralValue>(
@@ -323,6 +421,33 @@ mod tests {
         let decoded: Vec<munarium_api_types::GateFindingDto> =
             serde_json::from_value(findings.0).unwrap();
         assert_eq!(decoded[0].detail, Some(detail));
+    }
+
+    #[tokio::test]
+    async fn bridge_copies_the_header_even_for_large_errors() {
+        let body = serde_json::json!({
+            "type": "https://errors.example.invalid/daily-cap-reached",
+            "detail": "説明".repeat(4000),
+            "extension": "x".repeat(3400)
+        });
+        let response = http::Response::builder()
+            .status(429)
+            .header(http::header::RETRY_AFTER, "43210")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let status = response_status(response).await;
+        assert_eq!(
+            status.get_error_details().retry_info().unwrap().retry_delay,
+            Some(std::time::Duration::from_secs(43210))
+        );
+        assert!(status.details().len() < 4096);
+        let size: usize = status
+            .into_http()
+            .headers()
+            .iter()
+            .map(|(k, v)| k.as_str().len() + v.len() + 32)
+            .sum();
+        assert!(size < 8192, "{size}");
     }
 
     #[test]
@@ -336,7 +461,7 @@ mod tests {
             "large_extension": "x".repeat(10000)
         }))
         .unwrap();
-        let status = problem_status(422, &body);
+        let status = problem_status(422, &body, None);
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
         assert!(status.message().len() <= 512);
         assert!(status.details().len() < 4096);
@@ -361,7 +486,7 @@ mod tests {
             &munarium_core::KernelError::ArtifactBlocked("artifact a1".into()),
         );
         let body = serde_json::to_vec(&problem).unwrap();
-        let grpc = problem_status(status.as_u16(), &body);
+        let grpc = problem_status(status.as_u16(), &body, None);
         assert_eq!(grpc.code(), tonic::Code::FailedPrecondition);
         let info = grpc.get_error_details().error_info().unwrap().clone();
         assert_eq!(info.reason, "artifact-blocked");
@@ -371,7 +496,10 @@ mod tests {
             "type": "https://munarium.ioka.io/problems/head-conflict"
         }))
         .unwrap();
-        assert_eq!(problem_status(409, &conflict).code(), tonic::Code::Aborted);
+        assert_eq!(
+            problem_status(409, &conflict, None).code(),
+            tonic::Code::Aborted
+        );
     }
 
     #[test]

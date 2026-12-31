@@ -49,6 +49,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.0 (unreleased)
 
+- Typed gRPC services and the Server API bridge now send `RetryInfo` whenever
+  REST sends `Retry-After`. Existing status codes and reasons are unchanged.
+
 - Evidence row pages preserve sealed NULL as JSON `null`, empty text as `""`,
   and line breaks inside strings. This applies to the existing REST route,
   gRPC bridge and MCP `get_evidence`. Applications that assume every cell is

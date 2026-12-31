@@ -143,7 +143,7 @@ public class ServerApiTransport implements AutoCloseable {
                 byte[] problem = readBounded(stream);
                 if (path.contains("/originals/") && response.statusCode() == 404 && problem.length == 0)
                     throw new MunariumTransportException("original download unavailable on this older Server", true);
-                throw Problems.fromProblemJson(response.statusCode(), JSON.readTree(problem), null);
+                throw Problems.fromProblemJson(response.statusCode(), JSON.readTree(problem), io.ioka.munarium.client.rest.RestTransport.retryAfter(response));
             }
         }
         return response;

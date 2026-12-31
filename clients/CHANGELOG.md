@@ -5,6 +5,10 @@
 - Stream a retained original with `download_original`, `DownloadOriginalAsync`
   or `downloadOriginal`. The clients verify length and SHA-256 at stream end
   and report a missing operation on older servers.
+- On REST and gRPC, all four clients wait at least the Server delay before
+  retrying or return the error if the wait exceeds the attempt timeout.
+  Rust returns `Overloaded` directly and does not expose the overload delay
+  on the error. The complete Server API still sends each call once.
 
 - Read or count a whole sealed evidence table in one call: Rust
   `all_evidence_rows` / `count_evidence_rows`, Python `all_rows` / `count_rows`

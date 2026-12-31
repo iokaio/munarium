@@ -14,6 +14,49 @@ import org.junit.jupiter.api.Test;
 
 /** The one error-construction path, exercised from both transports' inputs. */
 class ProblemsTest {
+    private static MunariumException refusal(String slug, long seconds) {
+        var hint = com.google.protobuf.Any.pack(com.google.rpc.RetryInfo.newBuilder()
+                .setRetryDelay(com.google.protobuf.Duration.newBuilder().setSeconds(seconds)).build());
+        if (seconds == -2) {
+            hint = hint.toBuilder().setValue(com.google.protobuf.ByteString.copyFrom(new byte[]{-1})).build();
+        }
+        var status = com.google.rpc.Status.newBuilder().setCode(8).setMessage("busy")
+                .addDetails(hint)
+                .addDetails(com.google.protobuf.Any.pack(com.google.rpc.ErrorInfo.newBuilder()
+                        .setDomain("mmp.ioka.io").setReason(slug).build())).build();
+        return io.ioka.munarium.client.grpc.GrpcTransport.decode(
+                io.grpc.protobuf.StatusProto.toStatusRuntimeException(status));
+    }
+
+    @Test
+    void grpcRetainsDelayAndSlug() {
+        var limited = (RateLimitedException) refusal("rate-limited", 60);
+        assertEquals(java.util.Optional.of(java.time.Duration.ofMinutes(1)), limited.retryAfter());
+        assertEquals("daily-cap-reached", refusal("daily-cap-reached", 86400).slug());
+    }
+
+    @Test
+    void delayPacesExistingRetriesOnly() {
+        var jitter = Duration.ofMillis(100);
+        var timeout = Duration.ofSeconds(3);
+        var shed = refusal("overloaded", 1);
+        assertEquals(Duration.ofSeconds(1), io.ioka.munarium.client.internal.Wire.retryWait(jitter, shed, timeout));
+        var tooLong = refusal("overloaded", 4);
+        var result = org.junit.jupiter.api.Assertions.assertThrows(OverloadedException.class,
+                () -> io.ioka.munarium.client.internal.Wire.retryWait(jitter, tooLong, timeout));
+        assertEquals(tooLong, result);
+        assertEquals(Duration.ofSeconds(4), result.retryAfter().orElseThrow());
+        for (long seconds : new long[]{-1, -2, Long.MAX_VALUE}) {
+            var error = refusal("overloaded", seconds);
+            assertInstanceOf(OverloadedException.class, error);
+            assertTrue(error.retryAfter().isEmpty());
+            assertEquals(jitter, io.ioka.munarium.client.internal.Wire.retryWait(jitter, error, timeout));
+        }
+        for (var slug : new String[]{"rate-limited", "daily-cap-reached", "run-locked"}) {
+            assertFalse(refusal(slug, 1).isTransient());
+        }
+    }
+
     private static JsonNode problem(String slug, int status, String detail, String extraJson) {
         try {
             String body = "{\"type\":\"https://munarium.ioka.io/problems/" + slug + "\",\"title\":\""

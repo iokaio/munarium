@@ -438,8 +438,23 @@ problem+json body never has this ambiguity.
 
 Server REST responses include `Retry-After`: 429 rate limits use 60 seconds,
 except daily caps, which use the time to the next UTC midnight. Load shedding
-returns 503 `overloaded` with a one-second hint. Clients parse supported hints
-when present; do not assume REST headers are also available on gRPC errors.
+returns 503 `overloaded` with a one-second hint. Both gRPC surfaces carry
+the same delay in `google.rpc.RetryInfo` alongside `ErrorInfo`. Inspect the
+typed error's delay using Rust `retry_after()`, Python `retry_after` (seconds),
+.NET `RetryAfter` or Java `retryAfter()`. Rust uses the overload delay for
+retries but returns `Overloaded` directly, without exposing that delay on
+the error. A held run lock has no delay.
+
+For a retry permitted by rule 7, the SDK waits for the longer of the Server
+delay and its usual jittered backoff. The four clients set timeouts per
+attempt. If the wait exceeds that timeout, the SDK returns the error
+immediately. Deadline-exempt uploads have no attempt limit on
+the wait. Java gRPC also checks the remaining context deadline. Caller
+cancellation still applies. Missing, malformed, negative and greater-than-one-day
+delays leave the usual backoff in place. A day covers the longest Server
+window. Older Servers may omit `RetryInfo`. Older clients ignore the extra
+detail. Rate limits, daily caps and held locks always return to the caller.
+Turns, provider calls and the complete `ServerApiClient` remain single-send.
 
 Upload ceiling: `PUT /v1/sources` accepts up to **256 MiB** (the handler
 buffers, so the cap is the memory guard) and the gRPC `PutSource` decoder is

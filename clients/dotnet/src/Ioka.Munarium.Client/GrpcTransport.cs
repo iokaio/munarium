@@ -28,8 +28,7 @@
 //   and a confidence/temperature of 0.0 are rejected as
 //   InvalidInputException instead of silently meaning "absent" (REST
 //   carries them faithfully).
-// - RateLimitedException.RetryAfter is always null on gRPC: the server
-//   emits no google.rpc.RetryInfo today (REST reads the Retry-After header).
+// - RetryInfo supplies the same delay as the REST Retry-After header.
 // - An explicit EMPTY list for IngestFile.Collections or a minted token's
 //   runbook refs is rejected as InvalidInputException: proto3 reads an
 //   empty repeated field as absent (auto-bind / any runbook) where REST
@@ -140,7 +139,7 @@ internal sealed partial class GrpcTransport : ITransport
             {
                 throw Errors.FromRpc(e, refusal);
             }
-        }, ct);
+        }, ct, deadline ? _requestTimeout : null);
 
     private static bool IsCallerCancellation(RpcException e, CancellationToken ct) =>
         e.StatusCode == StatusCode.Cancelled && ct.IsCancellationRequested;

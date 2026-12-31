@@ -39,6 +39,7 @@ from collections.abc import Iterable
 from typing import Any
 
 import grpc
+from google.protobuf.message import DecodeError  # type: ignore[import-untyped]
 from google.rpc import error_details_pb2, status_pb2
 
 from . import models as m
@@ -76,6 +77,7 @@ def decode_error(e: grpc.RpcError) -> MunariumError:
     code = e.code().name if e.code() is not None else "UNKNOWN"
     detail = e.details() or ""
     error_info = None
+    retry_after = None
     trailing = e.trailing_metadata() or ()
     for key, value in trailing:
         if key == _GRPC_DETAILS_KEY:
@@ -84,14 +86,22 @@ def decode_error(e: grpc.RpcError) -> MunariumError:
                 raw = value if isinstance(value, bytes) else value.encode("utf-8")
                 status.MergeFromString(raw)
                 for any_detail in status.details:
-                    info = error_details_pb2.ErrorInfo()
-                    if any_detail.Unpack(info):
-                        error_info = info
-                        break
-            except Exception:  # noqa: BLE001 - fall back to code mapping
-                error_info = None
+                    try:
+                        info = error_details_pb2.ErrorInfo()
+                        hint = error_details_pb2.RetryInfo()
+                        if error_info is None and any_detail.Unpack(info):
+                            error_info = info
+                        elif any_detail.Unpack(hint) and hint.HasField("retry_delay"):
+                            d = hint.retry_delay
+                            if d.seconds >= 0 and 0 <= d.nanos < 1_000_000_000:
+                                retry_after = d.seconds + d.nanos / 1_000_000_000
+                    except DecodeError:
+                        # A malformed hint must not erase a valid reason.
+                        continue
+            except (DecodeError, ValueError, TypeError):
+                pass
             break
-    return error_from_grpc(code, detail, error_info)
+    return error_from_grpc(code, detail, error_info, retry_after)
 
 
 def reject_zero(name: str, value: int | None) -> None:

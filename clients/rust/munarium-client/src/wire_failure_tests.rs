@@ -612,3 +612,54 @@ async fn a_missing_client_certificate_is_not_a_server_certificate_failure() {
     );
     assert!(!detail.contains("verification failed"), "{detail}");
 }
+
+#[tokio::test]
+async fn rest_delayed_overload_still_matches_after_the_last_attempt() {
+    let response = overload_reply();
+    let (endpoint, seen) = serve(None, vec![response]).await;
+    let client = MunariumClient::rest(options(&endpoint).read_retries(1)).unwrap();
+    let start = tokio::time::Instant::now();
+    let err = client.query.head("v").await.unwrap_err();
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert!(matches!(err, MunariumError::Overloaded { .. }), "{err:?}");
+    assert_eq!(err.retry_after(), None);
+}
+
+fn overload_reply() -> Vec<u8> {
+    let body = json!({"type":"overloaded"});
+    String::from_utf8(reply(503, &body))
+        .unwrap()
+        .replace("content-type:", "Retry-After: 1\r\ncontent-type:")
+        .into_bytes()
+}
+
+#[tokio::test]
+async fn overload_delay_limits_retries_and_never_repeats_a_turn_or_provider_call() {
+    let (endpoint, seen) = serve(None, vec![overload_reply()]).await;
+    let opts = options(&endpoint)
+        .request_timeout(Duration::from_millis(750))
+        .read_retries(1);
+    let client = MunariumClient::rest(opts.clone()).unwrap();
+    let err = client
+        .commands
+        .create_version(dto::CreateVersionRequest::default(), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MunariumError::Overloaded { .. }), "{err:?}");
+    assert_eq!(err.retry_after(), None);
+    assert!(err.is_command_retry_safe());
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    let api = ServerApiClient::rest(opts).unwrap();
+    let err = api.version_info(ApiRequest::default()).await.unwrap_err();
+    assert!(matches!(err, MunariumError::Overloaded { .. }), "{err:?}");
+    assert_eq!(err.retry_after(), None);
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+    let client = MunariumClient::rest(options(&endpoint).read_retries(1)).unwrap();
+    let turn = serde_json::from_value(json!({"query":"q"})).unwrap();
+    client.sessions.turn("s", turn).await.unwrap_err();
+    assert_eq!(seen.load(Ordering::SeqCst), 3);
+    let complete = serde_json::from_value(json!({"prompt":"q"})).unwrap();
+    client.providers.complete("p", complete).await.unwrap_err();
+    assert_eq!(seen.load(Ordering::SeqCst), 4);
+}

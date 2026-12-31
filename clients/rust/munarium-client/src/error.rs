@@ -56,7 +56,7 @@ pub enum MunariumError {
     Forbidden { detail: String },
 
     /// Per-tenant limits or provider budget exhausted. `retry_after` carries
-    /// the server's Retry-After hint when it sent one (REST). Deliberately
+    /// the REST Retry-After or gRPC RetryInfo delay. Deliberately
     /// NOT auto-retried — honor the hint in your own pacing.
     #[error("rate limited: {detail}")]
     RateLimited {
@@ -115,6 +115,14 @@ pub enum MunariumError {
         may_have_reached_server: bool,
     },
 
+    /// A daily cap, extraction deferral or exhausted MCP allowance.
+    #[error("{source}")]
+    WithProblemDetails {
+        slug: Option<&'static str>,
+        retry_after: Option<Duration>,
+        source: Box<MunariumError>,
+    },
+
     /// An error response that did not match the registry.
     #[error("unexpected server error (status {status:?}): {detail}")]
     Unexpected {
@@ -128,6 +136,24 @@ pub enum MunariumError {
 pub type Result<T> = std::result::Result<T, MunariumError>;
 
 impl MunariumError {
+    /// Delay retained for rate limits and the three WithProblemDetails reasons.
+    /// Overloaded keeps its original fields. Only the retry loop sees its delay.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::WithProblemDetails { retry_after, .. }
+            | Self::RateLimited { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
+
+    /// The original typed error, including when it carries a delay.
+    pub fn problem(&self) -> &Self {
+        match self {
+            Self::WithProblemDetails { source, .. } => source.problem(),
+            _ => self,
+        }
+    }
+
     /// The server's explicit guidance about repeating the same request.
     /// Older servers and responses without structured details return `None`.
     pub fn retryable(&self) -> Option<bool> {
@@ -140,7 +166,7 @@ impl MunariumError {
     }
 
     fn retry_guidance(&self) -> (Option<bool>, Option<&str>) {
-        match self {
+        match self.problem() {
             Self::HeadConflict {
                 retryable,
                 retry_action,
@@ -173,6 +199,7 @@ impl MunariumError {
     /// Registry slug for this error, when it maps to one.
     pub fn slug(&self) -> Option<&'static str> {
         Some(match self {
+            Self::WithProblemDetails { slug, .. } => return *slug,
             MunariumError::HeadConflict { .. } => "head-conflict",
             MunariumError::PolicyRejection { .. } => "policy-rejection",
             MunariumError::ShapeViolation { .. } => "shape-violation",
@@ -196,7 +223,7 @@ impl MunariumError {
     /// `is_transient` — see the `Transport::may_have_reached_server` note.
     pub fn is_command_retry_safe(&self) -> bool {
         matches!(
-            self,
+            self.problem(),
             MunariumError::Transport {
                 may_have_reached_server: false,
                 ..
@@ -209,7 +236,7 @@ impl MunariumError {
     /// `retry_after` in your own pacing.
     pub fn is_transient(&self) -> bool {
         matches!(
-            self,
+            self.problem(),
             MunariumError::Transport { .. }
                 | MunariumError::Overloaded { .. }
                 | MunariumError::Unexpected {
@@ -309,12 +336,13 @@ pub(crate) fn from_parts(
     retry_after: Option<Duration>,
     ext: ProblemExt,
 ) -> MunariumError {
+    let retry_after = crate::retry::usable_delay(retry_after);
     let ProblemExt {
         retryable,
         retry_action,
         ..
     } = ext;
-    match slug {
+    let error = match slug {
         "head-conflict" => MunariumError::HeadConflict {
             expected: ext.expected.unwrap_or(0),
             actual: ext.actual.unwrap_or(0),
@@ -338,12 +366,14 @@ pub(crate) fn from_parts(
         "invalid-input" => MunariumError::InvalidInput { detail },
         "unauthenticated" => MunariumError::Unauthenticated { detail },
         "forbidden" => MunariumError::Forbidden { detail },
-        "rate-limited" => MunariumError::RateLimited {
-            detail,
-            retry_after,
-            retryable,
-            retry_action,
-        },
+        "rate-limited" => {
+            return MunariumError::RateLimited {
+                detail,
+                retry_after,
+                retryable,
+                retry_action,
+            }
+        }
         "overloaded" => MunariumError::Overloaded {
             detail,
             retryable,
@@ -383,6 +413,19 @@ pub(crate) fn from_parts(
             retryable,
             retry_action,
         },
+    };
+    // These slugs previously fell through to Unexpected. Keep that error
+    // available via problem(), even if the Server omits its delay.
+    let reason = match slug {
+        "daily-cap-reached" => Some("daily-cap-reached"),
+        "extraction-deferred" => Some("extraction-deferred"),
+        "mcp-allowance-exhausted" => Some("mcp-allowance-exhausted"),
+        _ => return error,
+    };
+    MunariumError::WithProblemDetails {
+        source: Box::new(error),
+        slug: reason,
+        retry_after,
     }
 }
 
@@ -488,15 +531,45 @@ pub(crate) fn body_error(status: Option<u16>, error: reqwest::Error) -> Munarium
 /// (e.g. errors minted by intermediaries).
 #[cfg(feature = "grpc")]
 pub(crate) fn from_status(status: tonic::Status) -> MunariumError {
-    use tonic_types::StatusExt;
+    status_error(status).error
+}
+
+#[cfg(feature = "grpc")]
+pub(crate) fn status_error(status: tonic::Status) -> crate::retry::AttemptError {
+    use prost::Message;
+    use tonic_types::RpcStatusExt;
     let detail_text = status.message().to_string();
-    let details = status.get_error_details();
-    if let Some(info) = details.error_info() {
-        if info.domain == "mmp.ioka.io" {
+    // Decode details independently. A bad RetryInfo must never erase ErrorInfo.
+    if let Ok(details) = tonic_types::Status::decode(status.details()) {
+        if let Some(info) = details
+            .get_details_error_info()
+            .filter(|i| i.domain == "mmp.ioka.io")
+        {
             let ext = ProblemExt::from_metadata(&info.metadata);
-            return from_parts(&info.reason, detail_text, None, None, ext);
+            let retry_after = details.details.iter().find_map(|any| {
+                if any.type_url != tonic_types::RetryInfo::TYPE_URL {
+                    return None;
+                }
+                // Check the raw fields before protobuf Duration normalizes them.
+                let d = tonic_types::pb::RetryInfo::decode(any.value.as_slice())
+                    .ok()?
+                    .retry_delay?;
+                if d.seconds < 0 || !(0..1_000_000_000).contains(&d.nanos) {
+                    return None;
+                }
+                Some(Duration::new(d.seconds as u64, d.nanos as u32))
+            });
+            return crate::retry::AttemptError {
+                error: from_parts(&info.reason, detail_text, None, retry_after, ext),
+                delay: retry_after,
+            };
         }
     }
+    status_without_details(status, detail_text).into()
+}
+
+#[cfg(feature = "grpc")]
+fn status_without_details(status: tonic::Status, detail_text: String) -> MunariumError {
     // tonic attaches a source only to a status it made itself. A certificate
     // refused on a reconnect is one. So is a connection lost inside a reply,
     // which it reports as UNKNOWN or INTERNAL like a Server failure.
@@ -586,6 +659,109 @@ mod tests {
         );
         assert_eq!(old.retryable(), None);
         assert_eq!(old.retry_action(), None);
+    }
+
+    #[cfg(feature = "grpc")]
+    #[test]
+    fn malformed_delay_keeps_the_grpc_reason_and_retry_policy() {
+        use prost::Message;
+        use tonic_types::{ErrorDetails, StatusExt};
+        let mut details = ErrorDetails::with_error_info(
+            "overloaded",
+            "mmp.ioka.io",
+            std::collections::HashMap::new(),
+        );
+        details.set_retry_info(Some(Duration::from_secs(1)));
+        let status =
+            tonic::Status::with_error_details(tonic::Code::ResourceExhausted, "busy", details);
+        let mut raw = tonic_types::Status::decode(status.details()).unwrap();
+        let encoded = raw
+            .details
+            .iter()
+            .find(|a| a.type_url == tonic_types::RetryInfo::TYPE_URL)
+            .unwrap();
+        let mut negative = tonic_types::pb::RetryInfo::decode(encoded.value.as_slice()).unwrap();
+        negative.retry_delay.as_mut().unwrap().seconds = -1;
+        for bytes in [vec![0xff], negative.encode_to_vec()] {
+            let hint = raw
+                .details
+                .iter_mut()
+                .find(|a| a.type_url == tonic_types::RetryInfo::TYPE_URL)
+                .unwrap();
+            hint.value = bytes;
+            let failure = status_error(tonic::Status::with_details(
+                status.code(),
+                "busy",
+                raw.encode_to_vec().into(),
+            ));
+            assert_eq!(failure.delay, None);
+            let error = failure.error;
+            assert_eq!(error.slug(), Some("overloaded"));
+            assert_eq!(error.retry_after(), None);
+            assert!(error.is_command_retry_safe());
+        }
+    }
+
+    #[test]
+    fn a_delay_does_not_reclassify_other_problems() {
+        let decode = |slug| {
+            MunariumError::from_problem(
+                503,
+                Some(Duration::from_secs(1)),
+                &serde_json::json!({"type": slug}),
+            )
+        };
+        assert!(matches!(
+            decode("run-locked"),
+            MunariumError::RunLocked { .. }
+        ));
+        assert!(matches!(
+            decode("unknown"),
+            MunariumError::Unexpected { .. }
+        ));
+    }
+
+    #[test]
+    fn deferred_problems_keep_their_slug_and_never_replay() {
+        for slug in [
+            "daily-cap-reached",
+            "extraction-deferred",
+            "mcp-allowance-exhausted",
+        ] {
+            for delay in [None, Some(Duration::from_secs(86400))] {
+                let error =
+                    MunariumError::from_problem(429, delay, &serde_json::json!({"type": slug}));
+                assert!(matches!(error, MunariumError::WithProblemDetails { .. }));
+                assert_eq!(error.slug(), Some(slug));
+                assert!(matches!(error.problem(), MunariumError::Unexpected { .. }));
+                assert_eq!(error.retry_after(), delay);
+                assert!(!error.is_transient());
+                assert!(!error.is_command_retry_safe());
+            }
+        }
+    }
+
+    #[cfg(feature = "grpc")]
+    #[test]
+    fn grpc_retains_rate_limit_delay() {
+        use tonic_types::{ErrorDetails, StatusExt};
+        let mut details = ErrorDetails::new();
+        details
+            .set_error_info(
+                "rate-limited",
+                "mmp.ioka.io",
+                std::collections::HashMap::new(),
+            )
+            .set_retry_info(Some(Duration::from_secs(60)));
+        let error = from_status(tonic::Status::with_error_details(
+            tonic::Code::ResourceExhausted,
+            "busy",
+            details,
+        ));
+        assert!(
+            matches!(error, MunariumError::RateLimited { retry_after: Some(d), .. }
+            if d == Duration::from_secs(60))
+        );
     }
 
     #[cfg(feature = "grpc")]

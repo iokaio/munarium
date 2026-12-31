@@ -13,6 +13,7 @@
 use crate::error::{body_error, request_detail, MunariumError, Result};
 use crate::new_idem_key;
 use crate::planes::*;
+use crate::retry::AttemptError;
 #[cfg(test)]
 use crate::MunariumClientOptions;
 use async_trait::async_trait;
@@ -89,6 +90,7 @@ pub struct RestTransport {
     http_sse: reqwest::Client,
     base: String,
     read_retries: u32,
+    request_timeout: Duration,
 }
 
 /// Percent-encode a path segment (RFC 3986 unreserved characters pass).
@@ -183,6 +185,7 @@ impl RestTransport {
             http_sse,
             base: options.endpoint.trim_end_matches('/').to_string(),
             read_retries: options.read_retries,
+            request_timeout: options.request_timeout,
         })
     }
 
@@ -194,16 +197,25 @@ impl RestTransport {
     /// (Retry-After preserved on rate limits). A body that ends early is a
     /// transport failure; a complete body that is not `T` is not.
     async fn decode<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
+        Self::decode_attempt(resp).await.map_err(|e| e.error)
+    }
+
+    async fn decode_attempt<T: DeserializeOwned>(
+        resp: reqwest::Response,
+    ) -> std::result::Result<T, AttemptError> {
         let status = resp.status();
         if status.is_success() {
             let code = status.as_u16();
             let body = resp.bytes().await.map_err(|e| body_error(Some(code), e))?;
             // serde's message can quote the body, so it is not passed on.
-            return serde_json::from_slice(&body).map_err(|_| MunariumError::Unexpected {
-                retryable: None,
-                retry_action: None,
-                status: Some(code),
-                detail: "undecodable success body: error decoding response body".into(),
+            return serde_json::from_slice(&body).map_err(|_| {
+                MunariumError::Unexpected {
+                    retryable: None,
+                    retry_action: None,
+                    status: Some(code),
+                    detail: "undecodable success body: error decoding response body".into(),
+                }
+                .into()
             });
         }
         Err(Self::decode_error(resp).await)
@@ -213,7 +225,7 @@ impl RestTransport {
     /// through the slug registry with the Retry-After header preserved.
     /// Every consumer of an error response (unary decode, text reads, the
     /// SSE pre-stream refusal) goes through here so none can drift.
-    async fn decode_error(resp: reqwest::Response) -> MunariumError {
+    async fn decode_error(resp: reqwest::Response) -> AttemptError {
         let code = resp.status().as_u16();
         let retry_after = resp
             .headers()
@@ -222,16 +234,20 @@ impl RestTransport {
             .and_then(parse_retry_after);
         let body = match resp.bytes().await {
             Ok(body) => body,
-            Err(e) => return body_error(Some(code), e),
+            Err(e) => return body_error(Some(code), e).into(),
         };
         match serde_json::from_slice::<serde_json::Value>(&body) {
-            Ok(body) => MunariumError::from_problem(code, retry_after, &body),
+            Ok(body) => AttemptError {
+                error: MunariumError::from_problem(code, retry_after, &body),
+                delay: retry_after,
+            },
             Err(_) => MunariumError::Unexpected {
                 retryable: None,
                 retry_action: None,
                 status: Some(code),
                 detail: format!("non-JSON error body (HTTP {code})"),
-            },
+            }
+            .into(),
         }
     }
 
@@ -263,14 +279,14 @@ impl RestTransport {
         loop {
             attempt += 1;
             let outcome = match build().send().await {
-                Ok(resp) => Self::decode::<T>(resp).await,
-                Err(e) => Err(Self::transport_err(e)),
+                Ok(resp) => Self::decode_attempt::<T>(resp).await,
+                Err(e) => Err(Self::transport_err(e).into()),
             };
             match outcome {
-                Err(e) if e.is_transient() && attempt <= self.read_retries => {
-                    crate::retry::jitter_sleep(attempt).await;
+                Err(e) if e.error.is_transient() && attempt <= self.read_retries => {
+                    e.wait(attempt, Some(self.request_timeout)).await?;
                 }
-                other => return other,
+                other => return other.map_err(|e| e.error),
             }
         }
     }
@@ -327,17 +343,17 @@ impl RestTransport {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(bytes.clone());
             let outcome = match req.send().await {
-                Ok(resp) => Self::decode::<T>(resp).await,
-                Err(e) => Err(Self::transport_err(e)),
+                Ok(resp) => Self::decode_attempt::<T>(resp).await,
+                Err(e) => Err(Self::transport_err(e).into()),
             };
             match outcome {
                 // NOT `is_transient`: a command whose request may already
                 // have been delivered is surfaced to the caller instead of
                 // being re-sent — see `is_command_retry_safe`.
-                Err(e) if e.is_command_retry_safe() && attempt <= self.read_retries => {
-                    crate::retry::jitter_sleep(attempt).await;
+                Err(e) if e.error.is_command_retry_safe() && attempt <= self.read_retries => {
+                    e.wait(attempt, Some(self.request_timeout)).await?;
                 }
-                other => return other,
+                other => return other.map_err(|e| e.error),
             }
         }
     }
@@ -425,16 +441,18 @@ impl RestTransport {
             let outcome = match self.http.get(self.url(path)).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     let code = resp.status().as_u16();
-                    resp.text().await.map_err(|e| body_error(Some(code), e))
+                    resp.text()
+                        .await
+                        .map_err(|e| body_error(Some(code), e).into())
                 }
                 Ok(resp) => Err(Self::decode_error(resp).await),
-                Err(e) => Err(Self::transport_err(e)),
+                Err(e) => Err(Self::transport_err(e).into()),
             };
             match outcome {
-                Err(e) if e.is_transient() && attempt <= self.read_retries => {
-                    crate::retry::jitter_sleep(attempt).await;
+                Err(e) if e.error.is_transient() && attempt <= self.read_retries => {
+                    e.wait(attempt, Some(self.request_timeout)).await?;
                 }
-                other => return other,
+                other => return other.map_err(|e| e.error),
             }
         }
     }
@@ -741,14 +759,14 @@ impl IngestPlane for RestTransport {
                 req = req.header("x-shape-ref", s);
             }
             let outcome = match req.body(body).send().await {
-                Ok(resp) => Self::decode(resp).await,
-                Err(e) => Err(Self::transport_err(e)),
+                Ok(resp) => Self::decode_attempt(resp).await,
+                Err(e) => Err(Self::transport_err(e).into()),
             };
             match outcome {
-                Err(e) if e.is_transient() && attempt <= self.read_retries => {
-                    crate::retry::jitter_sleep(attempt).await;
+                Err(e) if e.error.is_transient() && attempt <= self.read_retries => {
+                    e.wait(attempt, None).await?;
                 }
-                other => return other,
+                other => return other.map_err(|e| e.error),
             }
         }
     }
@@ -1172,7 +1190,7 @@ impl RestTransport {
             // Pre-stream failures (auth, refusals, shed) are plain
             // problem+json — decoded by the ONE error path, Retry-After
             // included.
-            return Err(Self::decode_error(resp).await);
+            return Err(Self::decode_error(resp).await.error);
         }
         Ok(turn_event_stream(resp.bytes_stream().boxed()))
     }
@@ -1530,8 +1548,8 @@ impl MetaPlane for RestTransport {
 /// Both forms yield a delay from now; a date in the past yields zero.
 pub(crate) fn parse_retry_after(v: &str) -> Option<Duration> {
     let v = v.trim();
-    if let Ok(secs) = v.parse::<u64>() {
-        return Some(Duration::from_secs(secs));
+    if v.bytes().all(|b| b.is_ascii_digit()) {
+        return v.parse::<u64>().ok().map(Duration::from_secs);
     }
     let secs = httpdate::parse_http_date(v)
         .ok()?

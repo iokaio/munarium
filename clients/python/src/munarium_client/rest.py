@@ -120,15 +120,14 @@ def _retry_after_seconds(resp: httpx.Response) -> float | None:
     raw = resp.headers.get("retry-after")
     if raw is None:
         return None
-    try:
+    raw = raw.strip()
+    if raw.isascii() and raw.isdigit():
         return float(raw)
-    except ValueError:
-        pass
     try:
         when = email.utils.parsedate_to_datetime(raw)
-    except (TypeError, ValueError):
+        return max((when - datetime.now(UTC)).total_seconds(), 0.0)
+    except (OverflowError, TypeError, ValueError):
         return None
-    return max((when - datetime.now(UTC)).total_seconds(), 0.0)
 
 
 def _decode(resp: httpx.Response, *, raw: bool = False) -> Any:
@@ -240,6 +239,7 @@ class SyncRestTransport:
             None, connect=options.connect_timeout, read=_SSE_IDLE_SECS
         )
         self._retries = options.read_retries
+        self._timeout = options.request_timeout
 
     def close(self) -> None:
         self._client.close()
@@ -282,8 +282,10 @@ class SyncRestTransport:
                 # finding; Rust always classified this correctly).
                 shed = isinstance(e, OverloadedError)
                 if e.transient and _retryable(spec, attempt, self._retries, delivered=not shed):
-                    _retry.sleep_sync(attempt)
-                    continue
+                    if _retry.sleep_sync(
+                        attempt, e.retry_after, None if spec.timeout == "exempt" else self._timeout
+                    ):
+                        continue
                 raise
 
     def turn_stream(self, path: str, body: dict[str, Any]) -> Iterator[m.TurnStreamEvent]:
@@ -345,8 +347,8 @@ class SyncRestTransport:
                 return _decode(resp)
             except MunariumError as e:
                 if e.transient and attempt <= self._retries:
-                    _retry.sleep_sync(attempt)
-                    continue
+                    if _retry.sleep_sync(attempt, e.retry_after):
+                        continue
                 raise
 
 
@@ -369,6 +371,7 @@ class AsyncRestTransport:
             None, connect=options.connect_timeout, read=_SSE_IDLE_SECS
         )
         self._retries = options.read_retries
+        self._timeout = options.request_timeout
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -404,8 +407,10 @@ class AsyncRestTransport:
                 # typed `overloaded` (see the sync twin's comment).
                 shed = isinstance(e, OverloadedError)
                 if e.transient and _retryable(spec, attempt, self._retries, delivered=not shed):
-                    await _retry.sleep_async(attempt)
-                    continue
+                    if await _retry.sleep_async(
+                        attempt, e.retry_after, None if spec.timeout == "exempt" else self._timeout
+                    ):
+                        continue
                 raise
 
     async def turn_stream(
@@ -476,6 +481,6 @@ class AsyncRestTransport:
                 return _decode(resp)
             except MunariumError as e:
                 if e.transient and attempt <= self._retries:
-                    await _retry.sleep_async(attempt)
-                    continue
+                    if await _retry.sleep_async(attempt, e.retry_after):
+                        continue
                 raise

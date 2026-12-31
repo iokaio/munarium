@@ -550,6 +550,7 @@ impl CustomError {
         let mut metadata = std::collections::HashMap::<String, String>::new();
         insert_retry_hint(self.slug, &mut metadata);
         details.set_error_info(self.slug, ERROR_DOMAIN, metadata);
+        set_retry_info(&mut details, retry_after(self.slug));
         tonic::Status::with_error_details(self.code, self.detail.clone(), details)
     }
 }
@@ -674,10 +675,21 @@ fn daily_cap_detail(e: &KernelError) -> Option<&str> {
     }
 }
 
-/// Seconds until the daily cap's window resets (midnight UTC) — the
-/// `Retry-After` value for `daily-cap-reached`.
-fn seconds_to_utc_midnight() -> u64 {
-    seconds_to_next_utc_midnight(chrono::Utc::now())
+/// Both transports use the same admission and budget windows. The bridge
+/// copies the actual header so crossing a clock tick cannot change the delay.
+fn retry_after(slug: &str) -> Option<u64> {
+    match slug {
+        "overloaded" => Some(1),
+        "daily-cap-reached" => Some(seconds_to_next_utc_midnight(chrono::Utc::now())),
+        "rate-limited" | "extraction-deferred" | "mcp-allowance-exhausted" => Some(60),
+        _ => None,
+    }
+}
+
+pub(crate) fn set_retry_info(details: &mut ErrorDetails, seconds: Option<u64>) {
+    if let Some(seconds) = seconds {
+        details.set_retry_info(Some(std::time::Duration::from_secs(seconds)));
+    }
 }
 
 /// Seconds from `now` to the next UTC midnight, at least 1. The date
@@ -861,16 +873,11 @@ impl IntoResponse for ApiError {
             ApiError::Mesh(e) => to_problem(e),
             ApiError::Custom(c) => c.to_problem(),
         };
-        // Every 429 carries Retry-After (closes the docs/api/errors.md gap):
-        // a daily cap resets at midnight UTC; the rpm/tpm bucket's window is
-        // a fixed 60 seconds, so 60 is the honest upper bound there.
-        let retry_after = (status == StatusCode::TOO_MANY_REQUESTS).then(|| {
-            if problem.problem_type.ends_with("/daily-cap-reached") {
-                seconds_to_utc_midnight()
-            } else {
-                60
-            }
-        });
+        let retry_after = problem
+            .problem_type
+            .rsplit('/')
+            .next()
+            .and_then(retry_after);
         let mut resp = (status, Json(problem)).into_response();
         resp.headers_mut().insert(
             axum::http::header::CONTENT_TYPE,
@@ -1004,6 +1011,7 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
     insert_retry_hint(slug(e), &mut metadata);
     let mut details = ErrorDetails::new();
     details.set_error_info(slug(e), ERROR_DOMAIN, metadata);
+    set_retry_info(&mut details, retry_after(slug(e)));
     tonic::Status::with_error_details(code, e.to_string(), details)
 }
 

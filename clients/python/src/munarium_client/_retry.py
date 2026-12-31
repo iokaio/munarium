@@ -16,9 +16,24 @@ def backoff_seconds(attempt: int) -> float:
     return min(max((base_ms / 2 + jitter) / 1000.0, 0.05), 2.0)
 
 
-def sleep_sync(attempt: int) -> None:
-    time.sleep(backoff_seconds(attempt))
+def _wait(attempt: int, delay: float | None, timeout: float | None) -> float | None:
+    wait = max(backoff_seconds(attempt), delay or 0)
+    return None if timeout is not None and wait > timeout else wait
 
 
-async def sleep_async(attempt: int) -> None:
-    await asyncio.sleep(backoff_seconds(attempt))
+def sleep_sync(attempt: int, delay: float | None = None, timeout: float | None = None) -> bool:
+    wait = _wait(attempt, delay, timeout)
+    if wait is None:
+        return False
+    time.sleep(wait)
+    return True
+
+
+async def sleep_async(
+    attempt: int, delay: float | None = None, timeout: float | None = None
+) -> bool:
+    wait = _wait(attempt, delay, timeout)
+    if wait is None:
+        return False
+    await asyncio.sleep(wait)
+    return True

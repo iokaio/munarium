@@ -143,7 +143,7 @@ public sealed partial class ServerApiClient : IAsyncDisposable
         try { using var request = HttpRequest(method, path, media, input);
             using var response = await _http!.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
             var body = await ReadBounded(response.Content, deadline.Token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) throw Errors.FromProblem((int)response.StatusCode, System.Text.Encoding.UTF8.GetString(body), response.Headers.RetryAfter?.Delta);
+            if (!response.IsSuccessStatusCode) throw Errors.FromProblem((int)response.StatusCode, System.Text.Encoding.UTF8.GetString(body), RestTransport.RetryAfter(response));
             return new((int)response.StatusCode, response.Content.Headers.ContentType?.ToString() ?? "", body); }
         catch (Exception error) when (error is HttpRequestException or IOException) { throw new MunariumTransportException(CertificateFailure.WireDetail(error, refusal)); }
     }
@@ -214,7 +214,7 @@ public sealed partial class ServerApiClient : IAsyncDisposable
             var problem = await Wire(ReadBounded(response.Content, ct), refusal).ConfigureAwait(false);
             if (check != null && (int)response.StatusCode == 404 && problem.Length == 0)
                 throw new MunariumTransportException("original download unavailable on this older Server");
-            throw Errors.FromProblem((int)response.StatusCode, System.Text.Encoding.UTF8.GetString(problem), response.Headers.RetryAfter?.Delta);
+            throw Errors.FromProblem((int)response.StatusCode, System.Text.Encoding.UTF8.GetString(problem), RestTransport.RetryAfter(response));
         }
         await using var stream = await Wire(response.Content.ReadAsStreamAsync(ct), refusal).ConfigureAwait(false);
         var buffer = new byte[65536];

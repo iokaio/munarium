@@ -32,13 +32,21 @@ public final class Problems {
     /** Decode gRPC ErrorInfo metadata (same member names, string values). */
     public static MunariumException fromGrpcInfo(
             String reason, String detail, Map<String, String> metadata) {
-        return fromParts(reason, detail, new MapExt(metadata), null, null);
+        return fromGrpcInfo(reason, detail, metadata, null);
+    }
+
+    public static MunariumException fromGrpcInfo(
+            String reason, String detail, Map<String, String> metadata, Duration delay) {
+        return fromParts(reason, detail, new MapExt(metadata), null, delay);
     }
 
     private static MunariumException fromParts(
             String slug, String detail, Ext ext, Integer status, Duration retryAfter) {
+        if (retryAfter != null && (retryAfter.isNegative() || retryAfter.compareTo(Duration.ofDays(1)) > 0)) {
+            retryAfter = null;
+        }
         return typed(slug, detail, ext, status, retryAfter)
-                .withRetryGuidance(ext.optBool("retryable"), ext.optText("retry_action"));
+                .withRetryGuidance(ext.optBool("retryable"), ext.optText("retry_action"), retryAfter);
     }
 
     private static MunariumException typed(
@@ -79,7 +87,7 @@ public final class Problems {
             // clears when the holding run finishes) — its own typed kind,
             // deliberately NOT transient.
             case "run-locked" -> new RunLockedException(detail);
-            default -> new UnexpectedServerException(detail, status);
+            default -> new UnexpectedServerException(detail, status, slug.isEmpty() ? null : slug);
         };
     }
 
