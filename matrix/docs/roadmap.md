@@ -30,10 +30,12 @@ proposed work breakdown with open questions for the maintainer.
 
 ### Token validation library update
 
-Move Matrix from `jsonwebtoken` 9.3.1 to the current 10.x release and require
-typed `exp` and `nbf` claims when validating operator ID tokens. Add tests
-that refuse wrongly typed time claims. Update the `rsa` crate used by the
-document-source connectors once a stable patched release exists.
+Matrix validates operator ID tokens with `jsonwebtoken` 10.4.0. `exp` is
+required and must be a number. `nbf` is optional, because several identity
+providers omit it, and must be a number when present.
+
+Still to do: update the `rsa` crate used by the MySQL adapter and in the
+tests of the document-source connectors once a stable patched release exists.
 
 Server and Matrix are intended to run on private networks without public
 internet exposure. [Server roadmap](https://github.com/iokaio/munarium/blob/5584c225bb15542d3983c1dd720d2d67d6fb54c6/docs/roadmap/README.md)

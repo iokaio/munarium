@@ -12,7 +12,6 @@
 
 use super::test_issuer::*;
 use super::*;
-use base64::Engine as _;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -125,23 +124,16 @@ async fn a_symmetric_token_never_reaches_the_key_set() {
     let claims = claims("op-admin", json!({}));
     let jwk_text = serde_json::to_string(&rsa).unwrap();
     for (alg, secret) in [
-        (Algorithm::HS256, modulus.as_slice()),
-        (Algorithm::HS256, jwk_text.as_bytes()),
-        (Algorithm::HS384, modulus.as_slice()),
-        (Algorithm::HS512, AUDIENCE.as_bytes()),
+        ("HS256", modulus.as_slice()),
+        ("HS256", jwk_text.as_bytes()),
+        ("HS384", modulus.as_slice()),
+        ("HS512", AUDIENCE.as_bytes()),
     ] {
-        let mut header = jsonwebtoken::Header::new(alg);
-        header.kid = Some("rsa".into());
-        let token = jsonwebtoken::encode(
-            &header,
-            &claims,
-            &jsonwebtoken::EncodingKey::from_secret(secret),
-        )
-        .unwrap();
+        let token = sign_hmac(alg, "rsa", &claims, secret);
         assert_eq!(
             token_error(v.verify(&token).await),
             TokenError::UnsupportedAlgorithm,
-            "{alg:?}"
+            "{alg}"
         );
     }
     assert_eq!(source.calls(), 0, "a symmetric token must not fetch keys");

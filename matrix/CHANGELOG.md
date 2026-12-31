@@ -1,5 +1,19 @@
 # Munarium Matrix — release notes
 
+## Unreleased
+
+- Matrix validates operator ID tokens with `jsonwebtoken` 10.4.0, which
+  refuses a wrongly typed `exp` or `nbf`
+  ([GHSA-h395-gr6q-cpjc](https://github.com/advisories/GHSA-h395-gr6q-cpjc)).
+  It was 9.3.1. Signatures are still verified with `ring`. The accepted
+  algorithms, issuer, audience, key selection and clock tolerance are
+  unchanged.
+- **Behavior change:** an operator token whose `nbf` is not a non-negative
+  number, for example `null` or a string, is refused with
+  `operator_token_invalid`. Such an `nbf` used to be ignored. `exp` remains
+  required. `nbf` remains optional, because several identity providers omit
+  it. [Checks in order](docs/security/operator-identity.md#what-matrix-checks-in-order)
+
 ## 1.6.0 — 2026-12-09
 
 The Python, .NET and Java clients are published at 1.6.0.
