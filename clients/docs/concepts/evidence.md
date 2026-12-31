@@ -29,7 +29,12 @@ records that a read happened, never what was read:
 - **read rows** — the sealed rows themselves, in the order they were sealed, paged. Clients
   refuse a page with a missing field, and offer
   [helpers](../guides/evidence.md#read-or-count-a-whole-table) that check the page sequence
-  while reading or counting a table. Exact sealed rows and counts require Server 1.7.0 or later.
+  while reading or counting a table.
+
+Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+error. During a rolling upgrade, one read can mix pages from old and new
+replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+every replica.
 
 A manifest that resolves successfully means the artifact is committed; a pending one and a
 purged one each answer with their own distinct refusal rather than either looking like "not

@@ -62,10 +62,14 @@ unexpected-response error, and a refusal on any page fails it with that refusal.
 The helpers discard partial results. A verified empty table returns no rows
 and counts as 0.
 
-**Use Server 1.7.0 or later for exact sealed rows and counts.** Servers 1.5
-and 1.6 can drop blank lines (including a NULL in a single column), split a
-quoted value at a line break, return NULL as empty text and merge columns
-with the same name. These Servers compute `total` from the same interpretation
+Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+error. During a rolling upgrade, one read can mix pages from old and new
+replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+every replica.
+
+These older versions can drop blank lines (including a NULL in a single
+column), split a quoted value at a line break, return NULL as empty text
+and merge columns with the same name. They compute `total` from the same interpretation
 of the file. The pages can agree even when the rows or count are wrong.
 
 | Client | Read every row | Count the rows |
@@ -162,6 +166,8 @@ manifest and row routes over gRPC.
 | `evidence-forbidden` | your token does not dominate the manifest's class |
 | `evidence-not-committed` | sealed but not yet committed |
 | `evidence-expired` | purged after its retention, or by an operator |
+| `evidence-malformed` | Row reads on Server 1.7.0 or later fail for invalid UTF-8, malformed CSV, a missing header, the wrong number of fields in a header or row, or duplicate column names in the manifest. |
+| `evidence-hash-mismatch` | Row reads on Server 1.7.0 or later fail if the length or hash of the stored bytes differs from the manifest. |
 | `evidence-on-hold` | (mgmt delete only) a legal hold blocks the purge |
 
 The clients map `not-found` to their dedicated not-found error.

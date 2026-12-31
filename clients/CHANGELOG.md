@@ -8,24 +8,31 @@
   `allEvidenceRows` / `countEvidenceRows` (sync and async). Each call checks the
   whole page sequence and discards partial results on failure. Cancelling a
   Java whole-table future stops subsequent page requests.
-  Use Server 1.7.0 or later for exact sealed rows and counts. Servers 1.5 and
-  1.6 can drop blank lines, split quoted line breaks, return NULL as empty
-  text and merge columns with duplicate names. Their totals can agree with
-  those incorrect pages.
+  Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+  error. During a rolling upgrade, one read can mix pages from old and new
+  replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+  every replica. Older versions can drop blank lines, split quoted line
+  breaks, return NULL as empty text and merge columns with duplicate names.
+  Their totals can agree with those incorrect pages.
   [Guide](docs/guides/evidence.md#read-or-count-a-whole-table)
 - An evidence row page must now carry `evidence_id`, `from`, `rows`, `total` and
   `has_more` with the right types, and every row must be an object. Clients
   used to read some missing fields as zero, empty or false. The read now fails
   with the client's unexpected-response error. Server 1.5 and 1.6 already send
   every field.
-- Python: `EvidenceRows` needs all five fields when you construct it, and
+- In the [planned Python client 1.7.0](docs/concepts/compatibility-and-errors.md#python-client-170-migration),
+  `EvidenceRows` needs all five fields when you construct it, and
   `total` is an `int`. An undecodable reply to `evidence.rows` raises
   `UnexpectedError` instead of pydantic's `ValidationError`. Rust, .NET and Java
   keep their existing types, constructors and plane interfaces.
 - Python evidence packages: an incomplete row page is now recorded as
   `inconsistent_row_projection`. A page marked as having more rows used to be
   recorded as `table_exceeds_export_limit` even when its total was within the
-  export limit. A row page without one of its five fields publishes no package.
+  export limit. Both statuses still allow a package without that table’s rows.
+  Export now stops with `EvidencePackageError` and writes no package if a page
+  lacks `evidence_id`, `from`, `rows`, `total` or `has_more` (`from_` cannot replace
+  `from`), supplies a null or negative `total` or one above `2^64 - 1`, or relies
+  on type conversion such as a string for a count.
 - Python: `munarium-client` now declares `grpcio>=1.83.1` instead of
   `grpcio>=1.83`. With grpcio 1.83.0, `import munarium_client` raises
   `RuntimeError`, even for REST-only use, because it loads a generated gRPC

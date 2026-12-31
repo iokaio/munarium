@@ -15,6 +15,11 @@ import java.util.function.IntFunction;
  * accepts a page only when the page continues the last one, and reports
  * completion only on a page that is marked final and reaches the total. Every
  * other page throws, so a caller never sees part of a table.
+ *
+ * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+ * error. During a rolling upgrade, one read can mix pages from old and new
+ * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+ * every replica.
  */
 final class EvidenceTableRead {
     /**

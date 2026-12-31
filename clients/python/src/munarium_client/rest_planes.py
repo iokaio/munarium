@@ -1396,6 +1396,11 @@ class RestEvidence:
         Complete means the whole **sealed** table. Check the manifest's
         ``completeness`` for a result truncated before it was sealed.
         ``page_size`` defaults to 1,000 rows.
+
+        Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+        error. During a rolling upgrade, one read can mix pages from old and new
+        replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+        every replica.
         """
         table = TableRead(evidence_id, page_size)
         rows: list[dict[str, Any]] = []
@@ -1409,7 +1414,13 @@ class RestEvidence:
     def count_rows(self, evidence_id: str, *, page_size: int | None = None) -> int:
         """The number of rows in the sealed table, counted by reading every
         page under the same checks as :meth:`all_rows` without keeping the
-        rows. A verified empty table counts as 0."""
+        rows. A verified empty table counts as 0.
+
+        Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+        error. During a rolling upgrade, one read can mix pages from old and new
+        replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+        every replica.
+        """
         table = TableRead(evidence_id, page_size)
         while not table.accept(
             self.rows(evidence_id, from_=table.next_from, limit=table.page_size)
@@ -1439,6 +1450,13 @@ class AsyncRestEvidence:
     async def all_rows(
         self, evidence_id: str, *, page_size: int | None = None
     ) -> list[dict[str, Any]]:
+        """Read every row of the sealed table in order.
+
+        Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+        error. During a rolling upgrade, one read can mix pages from old and new
+        replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+        every replica.
+        """
         table = TableRead(evidence_id, page_size)
         rows: list[dict[str, Any]] = []
         while True:
@@ -1449,6 +1467,13 @@ class AsyncRestEvidence:
                 return rows
 
     async def count_rows(self, evidence_id: str, *, page_size: int | None = None) -> int:
+        """Count the rows in the sealed table without retaining them.
+
+        Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+        error. During a rolling upgrade, one read can mix pages from old and new
+        replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+        every replica.
+        """
         table = TableRead(evidence_id, page_size)
         while not table.accept(
             await self.rows(evidence_id, from_=table.next_from, limit=table.page_size)

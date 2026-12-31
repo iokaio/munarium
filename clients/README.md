@@ -190,13 +190,17 @@ Guide: [docs/guides/providers.md](docs/guides/providers.md); server reference:
 **evidence read plane** — `evidence.get(id)` for the manifest and
 `evidence.rows(id, from, limit)` for a bounded, audited window over the sealed
 rows. A page with a missing field fails the read. Two helpers read or count a
-whole table and check the page sequence. Use Server 1.7.0 or later for exact
-sealed rows and counts. The helpers are `all_evidence_rows` /
+whole table and check the page sequence. The helpers are `all_evidence_rows` /
 `count_evidence_rows` in Rust, `all_rows` / `count_rows` in Python,
 `AllRowsAsync` / `CountRowsAsync` in .NET and `allEvidenceRows` /
 `countEvidenceRows` in Java. REST-only in v1; the gRPC transports raise the
 typed `Unsupported` error rather than pretending. Guide:
 [docs/guides/evidence.md](docs/guides/evidence.md#read-or-count-a-whole-table).
+
+Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+error. During a rolling upgrade, one read can mix pages from old and new
+replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+every replica.
 
 **Sealing requires actual provenance.** The existing typed evidence facade is
 read-only. The complete `ServerApiClient` exposes the Server's authenticated

@@ -2949,10 +2949,9 @@ pub struct EvidenceRowsResponse {
     pub from: usize,
     /// Rows in this page.
     pub rows: Vec<serde_json::Value>,
-    /// Total rows in the artifact, when the serialization allows counting them
-    /// without decoding everything. `None` for a format this server does not
-    /// decode.
+    /// Total rows in the sealed table, a required non-negative integer on every page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(required = true, nullable = false)]
     pub total: Option<usize>,
     /// True when more rows follow this page.
     pub has_more: bool,

@@ -10281,6 +10281,7 @@
           "evidence_id",
           "from",
           "rows",
+          "total",
           "has_more"
         ],
         "properties": {
@@ -10302,11 +10303,8 @@
             "description": "Rows in this page."
           },
           "total": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "description": "Total rows in the artifact, when the serialization allows counting them\nwithout decoding everything. `None` for a format this server does not\ndecode.",
+            "type": "integer",
+            "description": "Total rows in the sealed table, a required non-negative integer on every page.",
             "minimum": 0
           }
         }

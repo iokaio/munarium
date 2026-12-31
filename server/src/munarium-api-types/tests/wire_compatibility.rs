@@ -11,6 +11,40 @@ fn round_trip<T: DeserializeOwned + Serialize>(value: Value) -> Value {
 }
 
 #[test]
+fn evidence_rows_schema_requires_a_nonnegative_integer_total() {
+    use utoipa::PartialSchema;
+
+    let schema = serde_json::to_value(dto::EvidenceRowsResponse::schema()).unwrap();
+    assert!(schema["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("total")));
+    let total = &schema["properties"]["total"];
+    assert_eq!(total["type"], "integer");
+    assert_eq!(total["minimum"], 0);
+    let description = total["description"].as_str().unwrap();
+    assert!(description.contains("required"));
+    assert!(!description.contains("None"));
+    assert!(!description.contains("omit"));
+}
+
+#[test]
+fn evidence_rows_rust_reader_preserves_optional_total() {
+    let omitted = json!({"evidence_id": "ev-1", "from": 0, "rows": [{}], "has_more": true});
+    let mut page = omitted.clone();
+    page["total"] = Value::Null;
+    for input in [omitted.clone(), page.clone()] {
+        let decoded: dto::EvidenceRowsResponse = serde_json::from_value(input).unwrap();
+        assert_eq!(decoded.total, None);
+        assert_eq!(serde_json::to_value(decoded).unwrap(), omitted);
+    }
+    page["total"] = json!(3);
+    let decoded: dto::EvidenceRowsResponse = serde_json::from_value(page.clone()).unwrap();
+    assert_eq!(decoded.total, Some(3_usize));
+    assert_eq!(serde_json::to_value(decoded).unwrap(), page);
+}
+
+#[test]
 fn wire_integer_json_fields_remain_exact_numeric_tokens() {
     for value in [
         0,

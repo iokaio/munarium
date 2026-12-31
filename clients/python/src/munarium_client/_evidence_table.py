@@ -5,6 +5,11 @@ One object checks one read of one sealed table, for the sync and the async
 plane alike. It accepts a page only when the page continues the last one, and
 it reports completion only on a page that is marked final and reaches the
 total. Every other page raises, so a caller never sees part of a table.
+
+Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+error. During a rolling upgrade, one read can mix pages from old and new
+replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+every replica.
 """
 
 from __future__ import annotations

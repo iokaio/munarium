@@ -464,7 +464,14 @@ public interface IEvidencePlane
     ///
     /// Complete means the whole SEALED table. Check the manifest's
     /// <c>completeness</c> for a result truncated before it was sealed.
-    /// <paramref name="pageSize"/> defaults to 1,000 rows.</summary>
+    /// <paramref name="pageSize"/> defaults to 1,000 rows.
+    /// </summary>
+    /// <remarks>
+    /// Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+    /// error. During a rolling upgrade, one read can mix pages from old and new
+    /// replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+    /// every replica.
+    /// </remarks>
     async Task<IReadOnlyList<JsonElement>> AllRowsAsync(
         string evidenceId, int? pageSize = null, CancellationToken ct = default)
     {
@@ -485,7 +492,14 @@ public interface IEvidencePlane
 
     /// <summary>The number of rows in the sealed table, counted by reading
     /// every page under the same checks as <see cref="AllRowsAsync"/> without
-    /// keeping the rows. A verified empty table counts as 0.</summary>
+    /// keeping the rows. A verified empty table counts as 0.
+    /// </summary>
+    /// <remarks>
+    /// Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+    /// error. During a rolling upgrade, one read can mix pages from old and new
+    /// replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+    /// every replica.
+    /// </remarks>
     async Task<int> CountRowsAsync(
         string evidenceId, int? pageSize = null, CancellationToken ct = default)
     {

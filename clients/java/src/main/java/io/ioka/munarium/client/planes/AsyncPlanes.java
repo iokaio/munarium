@@ -241,12 +241,26 @@ public final class AsyncPlanes {
         CompletableFuture<Evidence.EvidenceRows> evidenceRows(
                 String evidenceId, Params.EvidenceRowsQuery q);
 
-        /** Async twin of {@link Planes.EvidencePlane#allEvidenceRows(String)}. */
+        /**
+         * Async twin of {@link Planes.EvidencePlane#allEvidenceRows(String)}.
+         *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
+         */
         default CompletableFuture<List<JsonNode>> allEvidenceRows(String evidenceId) {
             return allEvidenceRows(evidenceId, null);
         }
 
-        /** Async twin of {@link Planes.EvidencePlane#allEvidenceRows(String, Integer)}. */
+        /**
+         * Async twin of {@link Planes.EvidencePlane#allEvidenceRows(String, Integer)}.
+         *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
+         */
         default CompletableFuture<List<JsonNode>> allEvidenceRows(
                 String evidenceId, Integer pageSize) {
             try {
@@ -257,12 +271,26 @@ public final class AsyncPlanes {
             }
         }
 
-        /** Async twin of {@link Planes.EvidencePlane#countEvidenceRows(String)}. */
+        /**
+         * Async twin of {@link Planes.EvidencePlane#countEvidenceRows(String)}.
+         *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
+         */
         default CompletableFuture<Integer> countEvidenceRows(String evidenceId) {
             return countEvidenceRows(evidenceId, null);
         }
 
-        /** Async twin of {@link Planes.EvidencePlane#countEvidenceRows(String, Integer)}. */
+        /**
+         * Async twin of {@link Planes.EvidencePlane#countEvidenceRows(String, Integer)}.
+         *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
+         */
         default CompletableFuture<Integer> countEvidenceRows(String evidenceId, Integer pageSize) {
             try {
                 return new EvidenceTableRead(evidenceId, pageSize, null).run(this, count -> count);

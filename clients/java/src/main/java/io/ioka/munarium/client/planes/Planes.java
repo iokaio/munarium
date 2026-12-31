@@ -308,7 +308,14 @@ public final class Planes {
         /** A bounded, audited window over the sealed rows. */
         Evidence.EvidenceRows evidenceRows(String evidenceId, Params.EvidenceRowsQuery q);
 
-        /** {@link #allEvidenceRows(String, Integer)} with the default page size. */
+        /**
+         * {@link #allEvidenceRows(String, Integer)} with the default page size.
+         *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
+         */
         default List<JsonNode> allEvidenceRows(String evidenceId) {
             return allEvidenceRows(evidenceId, null);
         }
@@ -324,6 +331,11 @@ public final class Planes {
          * <p>Complete means the whole SEALED table. Check the manifest's
          * {@code completeness} for a result truncated before it was sealed.
          *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
+         *
          * @param pageSize rows per page, at least 1; null = 1,000
          */
         default List<JsonNode> allEvidenceRows(String evidenceId, Integer pageSize) {
@@ -332,7 +344,14 @@ public final class Planes {
             return rows;
         }
 
-        /** {@link #countEvidenceRows(String, Integer)} with the default page size. */
+        /**
+         * {@link #countEvidenceRows(String, Integer)} with the default page size.
+         *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
+         */
         default int countEvidenceRows(String evidenceId) {
             return countEvidenceRows(evidenceId, null);
         }
@@ -341,6 +360,11 @@ public final class Planes {
          * The number of rows in the sealed table, counted by reading every
          * page under the same checks as {@link #allEvidenceRows(String, Integer)}
          * without keeping the rows. A verified empty table counts as 0.
+         *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
          *
          * @param pageSize rows per page, at least 1; null = 1,000
          */
