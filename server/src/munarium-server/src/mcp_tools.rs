@@ -51,6 +51,7 @@ const EVIDENCE_ROWS: Route = ("GET", "/v1/evidence/{evidence_id}/rows");
 #[derive(Debug, Clone, Copy)]
 enum Action {
     Audit(&'static str),
+    Operator(&'static str),
     ListCollections,
     ListRunbooks,
     Search,
@@ -78,7 +79,7 @@ impl Action {
 
     fn audit_name(self) -> &'static str {
         match self {
-            Self::Audit(name) => name,
+            Self::Audit(name) | Self::Operator(name) => name,
             Self::ListCollections => "collections",
             Self::ListRunbooks => "runbooks",
             Self::Search => "search",
@@ -141,6 +142,23 @@ const fn audit_tool(
     }
 }
 
+const fn operator_tool(
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+) -> ToolSpec {
+    ToolSpec {
+        name,
+        title,
+        description,
+        scopes: &[munarium_access::SCOPE_OPS_READ],
+        keyed: false,
+        paid: false,
+        read_only: true,
+        destructive: false,
+    }
+}
+
 /// The compiled catalog, in fixed listing order.
 pub const CATALOG: &[ToolSpec] = &[
     ToolSpec {
@@ -193,6 +211,11 @@ pub const CATALOG: &[ToolSpec] = &[
         read_only: false,
         destructive: true,
     },
+    operator_tool("status","Read readiness","Check Server readiness, live replicas, inference endpoints and the Matrix circuit. Unreadable sources are unknown."),
+    operator_tool("attention","Check tenant operations","Read tenant attention counts and unknown checks. No operator actions are available."),
+    operator_tool("list_work","List work","Page runs, builds or unresolved operations by time and state. Repeat kind with the returned cursor."),
+    operator_tool("report","Read an operational report","Page traffic, endpoint, inference or evidence layer statistics for a window. Repeat kind and window with the cursor."),
+    operator_tool("explain_problem","Explain a problem","Look up a problem slug in the Server error registry."),
     audit_tool("audit_search","Search the interaction audit","Page tenant activity by user, time and status. Bodies are withheld. Use the same filters with next_cursor."),
     audit_tool("usage_report","Read usage, cost or budgets","Page usage by uid, session, runbook or collection, token cost by model, or today's provider budgets."),
     audit_tool("mcp_activity","Read MCP activity","Page admitted calls with their tool set, outcome and recorded links."),
@@ -275,6 +298,24 @@ fn integer(min: u64, max: u64) -> Value {
 /// (property, schema, required) for a tool's execution arguments.
 fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
     match name {
+        "status" | "attention" => vec![],
+        "explain_problem" => vec![("slug", string(128), true)],
+        "list_work" | "report" => {
+            let kinds = crate::mcp_operator::kinds(name);
+            let mut fields = vec![
+                ("kind", json!({"type":"string","enum":kinds}), true),
+                ("limit", integer(1, MAX_PAGE as u64), false),
+                ("cursor", string(1024), false),
+            ];
+            if name == "report" {
+                fields.push((
+                    "window",
+                    json!({"type":"string","enum":crate::mcp_operator::WINDOWS,"default":"24h"}),
+                    false,
+                ));
+            }
+            fields
+        }
         "trace_answer" => vec![
             ("session_id", string(256), true),
             ("ordinal", integer(1, i32::MAX as u64), true),
@@ -559,6 +600,9 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
         .chain(spec.keyed.then_some("operation_key"))
         .collect();
     if let Some(k) = a.keys().find(|k| !allowed.contains(&k.as_str())) {
+        if crate::mcp_tool_sets::OPERATOR_TOOLS.contains(&spec.name) {
+            return Err(bad("unexpected operations argument"));
+        }
         return Err(bad(format!("{} does not take '{k}'", spec.name)));
     }
     let mut canonical = a.clone();
@@ -568,6 +612,25 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
     let mut body = None;
     let mut resources = json!({});
     let action = match spec.name {
+        "status" | "attention" => Action::Operator(spec.name),
+        "explain_problem" => {
+            get_str(a, "slug", 128, true)?;
+            Action::Operator(spec.name)
+        }
+        "list_work" | "report" => {
+            let kind = get_str(a, "kind", 32, true)?.unwrap_or_default();
+            if !crate::mcp_operator::kinds(spec.name).contains(&kind.as_str()) {
+                return Err(bad("unknown kind"));
+            }
+            if let Some(window) = get_str(a, "window", 8, false)? {
+                if !crate::mcp_operator::WINDOWS.contains(&window.as_str()) {
+                    return Err(bad("unknown window"));
+                }
+            }
+            get_str(a, "cursor", 1024, false)?;
+            page_limit(a, munarium_limits::Limit::McpList)?;
+            Action::Operator(spec.name)
+        }
         "trace_answer" => {
             get_str(a, "session_id", 256, true)?;
             get_u64(a, "ordinal", 1, i32::MAX as u64)?.ok_or_else(|| bad("ordinal is required"))?;
@@ -1574,6 +1637,9 @@ async fn dispatch_action(
     let action = plan.action;
     let Some(route) = action.route() else {
         return match action {
+            Action::Operator(name) => {
+                dedicated(crate::mcp_operator::read(state, access, name, args).await)
+            }
             Action::Audit(name) => dedicated(crate::audit::read(state, access, name, args).await),
             Action::ListCollections => dedicated(list_collections(state, access, args).await),
             Action::ListRunbooks => dedicated(list_runbooks(state, access, args).await),

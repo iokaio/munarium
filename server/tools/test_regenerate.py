@@ -3,6 +3,7 @@
 
 import contextlib
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -49,6 +50,28 @@ class RegenerationTests(unittest.TestCase):
         self.assertEqual(set(stubs), set(gen.OUTPUTS["python"]))
         self.assertEqual(36, len(stubs))
         self.assertEqual(46, len({p for group in gen.OUTPUTS.values() for p in group}))
+
+    def test_rust_snapshot_includes_literal_build_inputs(self):
+        gen.snapshot(ROOT, self.root, ["openapi"])
+        # Check direct literals cheaply. The real build also covers macro expansion.
+        include = re.compile(r'\binclude_(?:str|bytes)!\s*\(\s*"([^"]+)"')
+        missing = set()
+        for source in (self.root / "server/src").glob("*/src/**/*.rs"):
+            for name in include.findall(source.read_text("utf-8")):
+                path = (source.parent / name).resolve()
+                relative = path.relative_to(self.root.resolve()).as_posix()
+                if not path.is_file():
+                    missing.add(relative)
+        # These references occur only in tests, which regeneration does not build.
+        test_only = {
+            "docs/benchmark/multi-collection/expected.json",
+            "docs/benchmark/multi-collection/input.json",
+            "server/telemetry-profile.json",
+            "server/tests/fixtures/matrix-management/refusal.json",
+            "server/tests/fixtures/matrix-management/version.json",
+            "server/tests/fixtures/matrix-management/whoami.json",
+        }
+        self.assertFalse(missing - test_only, missing - test_only)
 
     def test_real_api_generator_selection_and_missing_outputs(self):
         report = self.invoke(check=True, expected=1)

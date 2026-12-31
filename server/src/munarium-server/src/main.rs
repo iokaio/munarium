@@ -102,6 +102,7 @@ mod matrix_mgmt;
 mod max_tokens_api;
 mod mcp;
 mod mcp_generation;
+mod mcp_operator;
 mod mcp_set_policy;
 mod mcp_store;
 mod mcp_tool_sets;

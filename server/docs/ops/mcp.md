@@ -225,6 +225,50 @@ a read with a durable invocation receipt. No operation key is needed.
 A memory store cannot confirm admission. Such calls return
 `mcp-audit-unavailable`. The usual 256 KiB reply limit applies.
 
+When a collection policy is active, a trace with any disallowed collection
+returns the same result as an absent turn. The usage report applies the
+policy before it limits and pages results grouped by collection.
+
+### Give an operations assistant access
+
+Enable MCP, named tool sets and PostgreSQL. Use a management credential
+at **Access and audit → Tokens**. Clear **query**, select **mcp** and
+**ops_read**, enter the named holder’s uid and set a short lifetime. Enter
+**operator** as the tool set. The equivalent request to
+`POST /v1/access-tokens` is
+
+```json
+{"uid":"alex","access_level":0,"scopes":["mcp","ops_read"],"mcp_sets":["operator"],"ttl_secs":900}
+```
+
+Give the assistant the issued token and the URL `POST /mcp/operator`.
+Keep the management credential with the issuer. A token for a different
+set cannot use this URL. Other scopes grant no `ops_read` permission.
+The same issue, expiry and revocation rules apply through gRPC
+`AdminService`. Use the console or a file entry with `"name":"operator"`
+and `"enabled":false` to disable the built-in set for a tenant.
+
+| Tool | Inputs and results |
+|---|---|
+| `status` | No inputs. Server readiness, live and configured replica counts, inference readiness counts and the Matrix circuit state. A closed circuit does not prove that Matrix is ready. |
+| `attention` | No inputs. Nonzero and unreadable tenant checks from **Needs attention** for run approvals, blocking findings, provider credentials, failed builds, lapsed attempts and unresolved commands. |
+| `list_work` | Set `kind` to `runs`, `builds` or `unknown`. Rows group equal times and states. Runs use creation time and builds use update time. The last choice includes unknown MCP outcomes, overdue pending operations and unresolved commands, which may still be running. |
+| `report` | Choose `traffic`, `endpoints`, `inference` or `evidence` as `kind`. The optional `window` is `1h`, `24h` (default), `7d` or `30d`. The endpoint report covers the 100 busiest routes. Inference rows group by endpoint and evidence rows by profile and layer. Labels are withheld. |
+| `explain_problem` | Supply `slug`, for example `storage-error`. Returns the public [error registry](../api/errors.md) entry. An unrecognized slug returns `unknown`. |
+
+Operator totals cover the whole tenant, including collections that the
+policy file hides from this set, and name no collection.
+
+For `list_work` and `report`, pass `limit` (1 to 100, default 25) and
+return `next_cursor` as `cursor` with the same filters and credential.
+Report pages reflect the current window. Traffic can change between
+pages. Unreadable sources report `unknown`. If Server cannot check the
+token, load the set or record admission, the call fails before dispatch.
+Each read has an invocation record and a 256 KiB reply limit. No
+operation key is needed. No tool can approve, revoke, enroll or roll back.
+The assistant sees no questions, answers, passages, user names, endpoint
+names, credentials or source error messages.
+
 ### Manage sets in the console
 
 Open **Access and audit → Tool sets** to inspect your tenant's sets and
@@ -255,8 +299,8 @@ scale report for mismatched files before routing agents to named sets.
 ```
 
 Unknown fields and repeated names within a tenant are refused. A built-in
-entry carries only `tenant`, `name` and `enabled`. A missing `research` entry
-keeps it enabled. An operator set carries a positive integer `version` and one
+entry carries only `tenant`, `name` and `enabled`. A missing entry for
+`research`, `audit` or `operator` keeps that built-in enabled. A custom set carries a positive integer `version` and one
 to seven distinct catalog tools. Increase the version whenever you change the
 list. Listings use catalog order. The names `research`, `memory`, `analyst`,
 `curation`, `audit`, `operator` and `evidence`, and the `munarium-` prefix,

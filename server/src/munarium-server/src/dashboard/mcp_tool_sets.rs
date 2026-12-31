@@ -10,10 +10,10 @@ use crate::error::CustomError;
 use crate::mcp::{self, Caller, McpSettings, SetEntryError};
 use crate::mcp_tool_sets::{
     apply_reviewed_change, audit_builtin, builtin, has_console_store, load_set_history,
-    load_tenant_snapshot, research_builtin, resolve_tool_list, validate_tools, ApplyToolSetError,
-    ExpectedToolSetState, FileSet, OperatorToolSetRecord, ResolveError, ReviewedToolSetAction,
-    ReviewedToolSetChange, TenantToolSetsSnapshot, ToolSetSource, ToolSetsFile, AUDIT,
-    HISTORY_LIMIT,
+    load_tenant_snapshot, operator_builtin, research_builtin, resolve_tool_list, validate_tools,
+    ApplyToolSetError, ExpectedToolSetState, FileSet, OperatorToolSetRecord, ResolveError,
+    ReviewedToolSetAction, ReviewedToolSetChange, TenantToolSetsSnapshot, ToolSetSource,
+    ToolSetsFile, AUDIT, HISTORY_LIMIT, OPERATOR,
 };
 use crate::state::AppState;
 use axum::body::to_bytes;
@@ -145,18 +145,19 @@ fn file_rows(settings: &McpSettings, tenant: &str, file: &ToolSetsFile) -> Vec<V
         status(settings.enabled, research_enabled),
         &research.tools,
     )];
-    let audit = audit_builtin();
-    let on = !matches!(
-        file.get(tenant, AUDIT),
-        Some(FileSet::Builtin { enabled: false })
-    );
-    rows.push(set_row(
-        AUDIT,
-        audit.version,
-        audit.source,
-        status(active, on),
-        &audit.tools,
-    ));
+    for set in [audit_builtin(), operator_builtin()] {
+        let on = !matches!(
+            file.get(tenant, &set.name),
+            Some(FileSet::Builtin { enabled: false })
+        );
+        rows.push(set_row(
+            &set.name,
+            set.version,
+            set.source,
+            status(active, on),
+            &set.tools,
+        ));
+    }
     rows.extend(file.tenant_entries(tenant).filter_map(|(name, entry)| {
         let FileSet::Operator {
             enabled,
@@ -230,7 +231,7 @@ fn manage_forms(admin: &AdminCtx, snapshot: &TenantToolSetsSnapshot) -> String {
         ),
     );
     let mut source_options = String::from(
-        r#"<option value="research">research (built-in)</option><option value="audit">audit (built-in)</option>"#,
+        r#"<option value="research">research (built-in)</option><option value="audit">audit (built-in)</option><option value="operator">operator (built-in)</option>"#,
     );
     for set in &snapshot.operator_sets {
         source_options.push_str(&format!(
@@ -411,7 +412,7 @@ async fn store_panel(state: &AppState, admin: &AdminCtx) -> String {
         );
     }
     if !has_console_store(state) {
-        let rows = [DEFAULT_MCP_SET, AUDIT]
+        let rows = [DEFAULT_MCP_SET, AUDIT, OPERATOR]
             .into_iter()
             .filter_map(builtin)
             .map(|set| set_row(&set.name, set.version, set.source, "enabled", &set.tools))
@@ -438,6 +439,7 @@ async fn store_panel(state: &AppState, admin: &AdminCtx) -> String {
     for (set, on) in [
         (research_builtin(), snapshot.research_enabled),
         (audit_builtin(), snapshot.audit_enabled),
+        (operator_builtin(), snapshot.operator_enabled),
     ] {
         let name = set.name.as_str();
         let mut row = set_row(
@@ -483,7 +485,7 @@ async fn store_panel(state: &AppState, admin: &AdminCtx) -> String {
     );
     let forms = manage_forms(admin, &snapshot);
     format!(
-        r#"<div class="card"><h2>Tenant tool sets</h2><p class="muted">Built-in sets <code>research</code> and <code>audit</code> cannot be edited or retired. Copy a set to customize it. Saved tool lists are immutable versions and take effect without restart. Deploy Server 1.7 or later on every MCP replica before enabling sets or issuing <code>mcp_sets</code> tokens.</p>{table}{forms}</div>"#
+        r#"<div class="card"><h2>Tenant tool sets</h2><p class="muted">Built-in sets <code>research</code>, <code>audit</code> and <code>operator</code> cannot be edited or retired. Copy a set to customize it. Saved tool lists are immutable versions and take effect without restart. Deploy Server 1.7 or later on every MCP replica before enabling sets or issuing <code>mcp_sets</code> tokens.</p>{table}{forms}</div>"#
     )
 }
 
@@ -630,6 +632,7 @@ async fn preview_names(
         }
     }
     names.insert(AUDIT.into());
+    names.insert(OPERATOR.into());
     names.remove(DEFAULT_MCP_SET);
     (names, inventory_unavailable)
 }
@@ -660,9 +663,12 @@ async fn preview_listing(
             let raw = crate::mcp_tools::list(state, caller, &set);
             if set.policy.is_some()
                 && raw["tools"].as_array().is_some_and(|tools| {
-                    tools
-                        .iter()
-                        .any(|t| matches!(t["name"].as_str(), Some("list" | "search" | "ask")))
+                    tools.iter().any(|t| {
+                        matches!(
+                            t["name"].as_str(),
+                            Some("list" | "search" | "ask" | "trace_answer" | "usage_report")
+                        )
+                    })
                 })
             {
                 let access = &caller.access;
@@ -1068,7 +1074,9 @@ fn prepare_review(
                 ReviewedToolSetAction::Disable
             };
             if let Some(set) = builtin(name) {
-                let on = if name == AUDIT {
+                let on = if name == OPERATOR {
+                    snapshot.operator_enabled
+                } else if name == AUDIT {
                     snapshot.audit_enabled
                 } else {
                     snapshot.research_enabled
@@ -1106,7 +1114,13 @@ fn prepare_review(
                             ),
                         ),
                     ],
-                    consequence: if name == AUDIT {
+                    consequence: if name == OPERATOR {
+                        if target_enabled {
+                            "Enables the operator set at POST /mcp/operator."
+                        } else {
+                            "Disables the operator set at POST /mcp/operator."
+                        }
+                    } else if name == AUDIT {
                         if target_enabled {
                             "Enables the audit set at POST /mcp/audit."
                         } else {
@@ -1118,7 +1132,9 @@ fn prepare_review(
                         "Disables built-in research at POST /mcp (callers with the grant receive 404 mcp-set-unavailable). Other enabled sets continue serving."
                     }
                     .into(),
-                    button: if name == AUDIT {
+                    button: if name == OPERATOR {
+                        if target_enabled { "Enable operator" } else { "Disable operator" }
+                    } else if name == AUDIT {
                         if target_enabled { "Enable audit" } else { "Disable audit" }
                     } else if target_enabled {
                         "Enable research"
@@ -1576,6 +1592,7 @@ mod correction_tests {
         let mut snapshot = TenantToolSetsSnapshot {
             research_enabled: true,
             audit_enabled: true,
+            operator_enabled: true,
             operator_sets: vec![OperatorToolSetRecord {
                 name: "support-desk".into(),
                 current_version: 3,
@@ -1620,6 +1637,7 @@ mod correction_tests {
         let snapshot = TenantToolSetsSnapshot {
             research_enabled: true,
             audit_enabled: true,
+            operator_enabled: true,
             operator_sets: vec![],
         };
         let known = HashMap::from([

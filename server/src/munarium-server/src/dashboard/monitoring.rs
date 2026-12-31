@@ -96,6 +96,9 @@ pub(super) fn first_tasks(tokens: i64, shapes: &str, providers: &str) -> String 
 /// what the count counts, where the detail lives, how serious a non-zero
 /// count is, and the observed count — or why it could not be read.
 pub(super) struct Check {
+    // Only tenant checks explicitly tagged with a fixed key can appear on MCP.
+    // Console labels, links and error text can contain arbitrary data.
+    tenant_key: Option<&'static str>,
     pub what: String,
     pub href: String,
     pub tone: Tone,
@@ -103,6 +106,11 @@ pub(super) struct Check {
 }
 
 impl Check {
+    fn for_tenant(mut self, key: &'static str) -> Self {
+        self.tenant_key = Some(key);
+        self
+    }
+
     pub(super) fn new(
         what: impl Into<String>,
         href: &str,
@@ -110,6 +118,7 @@ impl Check {
         observed: Result<i64, String>,
     ) -> Self {
         Check {
+            tenant_key: None,
             what: what.into(),
             href: href.to_string(),
             tone,
@@ -204,13 +213,13 @@ pub(super) async fn attention_checks(
                 .as_ref()
                 .map(|c| c.runs_awaiting_approval)
                 .map_err(err),
-        ),
+        ).for_tenant("runs_awaiting_approval"),
         Check::new(
             "blocking gate findings in the last 24 hours",
             "/admin/findings?severity=block",
             Tone::Bad,
             counts.as_ref().map(|c| c.findings_block_24h).map_err(err),
-        ),
+        ).for_tenant("blocking_findings_24h"),
         Check::new(
             "datastore scopes this replica cannot serve yet (it is not admitting datastore traffic)",
             "/admin/storage",
@@ -229,25 +238,25 @@ pub(super) async fn attention_checks(
                         .count() as i64
                 })
                 .map_err(err),
-        ),
+        ).for_tenant("unresolved_credentials"),
         Check::new(
             "index build jobs failed in the last 24 hours",
             "/admin/build-jobs",
             Tone::Bad,
             table(|a| a.build_jobs_failed_24h),
-        ),
+        ).for_tenant("failed_builds_24h"),
         Check::new(
             "index build attempts still marked running after their lease expired",
             "/admin/storage",
             Tone::Warn,
             table(|a| a.build_attempts_lapsed),
-        ),
+        ).for_tenant("lapsed_build_attempts"),
         Check::new(
             "guarded commands with an unresolved outcome (in progress, or lost and to be inspected)",
             &format!("{}ops/command-recovery.md", super::DOCS_BASE),
             Tone::Warn,
             table(|a| a.commands_unresolved),
-        ),
+        ).for_tenant("unresolved_commands"),
     ];
     if state.config.console_auth_exposed() {
         checks.push(Check::new(
@@ -277,6 +286,23 @@ pub(super) async fn attention_checks(
         ));
     }
     checks
+}
+
+/// Counts from the same checks as Needs attention, without console identities,
+/// deployment settings, links, or source errors.
+pub(crate) async fn tenant_attention(
+    state: &AppState,
+    tenant: &str,
+) -> Vec<(&'static str, Option<i64>)> {
+    let (counts, providers) = tokio::join!(
+        reports_api::op_control_plane_counts(state, tenant),
+        crate::providers_api::op_list_providers(state, tenant)
+    );
+    attention_checks(state, tenant, &counts, &providers)
+        .await
+        .into_iter()
+        .filter_map(|c| Some((c.tenant_key?, c.observed.ok())))
+        .collect()
 }
 
 /// A stat tile that links to the page holding the detail.

@@ -9394,3 +9394,564 @@ async fn set_policy_combined_audit_reads_apply_collection_policy_before_paging()
     assert_eq!(native.status, 200);
     assert_eq!(native.body["collections"], json!(["private"]));
 }
+
+const OP_PATH: &str = "/mcp/operator";
+
+#[tokio::test]
+async fn operator_set_memory_requires_an_explicit_grant_and_durable_admission() {
+    let tenant = "operator-memory";
+    let state = AppState::new_with_mcp(
+        config(None, tenant, "operator-mem"),
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await
+    .unwrap();
+    let router = crate::rest::router(state.clone());
+    let file = crate::mcp_tool_sets::ToolSetsFile::parse(
+        br#"{"version":1,"sets":[{"tenant":"operator-memory","name":"operator","enabled":false}]}"#,
+    )
+    .unwrap();
+    let settings = McpSettings {
+        tool_sets_enabled: true,
+        tool_sets_file: Some(Arc::new(file)),
+        ..enabled()
+    };
+    assert!(crate::mcp_tool_sets::resolve_configured(&settings, tenant, "operator", true).is_err());
+    let read = token_with_sets(
+        tenant,
+        "alex",
+        &["mcp", "audit_read", "query"],
+        Some(&["operator"]),
+    );
+    let listing = rpc_on(&router, OP_PATH, &read, "tools/list", json!({})).await;
+    assert_eq!(listing.status, 200);
+    assert!(tool_names(&listing).is_empty());
+    let args = json!({"name":"status","arguments":{}});
+    let denied = rpc_on(&router, OP_PATH, &read, "tools/call", args.clone()).await;
+    assert_eq!(problem_slug(&denied.body["result"]), "scope-missing");
+    for (scopes, sets) in [
+        (vec!["mcp", "ops_read"], None),
+        (vec!["ops_read"], Some(vec!["operator"])),
+    ] {
+        let missing = token_with_sets(tenant, "alex", &scopes, sets.as_deref());
+        assert_eq!(
+            rpc_on(&router, OP_PATH, &missing, "tools/list", json!({}))
+                .await
+                .status,
+            403
+        );
+    }
+    let ops = token_with_sets(
+        tenant,
+        "alex",
+        &["mcp", "ops_read"],
+        Some(&["operator", "research", "audit"]),
+    );
+    for path in ["/mcp", "/mcp/audit"] {
+        assert!(tool_names(&rpc_on(&router, path, &ops, "tools/list", json!({})).await).is_empty());
+    }
+    let list = rpc_on(&router, OP_PATH, &ops, "tools/list", json!({})).await;
+    assert_eq!(
+        tool_names(&list),
+        [
+            "status",
+            "attention",
+            "list_work",
+            "report",
+            "explain_problem"
+        ]
+    );
+    for tool in list.body["result"]["tools"].as_array().unwrap() {
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    }
+    for (name, arguments) in [
+        ("status", json!({"tenant":"other"})),
+        ("status", json!({(OPS_MARKER):true})),
+        ("attention", json!({"body":true})),
+        ("list_work", json!({"kind":"runs","limit":101})),
+        ("list_work", json!({"kind":"approve"})),
+        ("report", json!({"kind":"traffic","window":"100y"})),
+        ("report", json!({"kind":"raw"})),
+        ("explain_problem", json!({"slug":null})),
+    ] {
+        let reply = rpc_on(
+            &router,
+            OP_PATH,
+            &ops,
+            "tools/call",
+            json!({"name":name,"arguments":arguments}),
+        )
+        .await;
+        assert_eq!(problem_slug(&reply.body["result"]), "invalid-input");
+        assert_ops_projection(&reply.body);
+    }
+    let refused = rpc_on(&router, OP_PATH, &ops, "tools/call", args).await;
+    assert_eq!(
+        problem_slug(&refused.body["result"]),
+        "mcp-audit-unavailable"
+    );
+    assert_eq!(
+        refused.body["result"]["structuredContent"]["executed"],
+        false
+    );
+    for name in ["approve", "revoke", "enroll", "rollback"] {
+        let write = rpc_on(
+            &router,
+            OP_PATH,
+            &ops,
+            "tools/call",
+            json!({"name":name,"arguments":{}}),
+        )
+        .await;
+        assert_eq!(write.body["error"]["code"], -32602);
+    }
+    let all = token_with_sets(
+        tenant,
+        "alex",
+        &["mcp", "query", "audit_read", "evidence_read", "ops_read"],
+        Some(&["research", "audit", "operator"]),
+    );
+    for (path, tools) in [
+        ("/mcp", crate::mcp_tool_sets::RESEARCH_TOOLS),
+        ("/mcp/audit", crate::mcp_tool_sets::AUDIT_TOOLS),
+    ] {
+        let listed = rpc_on(&router, path, &all, "tools/list", json!({})).await;
+        assert_eq!(tool_names(&listed), tools);
+    }
+}
+
+#[tokio::test]
+async fn operator_set_issue_is_management_only_on_both_transports() {
+    use munarium_proto::mmp::v1::admin_service_server::AdminService as _;
+    let state = AppState::new_with_mcp(broker_config(None, "ops-issue", "ops", 3600), enabled())
+        .await
+        .unwrap();
+    let router = crate::rest::router(state.clone());
+    let body=json!({"uid":"alex","scopes":["mcp","ops_read"],"mcp_sets":["operator"],"access_level":0,"ttl_secs":90}).to_string();
+    assert_eq!(issue_raw(&router, RW, body.clone()).await.0, 403);
+    let (code, data) = issue_raw(&router, MGMT, body.clone()).await;
+    assert_eq!(code, 200);
+    let token = data["token"].as_str().unwrap();
+    assert_ne!(issue_raw(&router, token, body.clone()).await.0, 200);
+    let svc = crate::grpc_platform::AdminSvc { state };
+    let request = |credential: &str| {
+        let mut req = grpc_issue_request(credential, 90);
+        req.get_mut().scopes = vec!["mcp".into(), "ops_read".into()];
+        req.get_mut().mcp_sets = vec!["operator".into()];
+        req
+    };
+    assert!(svc.issue_access_token(request(RW)).await.is_err());
+    let mut disabled = broker_config(None, "ops-issue", "disabled", 3600);
+    disabled.auth = AuthMode::Disabled;
+    let state = AppState::new_with_mcp(disabled, McpSettings::default())
+        .await
+        .unwrap();
+    let (code, problem) = issue_raw(&crate::rest::router(state.clone()), MGMT, body).await;
+    assert_eq!(code, 403);
+    assert!(problem["detail"]
+        .as_str()
+        .unwrap()
+        .contains("requested scope requires a management credential"));
+    let disabled = crate::grpc_platform::AdminSvc { state };
+    let error = disabled
+        .issue_access_token(request(MGMT))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::PermissionDenied);
+    assert!(error
+        .message()
+        .contains("requested scope requires a management credential"));
+    let issued = svc
+        .issue_access_token(request(MGMT))
+        .await
+        .unwrap()
+        .into_inner();
+    for raw in [token, &issued.token] {
+        let claims = munarium_access::verify(SECRET, raw).unwrap();
+        assert_eq!(claims.scopes, ["mcp", "ops_read"]);
+        assert_eq!(claims.mcp_sets.unwrap(), ["operator"]);
+        assert_eq!(claims.exp - claims.iat, 90);
+    }
+}
+
+const OPS_MARKER: &str = "fictional-question fictional-username fictional-secret";
+
+fn assert_ops_projection(value: &Value) {
+    let body = value.to_string();
+    assert!(body.len() <= 256 * 1024);
+    for part in OPS_MARKER.split_whitespace() {
+        assert!(
+            !body.contains(part),
+            "operations projection contained fixture text"
+        );
+    }
+}
+
+async fn seed_ops_records(pool: &sqlx::PgPool, tenant: &str) {
+    for statement in [
+        "INSERT INTO runbook_runs(tenant_id,id,runbook_ref,state,created_at)
+         VALUES ($1,'r1',$2,'awaiting_approval',now()),($1,'r2',$2,'failed',now()-interval '1 hour')",
+        "INSERT INTO index_build_jobs(tenant_id,job_id,kind,scope_kind,scope_id,requested_by,state,error)
+         VALUES ($1,'b1','backfill','collection',$2,$2,'failed',$2)",
+        "INSERT INTO command_receipts(tenant_id,key,operation,request_hash,state)
+         VALUES ($1,$2,$2,'fixture','unresolved')",
+        "INSERT INTO mcp_operations(tenant_id,uid,tool,key_id,expires_at,args_digest,invocation_id,state,deadline_at,problem_type)
+         VALUES ($1,$2,'ask','k',now()+interval '1 hour','digest',$2,'pending',now()-interval '1 minute',$2)",
+        "INSERT INTO interactions(tenant_id,id,uid,plane,method,request,response,status,latency_ms)
+         VALUES ($1,'i1',$2,'rest',$2,to_jsonb($2::text),to_jsonb($2::text),500,132417)",
+        "INSERT INTO inference_attempts(tenant_id,attempt_id,purpose,stage,provider_config,model,caller,estimate_units,outcome,reason)
+         VALUES ($1,'a1','serving','embed',$2,$2,$2,1,'failed',$2)",
+        "INSERT INTO sessions(tenant_id,id,uid,runbook_ref,access_level,compartments)
+         VALUES ($1,'s1',$2,$2,0,'{}')",
+    ] {
+        sqlx::query(statement).bind(tenant).bind(OPS_MARKER).execute(pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope,completion,hierarchy)
+        VALUES ($1,'s1',1,$2,$2,ARRAY[$2],$3,'[]',$4,$5)")
+        .bind(tenant).bind(OPS_MARKER).bind(json!([{"text":OPS_MARKER}])).bind(json!({"text":OPS_MARKER}))
+        .bind(json!({"profile":OPS_MARKER,"intent_explicit":true,"completeness_available":false,"conflicts_policy":"disclose",
+            "layers":[{"layer":OPS_MARKER,"role":"supporting","requirement":"optional","block":"refusal",
+            "refusal_code":OPS_MARKER,"supports_completeness":false,"elapsed_ms":3}]}))
+        .execute(pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn operator_set_pg_counts_policy_hidden_builds_without_naming_collections() {
+    let Some(url) = database() else {
+        return;
+    };
+    let tenant = format!("ops-totals-{}", uuid::Uuid::new_v4());
+    let settings = load_set_policy(json!({"version":1,"collections":[
+        {"tenant":tenant,"collection":"sealed-archive","sets":[]},
+        {"tenant":tenant,"collection":"open-archive","sets":["operator"]}
+    ]}))
+    .unwrap();
+    let state = AppState::new_with_mcp(
+        broker_config(Some(url), &tenant, "ops-totals", 3600),
+        settings,
+    )
+    .await
+    .unwrap();
+    let pool = state.pg_pool().unwrap();
+    for owner in [&tenant, &format!("{tenant}-elsewhere")] {
+        sqlx::query(
+            "INSERT INTO collections (tenant_id,id,name,shape_ref,access_level,compartments)
+             VALUES ($1,'sealed-id','sealed-archive','sample',0,'{}'),
+                    ($1,'open-id','open-archive','sample',0,'{}')",
+        )
+        .bind(owner)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO index_build_jobs(tenant_id,job_id,kind,scope_kind,scope_id,requested_by,state,updated_at)
+             VALUES ($1,'b1','backfill','collection','sealed-id',$2,'failed',now()),
+                    ($1,'b2','backfill','collection','open-id',$2,'failed',now())",
+        )
+        .bind(owner)
+        .bind(OPS_MARKER)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    let router = crate::rest::router(state);
+    let ops = token_with_sets(&tenant, "reader", &["mcp", "ops_read"], Some(&["operator"]));
+    for (name, args) in [
+        ("attention", json!({})),
+        ("list_work", json!({"kind":"builds"})),
+    ] {
+        let reply = rpc_on(
+            &router,
+            OP_PATH,
+            &ops,
+            "tools/call",
+            json!({"name":name,"arguments":args}),
+        )
+        .await;
+        assert_ops_projection(&reply.body);
+        for marker in ["sealed-archive", "sealed-id", "open-archive", "open-id"] {
+            assert!(!reply.body.to_string().contains(marker));
+        }
+        let items = reply.body["result"]["structuredContent"]["items"]
+            .as_array()
+            .unwrap();
+        if name == "attention" {
+            assert!(items
+                .iter()
+                .any(|v| v["check"] == "failed_builds_24h" && v["count"] == 2));
+        } else {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["state"], "failed");
+            assert_eq!(items[0]["count"], 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn operator_set_pg_pages_unknown_work_across_equal_times() {
+    let Some(url) = database() else {
+        return;
+    };
+    let tenant = format!("ops-ties-{}", uuid::Uuid::new_v4());
+    let state = AppState::new_with_mcp(
+        broker_config(Some(url), &tenant, "ops-ties", 3600),
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await
+    .unwrap();
+    let pool = state.pg_pool().unwrap();
+    sqlx::query(
+        "INSERT INTO command_receipts(tenant_id,key,operation,request_hash,state,created_at)
+         VALUES ($1,'a',$2,'fixture','unresolved','2026-01-02'),
+                ($1,'b',$2,'fixture','unresolved','2026-01-02'),
+                ($1,'c',$2,'fixture','unresolved','2026-01-01')",
+    )
+    .bind(&tenant)
+    .bind(OPS_MARKER)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO mcp_operations(tenant_id,uid,tool,key_id,expires_at,args_digest,invocation_id,state,deadline_at,created_at)
+         SELECT $1,$2,'ask',k,now()+interval '1 hour','digest',k,status,now()+delta,'2026-01-02'
+         FROM (VALUES ('a','unknown',interval '-1 minute'),('b','pending',interval '-1 minute'),
+                      ('c','pending',interval '1 hour')) AS fixtures(k,status,delta)",
+    )
+    .bind(&tenant)
+    .bind(OPS_MARKER)
+    .execute(pool)
+    .await
+    .unwrap();
+    let router = crate::rest::router(state);
+    let ops = token_with_sets(&tenant, "reader", &["mcp", "ops_read"], Some(&["operator"]));
+    let mut args = json!({"kind":"unknown","limit":1});
+    for (label, count, more) in [
+        ("unresolved", 2, true),
+        ("unknown", 2, true),
+        ("unresolved", 1, false),
+    ] {
+        let reply = rpc_on(
+            &router,
+            OP_PATH,
+            &ops,
+            "tools/call",
+            json!({"name":"list_work","arguments":args}),
+        )
+        .await;
+        assert_ops_projection(&reply.body);
+        let page = &reply.body["result"]["structuredContent"];
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["state"], label);
+        assert_eq!(page["items"][0]["count"], count);
+        assert_eq!(page["next_cursor"].is_string(), more);
+        args["cursor"] = page["next_cursor"].clone();
+    }
+}
+
+#[tokio::test]
+async fn operator_set_pg_projects_only_tenant_counts_and_times() {
+    let Some(url) = database() else {
+        return;
+    };
+    let tenant = format!("ops-{}", uuid::Uuid::new_v4());
+    let state = AppState::new_with_mcp(
+        broker_config(Some(url), &tenant, "ops", 3600),
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await
+    .unwrap();
+    let pool = state.pg_pool().unwrap();
+    seed_ops_records(pool, &tenant).await;
+    seed_ops_records(pool, &format!("{tenant}-elsewhere")).await;
+    let router = crate::rest::router(state.clone());
+    let (code,data)=issue_raw(&router,MGMT,json!({"uid":OPS_MARKER,"scopes":["mcp","ops_read"],"mcp_sets":["operator"],"access_level":0,"ttl_secs":300}).to_string()).await;
+    assert_eq!(code, 200);
+    let ops = data["token"].as_str().unwrap();
+    let claims = munarium_access::verify(SECRET, ops).unwrap();
+    let expired = aged(&claims, 31);
+    let status_call = json!({"name":"status","arguments":{}});
+    assert!(matches!(
+        munarium_access::verify(SECRET, &expired),
+        Err(munarium_access::AccessError::Expired)
+    ));
+    let refused = rpc_on(
+        &router,
+        OP_PATH,
+        &expired,
+        "tools/call",
+        status_call.clone(),
+    )
+    .await;
+    assert_eq!(refused.status, 401);
+    assert!(refused.body["type"]
+        .as_str()
+        .unwrap()
+        .ends_with("/token-expired"));
+    let call = |name: &str, args: Value| {
+        let params = json!({"name":name,"arguments":args});
+        let router = router.clone();
+        async move {
+            let reply = rpc_on(&router, OP_PATH, ops, "tools/call", params).await;
+            assert_eq!(reply.status, 200);
+            assert_ops_projection(&reply.body);
+            assert_eq!(reply.body["result"]["isError"], false);
+            reply.body["result"]["structuredContent"].clone()
+        }
+    };
+    let status = call("status", json!({})).await;
+    assert_eq!(status["server"]["state"], "ready");
+    assert_eq!(status["matrix"]["state"], "not_configured");
+    assert_eq!(status["inference"]["state"], "not_configured");
+    // The configuration record cannot be parsed. No network request is made.
+    sqlx::query("INSERT INTO provider_configs(tenant_id,name,yaml) VALUES ($1,$2,$2)")
+        .bind(&tenant)
+        .bind(OPS_MARKER)
+        .execute(pool)
+        .await
+        .unwrap();
+    let incomplete = call("status", json!({})).await;
+    assert_eq!(incomplete["inference"]["state"], "unknown");
+    assert_eq!(incomplete["inference"]["unknown"], 1);
+    let attention = call("attention", json!({})).await;
+    for key in [
+        "runs_awaiting_approval",
+        "failed_builds_24h",
+        "unresolved_commands",
+    ] {
+        assert!(attention["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["check"] == key && item["count"] == 1));
+    }
+    let page = call("list_work", json!({"kind":"runs","limit":1})).await;
+    assert_eq!(
+        page["items"],
+        json!([{"at":page["items"][0]["at"],"state":"awaiting_approval","count":1}])
+    );
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let second = call("list_work", json!({"kind":"runs","cursor":cursor})).await;
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["items"][0]["state"], "failed");
+    assert!(second["next_cursor"].is_null());
+    for caller in [
+        ops,
+        &token_with_sets(&tenant, "bob", &["mcp", "ops_read"], Some(&["operator"])),
+    ] {
+        let kind = if caller == ops { "builds" } else { "runs" };
+        let refused = rpc_on(
+            &router,
+            OP_PATH,
+            caller,
+            "tools/call",
+            json!({"name":"list_work","arguments":{"kind":kind,"cursor":cursor}}),
+        )
+        .await;
+        assert_eq!(problem_slug(&refused.body["result"]), "invalid-input");
+        assert_ops_projection(&refused.body);
+    }
+    let builds = call("list_work", json!({"kind":"builds"})).await;
+    assert_eq!(builds["items"].as_array().unwrap().len(), 1);
+    assert_eq!(builds["items"][0]["state"], "failed");
+    let pending = call("list_work", json!({"kind":"unknown"})).await;
+    assert_eq!(pending["items"].as_array().unwrap().len(), 2);
+    for (kind, key) in [
+        ("traffic", "errors_5xx"),
+        ("inference", "attempts"),
+        ("evidence", "refusals"),
+    ] {
+        let report = call("report", json!({"kind":kind,"window":"1h"})).await;
+        assert_eq!(report["state"], "observed", "{kind}");
+        assert_eq!(
+            report["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row[key].as_i64().unwrap())
+                .sum::<i64>(),
+            1,
+            "{kind}"
+        );
+    }
+    // Refused cursor requests are also recorded as errors. Identify the
+    // fixture by its unique elapsed time and count only that endpoint.
+    let endpoint = call("report", json!({"kind":"endpoints","window":"1h"})).await;
+    let rows: Vec<_> = endpoint["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["avg_ms"] == 132417.0)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["requests"], 1);
+    assert_eq!(rows[0]["errors"], 1);
+    let problem = call("explain_problem", json!({"slug":"storage-error"})).await;
+    assert_eq!(problem["explanation"], "backend failure.");
+    assert_eq!(
+        call("explain_problem", json!({"slug":OPS_MARKER})).await,
+        json!({"state":"unknown"})
+    );
+    let recorded: i64=sqlx::query_scalar("SELECT count(DISTINCT tool) FROM mcp_invocations WHERE tenant_id=$1 AND tool_set='operator' AND outcome='completed' AND dispatched_at IS NOT NULL")
+        .bind(&tenant).fetch_one(pool).await.unwrap();
+    assert_eq!(recorded, 5);
+    for enabled in [false, true] {
+        crate::mcp_tool_sets::set_builtin_enabled(
+            &state,
+            &tenant,
+            "operator",
+            enabled,
+            "manager",
+            Some("review"),
+        )
+        .await
+        .unwrap();
+        let listing = rpc_on(&router, OP_PATH, ops, "tools/list", json!({})).await;
+        assert_eq!(listing.status, if enabled { 200 } else { 404 });
+    }
+    crate::reports_api::op_revoke_token(&state, &tenant, claims.jti.clone())
+        .await
+        .unwrap();
+    let revoked = rpc_on(&router, OP_PATH, ops, "tools/call", status_call.clone()).await;
+    assert_eq!(revoked.status, 401);
+    assert!(revoked.body["type"]
+        .as_str()
+        .unwrap()
+        .ends_with("/token-revoked"));
+
+    // Admission itself must fail closed on a database outage. A source lost
+    // after admission must never be mistaken for an empty or healthy source.
+    let live = token_with_sets(&tenant, "alex", &["mcp", "ops_read"], Some(&["operator"]));
+    let access = munarium_access::AccessCtx::from(munarium_access::verify(SECRET, &live).unwrap());
+    pool.close().await;
+    let denied = rpc_on(&router, OP_PATH, &live, "tools/call", status_call).await;
+    assert!(denied.status >= 500);
+    for (tool, args) in [
+        ("status", json!({})),
+        ("attention", json!({})),
+        ("report", json!({"kind":"traffic"})),
+        ("list_work", json!({"kind":"runs"})),
+    ] {
+        let projection =
+            crate::mcp_operator::read(&state, &access, tool, args.as_object().unwrap())
+                .await
+                .unwrap();
+        assert_ops_projection(&projection);
+        if tool == "status" {
+            for key in ["server", "replicas", "inference"] {
+                assert_eq!(projection[key]["state"], "unknown");
+            }
+        } else {
+            assert_eq!(projection["state"], "unknown");
+        }
+    }
+}

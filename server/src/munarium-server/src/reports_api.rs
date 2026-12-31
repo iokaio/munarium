@@ -935,7 +935,7 @@ pub async fn op_collection_ops(
 
 /// window=1h|24h|7d|30d → (seconds, bucket_seconds). The bucket widths keep
 /// every window at 60–120 points — enough for a chart, bounded for a query.
-fn parse_window(window: &str) -> Result<(i64, i64)> {
+pub(crate) fn parse_window(window: &str) -> Result<(i64, i64)> {
     match window {
         "1h" => Ok((3_600, 60)),
         "24h" => Ok((86_400, 900)),

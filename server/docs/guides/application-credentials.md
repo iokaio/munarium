@@ -45,8 +45,8 @@ with the same JSON body. Use a static `mgmt` bearer and the operator UID in
 `X-Munarium-Uid` or `munarium-uid`. The credential determines the tenant.
 Only a management credential can grant [audit access](../ops/mcp.md#give-an-auditor-access)
 to a named person. Application registration and key exchange both reject
-`audit_read` and any other scope reserved for named people, even when the
-request also includes ordinary scopes.
+`audit_read`, `ops_read` and any other scope reserved for named people,
+even when the request also includes ordinary scopes.
 The management role itself cannot read evidence. All deadlines and token
 lifetimes below are in seconds, with absolute times measured from the Unix epoch.
 

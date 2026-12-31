@@ -108,6 +108,13 @@ can select a user to represent. The capability claims have this shape.
   otherwise a low-clearance service could mint high-clearance evidence that
   every later reader would trust.
 
+  **`ops_read`** allows read-only operational summaries for one tenant.
+  Only management can issue it, to a named holder with an expiry. It
+  implies no other scope and no other scope grants it. The
+  [operator set](ops/mcp.md#give-an-operations-assistant-access) also
+  requires `mcp` and the set grant. Native management reports and operator
+  actions still require their own authority.
+
   **`audit_read`** allows tenant activity reads and the
   [answer trace](api/rest.md#answer-trace). Issue it only to a named auditor
   with an expiry. No static data role or other scope includes it. The MCP

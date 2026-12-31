@@ -82,10 +82,12 @@ pub const SCOPE_EVIDENCE_CODE: &str = "evidence_code";
 pub const SCOPE_CAPABILITIES_READ: &str = "capabilities_read";
 /// Read tenant activity and clearance-filtered answer traces.
 pub const SCOPE_AUDIT_READ: &str = "audit_read";
+/// Read one tenant's operational state without access to content.
+pub const SCOPE_OPS_READ: &str = "ops_read";
 
 /// Management may issue these scopes only to named people. Add future
 /// person-only scopes here as well as in KNOWN_SCOPES.
-pub const NAMED_PERSON_SCOPES: &[&str] = &[SCOPE_AUDIT_READ];
+pub const NAMED_PERSON_SCOPES: &[&str] = &[SCOPE_AUDIT_READ, SCOPE_OPS_READ];
 
 /// Does any requested scope require management issuance to a named person?
 pub fn requires_named_person(scopes: &[String]) -> bool {
@@ -106,6 +108,7 @@ pub const KNOWN_SCOPES: &[&str] = &[
     SCOPE_EVIDENCE_CODE,
     SCOPE_CAPABILITIES_READ,
     SCOPE_AUDIT_READ,
+    SCOPE_OPS_READ,
 ];
 /// The built-in MCP tool set served at `POST /mcp` and granted when `mcp_sets`
 /// is absent, null, or empty.
@@ -779,8 +782,67 @@ mod tests {
     }
 
     #[test]
+    fn ops_read_is_independent_and_requires_a_named_holder_and_expiry() {
+        let mint = |uid: &str, tenant: &str, ttl| {
+            issue(
+                SECRET,
+                uid,
+                tenant,
+                0,
+                vec![],
+                vec!["ops_read".into()],
+                None,
+                ttl,
+                "ops-test".into(),
+            )
+        };
+        let (_, claims) = mint("alex", "north", 120).unwrap();
+        assert_eq!(claims.exp - claims.iat, 120);
+        let ctx = AccessCtx::from(claims);
+        assert!(ctx.has_scope("ops_read"));
+        assert!(!AccessCtx::unrestricted("alex", "north").has_scope("ops_read"));
+        for scope in KNOWN_SCOPES {
+            if *scope != "ops_read" {
+                assert!(!ctx.has_scope(scope));
+                let (_, other) = issue(
+                    SECRET,
+                    "alex",
+                    "north",
+                    0,
+                    vec![],
+                    vec![(*scope).into()],
+                    None,
+                    60,
+                    "other".into(),
+                )
+                .unwrap();
+                assert!(!AccessCtx::from(other).has_scope("ops_read"), "{scope}");
+            }
+        }
+        for uid in ["", " ", "anonymous"] {
+            assert!(mint(uid, "north", 120).is_err());
+        }
+        assert!(mint("alex", "", 120).is_err());
+        assert!(issue(
+            SECRET,
+            "alex",
+            "north",
+            0,
+            vec![],
+            vec!["ops_read".into()],
+            None,
+            60,
+            String::new()
+        )
+        .is_err());
+        // The issuer clamps every lifetime to at least one second.
+        let (_, shortest) = mint("alex", "north", 0).unwrap();
+        assert_eq!(shortest.exp - shortest.iat, 1);
+    }
+
+    #[test]
     fn later_tool_set_scopes_remain_refused_at_issue() {
-        for deferred in ["memory_read", "memory_write", "ops_read"] {
+        for deferred in ["memory_read", "memory_write"] {
             assert!(
                 issue(
                     SECRET,

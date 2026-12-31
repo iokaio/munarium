@@ -15,10 +15,11 @@ were checked against the linked files. Everything under "Proposal" is new.
 
 ## Summary
 
-- **Server has separate research and audit sets.** The default endpoint
-  keeps its six tools. Named auditors can inspect activity and answer traces
-  through the audit set. Governed memory, curation and operations remain
-  native API or console tasks.
+- **Server has separate research, audit and operator sets.** The default
+  endpoint keeps its six tools. Named auditors can inspect activity and
+  answer traces. Operations assistants can read status and tenant counts.
+  Governed memory, curation and operator actions remain native API or
+  console tasks.
 - **Matrix has its own MCP endpoint** with one tool per reviewed query. It
   uses an older protocol revision than Server and its listing has no size
   bound.
@@ -421,12 +422,17 @@ with a named, expiring credential. Management report routes remain separate.
 
 **Size.** M. Priority 2.
 
-### `operator` (new, read-only)
+### `operator` (read-only)
 
 **Purpose.** Let an operations assistant report status and explain
 failures.
 
-**Today.** Status is in the console and in management reports.
+Use the [operator set](../../server/docs/ops/mcp.md#give-an-operations-assistant-access)
+at `POST /mcp/operator`. Issue a short-lived credential to a named holder
+with `mcp`, `ops_read` and an explicit `operator` set grant. Only a management
+credential can issue it. The tools return operational states, counts, times
+and public problem descriptions. They omit user and source text. An
+unreadable source reports `unknown`.
 
 | Tool | Contract | Kind | Scope | Maps to |
 |---|---|---|---|---|

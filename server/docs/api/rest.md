@@ -125,6 +125,11 @@ distinct set names. Absent or empty means `research` for MCP. The token listing
 includes `mcp_sets` when the issuance audit records a nonempty claim.
 See [MCP tool sets](../ops/mcp.md#tool-sets).
 
+Only management may issue `ops_read` to a named holder. Combine it with
+`mcp` and `"mcp_sets":["operator"]` for [operational summaries](../ops/mcp.md#give-an-operations-assistant-access).
+It grants no access to native management reports or actions. The gRPC
+`AdminService` accepts the same scope and set names.
+
 OIDC is deliberately **not** implemented: user authentication belongs to the
 enterprise API-management layer in front of munarium-server — the full rationale
 and division of responsibilities is [../security-posture.md](../security-posture.md).

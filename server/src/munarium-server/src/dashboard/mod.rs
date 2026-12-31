@@ -59,6 +59,7 @@ mod matrix;
 mod mcp;
 mod mcp_tool_sets;
 mod monitoring;
+pub(crate) use monitoring::tenant_attention;
 mod operators;
 #[cfg(test)]
 mod page_harness;
@@ -4958,6 +4959,8 @@ mod tests {
         let state = state(static_auth()).await;
         let secret = state.config.token_secret.as_ref().unwrap();
         let csrf = csrf_for(&state, "m");
+        let page = body_string(get(&state, "/admin/tokens/issue", Some("m"), false).await).await;
+        assert!(page.contains(r#"name="scope_ops_read" value="1">"#));
         for scope in munarium_access::KNOWN_SCOPES {
             let review_url = format!(
                 "/admin/tokens/issue?review=1&uid=alice&access_level=2&scope_{scope}=1&compartments=finance%2Clegal&runbook_refs=handbook&ttl_secs=60"

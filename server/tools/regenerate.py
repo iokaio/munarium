@@ -131,6 +131,7 @@ def snapshot(root, work, steps):
                     "server/runbooks",
                     "server/proto",
                     "server/contract",
+                    "server/docs/api/errors.md",
                 ],
                 cwd=root,
             )

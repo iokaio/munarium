@@ -139,6 +139,15 @@ impl UnavailableReason {
     }
 }
 
+pub(crate) const OPERATOR: &str = "operator";
+pub(crate) const OPERATOR_TOOLS: &[&str] = &[
+    "status",
+    "attention",
+    "list_work",
+    "report",
+    "explain_problem",
+];
+
 pub(crate) const AUDIT: &str = "audit";
 pub(crate) const AUDIT_TOOLS: &[&str] = &[
     "audit_search",
@@ -153,7 +162,18 @@ pub(crate) fn builtin(name: &str) -> Option<ResolvedToolSet> {
     match name {
         DEFAULT_MCP_SET => Some(research_builtin()),
         AUDIT => Some(audit_builtin()),
+        OPERATOR => Some(operator_builtin()),
         _ => None,
+    }
+}
+
+pub(crate) fn operator_builtin() -> ResolvedToolSet {
+    ResolvedToolSet {
+        name: OPERATOR.into(),
+        version: 1,
+        source: ToolSetSource::Builtin,
+        policy: None,
+        tools: OPERATOR_TOOLS.to_vec(),
     }
 }
 
@@ -220,7 +240,7 @@ pub(crate) fn resolve_configured(
         return Err(UnavailableReason::ResearchAlias);
     }
 
-    if name == AUDIT && settings.tool_sets_enabled {
+    if matches!(name, AUDIT | OPERATOR) && settings.tool_sets_enabled {
         if matches!(
             settings
                 .tool_sets_file
@@ -976,7 +996,7 @@ async fn retire_operator_set_pg(
 }
 
 /// Enable or disable a compiled built-in tool set for one tenant (in 1.7.0-A2,
-/// `research` and `audit`). Records an audited action row in the same transaction.
+/// `research`, `audit` and `operator`). Records an audited action row in the same transaction.
 #[allow(dead_code)]
 pub(crate) async fn set_builtin_enabled(
     state: &crate::state::AppState,
@@ -1225,6 +1245,7 @@ pub(crate) struct OperatorToolSetRecord {
 pub(crate) struct TenantToolSetsSnapshot {
     pub research_enabled: bool,
     pub audit_enabled: bool,
+    pub operator_enabled: bool,
     pub operator_sets: Vec<OperatorToolSetRecord>,
 }
 
@@ -1365,6 +1386,7 @@ pub(crate) async fn load_tenant_snapshot(
             return Ok(TenantToolSetsSnapshot {
                 research_enabled,
                 audit_enabled,
+                operator_enabled: enabled(OPERATOR),
                 operator_sets,
             });
         }
@@ -1418,6 +1440,7 @@ pub(crate) async fn load_tenant_snapshot(
     Ok(TenantToolSetsSnapshot {
         research_enabled,
         audit_enabled,
+        operator_enabled: enabled(OPERATOR),
         operator_sets,
     })
 }
