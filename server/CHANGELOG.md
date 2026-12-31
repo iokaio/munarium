@@ -5,6 +5,22 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
+## 1.7.1 (unreleased)
+
+- Server validates tokens with `jsonwebtoken` 10.4.0, which refuses a
+  wrongly typed `exp` or `nbf`
+  ([GHSA-h395-gr6q-cpjc](https://github.com/advisories/GHSA-h395-gr6q-cpjc)).
+  It was 9.3.1. Signatures are still made and verified with `ring`. The
+  accepted algorithms, issuer, audience, key selection and clock tolerance
+  are unchanged.
+- **Behavior change:** the console refuses a forwarded ID token whose `nbf`
+  is `null`. `exp` remains required. `nbf` remains optional, because
+  several identity providers omit it, and must be a number when present.
+  [Time claims](docs/guides/console-proxy-sign-on.md#enable-sessions-and-map-operators)
+- The error for a refused capability token names the kind of problem, such as
+  `bad signature` or `malformed`. It no longer repeats the JSON parser's
+  message, which could quote a claim value.
+
 ## 1.7.0 (unreleased)
 
 - Evidence row pages preserve sealed NULL as JSON `null`, empty text as `""`,

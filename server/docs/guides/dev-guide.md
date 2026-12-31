@@ -2198,7 +2198,7 @@ not an accident:
 
 - **`munarium-proto`** depends only on prost, prost-types, and tonic. It is
   the wire, and the wire is not allowed to know the domain.
-- **`munarium-access`** depends only on `jsonwebtoken`, serde, and thiserror
+- **`munarium-access`** depends only on `jsonwebtoken`, `ring`, `base64`, serde, and thiserror
   because token mechanics are pure logic. They are testable with nothing else in the
   room.
 - **`munarium-runbooks`** depends only on serde, serde_json, and
@@ -5563,8 +5563,8 @@ in three comments, each sitting on the dependency it governs:
 > `# grpc (rustls only; zero openssl anywhere in the workspace)` (:35, on
 > tonic)
 >
-> `# capability tokens (rustls-compatible; pulls ring, never
-> openssl)` (:53, on jsonwebtoken)
+> `# capability tokens (M7) and forwarded ID tokens. No backend feature:
+> munarium-access supplies the signature code from ring` (on jsonwebtoken)
 >
 > `# http client (rustls only)` (:66, on reqwest)
 
@@ -5754,7 +5754,9 @@ PS> Get-Content Cargo.lock | Select-String '^name = "(ring|aws-lc-rs|aws-lc-sys)
 
 One crypto backend serves everything. Tonic's TLS, sqlx's `tls-rustls`, both
 reqwest lines, and jsonwebtoken's signatures all resolve to that single
-`ring 0.17.14`.
+`ring 0.17.14`. `jsonwebtoken` 10 carries no signature code of its own, so
+`munarium-access` installs a small provider built on `ring`
+(`token_crypto.rs`) before any token is signed or verified.
 
 ### deny.toml, section by section
 

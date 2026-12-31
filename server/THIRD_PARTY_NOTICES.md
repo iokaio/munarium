@@ -1,6 +1,6 @@
 # Third-party notices — Munarium Server
 
-Generated 2026-12-08 by `tools/third_party_notices.py` from: `./Cargo.lock` via `cargo metadata` (x86_64-unknown-linux-musl).
+Generated 2026-12-31 by `tools/third_party_notices.py` from: `./Cargo.lock` via `cargo metadata` (x86_64-unknown-linux-musl).
 Runtime dependencies only. Each component is governed by its own license, which takes
 precedence for that component; the texts and copyright statements below are reproduced
 from the components' own license files. Reviewed by: _(name, date)_.
@@ -212,7 +212,7 @@ from the components' own license files. Reviewed by: _(name, date)_.
 | itertools | 0.15.0 | MIT OR Apache-2.0 | https://github.com/rust-itertools/itertools |
 | itoa | 1.0.18 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
 | jsonschema | 0.26.2 | MIT | https://github.com/Stranger6667/jsonschema |
-| jsonwebtoken | 9.3.1 | MIT | https://github.com/Keats/jsonwebtoken |
+| jsonwebtoken | 10.4.0 | MIT | https://github.com/Keats/jsonwebtoken |
 | lazy_static | 1.5.0 | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/lazy-static.rs |
 | levenshtein_automata | 0.2.1 | MIT | https://github.com/tantivy-search/levenshtein-automata |
 | libc | 0.2.189 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |
@@ -611,7 +611,7 @@ From each component's own license file, where one carries them.
 - **itertools 0.12.1**: Copyright (c) 2015
 - **itertools 0.14.0**: Copyright (c) 2015
 - **itertools 0.15.0**: Copyright (c) 2015
-- **jsonwebtoken 9.3.1**: Copyright (c) 2015 Vincent Prouillet
+- **jsonwebtoken 10.4.0**: Copyright (c) 2015 Vincent Prouillet
 - **lazy_static 1.5.0**: Copyright (c) 2010 The Rust Project Developers
 - **levenshtein_automata 0.2.1**: Copyright (c) 2018 Paul Masurel
 - **libc 0.2.189**: Copyright (c) The Rust Project Developers
@@ -1440,7 +1440,7 @@ Apache License
 
 ### Text 1673fc9bcd58 — 33 component(s)
 
-Used by: aho-corasick 1.1.5 (LICENSE-MIT), arraydeque 0.5.1 (LICENSE), base64 0.22.1 (LICENSE-MIT), byteorder 1.5.0 (LICENSE-MIT), calamine 0.39.0 (LICENSE-MIT.md), crossbeam-channel 0.5.16 (LICENSE-MIT), crossbeam-deque 0.8.7 (LICENSE-MIT), crossbeam-epoch 0.9.20 (LICENSE-MIT), crossbeam-queue 0.3.13 (LICENSE-MIT), crossbeam-utils 0.8.22 (LICENSE-MIT), crunchy 0.2.4 (LICENSE), data-encoding 2.11.1 (LICENSE), encoding_rs_io 0.1.8 (LICENSE-MIT), generic-array 0.14.7 (LICENSE), hyper-timeout 0.5.2 (LICENSE-MIT), jsonwebtoken 9.3.1 (LICENSE), lz4_flex 0.11.6 (LICENSE), memchr 2.8.3 (LICENSE-MIT), nix 0.31.3 (LICENSE), nu-ansi-term 0.50.3 (LICENSE), pem 3.0.6 (LICENSE.md), pgvector 0.4.2 (LICENSE-MIT), quick-xml 0.41.0 (LICENSE-MIT.md), quick-xml 0.42.0 (LICENSE-MIT.md), same-file 1.0.6 (LICENSE-MIT), spin 0.10.1 (LICENSE), spin 0.9.9 (LICENSE), tantivy-fst 0.5.0 (LICENSE-MIT), typenum 1.20.1 (LICENSE-MIT), utf8-ranges 1.0.5 (LICENSE-MIT), walkdir 2.5.0 (LICENSE-MIT), weezl 0.1.12 (LICENSE-MIT), zip 9.8.0 (LICENSE)
+Used by: aho-corasick 1.1.5 (LICENSE-MIT), arraydeque 0.5.1 (LICENSE), base64 0.22.1 (LICENSE-MIT), byteorder 1.5.0 (LICENSE-MIT), calamine 0.39.0 (LICENSE-MIT.md), crossbeam-channel 0.5.16 (LICENSE-MIT), crossbeam-deque 0.8.7 (LICENSE-MIT), crossbeam-epoch 0.9.20 (LICENSE-MIT), crossbeam-queue 0.3.13 (LICENSE-MIT), crossbeam-utils 0.8.22 (LICENSE-MIT), crunchy 0.2.4 (LICENSE), data-encoding 2.11.1 (LICENSE), encoding_rs_io 0.1.8 (LICENSE-MIT), generic-array 0.14.7 (LICENSE), hyper-timeout 0.5.2 (LICENSE-MIT), jsonwebtoken 10.4.0 (LICENSE), lz4_flex 0.11.6 (LICENSE), memchr 2.8.3 (LICENSE-MIT), nix 0.31.3 (LICENSE), nu-ansi-term 0.50.3 (LICENSE), pem 3.0.6 (LICENSE.md), pgvector 0.4.2 (LICENSE-MIT), quick-xml 0.41.0 (LICENSE-MIT.md), quick-xml 0.42.0 (LICENSE-MIT.md), same-file 1.0.6 (LICENSE-MIT), spin 0.10.1 (LICENSE), spin 0.9.9 (LICENSE), tantivy-fst 0.5.0 (LICENSE-MIT), typenum 1.20.1 (LICENSE-MIT), utf8-ranges 1.0.5 (LICENSE-MIT), walkdir 2.5.0 (LICENSE-MIT), weezl 0.1.12 (LICENSE-MIT), zip 9.8.0 (LICENSE)
 
 ```text
 The MIT License (MIT)

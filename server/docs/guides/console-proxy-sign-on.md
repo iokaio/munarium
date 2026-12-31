@@ -75,6 +75,10 @@ Server retries the key-set fetch for an unfamiliar key ID (`kid`) at most
 once every 60 seconds. During rotation, publish the old and new keys
 together for more than a minute so Server has time to pick up the new key.
 
+The ID token must carry a numeric `exp`. It may omit `nbf`, but an `nbf`
+that is present must be a number. Server allows 60 seconds of clock
+difference for both.
+
 ## Proxy and Server both serve HTTPS
 
 Send the console's public traffic through oauth2-proxy. Set

@@ -27,8 +27,12 @@
     )
 )]
 
-use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::errors::{Error as TokenError, ErrorKind};
+use jsonwebtoken::{encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
+
+pub mod signed_token;
+pub mod token_crypto;
 
 /// Scope required for the session/turn data plane.
 pub const SCOPE_QUERY: &str = "query";
@@ -307,25 +311,46 @@ impl AccessCtx {
 /// Sign a claim set. The caller owns jti/iat/exp; `issue` is the convenience
 /// that stamps them.
 pub fn mint(secret: &[u8], claims: &AccessClaims) -> Result<String, AccessError> {
+    if !token_crypto::ready() {
+        return Err(no_provider());
+    }
     encode(
         &Header::new(Algorithm::HS256),
         claims,
         &EncodingKey::from_secret(secret),
     )
-    .map_err(|e| AccessError::Invalid(e.to_string()))
+    .map_err(|e| refusal(&e))
 }
 
 /// Verify signature + expiry (30 s leeway) and return the claims.
 pub fn verify(secret: &[u8], token: &str) -> Result<AccessClaims, AccessError> {
+    if !token_crypto::ready() {
+        return Err(no_provider());
+    }
     let mut validation = Validation::new(Algorithm::HS256);
     validation.leeway = LEEWAY_SECS;
     validation.set_required_spec_claims(&["exp"]);
-    decode::<AccessClaims>(token, &DecodingKey::from_secret(secret), &validation)
-        .map(|data| data.claims)
-        .map_err(|e| match e.kind() {
-            jsonwebtoken::errors::ErrorKind::ExpiredSignature => AccessError::Expired,
-            _ => AccessError::Invalid(e.to_string()),
-        })
+    signed_token::SignedToken::parse(token)
+        .ok_or_else(|| AccessError::Invalid("malformed".into()))?
+        .claims(&DecodingKey::from_secret(secret), validation)
+        .map_err(|e| refusal(&e))
+}
+
+fn no_provider() -> AccessError {
+    AccessError::Invalid("token signatures are unavailable in this process".into())
+}
+
+/// The library's error text can quote the token, so only its kind is used.
+fn refusal(error: &TokenError) -> AccessError {
+    let reason = match error.kind() {
+        ErrorKind::ExpiredSignature => return AccessError::Expired,
+        ErrorKind::InvalidSignature => "bad signature",
+        ErrorKind::InvalidAlgorithm => "unsupported algorithm",
+        ErrorKind::MissingRequiredClaim(_) => "missing claim",
+        ErrorKind::InvalidAudience => "wrong audience",
+        _ => "malformed",
+    };
+    AccessError::Invalid(reason.into())
 }
 
 /// Mint a token now: clamps ttl to [1, MAX_TTL_SECS], stamps iat/exp, and
@@ -409,6 +434,9 @@ pub fn issue_with_mcp_sets(
     let token = mint(secret, &claims)?;
     Ok((token, claims))
 }
+
+#[cfg(test)]
+mod token_table_tests;
 
 #[cfg(test)]
 mod tests {
@@ -658,6 +686,7 @@ mod tests {
     }
 
     fn sign_raw_claims(value: &serde_json::Value) -> String {
+        assert!(token_crypto::ready());
         encode(
             &Header::new(Algorithm::HS256),
             value,
@@ -786,7 +815,7 @@ mod tests {
         let mut legacy_validation = Validation::new(Algorithm::HS256);
         legacy_validation.leeway = LEEWAY_SECS;
         legacy_validation.set_required_spec_claims(&["exp"]);
-        let legacy_decoded = decode::<LegacyClaims16>(
+        let legacy_decoded = jsonwebtoken::decode::<LegacyClaims16>(
             &listed_tok,
             &DecodingKey::from_secret(SECRET),
             &legacy_validation,

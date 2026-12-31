@@ -5,7 +5,8 @@ use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyOperations, PublicKeyUse,
 };
-use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use munarium_access::signed_token::{names_unknown_algorithm, SignedToken};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -198,7 +199,7 @@ impl Verifier {
             }
         };
         let keys: JwkSet = self.fetch(url.clone()).await?;
-        if !(1..=64).contains(&keys.keys.len()) {
+        if !(1..=64).contains(&keys.keys.len()) || keys.keys.iter().any(names_unknown_algorithm) {
             return Err(Refusal::KeysUnavailable);
         }
         if self.jwks_url.is_none() {
@@ -249,31 +250,34 @@ impl Verifier {
         if token.len() > MAX_TOKEN {
             return Err(Refusal::Invalid);
         }
-        let hdr = decode_header(token).map_err(|_| Refusal::Invalid)?;
-        if matches!(
-            hdr.alg,
-            Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512
-        ) {
+        if !munarium_access::token_crypto::ready() {
+            tracing::error!("another token signature provider is installed in this process");
+            return Err(Refusal::KeysUnavailable);
+        }
+        let token = SignedToken::parse(token).ok_or(Refusal::Invalid)?;
+        let alg = token.algorithm();
+        if matches!(alg, Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512) {
             return Err(Refusal::Invalid);
         }
-        let kid = hdr
-            .kid
-            .as_deref()
+        let kid = token
+            .key_id()
             .filter(|kid| !kid.is_empty())
             .ok_or(Refusal::Invalid)?;
-        let key = self.key(kid, hdr.alg).await?;
-        let mut validation = Validation::new(hdr.alg);
+        let key = self.key(kid, alg).await?;
+        let mut validation = Validation::new(alg);
         validation.set_issuer(&[&self.issuer]);
         validation.set_audience(&[&self.audience]);
         validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
+        // `nbf` is optional, because OpenID Connect does not define it and
+        // several issuers omit it. When present it must be a number.
         validation.validate_nbf = true;
         validation.leeway = 60;
-        let decoded =
-            decode::<Claims>(token, &key, &validation).map_err(|err| match err.kind() {
+        let claims: Claims = token
+            .claims(&key, validation)
+            .map_err(|err| match err.kind() {
                 ErrorKind::ExpiredSignature => Refusal::Expired,
                 _ => Refusal::Invalid,
             })?;
-        let claims = decoded.claims;
         if claims.sub.trim().is_empty()
             || claims.azp.as_ref().is_some_and(|azp| azp != &self.audience)
         {
@@ -356,11 +360,14 @@ fn key_fits(jwk: &Jwk, alg: Algorithm) -> bool {
 }
 
 #[cfg(test)]
+mod token_table_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use axum::{routing::get, Json, Router};
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    use jsonwebtoken::{encode, EncodingKey, Header};
+    use ring::signature::Ed25519KeyPair;
     use serde_json::{json, Value};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -368,9 +375,27 @@ pub(crate) mod tests {
     };
     use tokio::task::JoinHandle;
 
+    /// Aborts a stub's task when the test ends.
+    pub(super) struct Serving(JoinHandle<()>);
+
+    impl Drop for Serving {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    /// Serves one key set on loopback and returns its URL.
+    pub(super) async fn serve_keys(keys: Value) -> (String, Serving) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/keys", listener.local_addr().unwrap());
+        let router = Router::new().route("/keys", get(move || async move { Json(keys) }));
+        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (url, Serving(task))
+    }
+
     pub(crate) struct Issuer {
         pub(crate) url: String,
-        signing: EncodingKey,
+        signing: Ed25519KeyPair,
         pub(super) keys: Value,
         hits: Arc<AtomicUsize>,
         task: JoinHandle<()>,
@@ -387,7 +412,7 @@ pub(crate) mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-            let signing = EncodingKey::from_ed_der(&key.serialize_der());
+            let signing = Ed25519KeyPair::from_pkcs8_maybe_unchecked(&key.serialize_der()).unwrap();
             let keys = json!({"keys":[{
                 "kty":"OKP","crv":"Ed25519","x":URL_SAFE_NO_PAD.encode(key.public_key_raw()),
                 "use":"sig","kid":"issuer-key","alg":"EdDSA"
@@ -431,9 +456,14 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn sign(&self, claims: &Value, kid: &str) -> String {
-            let mut header = Header::new(Algorithm::EdDSA);
-            header.kid = Some(kid.into());
-            encode(&header, claims, &self.signing).unwrap()
+            let header = json!({"typ":"JWT", "alg":"EdDSA", "kid":kid});
+            let signed = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(header.to_string()),
+                URL_SAFE_NO_PAD.encode(claims.to_string())
+            );
+            let signature = self.signing.sign(signed.as_bytes());
+            format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature))
         }
 
         fn verifier(&self, keys: Option<String>) -> Verifier {
@@ -507,9 +537,16 @@ pub(crate) mod tests {
         let issuer = Issuer::start().await;
         let verifier = issuer.verifier(None);
         let claims = issuer.claims("alice");
-        let mut header = Header::new(Algorithm::HS256);
-        header.kid = Some("issuer-key".into());
-        let symmetric = encode(&header, &claims, &EncodingKey::from_secret(b"test-only")).unwrap();
+        let signed = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","kid":"issuer-key"}"#),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let secret = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, b"test-only");
+        let symmetric = format!(
+            "{signed}.{}",
+            URL_SAFE_NO_PAD.encode(ring::hmac::sign(&secret, signed.as_bytes()))
+        );
         let unsigned = format!(
             "{}.{}.",
             URL_SAFE_NO_PAD.encode(br#"{"alg":"none","kid":"issuer-key"}"#),
