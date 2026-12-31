@@ -66,10 +66,15 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
                 format!("<table><thead><tr><th>Match</th><th>Issuer restriction</th><th>Server role</th><th>Note</th></tr></thead><tbody>{rows}</tbody></table>")
             };
             format!(
-                r#"<section class="card"><h2>Proxy sign-on</h2><dl><dt>Issuer</dt><dd>{}</dd><dt>Audience</dt><dd>{}</dd></dl></section>
+                r#"<section class="card"><h2>{}</h2><dl><dt>Issuer</dt><dd>{}</dd><dt>Audience</dt><dd>{}</dd></dl></section>
 <section class="card"><h2>Your identity in Server</h2>{identity}</section>
 {matrix}
 <section class="card"><h2>Mapping rules for this tenant</h2><p>File last modified {modified}</p>{warning}{rules}</section>"#,
+                if proxy.direct.is_some() {
+                    "Direct OIDC sign-in"
+                } else {
+                    "Proxy sign-on"
+                },
                 esc(&proxy.verifier.issuer),
                 esc(&proxy.verifier.audience),
             )
@@ -91,16 +96,15 @@ fn comparison_html(
     admin: &AdminCtx,
     identity: &crate::matrix_mgmt::ResultOf<crate::matrix_mgmt::dto::WhoAmIResponse>,
 ) -> String {
-    let proxy_operator = admin
-        .operator
-        .as_ref()
-        .filter(|person| person.sign_in == SignInKind::Proxy);
-    let mode = if proxy_operator.is_some() {
+    let operator = admin.operator.as_ref();
+    let mode = if operator.is_some_and(|op| op.sign_in == SignInKind::Oidc) {
+        "Direct OIDC sign-in. Server does not retain the provider token required by Matrix."
+    } else if operator.is_some() {
         "Proxy sign-on"
     } else {
         "Signed in with a shared token. Matrix records these actions against a credential, not a person. Configure proxy sign-on for per-person audit."
     };
-    let server = match proxy_operator {
+    let server = match operator {
         Some(person) => [
             admin.tenant.tenant_id.as_str(),
             &person.issuer,

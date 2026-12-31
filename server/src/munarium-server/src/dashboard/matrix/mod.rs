@@ -8,6 +8,8 @@ mod operate;
 mod sources;
 pub(super) mod status;
 
+const DIRECT_NOTICE: &str = r#"<p class="notice">Matrix requires a forwarded operator token. Direct OIDC sign-in does not retain one.</p>"#;
+
 use crate::state::AppState;
 use axum::{
     http::HeaderMap,
@@ -105,7 +107,14 @@ impl<'a> MatrixPage<'a> {
             .operator
             .as_ref()
             .is_some_and(|o| o.sign_in == SignInKind::Proxy);
-        if !proxy {
+        if self
+            .admin
+            .operator
+            .as_ref()
+            .is_some_and(|o| o.sign_in == SignInKind::Oidc)
+        {
+            header.push_str(DIRECT_NOTICE);
+        } else if !proxy {
             header.push_str(r#"<p class="notice">Signed in with a shared token. Matrix records these actions against a credential, not a person. Configure proxy sign-on for per-person audit.</p>"#);
         }
         if let Some(client) = self.client {

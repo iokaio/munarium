@@ -18,6 +18,10 @@ enter only the token. On a new PostgreSQL deployment with bootstrap
 enabled, use the first-run token from the Server startup log within 24
 hours. [First-run token sign-in](console-proxy-sign-on.md#first-run-token-sign-in)
 
+In [direct OIDC mode](console-oidc.md), open the console, sign in at your
+identity provider and select **Continue to the console**. Give the request ID
+to the operator if sign-in fails.
+
 In proxy mode, enter through your organization's sign-in page. The
 operator map assigns your tenant and grants either `view` for reads or
 `mgmt` for management. Each operation still checks its own authority.

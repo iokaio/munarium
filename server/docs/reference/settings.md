@@ -66,14 +66,15 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_CONSOLE_SESSION_MAX_SECS` | seconds | 28800 | no | yes | Absolute lifetime of a revocable console session. |
 | `MUNARIUM_CONSOLE_COOKIE_SECURE` | boolean | false on plaintext, always secure over TLS | no | yes | Marks the console cookie Secure even on a plaintext browser path. |
 | `MUNARIUM_CONSOLE_PUBLIC_URL` | URL | unset | no | yes | Public browser address of the Server console. |
-| `MUNARIUM_CONSOLE_AUTH` | choice | token | no | yes | Selects static-token sign-in or sign-in through an OIDC proxy. |
-| `MUNARIUM_CONSOLE_OIDC_ISSUER` | URL | unset | no | yes | Expected issuer for ID tokens presented by the sign-in proxy. |
-| `MUNARIUM_CONSOLE_OIDC_AUDIENCE` | text | unset | no | yes | Expected audience for ID tokens presented by the sign-in proxy. |
-| `MUNARIUM_CONSOLE_OIDC_JWKS_URL` | URL | OIDC discovery in proxy mode | no | yes | Overrides key discovery for the sign-in proxy issuer. |
+| `MUNARIUM_CONSOLE_AUTH` | choice | token | no | yes | Selects token, proxy or direct oidc sign-in. Both identity-provider modes require revocable sessions and an enabled fleet. |
+| `MUNARIUM_CONSOLE_OIDC_ISSUER` | URL | unset | no | yes | Expected issuer for proxy or direct OIDC sign-in. |
+| `MUNARIUM_CONSOLE_OIDC_AUDIENCE` | text | unset | no | yes | OIDC client ID and expected ID token audience for proxy or direct sign-in. |
+| `MUNARIUM_CONSOLE_OIDC_JWKS_URL` | URL | OIDC discovery | no | yes | Overrides key discovery for the configured issuer. |
+| `MUNARIUM_CONSOLE_OIDC_CLIENT_SECRET_REF` | credential reference | unset | yes | yes | Optional environment variable name or file reference for a confidential client in oidc mode. |
 | `MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER` | text | authorization | no | yes | Request header that carries the sign-in proxy ID token. |
 | `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL` | URL | unset | no | yes | Identity-provider endpoint used to end the proxy sign-in session. |
-| `MUNARIUM_CONSOLE_IDENTITY_MAP_FILE` | file path | unset | no | yes | Mapping from verified proxy identities to console roles and tenants. |
-| `MUNARIUM_CONSOLE_TOKEN_SIGN_IN` | choice | enabled | no | yes | Controls static bearer and token sign-in access to the console in proxy mode. |
+| `MUNARIUM_CONSOLE_IDENTITY_MAP_FILE` | file path | unset | no | yes | Mapping from verified OIDC identities to console roles and tenants. |
+| `MUNARIUM_CONSOLE_TOKEN_SIGN_IN` | choice | enabled in token and proxy modes, disabled in oidc mode | no | yes | Controls emergency static bearer and token sign-in access to the console in proxy or oidc mode. |
 | `MUNARIUM_CONSOLE_MATRIX_SHARED` | choice | enabled | no | yes | Controls shared Matrix credentials on the console. |
 
 ## Matrix connection

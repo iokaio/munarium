@@ -48,6 +48,7 @@
 mod attention;
 mod console_actions;
 mod console_sessions;
+mod direct;
 #[cfg(test)]
 mod html_checks;
 mod inference;
@@ -156,6 +157,7 @@ pub(crate) enum SignInKind {
     Token,
     /// A verified identity-provider token forwarded by the sign-in proxy.
     Proxy,
+    Oidc,
     Bootstrap,
 }
 
@@ -164,6 +166,7 @@ impl SignInKind {
         match self {
             SignInKind::Token => "token",
             SignInKind::Proxy => "proxy",
+            SignInKind::Oidc => "oidc",
             SignInKind::Bootstrap => "bootstrap",
         }
     }
@@ -559,6 +562,17 @@ async fn proxy_signed_out(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
+    if state
+        .console
+        .proxy
+        .as_ref()
+        .is_some_and(|p| p.direct.is_some())
+    {
+        return direct::protect(proxy_sign_in_document(
+            StatusCode::OK,
+            r#"<h2>Signed out</h2><p><a href="/admin/login">Sign in again</a></p>"#,
+        ));
+    }
     let nonce = cookie_value(&headers, reentry_cookie_name(&state.console.settings))
         .filter(|nonce| crate::console_sessions::is_reentry_nonce(nonce));
     let link = nonce.as_deref().map_or_else(
@@ -696,9 +710,16 @@ async fn authenticate_console_request(
     } else {
         requested_page
     };
-    let refuse =
-        |reason, status, message| proxy_refusal(reason, status, message, page, proxy.token_sign_in);
+    let refuse = |reason, status, message| {
+        if proxy.direct.is_some() {
+            return direct::refuse(state, reason);
+        }
+        proxy_refusal(reason, status, message, page, proxy.token_sign_in)
+    };
     let refuse_unscoped = |category, reason, status, message| {
+        if proxy.direct.is_some() {
+            return direct::refuse(state, reason);
+        }
         console_audit::record_unscoped_signin_refusal(state, category, reason);
         proxy_login_page(status, message, page, proxy.token_sign_in)
     };
@@ -708,7 +729,9 @@ async fn authenticate_console_request(
         SessionUse::Active
     };
     let mut values = headers.get_all(&proxy.header).iter();
-    let value = values.next();
+    let value = values
+        .next()
+        .filter(|_| proxy.direct.is_none() || proxy.token_sign_in);
     let authorization = proxy.header == axum::http::header::AUTHORIZATION;
     let token = match value {
         Some(value) if values.next().is_none() => value
@@ -733,7 +756,9 @@ async fn authenticate_console_request(
         );
     }
     let bearer = crate::rest::bearer(headers);
-    let id_token = token.filter(|token| !authorization || token.split('.').count() == 3);
+    let id_token = token.filter(|token| {
+        proxy.direct.is_none() && (!authorization || token.split('.').count() == 3)
+    });
     let settings = &state.console.settings;
     let handle = cookie_value(headers, settings.cookie_name());
     if proxy.token_sign_in
@@ -981,6 +1006,44 @@ async fn authenticate_console_request(
         };
         (live, Some(operator), Some(Secret::new(token.to_owned())))
     } else {
+        if let (Some(_), Some(handle)) = (&proxy.direct, handle.as_deref()) {
+            match crate::console_sessions::resolve_direct(state, proxy, handle, using).await {
+                Ok(Some((live, operator))) => {
+                    if !reading && operator.role == ConsoleRole::View && path != "/admin/logout" {
+                        let response = proxy_sign_in_document(
+                            StatusCode::FORBIDDEN,
+                            "<p>This console sign-in is read-only.</p>",
+                        );
+                        return scoped_signin_refusal(
+                            state,
+                            &live.tenant,
+                            Some(&operator),
+                            "view_only",
+                            response,
+                        )
+                        .await;
+                    }
+                    return proxy_session_response(
+                        state,
+                        request,
+                        next,
+                        live,
+                        Some(operator),
+                        None,
+                        None,
+                    )
+                    .await;
+                }
+                Err("session_unavailable") => {
+                    return proxy_sign_in_document(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "<p>The console session could not be checked.</p>",
+                    )
+                }
+                Err(reason) => return direct::refuse(state, reason),
+                Ok(None) => {}
+            }
+        }
         if proxy.token_sign_in {
             if let Some(bearer) = bearer {
                 if let Ok(tenant) = state.authenticate(Some(bearer)) {
@@ -1041,6 +1104,13 @@ async fn authenticate_console_request(
                 }
             }
         }
+        if let Some(client) = &proxy.direct {
+            return if request.method() == axum::http::Method::GET {
+                direct::begin(state, proxy, client, page).await
+            } else {
+                direct::refuse(state, "session_required")
+            };
+        }
         let message = if handle.is_some() {
             "Your sign-in needs refreshing."
         } else {
@@ -1082,10 +1152,12 @@ async fn proxy_session_response(
         binding: live.binding_secret,
         session: Some(live.session_id),
         bootstrap: false,
+        // The passthrough flag also hides sign-out. Direct viewers may
+        // sign out, but read_only() and the route guard still enforce view.
         view_only: view_only_requested(request.headers())
             || operator
                 .as_ref()
-                .is_some_and(|op| op.role == ConsoleRole::View),
+                .is_some_and(|op| op.sign_in == SignInKind::Proxy && op.role == ConsoleRole::View),
         tenant: live.tenant,
         instance: state.config.instance_id.clone(),
         store: if state.pg_pool().is_some() {
@@ -2299,7 +2371,14 @@ async fn logout_attempt(
     if !csrf_ok(admin, csrf) {
         return Completion::Refused("csrf").respond(stale_form(admin, "overview", "Sign out"));
     }
-    let location = if admin.operator.is_some() {
+    let direct = state
+        .console
+        .proxy
+        .as_ref()
+        .filter(|p| p.direct.is_some() && admin.operator.is_some());
+    let location = if direct.is_some() {
+        "/".to_owned()
+    } else if admin.operator.is_some() {
         states::proxy_sign_out_path(
             state
                 .console
@@ -2318,7 +2397,7 @@ async fn logout_attempt(
         let settings = &state.console.settings;
         if let Some(handle) = cookie_value(headers, settings.cookie_name()) {
             match crate::console_sessions::sign_out(state, &handle).await {
-                Ok(Some(nonce)) if admin.operator.is_some() => {
+                Ok(Some(nonce)) if admin.operator.is_some() && direct.is_none() => {
                     // Carry the challenge across the IdP's logout redirect so
                     // the landing page can start a new authorization in one click.
                     append_cookie(&mut resp, &reentry_cookie(settings, &nonce, 600));
@@ -2334,6 +2413,11 @@ async fn logout_attempt(
                     *failed.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
                     return Completion::Failed.respond(failed);
                 }
+            }
+        }
+        if let Some(auth) = direct {
+            if let Some(end) = auth.verifier.end_session().await {
+                resp = Redirect::to(end.as_str()).into_response();
             }
         }
         append_cookie(&mut resp, &settings.clear_cookie());
@@ -2436,6 +2520,16 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
             state.clone(),
             proxy_console,
         ));
+    let console = if state
+        .console
+        .proxy
+        .as_ref()
+        .is_some_and(|p| p.direct.is_some())
+    {
+        console.route(crate::console_oidc::CALLBACK, get(direct::callback))
+    } else {
+        console
+    };
     // Let the IdP return to the origin without starting another sign-in.
     let console = if state.console.proxy.is_some() {
         console.route("/", get(proxy_signed_out))
@@ -2451,6 +2545,7 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod direct_tests;
     use crate::config::{AuthMode, Config, DocIntelConfig, SourceStoreConfig, StoreKind};
     use tower::ServiceExt;
 

@@ -65,14 +65,15 @@ settings! {
         CONSOLE_SESSION_MAX_SECS: Seconds, "28800", Value, "Absolute lifetime of a revocable console session.";
         CONSOLE_COOKIE_SECURE: Boolean, "false on plaintext, always secure over TLS", Value, "Marks the console cookie Secure even on a plaintext browser path.", console = "true";
         CONSOLE_PUBLIC_URL: Url, UNSET, Url, "Public browser address of the Server console.";
-        CONSOLE_AUTH: Choice, "token", Value, "Selects static-token sign-in or sign-in through an OIDC proxy.";
-        CONSOLE_OIDC_ISSUER: Url, UNSET, Url, "Expected issuer for ID tokens presented by the sign-in proxy.";
-        CONSOLE_OIDC_AUDIENCE: Text, UNSET, Value, "Expected audience for ID tokens presented by the sign-in proxy.";
-        CONSOLE_OIDC_JWKS_URL: Url, "OIDC discovery in proxy mode", Url, "Overrides key discovery for the sign-in proxy issuer.";
+        CONSOLE_AUTH: Choice, "token", Value, "Selects token, proxy or direct oidc sign-in. Both identity-provider modes require revocable sessions and an enabled fleet.";
+        CONSOLE_OIDC_ISSUER: Url, UNSET, Url, "Expected issuer for proxy or direct OIDC sign-in.";
+        CONSOLE_OIDC_AUDIENCE: Text, UNSET, Value, "OIDC client ID and expected ID token audience for proxy or direct sign-in.";
+        CONSOLE_OIDC_JWKS_URL: Url, "OIDC discovery", Url, "Overrides key discovery for the configured issuer.";
+        CONSOLE_OIDC_CLIENT_SECRET_REF: CredentialReference, UNSET, Secret, "Optional environment variable name or file reference for a confidential client in oidc mode.";
         CONSOLE_PROXY_TOKEN_HEADER: Text, "authorization", Value, "Request header that carries the sign-in proxy ID token.";
         CONSOLE_PROXY_SIGN_OUT_URL: Url, UNSET, Url, "Identity-provider endpoint used to end the proxy sign-in session.";
-        CONSOLE_IDENTITY_MAP_FILE: File, UNSET, File, "Mapping from verified proxy identities to console roles and tenants.";
-        CONSOLE_TOKEN_SIGN_IN: Choice, "enabled", Value, "Controls static bearer and token sign-in access to the console in proxy mode.", console = "enabled in token mode; disabled in proxy mode";
+        CONSOLE_IDENTITY_MAP_FILE: File, UNSET, File, "Mapping from verified OIDC identities to console roles and tenants.";
+        CONSOLE_TOKEN_SIGN_IN: Choice, "enabled in token and proxy modes, disabled in oidc mode", Value, "Controls emergency static bearer and token sign-in access to the console in proxy or oidc mode.";
         CONSOLE_MATRIX_SHARED: Choice, "enabled", Value, "Controls shared Matrix credentials on the console.";
     }
     "Matrix connection" => {

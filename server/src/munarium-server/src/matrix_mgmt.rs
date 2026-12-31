@@ -414,6 +414,13 @@ impl Client {
     }
 
     fn check_local(admin: &AdminCtx, write: bool, id: &str) -> ResultOf<()> {
+        if admin
+            .operator
+            .as_ref()
+            .is_some_and(|o| o.sign_in == SignInKind::Oidc)
+        {
+            return Err(refused(id,"console-direct-oidc","Matrix requires a forwarded operator token. Direct OIDC sign-in does not retain one."));
+        }
         if write && admin.read_only() {
             return Err(refused(
                 id,
@@ -442,7 +449,7 @@ impl Client {
         let proxy = admin
             .operator
             .as_ref()
-            .is_some_and(|person| person.sign_in == SignInKind::Proxy);
+            .is_some_and(|person| matches!(person.sign_in, SignInKind::Proxy | SignInKind::Oidc));
         let service = || {
             let reference = self
                 .settings

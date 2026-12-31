@@ -366,6 +366,7 @@ pub struct ConsoleSessions {
 
 #[derive(Debug)]
 pub(crate) struct ProxySignIn {
+    pub(crate) direct: Option<crate::console_oidc::Direct>,
     pub(crate) verifier: crate::console_oidc::Verifier,
     pub(crate) mapping: crate::console_identity::IdentityMap,
     pub(crate) header: axum::http::HeaderName,
@@ -627,7 +628,7 @@ fn live_at(
 
 const PG_RECORD_COLUMNS: &str = "session_id, tenant_id, role, created_by, created_at, \
      last_seen_at, idle_secs, expires_at, revoked_at, revoked_reason, \
-     CASE WHEN bootstrap THEN 'bootstrap' ELSE auth_kind END AS auth_kind, issuer, subject, display_name";
+     CASE WHEN bootstrap THEN 'bootstrap' WHEN EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = console_sessions.session_id) THEN 'oidc' ELSE auth_kind END AS auth_kind, issuer, subject, display_name";
 
 /// The PostgreSQL liveness predicate (`$2` idle seconds, `$3` absolute
 /// seconds of this replica). Kept identical to [`live_at`]; the fleet epoch
@@ -737,6 +738,7 @@ pub async fn create(state: &AppState, ctx: &TenantCtx, credential: &str) -> Resu
         credential,
         SignInKind::Token,
         None,
+        None,
         new_session_id(),
     )
     .await
@@ -753,6 +755,7 @@ pub(crate) async fn create_bootstrap(
         ctx,
         hash,
         SignInKind::Bootstrap,
+        None,
         None,
         new_session_id(),
     )
@@ -777,6 +780,29 @@ pub(crate) async fn create_proxy(
         "",
         SignInKind::Proxy,
         Some((operator, nonce)),
+        None,
+        session_id,
+    )
+    .await
+}
+
+pub(crate) async fn create_direct(
+    state: &AppState,
+    ctx: &TenantCtx,
+    operator: &Operator,
+    identity: serde_json::Value,
+    session_id: String,
+) -> Result<SessionCreation> {
+    if state.pg_pool().is_none() {
+        return Ok(SessionCreation::Unavailable);
+    }
+    create_bound(
+        state,
+        ctx,
+        "",
+        SignInKind::Oidc,
+        Some((operator, None)),
+        Some(identity),
         session_id,
     )
     .await
@@ -788,6 +814,7 @@ async fn create_bound(
     credential: &str,
     kind: SignInKind,
     proxy: Option<(&Operator, Option<&str>)>,
+    oidc: Option<serde_json::Value>,
     session_id: String,
 ) -> Result<SessionCreation> {
     let sessions = &state.console;
@@ -809,7 +836,9 @@ async fn create_bound(
     let display_name = operator.map(|o| o.display.as_str());
     let binding_secret = random_hex64();
     let created_by = state.config.instance_id.clone();
-    let proxy_check = proxy.map(|(o, nonce)| {
+    // Only the forwarded-token path requires the proxy's re-entry challenge.
+    // A direct callback has already redeemed a fresh browser-bound nonce.
+    let proxy_check = proxy.filter(|_| oidc.is_none()).map(|(o, nonce)| {
         (
             (
                 ctx.tenant_id.as_str(),
@@ -878,7 +907,11 @@ async fn create_bound(
             .bind(sessions.idle())
             .bind(sessions.max())
             .bind(state.fleet.environment())
-            .bind(if kind == SignInKind::Bootstrap { "token" } else { auth_kind })
+            .bind(match kind {
+                SignInKind::Bootstrap => "token",
+                SignInKind::Oidc => "proxy",
+                _ => auth_kind,
+            })
             .bind(issuer)
             .bind(subject)
             .bind(display_name)
@@ -888,6 +921,16 @@ async fn create_bound(
             .map_err(storage)?;
             if inserted.rows_affected() != 1 {
                 return Ok(SessionCreation::Unavailable);
+            }
+            if let Some(inputs) = oidc {
+                sqlx::query(
+                    "INSERT INTO console_oidc_identities (session_id, mapping_inputs) VALUES ($1, $2)",
+                )
+                .bind(&session_id)
+                .bind(inputs)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
             }
             tx.commit().await.map_err(storage)?;
         }
@@ -980,6 +1023,41 @@ pub async fn resolve(state: &AppState, handle: &str, using: Use) -> Result<Optio
     resolve_bound(state, handle, using, None).await
 }
 
+/// Reapply the live identity map. The bound-session predicate then checks
+/// that the new grant matches the original tenant, role and operator.
+pub(crate) async fn resolve_direct(
+    state: &AppState,
+    auth: &ProxySignIn,
+    handle: &str,
+    using: Use,
+) -> std::result::Result<Option<(LiveSession, Operator)>, &'static str> {
+    if !well_formed(handle) {
+        return Ok(None);
+    }
+    let pool = state.pg_pool().ok_or("session_unavailable")?;
+    let identity: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT mapping_inputs FROM console_sessions JOIN console_oidc_identities USING (session_id)
+          WHERE handle_digest = $1 AND revoked_at IS NULL AND expires_at > now()",
+    )
+    .bind(handle_digest(handle))
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| "session_unavailable")?;
+    let Some(identity) = identity else {
+        return Ok(None);
+    };
+    if identity["aud"] != auth.verifier.audience || identity["iss"] != auth.verifier.issuer {
+        return Err("wrong_registration");
+    }
+    let claims = serde_json::from_value(identity).map_err(|_| "session_unavailable")?;
+    let (tenant, mut operator) = auth.mapping.resolve(&claims).await.map_err(|e| e.code())?;
+    operator.sign_in = SignInKind::Oidc;
+    let live = resolve_proxy(state, handle, using, &tenant, &operator)
+        .await
+        .map_err(|_| "session_unavailable")?;
+    Ok(live.map(|live| (live, operator)))
+}
+
 pub(crate) async fn resolve_proxy(
     state: &AppState,
     handle: &str,
@@ -1013,6 +1091,7 @@ async fn resolve_bound(
     });
     let predicate = format!(
         "handle_digest = $1 AND {PG_LIVE} AND {} AND auth_kind = $5
+         AND EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = console_sessions.session_id) = $10
          AND ($5 = 'token' OR (tenant_id = $6 AND role = $7 AND issuer = $8 AND subject = $9))",
         pg_current_epoch(4, true)
     );
@@ -1038,6 +1117,7 @@ async fn resolve_bound(
         .bind(identity.map(|i| i.1.as_str()))
         .bind(identity.map(|i| i.2))
         .bind(identity.map(|i| i.3))
+        .bind(proxy.is_some_and(|(_, o)| o.sign_in == SignInKind::Oidc))
         .fetch_optional(pool)
         .await
         .map_err(storage)?,
@@ -1142,7 +1222,8 @@ async fn end_session(
                 .map_err(storage)?;
             let identity: Option<(String, String, String)> = sqlx::query_as(&format!(
                 "SELECT tenant_id, issuer, subject FROM console_sessions
-                  WHERE {target} AND revoked_at IS NULL AND auth_kind = 'proxy'"
+                  WHERE {target} AND revoked_at IS NULL AND auth_kind = 'proxy'
+                    AND NOT EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = console_sessions.session_id)"
             ))
             .bind(key)
             .bind(tenant)
@@ -1157,12 +1238,13 @@ async fn end_session(
                      UPDATE console_sessions
                         SET revoked_at = clock_timestamp(), revoked_reason = $3
                       WHERE {target} AND revoked_at IS NULL
-                      RETURNING tenant_id, issuer, subject, revoked_at, auth_kind
+                      RETURNING tenant_id, issuer, subject, revoked_at, auth_kind, session_id
                  ), watermark AS (
                      INSERT INTO console_proxy_session_watermarks
                          (tenant_id, issuer, subject, ended_at, signed_out, reentry_nonce)
                      SELECT tenant_id, issuer, subject, revoked_at, $3 = 'sign-out', $4
                        FROM ended WHERE auth_kind = 'proxy'
+                         AND NOT EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = ended.session_id)
                      ON CONFLICT (tenant_id, issuer, subject) DO UPDATE
                          SET ended_at = EXCLUDED.ended_at, signed_out = EXCLUDED.signed_out,
                              reentry_nonce = EXCLUDED.reentry_nonce, reentry_pending = TRUE

@@ -379,6 +379,11 @@ pub(crate) const PROXY_PREFIX: &str = "/oauth2/";
 /// The proxy's sign-in start, returning to a console page. Retain the
 /// query for valid paths and fall back to the overview for ambiguous ones.
 pub(super) fn proxy_sign_in_path(page: &str) -> String {
+    let target = local_console_page(page);
+    format!("{PROXY_PREFIX}start?rd={}", super::path_segment(&target))
+}
+
+pub(super) fn local_console_page(page: &str) -> String {
     // A deliberate sign-in must return to an interactive request, even
     // when an unattended page's passive refresh displayed the link.
     let page = match page.split_once('?') {
@@ -402,11 +407,10 @@ pub(super) fn proxy_sign_in_path(page: &str) -> String {
                 })
         });
     let target = if local { page } else { "/admin" };
-    let target = match target.strip_prefix("/admin/") {
+    match target.strip_prefix("/admin/") {
         Some(rest) if rest.is_empty() || rest.starts_with('?') => format!("/admin{rest}"),
         _ => target.to_owned(),
-    };
-    format!("{PROXY_PREFIX}start?rd={}", super::path_segment(&target))
+    }
 }
 
 pub(crate) fn stale_sign_in_href(page: &str) -> String {

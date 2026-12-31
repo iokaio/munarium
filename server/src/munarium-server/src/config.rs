@@ -367,10 +367,61 @@ pub(crate) fn console_proxy_from_lookup(
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
     };
-    let proxy = match get("MUNARIUM_CONSOLE_AUTH").as_deref() {
-        None | Some("token") => false,
-        Some("proxy") => true,
-        _ => return Err("MUNARIUM_CONSOLE_AUTH must be token or proxy".into()),
+    let mode = get("MUNARIUM_CONSOLE_AUTH").unwrap_or_else(|| "token".into());
+    let direct = match mode.as_str() {
+        "token" | "proxy" => false,
+        "oidc" => true,
+        _ => return Err("MUNARIUM_CONSOLE_AUTH must be token, proxy or oidc".into()),
+    };
+    let proxy = mode != "token";
+    let required = |key: &str| get(key).ok_or_else(|| format!("{key} is required in {mode} mode"));
+    let secret_ref = get("MUNARIUM_CONSOLE_OIDC_CLIENT_SECRET_REF");
+    if !direct && secret_ref.is_some() {
+        return Err(
+            "MUNARIUM_CONSOLE_OIDC_CLIENT_SECRET_REF requires MUNARIUM_CONSOLE_AUTH=oidc".into(),
+        );
+    }
+    let client = if direct {
+        if !sessions.sessions() {
+            return Err("oidc sign-on requires MUNARIUM_CONSOLE_SESSIONS=enabled".into());
+        }
+        for key in [
+            "MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL",
+            "MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER",
+        ] {
+            if get(key).is_some() {
+                return Err(format!(
+                    "{key} is only for proxy sign-on, remove it in oidc mode"
+                ));
+            }
+        }
+        if get("MUNARIUM_CONSOLE_BOOTSTRAP").as_deref() == Some("enabled") {
+            return Err("MUNARIUM_CONSOLE_BOOTSTRAP=enabled requires token sign-in".into());
+        }
+        let public =
+            crate::listener_tls::PublicUrl::parse(&required("MUNARIUM_CONSOLE_PUBLIC_URL")?)?;
+        if !public.https
+            && !reqwest::Url::parse(&public.origin)
+                .is_ok_and(|url| crate::console_oidc::loopback(&url))
+        {
+            return Err(
+                "MUNARIUM_CONSOLE_PUBLIC_URL must use HTTPS except on loopback in oidc mode".into(),
+            );
+        }
+        let secret = secret_ref
+            .as_deref()
+            .map(|reference| {
+                resolve_secret(reference)
+                    .map(crate::dashboard::Secret::new)
+                    .map_err(|_| "MUNARIUM_CONSOLE_OIDC_CLIENT_SECRET_REF is missing or empty")
+            })
+            .transpose()?;
+        Some(crate::console_oidc::Direct {
+            redirect_uri: format!("{}{}", public.origin, crate::console_oidc::CALLBACK),
+            secret,
+        })
+    } else {
+        None
     };
     let sign_out_url = get("MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL")
         .map(|value| {
@@ -392,10 +443,11 @@ pub(crate) fn console_proxy_from_lookup(
         })
         .transpose()?;
     let token_sign_in = match (proxy, get("MUNARIUM_CONSOLE_TOKEN_SIGN_IN").as_deref()) {
-        (_, None) | (true, Some("enabled")) => true,
+        (_, None) => !direct,
+        (true, Some("enabled")) => true,
         (true, Some("disabled")) => false,
         _ => return Err(
-            "MUNARIUM_CONSOLE_TOKEN_SIGN_IN must be enabled or disabled and requires proxy mode"
+            "MUNARIUM_CONSOLE_TOKEN_SIGN_IN must be enabled or disabled and requires proxy mode or oidc mode"
                 .into(),
         ),
     };
@@ -405,7 +457,6 @@ pub(crate) fn console_proxy_from_lookup(
     if !sessions.sessions() {
         return Err("proxy sign-on requires MUNARIUM_CONSOLE_SESSIONS=enabled".into());
     }
-    let required = |key: &str| get(key).ok_or_else(|| format!("{key} is required in proxy mode"));
     let header =
         get("MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER").unwrap_or_else(|| "authorization".into());
     let header: axum::http::HeaderName = header
@@ -425,14 +476,18 @@ pub(crate) fn console_proxy_from_lookup(
     ) {
         return Err("MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER must name an ID-token header".into());
     }
-    let verifier = Verifier::new(
+    let mut verifier = Verifier::new(
         required("MUNARIUM_CONSOLE_OIDC_ISSUER")?,
         required("MUNARIUM_CONSOLE_OIDC_AUDIENCE")?,
         get("MUNARIUM_CONSOLE_OIDC_JWKS_URL"),
         outbound,
     )?;
+    if direct {
+        verifier.enable_direct()?;
+    }
     let mapping = IdentityMap::open(required("MUNARIUM_CONSOLE_IDENTITY_MAP_FILE")?.into())?;
     Ok(Some(ProxySignIn {
+        direct: client,
         verifier,
         mapping,
         header,

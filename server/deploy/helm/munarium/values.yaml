@@ -92,6 +92,16 @@ staticTokens: "demo-rw-token:demo:rw,demo-ro-token:demo:ro"
 console:
   sessions: legacy
   auth: token
+  # Direct sign-in uses tls.publicUrl and the same operator mapping format.
+  oidc:
+    issuer: ""
+    audience: ""
+    jwksUrl: ""
+    mappingConfigMap: ""
+    caConfigMap: ""
+    tokenSignIn: disabled
+    # Optional Secret with a client-secret key. Omit for a public client.
+    clientSecretName: ""
   proxy:
     issuer: ""
     audience: ""

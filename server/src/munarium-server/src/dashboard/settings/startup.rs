@@ -45,7 +45,7 @@ impl StartupSettings {
             "CONSOLE_SESSIONS" => if console.sessions() { "enabled" } else { "legacy" },
             "CONSOLE_SESSION_IDLE_SECS" => console.idle_secs,
             "CONSOLE_SESSION_MAX_SECS" => console.max_secs,
-            "CONSOLE_AUTH" => if proxy.is_some() { "proxy" } else { "token" },
+            "CONSOLE_AUTH" => match proxy {Some(p) if p.direct.is_some()=>"oidc",Some(_)=>"proxy",None=>"token"},
             "CONSOLE_TOKEN_SIGN_IN" => if proxy.is_none_or(|proxy| proxy.token_sign_in) { "enabled" } else { "disabled" },
             "OUTBOUND_TLS" => cfg.outbound.tls().as_str(),
             "MAX_CONCURRENCY" => cfg.max_concurrency,
@@ -90,6 +90,9 @@ impl StartupSettings {
                 "CONSOLE_OIDC_ISSUER" => &proxy.verifier.issuer,
                 "CONSOLE_OIDC_AUDIENCE" => &proxy.verifier.audience,
                 "CONSOLE_PROXY_TOKEN_HEADER" => proxy.header.as_str(),
+            }
+            if proxy.direct.is_some() {
+                effective.insert("CONSOLE_PROXY_TOKEN_HEADER", "unused".to_string());
             }
             if let Some(url) = &proxy.sign_out_url {
                 effective.insert("CONSOLE_PROXY_SIGN_OUT_URL", url.as_str().to_owned());

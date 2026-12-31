@@ -185,6 +185,7 @@ async fn matrix(state: &AppState, admin: &AdminCtx) -> String {
     // cached discovery also provides the version shown alongside these rows.
     let result = client.effective_config(admin, &id, &[]).await;
     let mut html = match admin.operator.as_ref() {
+        Some(operator) if operator.sign_in == super::SignInKind::Oidc => String::new(),
         Some(operator) if operator.sign_in == super::SignInKind::Proxy => {
             if client.control_uses_plaintext() {
                 r#"<p class="notice">Your sign-in token is forwarded to Matrix without TLS.</p>"#

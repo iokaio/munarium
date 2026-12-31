@@ -2053,7 +2053,7 @@ pub(super) async fn token_revoke(
         Ok(c) => c,
         Err(r) => return r,
     };
-    if admin.view_only {
+    if admin.read_only() {
         return notice(
             &admin,
             "tokens",

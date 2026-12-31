@@ -424,6 +424,13 @@ impl AppState {
             &config.outbound,
         )
         .map_err(KernelError::InvalidInput)?;
+        if proxy.as_ref().is_some_and(|p| p.direct.is_some())
+            && !matches!(config.store, crate::config::StoreKind::Postgres)
+        {
+            return Err(KernelError::InvalidInput(
+                "oidc sign-on requires MUNARIUM_STORE=postgres".into(),
+            ));
+        }
         let state = Self::build(
             config,
             admission,
@@ -438,7 +445,7 @@ impl AppState {
             && crate::replica_fleet::session_epoch(&state).await?.is_none()
         {
             return Err(KernelError::InvalidInput(
-                "proxy sign-on requires the enabled console fleet mode".into(),
+                "console identity sign-on requires the enabled console fleet mode".into(),
             ));
         }
         Ok(state)

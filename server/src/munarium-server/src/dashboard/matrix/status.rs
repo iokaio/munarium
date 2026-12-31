@@ -190,6 +190,13 @@ fn credential_notice(admin: &AdminCtx, client: &Client) -> &'static str {
     if admin
         .operator
         .as_ref()
+        .is_some_and(|o| o.sign_in == SignInKind::Oidc)
+    {
+        return super::DIRECT_NOTICE;
+    }
+    if admin
+        .operator
+        .as_ref()
         .is_some_and(|operator| operator.sign_in == SignInKind::Proxy)
     {
         if client.control_is_plaintext() {

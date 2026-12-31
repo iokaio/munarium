@@ -817,6 +817,43 @@
         "coverage": "Store and report tests cover isolation, paging and outcome updates."
       }
     },
+    "console_oidc_attempts": {
+      "retrieval_exclusion": {
+        "read": "Attempts contain no corpus content.",
+        "cleanup": "Collection exclusion has no effect.",
+        "holds": "No hold API for sign-in attempts. A hold grants no access.",
+        "restore": "Discard pending sign-ins before serving a restored database. A backup can predate consumption.",
+        "coverage": "The schema inventories the sign-in fields."
+      },
+      "access_revocation": {
+        "read": "A browser must match both the binding and the configured registration. Attempts expire after five minutes.",
+        "cleanup": "Redemption clears the nonce and PKCE verifier before contacting the provider.",
+        "holds": "No hold API for sign-in attempts. A hold grants no access.",
+        "restore": "Discard pending sign-ins before serving a restored database. A backup can predate consumption.",
+        "coverage": "PostgreSQL tests cover browser binding, expiry and simultaneous callbacks."
+      },
+      "logical_removal": {
+        "read": "A consumed, expired or evicted attempt cannot create a session.",
+        "cleanup": "A new attempt can evict the oldest even before expiry.",
+        "holds": "No hold API for sign-in attempts. A hold grants no access.",
+        "restore": "Discard pending sign-ins before serving a restored database. A backup can predate consumption.",
+        "coverage": "PostgreSQL tests cover one use across two replicas and oldest-first eviction."
+      },
+      "physical_erasure": {
+        "read": "Only Server reads pending attempts.",
+        "cleanup": "Each start removes up to 64 expired rows and evicts the oldest at capacity. Without new starts, expired rows can remain on disk.",
+        "holds": "No hold API for sign-in attempts. A hold grants no access.",
+        "restore": "Operators manage backups separately. Discard pending sign-ins before serving a restored database. A backup can predate consumption.",
+        "coverage": "PostgreSQL tests cover lazy cleanup. Backup erasure is untested."
+      },
+      "protected_retention": {
+        "read": "The table holds up to 20,000 recent attempts, including consumed entries.",
+        "cleanup": "Attempts have no guaranteed minimum retention. Server records sign-in outcomes separately.",
+        "holds": "No hold API for sign-in attempts. A hold grants no access.",
+        "restore": "Discard pending sign-ins before serving a restored database. A backup can predate consumption.",
+        "coverage": "The full-table test checks the cap and admission on two replicas."
+      }
+    },
     "console_proxy_session_watermarks": {
       "retrieval_exclusion": {
         "read": "Holds proxy identity, session end metadata and the current re-entry nonce.",
@@ -2872,6 +2909,55 @@
         "src/munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql",
         "src/munarium-store-pg/migrations/0093_console_proxy_identity.sql",
         "src/munarium-store-pg/migrations/0098_console_bootstrap.sql",
+        "src/munarium-server/src/console_sessions.rs"
+      ]
+    },
+    "console_oidc_actions": {
+      "columns": {
+        "tenant_id": "text",
+        "id": "uuid"
+      },
+      "content": "Direct sign-in marker for a tenant console action. Deleting the audit row deletes its marker by cascade.",
+      "json_content": {},
+      "owner": "Server console and database operators responsible for backups.",
+      "policy": "console_actions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0113_console_oidc.sql",
+        "src/munarium-server/src/console_audit.rs"
+      ]
+    },
+    "console_oidc_attempts": {
+      "columns": {
+        "state_hash": "text",
+        "browser_hash": "text",
+        "registration": "text",
+        "nonce": "text",
+        "verifier": "text",
+        "page": "text",
+        "expires_at": "timestamptz"
+      },
+      "content": "State, browser binding and registration digests, console path, expiry and the nonce and PKCE verifier needed until use.",
+      "json_content": {},
+      "owner": "Server console and database operators responsible for backups.",
+      "policy": "console_oidc_attempts",
+      "origins": [
+        "src/munarium-store-pg/migrations/0113_console_oidc.sql",
+        "src/munarium-server/src/console_oidc/direct.rs"
+      ]
+    },
+    "console_oidc_identities": {
+      "columns": {
+        "session_id": "text",
+        "mapping_inputs": "jsonb"
+      },
+      "content": "Direct identity linked to a revocable session. Session deletion cascades to these fields. No provider token is retained.",
+      "json_content": {
+        "mapping_inputs": "Issuer, client ID, subject, display name, object ID, roles, groups, group overage flag and issue time for checking the current operator map."
+      },
+      "owner": "Server console and database operators responsible for backups.",
+      "policy": "console_sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0113_console_oidc.sql",
         "src/munarium-server/src/console_sessions.rs"
       ]
     },
