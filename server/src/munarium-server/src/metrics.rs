@@ -148,7 +148,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     (
         "munarium_interactions_dropped_total",
         "counter",
-        "Interaction records dropped because the writer channel was saturated.",
+        "Interaction records rejected by the writer queue or unconfirmed at shutdown.",
     ),
     (
         "munarium_interactions_insert_failures_total",

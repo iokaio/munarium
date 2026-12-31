@@ -6,8 +6,9 @@
 //! owner local until construction succeeds. Dropping it on any error cancels
 //! everything registered so far, even if a sender or pool survives.
 //!
-//! Only serving planes and the job builder have a grace period. Other loops
-//! stay live during that drain and stop together at its end.
+//! Serving planes and the job builder share a grace period. The PostgreSQL
+//! interaction writer gets a short final flush once serving has stopped.
+//! Other loops stay live through drain and stop together at its end.
 
 use std::future::Future;
 use std::sync::Mutex;
@@ -21,11 +22,14 @@ pub(crate) struct Workers {
 }
 
 impl Workers {
-    pub(crate) fn start(&self, worker: impl Future<Output = ()> + Send + 'static) {
+    pub(crate) fn start(
+        &self,
+        worker: impl Future<Output = ()> + Send + 'static,
+    ) -> tokio::task::AbortHandle {
         self.tasks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .spawn(worker);
+            .spawn(worker)
     }
 
     pub(crate) fn register_builder(&self, handle: tokio::task::JoinHandle<()>) {

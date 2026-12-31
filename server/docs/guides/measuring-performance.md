@@ -109,7 +109,7 @@ The fixed registry in [metrics.rs](../../src/munarium-server/src/metrics.rs) emi
 | `munarium_replica_count` | Configured `MUNARIUM_REPLICA_COUNT` (provider-limit divisor) | Compare with the number of live scrape targets; the Server does not observe membership |
 | `munarium_index_build_jobs{state}`, `munarium_index_build_oldest_pending_seconds`, `munarium_index_build_queue_up` | Open durable build jobs (all tenants) and oldest pending age, read per scrape | Every replica reports the same shared queue, so take the max, not the sum. `up` 0 means the read failed or exceeded 2 s, and the counts are absent |
 | `munarium_interactions_queue_depth` | Pending audit records | A sustained rise signals the writer is falling behind |
-| `munarium_interactions_dropped_total` | Failed nonblocking enqueue, including full/closed queue | Reports may undercount requests during this interval |
+| `munarium_interactions_dropped_total` | Full or closed queue, or writes unconfirmed at shutdown | Reports may undercount requests. Check the [shutdown log](../ops/clustering.md#how-to-run-it) for the final count |
 | `munarium_interactions_insert_failures_total` | Failed audit inserts | Different from queue overflow; inspect database failures |
 | `munarium_load_shed_total` | Admission refusals under concurrency pressure | A capacity signal, not evidence that rejected work completed quickly |
 | `munarium_admission_total`, `munarium_admission_shed_total` | Admissions by plane, work class and slot (`ordinary`/`reserve`); sheds by plane and class ([admission classes](../ops/admission.md)) | Every shed is also in `munarium_load_shed_total`. Classes come from a fixed allowlist, so the series set is bounded |

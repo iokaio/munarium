@@ -800,10 +800,14 @@ async fn drain(state: &Arc<AppState>, tasks: Planes, shutdown: Shutdown) -> bool
             }
         }
     };
-    let (failed, ()) = tokio::join!(
-        supervision::supervise(tasks, shutdown, &state.draining, grace),
-        builder
-    );
+    let listeners = async {
+        let failed = supervision::supervise(tasks, shutdown, &state.draining, grace).await;
+        if state.pg_pool().is_some() {
+            state.interactions_tx.flush(&state.metrics).await;
+        }
+        failed
+    };
+    let (failed, ()) = tokio::join!(listeners, builder);
     state.workers.shutdown();
     failed
 }

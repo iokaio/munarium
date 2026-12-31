@@ -115,9 +115,24 @@ idempotency (replay + mismatch), interleaved seq allocation with a stale
 **Rolling restarts**: the server handles SIGTERM (not just SIGINT) since
 2026-08-17 — on any stop signal both planes' `/readyz` flip to 503
 "draining" immediately and in-flight work gets `MUNARIUM_SHUTDOWN_GRACE_SECS`
-(default 20) to finish. Give the orchestrator a termination grace period of
-at least that plus a few seconds. On Kubernetes add a short `preStop` sleep
-so endpoint deregistration outruns the drain.
+(default 20) to finish. Allow another 500 ms for interaction writes, plus
+time for process exit and any Kubernetes `preStop` hook. The default 30-second
+pod termination window leaves 9.5 seconds for that overhead even if requests
+use the entire 20 seconds. Include any sleep for endpoint deregistration in
+that overhead.
+
+Once the listeners stop, a PostgreSQL replica closes its interaction queue
+to new rows and spends up to 500 ms writing accepted rows. This also applies
+when a listener fails and the process exits with status 1. The memory store
+and failed startup skip the flush. A process killed before the flush finishes
+loses its unwritten queue. Interaction reports and audit exports can therefore
+be incomplete.
+
+If writes remain unconfirmed at shutdown, the replica adds their count to
+`munarium_interactions_dropped_total` and logs the count without row contents.
+A write in flight at the deadline may still commit. Check the shutdown log
+because the metrics listener has already closed and a final scrape can miss
+the increment. A hard kill can prevent both the count and the log.
 
 A process running the build-job worker drains its builder on the same signal
 and within the same grace window: it claims no further jobs, and a build in

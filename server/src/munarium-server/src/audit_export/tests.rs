@@ -777,6 +777,53 @@ async fn partial_otlp_advances_and_marks_the_next_batch_until_success() {
     cleanup(pool).await;
 }
 
+fn interaction(tenant: &str) -> crate::interactions::InteractionRecord {
+    crate::interactions::InteractionRecord {
+        tenant_id: tenant.into(),
+        uid: "marker".into(),
+        session_id: None,
+        request_id: "marker".into(),
+        plane: "rest",
+        method: "GET /marker".into(),
+        route_template: None,
+        runbook_ref: None,
+        collection_ids: None,
+        token_jti: None,
+        request: Some(json!("marker")),
+        response: None,
+        status: Some(200),
+        latency_ms: 1,
+    }
+}
+
+#[tokio::test]
+async fn interaction_flush_counts_only_final_failures_for_selected_tenants() {
+    use crate::interactions::record;
+    let Some((_db, cfg)) = crate::datastore_jobs::drain_tests::isolated_postgres().await else {
+        return;
+    };
+    let state = crate::AppState::new(cfg).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path(), "https://example.invalid", "https", "selected").await;
+    assert!(state.metrics.export.0.set(cfg.destinations.clone()).is_ok());
+    // One good row and two invalid rows in a single sealed batch. A
+    // rejected statement must not charge the good row during isolation.
+    record(&state, interaction("selected"));
+    for tenant in ["selected", "excluded"] {
+        let mut bad = interaction(tenant);
+        bad.uid.push('\0');
+        record(&state, bad);
+    }
+    state.interactions_tx.flush(&state.metrics).await;
+    let losses = &cfg.destinations[0].losses;
+    assert_eq!(losses[1].load(Ordering::Relaxed), 1);
+    assert_eq!(losses[0].load(Ordering::Relaxed), 0);
+    for tenant in ["selected", "excluded"] {
+        record(&state, interaction(tenant));
+    }
+    assert_eq!(losses[0].load(Ordering::Relaxed), 1);
+}
+
 #[tokio::test]
 async fn saturated_interaction_channel_reports_only_selected_tenants() {
     let state = crate::providers_api::usage_tests::test_state_with_auth(
@@ -788,27 +835,13 @@ async fn saturated_interaction_channel_reports_only_selected_tenants() {
     let cfg = config(dir.path(), "https://example.invalid", "https", "selected").await;
     assert!(state.metrics.export.0.set(cfg.destinations.clone()).is_ok());
     let sender = &state.interactions_tx;
-    let _occupied = sender.try_reserve_many(sender.max_capacity()).unwrap();
+    // The current-thread runtime cannot poll the writer before we yield.
+    for _ in 0..sender.max_capacity() {
+        crate::interactions::record(&state, interaction("selected"));
+    }
+    assert_eq!(sender.capacity(), 0);
     for tenant in ["selected", "excluded"] {
-        crate::interactions::record(
-            &state,
-            crate::interactions::InteractionRecord {
-                tenant_id: tenant.into(),
-                uid: "marker".into(),
-                session_id: None,
-                request_id: "marker".into(),
-                plane: "rest",
-                method: "GET /marker".into(),
-                route_template: None,
-                runbook_ref: None,
-                collection_ids: None,
-                token_jti: None,
-                request: Some(json!("marker")),
-                response: None,
-                status: Some(200),
-                latency_ms: 1,
-            },
-        );
+        crate::interactions::record(&state, interaction(tenant));
     }
     assert_eq!(
         state

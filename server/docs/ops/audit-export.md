@@ -157,7 +157,11 @@ A deleted event that was not yet in a stored batch carries `gap` of
 `retention` in place of its fields. An oversized tenant identifier yields
 `tenant_too_long` without the identifier. A stored batch survives deletion
 unchanged. Capture failures accumulate in memory on each replica until a
-background write. A crash can lose queued requests and unflushed counts.
+background write. Unflushed counts can be lost even on an orderly stop.
+The interaction writer reports unconfirmed rows at shutdown in the
+replica-wide drop counter. A timeout alone does not add a destination
+gap. Known insert failures still count for matching destinations.
+A killed process can lose its entire in-memory queue.
 An uncertain commit of a count can repeat it. The chain cannot prove that
 every request made it into the database.
 

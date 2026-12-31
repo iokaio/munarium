@@ -850,3 +850,231 @@ async fn lifecycle_stops_the_writer_even_when_a_sender_survives() {
         .await
         .expect("a sender kept the previous instance's worker running");
 }
+
+fn interaction(tenant: &str, index: usize) -> crate::interactions::InteractionRecord {
+    crate::interactions::InteractionRecord {
+        tenant_id: tenant.into(),
+        uid: "shutdown-test".into(),
+        session_id: None,
+        request_id: format!("request-{index}"),
+        plane: "rest",
+        method: "GET /v1/collections".into(),
+        route_template: None,
+        runbook_ref: None,
+        collection_ids: None,
+        token_jti: None,
+        request: None,
+        response: None,
+        status: Some(200),
+        latency_ms: 1,
+    }
+}
+
+fn stop_signal() -> crate::Shutdown {
+    let (sender, receiver) = tokio::sync::watch::channel(false);
+    crate::Shutdown { sender, receiver }
+}
+
+#[tokio::test]
+async fn interaction_flush_persists_a_full_queue_on_stop_and_listener_failure() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: interaction flush needs PostgreSQL");
+        return;
+    };
+    for failed in [false, true] {
+        let state = AppState::new(config(StoreKind::Postgres, Some(url.clone())))
+            .await
+            .unwrap();
+        let tenant = uuid::Uuid::new_v4().to_string();
+        // The current-thread runtime cannot run the writer until we yield.
+        let count = state.interactions_tx.max_capacity();
+        for index in 0..count {
+            crate::interactions::record(&state, interaction(&tenant, index));
+        }
+        assert_eq!(state.interactions_tx.capacity(), 0);
+        let shutdown = stop_signal();
+        let mut tasks = crate::Planes::new();
+        if failed {
+            tasks.spawn(async { ("REST", Err("fixture failure".into())) });
+        } else {
+            shutdown.request();
+        }
+        let started = tokio::time::Instant::now();
+        assert_eq!(crate::drain(&state, tasks, shutdown).await, failed);
+        eprintln!(
+            "Full interaction flush (failed listener {failed}) took {:?}",
+            started.elapsed()
+        );
+        let written: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT request_id) FROM interactions WHERE tenant_id = $1",
+        )
+        .bind(&tenant)
+        .fetch_one(state.pg_pool().unwrap())
+        .await
+        .unwrap();
+        assert_eq!(written, count as i64);
+        assert_eq!(
+            state
+                .metrics
+                .counter_sum("munarium_interactions_dropped_total", ""),
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn interaction_flush_bounds_a_blocked_insert_and_counts_every_unconfirmed_row() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: interaction flush needs PostgreSQL");
+        return;
+    };
+    let state = AppState::new(config(StoreKind::Postgres, Some(url)))
+        .await
+        .unwrap();
+    // Hold every connection in this instance's pool. No other test's
+    // table or connection is locked. Let the first row leave the queue.
+    let pool = state.pg_pool().unwrap();
+    let mut held = Vec::new();
+    for _ in 0..state.config.db_max_conns {
+        held.push(pool.acquire().await.unwrap());
+    }
+    let tenant = uuid::Uuid::new_v4().to_string();
+    let count = state.interactions_tx.max_capacity();
+    crate::interactions::record(&state, interaction(&tenant, count));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while state.interactions_tx.capacity() != count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    for index in 0..count {
+        crate::interactions::record(&state, interaction(&tenant, index));
+    }
+    let shutdown = stop_signal();
+    shutdown.request();
+    let start = tokio::time::Instant::now();
+    let stop = crate::drain(&state, crate::Planes::new(), shutdown);
+    assert!(!tokio::time::timeout(Duration::from_secs(1), stop)
+        .await
+        .unwrap());
+    assert!(start.elapsed() >= crate::interactions::FLUSH_LIMIT);
+    let dropped = || {
+        state
+            .metrics
+            .counter_sum("munarium_interactions_dropped_total", "")
+    };
+    assert_eq!(dropped(), count as u64 + 1);
+    crate::interactions::record(&state, interaction(&tenant, count + 1));
+    assert_eq!(dropped(), count as u64 + 2);
+    drop(held);
+    state.interactions_tx.closed().await;
+    let written: i64 = sqlx::query_scalar("SELECT count(*) FROM interactions WHERE tenant_id = $1")
+        .bind(&tenant)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(written, 0);
+}
+
+#[tokio::test]
+async fn interaction_flush_isolates_a_rejected_row() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: interaction flush needs PostgreSQL");
+        return;
+    };
+    let state = AppState::new(config(StoreKind::Postgres, Some(url)))
+        .await
+        .unwrap();
+    let tenant = uuid::Uuid::new_v4().to_string();
+    for index in 0..3 {
+        let mut row = interaction(&tenant, index);
+        if index == 1 {
+            // PostgreSQL text cannot represent an embedded NUL.
+            row.uid.push('\0');
+        }
+        crate::interactions::record(&state, row);
+    }
+    let shutdown = stop_signal();
+    shutdown.request();
+    assert!(!crate::drain(&state, crate::Planes::new(), shutdown).await);
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT request_id FROM interactions WHERE tenant_id = $1 ORDER BY request_id",
+    )
+    .bind(&tenant)
+    .fetch_all(state.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(ids, ["request-0", "request-2"]);
+    assert_eq!(
+        state
+            .metrics
+            .counter_sum("munarium_interactions_insert_failures_total", ""),
+        1
+    );
+    assert_eq!(
+        state
+            .metrics
+            .counter_sum("munarium_interactions_dropped_total", ""),
+        1
+    );
+}
+
+#[tokio::test]
+async fn interaction_flush_bounds_a_locked_table_after_listener_grace_expires() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: interaction flush needs PostgreSQL");
+        return;
+    };
+    // Lock only our private database. Let a real INSERT reach PostgreSQL
+    // and wait for the lock before starting the listener grace period.
+    let db = ScratchDatabase::create(&url).await;
+    let state = AppState::new(config(StoreKind::Postgres, Some(db.url.clone())))
+        .await
+        .unwrap();
+    let pool = state.pg_pool().unwrap();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE interactions IN SHARE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    crate::interactions::record(&state, interaction("locked", 0));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM pg_locks WHERE relation = 'interactions'::regclass
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                AND mode = 'RowExclusiveLock' AND NOT granted)",
+        )
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    crate::interactions::record(&state, interaction("locked", 1));
+    let shutdown = stop_signal();
+    shutdown.request();
+    let mut tasks = crate::Planes::new();
+    tasks.spawn(std::future::pending());
+    let grace = Duration::from_secs(state.config.shutdown_grace_secs);
+    let start = tokio::time::Instant::now();
+    let stop = crate::drain(&state, tasks, shutdown);
+    assert!(
+        tokio::time::timeout(grace + Duration::from_millis(900), stop)
+            .await
+            .unwrap()
+    );
+    let elapsed = start.elapsed();
+    assert!(elapsed >= grace + crate::interactions::FLUSH_LIMIT);
+    eprintln!("Listener timeout and locked interaction flush took {elapsed:?}");
+    assert_eq!(
+        state
+            .metrics
+            .counter_sum("munarium_interactions_dropped_total", ""),
+        2
+    );
+    lock.rollback().await.unwrap();
+}

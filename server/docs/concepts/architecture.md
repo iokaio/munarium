@@ -86,8 +86,9 @@ drain flag and datastore readiness.
 direct gRPC and then ops. A failed required bind stops earlier workers and
 listeners. An unavailable ops port still allows serving. On a stop request
 or unexpected plane exit, the listeners and optional job builder drain
-concurrently. Background tasks stop at the end of that drain without a second
-grace period.
+concurrently. Once the listeners close, the PostgreSQL interaction writer
+gets up to [500 ms to flush](../ops/clustering.md#how-to-run-it). The other
+background tasks stop at the end of the drain.
 
 ---
 
