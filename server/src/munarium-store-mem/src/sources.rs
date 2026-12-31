@@ -82,6 +82,22 @@ impl SourceStore for MemSourceStore {
         Ok(bytes.clone())
     }
 
+    async fn read_window(&self, key: &SourceKey, offset: u64) -> Result<(u64, Vec<u8>)> {
+        let blobs = self.read()?;
+        let name = key.blob_name();
+        let data = blobs.get(&name).ok_or(KernelError::NotFound {
+            kind: "source blob",
+            id: name,
+        })?;
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(data.len());
+        let end = start
+            .saturating_add(munarium_core::sources::SOURCE_WINDOW)
+            .min(data.len());
+        Ok((data.len() as u64, data[start..end].to_vec()))
+    }
+
     async fn exists(&self, key: &SourceKey) -> Result<bool> {
         Ok(self.read()?.contains_key(&key.blob_name()))
     }

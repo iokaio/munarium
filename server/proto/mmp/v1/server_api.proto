@@ -38,6 +38,8 @@ service ServerApiService {
   rpc GetCollectionGovernance(ServerApiRequest) returns (ServerApiResponse);
   // PUT /v1.2/collections/{id}/governance
   rpc ReplaceCollectionGovernance(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1.2/collections/{id}/originals/{source_id}/{sha256}
+  rpc DownloadOriginal(ServerApiRequest) returns (stream ServerApiResponse);
   // GET /v1.2/collections/{id}/publications/{publication_id}
   rpc AuthorizePublication(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1.2/collections/{id}/vocabulary

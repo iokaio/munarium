@@ -99,6 +99,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def download_original(
+        self,
+        request: ApiRequest | None = None,
+    ) -> Iterator[ApiResponse]:
+        """GET /v1.2/collections/{id}/originals/{source_id}/{sha256}"""
+        return self._stream(
+            "DownloadOriginal",
+            "GET",
+            "/v1.2/collections/{id}/originals/{source_id}/{sha256}",
+            "application/json",
+            request,
+        )
+
     def authorize_publication(
         self,
         request: ApiRequest | None = None,
@@ -2089,6 +2102,20 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "application/json",
             request,
         )
+
+    async def download_original(
+        self,
+        request: ApiRequest | None = None,
+    ) -> AsyncIterator[ApiResponse]:
+        """GET /v1.2/collections/{id}/originals/{source_id}/{sha256}"""
+        async for part in self._stream(
+            "DownloadOriginal",
+            "GET",
+            "/v1.2/collections/{id}/originals/{source_id}/{sha256}",
+            "application/json",
+            request,
+        ):
+            yield part
 
     async def authorize_publication(
         self,

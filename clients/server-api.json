@@ -58,6 +58,14 @@
       "streaming": false
     },
     {
+      "name": "download_original",
+      "rpc": "DownloadOriginal",
+      "method": "GET",
+      "path": "/v1.2/collections/{id}/originals/{source_id}/{sha256}",
+      "content_type": "application/json",
+      "streaming": true
+    },
+    {
       "name": "authorize_publication",
       "rpc": "AuthorizePublication",
       "method": "GET",

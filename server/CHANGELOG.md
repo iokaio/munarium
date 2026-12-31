@@ -42,6 +42,11 @@ for registry availability, digests and public signing instructions. The detailed
   `munarium_limit_refusals_total` counts refusals by limit, and refusal
   messages include the size and limit when known.
 
+- Download a retained original by citation pin over REST or streaming gRPC.
+  Each request checks access and the full digest, including range reads.
+  Migration 0108 records original reads. Checked references include known
+  page numbers and identify governed publications.
+
 ## 1.7.0 (unreleased)
 
 - Evidence row pages preserve sealed NULL as JSON `null`, empty text as `""`,

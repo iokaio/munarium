@@ -113,6 +113,7 @@ pub const REST_CONTROL: &[(&str, &str, ControlAuth)] = &[
 /// ordinary capacity; never eligible for the reserve. Run-step approval is
 /// heavy, not control, because approval resumes the run inline.
 pub const REST_HEAVY: &[(&str, &str)] = &[
+    ("GET", crate::original_api::ROUTE),
     ("POST", "/v1/indexes/{shape_ref}/build"),
     ("POST", "/v1/runbooks/{name}/runs"),
     ("POST", "/v1/runs/{run_id}/steps/{ordinal}/approve"),

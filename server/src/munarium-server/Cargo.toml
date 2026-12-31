@@ -70,7 +70,7 @@ bytes = { workspace = true }
 http-body = { workspace = true }
 http-body-util = "0.1"
 serde_saphyr = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util"] }
 tokio-stream = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -89,8 +89,9 @@ rustls-pemfile = "=2.2.0"
 # bans OpenSSL) are pinned once in [workspace.dependencies].
 rcgen = { workspace = true }
 
+tempfile = "=3.27.0"
+
 [dev-dependencies]
 ring = { workspace = true }
 ed25519-dalek = { workspace = true }
-tempfile = "=3.27.0"
 syn = { version = "2", features = ["full", "visit"] }

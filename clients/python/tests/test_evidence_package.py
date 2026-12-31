@@ -176,6 +176,34 @@ def members(path):
         return {name: archive.read(name) for name in archive.namelist()}
 
 
+@pytest.mark.parametrize("position", ["nested", "direct", "null-region", "null-page"])
+def test_package_projects_known_pages_and_measured_bounds(server, tmp_path, position):
+    region = {"x": 12, "y": 15, "width": 40, "height": 3.5}
+    if position == "direct":
+        ref = SOURCE | {"page": 4, "region": region | {"unused": TOKEN}}
+    else:
+        location = {"page": {"number": 4, "unused": TOKEN}, "region": region | {"unused": TOKEN}}
+        ref = SOURCE | {"metadata": {"location": location}}
+        if position == "null-region":
+            ref.update(page=4, region=None)
+        elif position == "null-page":
+            ref.update(page=None, region=None)
+    server.checked["references"][0] = ref | {
+        "parent_collection_id": "parent",
+        "publication_id": "edition",
+    }
+    contents = members(export(tmp_path / "located.zip"))
+    citation = json.loads(contents["evidence.json"])["citations"][0]
+    assert citation["locator"]["page"] == 4
+    assert citation["locator"]["region"] == region
+    assert citation["provenance"]["publication_id"] == "edition"
+    assert citation["provenance"]["parent_collection_id"] == "parent"
+    text = contents["excerpts.txt"].decode()
+    assert "page 4" in text
+    assert "x=12, y=15, width=40, height=3.5 pt" in text
+    assert all(TOKEN.encode() not in data for data in contents.values())
+
+
 def test_package_matches_schema_and_rebuilds_byte_for_byte(server, tmp_path):
     first = export(tmp_path / "first.zip", evidence_ids=["ev-1", "ev-1"])
     second = export(tmp_path / "second.zip", evidence_ids=["ev-1"])

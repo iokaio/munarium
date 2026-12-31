@@ -35,7 +35,7 @@ def operations() -> list[dict]:
             result.append(dict(name=name, rpc="".join(p.title() for p in name.split("_")),
                                method=method.upper(), path=path,
                                content_type=next(iter(content), "application/json"),
-                               streaming=path.endswith("/turns/stream") or any("text/event-stream" in r.get("content", {})
+                               streaming=name == "download_original" or path.endswith("/turns/stream") or any("text/event-stream" in r.get("content", {})
                                              for r in op.get("responses", {}).values())))
     assert len({op["rpc"] for op in result}) == len(result), "RPC names must be unique"
     return result

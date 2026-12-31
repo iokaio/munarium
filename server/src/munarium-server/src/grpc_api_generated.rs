@@ -24,6 +24,10 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn replace_collection_governance(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "PUT", "/v1.2/collections/{id}/governance", "application/json").await
     }
+    type DownloadOriginalStream = ApiStream;
+    async fn download_original(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<Self::DownloadOriginalStream>, Status> {
+        self.stream(request, "GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}", "application/json").await
+    }
     async fn authorize_publication(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1.2/collections/{id}/publications/{publication_id}", "application/json").await
     }

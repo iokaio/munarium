@@ -14,7 +14,7 @@ description = "Official Rust client for munarium-server: one plane interface, tw
 
 [features]
 default = ["rest", "grpc"]
-rest = ["dep:reqwest", "dep:httpdate", "dep:bytes", "dep:rustls", "dep:rustls-pemfile", "dep:uuid"]
+rest = ["dep:sha2", "dep:hex", "dep:reqwest", "dep:httpdate", "dep:bytes", "dep:rustls", "dep:rustls-pemfile", "dep:uuid"]
 grpc = [
     "dep:tonic",
     "dep:tonic-types",

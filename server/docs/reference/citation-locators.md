@@ -18,6 +18,22 @@ that preserve format-specific coordinates.
 | Sealed structured evidence | Matrix defines row identity from declared keys or a declared positional rule and assigns stable column IDs within the contract. The sealed manifest identifies the artifact and typed columns. Session citations and typed assertions use `evidence/<id>#<row_id>` to identify a served row. [Matrix result types](https://github.com/iokaio/munarium/blob/main/matrix/src/munarium-matrix-core/src/result.rs) · [Matrix sealer](https://github.com/iokaio/munarium/blob/main/matrix/src/munarium-matrix-workers/src/evidence.rs) | The public citation label has row precision. For an assertion with one row reference, Server checks for a verbatim match in any cell of that row after trimming surrounding whitespace. Assertions have no column binding. For multi-row derivations, Server validates the row references only. Arithmetic verification is unavailable. The Server row reader pages canonical CSV by zero-based position in the sealed artifact, which is distinct from a keyed row ID. Parquet is replayed byte-for-byte and has no row decoding on that route. A truncated result covers only the retained rows. [Server citation and assertion checks](../../src/munarium-server/src/verification.rs) · [Server row reader](../../src/munarium-server/src/evidence_routes.rs) · [Matrix coverage rules](https://github.com/iokaio/munarium/blob/main/matrix/docs/concepts/architecture.md#seven-guarantees) |
 | MCP | Server's `search`, `ask`, and session and evidence tools inherit the precision of their native results or bounded projections. A keyed recovery receipt carries outcome identifiers. Matrix's separate MCP profile exposes its sealed evidence ID and rows. [Server tool catalog and results](../ops/mcp.md#tools) · [Server recovery receipts](../ops/mcp.md#interrupted-calls-and-operation-keys-53) · [Matrix MCP implementation](https://github.com/iokaio/munarium/blob/main/matrix/src/munarium-matrix-server/src/mcp.rs) | A recovery receipt carries no cited text or new locator. Apply the document, session or sealed-row limits to the underlying result. |
 
+## Open a cited page
+
+[Download the retained version](../api/rest.md#download-an-original) before
+navigating to the answer reference's optional `page` (one-based). A single
+recorded PDF or OCR page qualifies. Multiple pages, missing spans, a cell
+address or a paragraph ordinal alone leave `page` null. The original
+`metadata.location` still describes the chunk. A missing or null page or
+region means unknown, including on older references.
+
+The optional `region` is a rectangle on that page in points (1/72 inch).
+Its `x` and `y` start at the top left of the page media box and increase
+rightward and downward. `width` and `height` use the same unit. Current
+extractors supply no rectangles. Mapping PDF glyph bounds through text
+normalization or paginating an Office document would require a new extraction
+profile. Reading a citation never triggers extraction.
+
 ## Enable exact document locators
 
 Publish a new shape version with `spec.chunking.strategy: exact@1` and use
@@ -110,7 +126,7 @@ check. A legacy hit can still carry its original optional locator.
   [Extractor identity](../../src/munarium-extract/src/lib.rs) ·
   [Provenance mapping and tests](../../src/munarium-retrieval-pg/src/provenance.rs) ·
   [Legacy file reference behavior](../guides/collection-vocabularies.md#mapping-references-to-original-files)
-- Resolve a document reference through the ingesting application's immutable
+- For an external archive, resolve a document through the application's immutable
   file mapping. For a governed publication, use its parent collection and
   publication ID to recheck current Server authorization. The application also
   checks its own file permissions and compares the retained original's hash to

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import asdict, dataclass
 from itertools import combinations
@@ -16,6 +17,8 @@ from ._format import MAX_BYTES, MAX_ROWS, EvidencePackageError, Parameters, sha2
 _CITATION_FIELDS = (
     "collection_id",
     "collection_name",
+    "parent_collection_id",
+    "publication_id",
     "index_version",
     "source_id",
     "source_path",
@@ -50,15 +53,23 @@ class Citation:
         parts = []
         if unit and numbers:
             parts.append(f"{unit} " + ", ".join(map(str, numbers)))
+        page = self.locator.get("page")
+        if page and (unit != "page" or numbers != [page]):
+            parts.append(f"page {page}")
+        if region := self.locator.get("region"):
+            parts.append(", ".join(f"{key}={region[key]}" for key in _BOUNDS) + " pt")
         if isinstance(start, int) and isinstance(length, int):
             parts.append(f"extracted characters [{start}, {start + length})")
         return " / ".join(parts) or "Chunk location unknown"
 
 
-def _locator(metadata: object) -> dict[str, Any] | None:
+_BOUNDS = ("x", "y", "width", "height")
+
+
+def _locator(metadata: object, reference: dict[str, Any] | None = None) -> dict[str, Any] | None:
     location = metadata.get("location") if isinstance(metadata, dict) else None
     if not isinstance(location, dict):
-        return None
+        location = {}
     fields = _pick(
         location,
         "unit",
@@ -68,6 +79,28 @@ def _locator(metadata: object) -> dict[str, Any] | None:
         "character_start",
         "character_length",
     )
+    # Exact locators carry a nested page. Answer references also expose a
+    # one-based page directly. Only keep measured numeric bounds on a known page.
+    reference = reference or {}
+    page = reference.get("page")
+    if page is None:
+        page = location.get("page")
+    if isinstance(page, dict):
+        page = page.get("number")
+    if type(page) is int and page > 0:
+        fields["page"] = page
+        region = reference.get("region")
+        if region is None:
+            region = location.get("region")
+        if (
+            isinstance(region, dict)
+            and all(
+                type(region.get(k)) in (int, float) and 0 <= region[k] < math.inf for k in _BOUNDS
+            )
+            and region["width"] > 0
+            and region["height"] > 0
+        ):
+            fields["region"] = _pick(region, *_BOUNDS)
     return fields or None
 
 
@@ -134,7 +167,7 @@ def read_evidence(api: ServerApiClient, query: str, params: Parameters) -> Evide
             cite["id"],
             cite["quote"],
             _pick(references[cite["id"]], *_CITATION_FIELDS),
-            _locator(references[cite["id"]].get("metadata")),
+            _locator(references[cite["id"]].get("metadata"), references[cite["id"]]),
         )
         for cite in content["citations"]
     ]

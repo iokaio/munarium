@@ -59,6 +59,15 @@ JSON. Older replicas can return `UNIMPLEMENTED`.
 
 ## Evidence row pages
 
+`ServerApiService/DownloadOriginal` streams the [original attachment](rest.md#download-an-original)
+as `ServerApiResponse.body` fragments. Set path parameters `id`, `source_id`
+and `sha256` and the required query parameter `index_version`. The query
+also accepts `publication_id`, `effective_on` and a single `range` such as
+`bytes=0-1023`. Initial metadata includes `x-content-sha256` and
+`x-content-length` for the selected bytes and `x-content-range` on a
+partial response. An empty file may have no fragments. Require successful
+terminal status and verify length and digest before keeping the file.
+
 `ServerApiService/GetRows` forwards `evidence_id` as a path parameter and
 `from` and `limit` as query parameters. Its response body contains the same
 JSON bytes as the [REST page](rest.md#evidence-row-pages), including JSON

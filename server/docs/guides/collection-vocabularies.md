@@ -296,13 +296,14 @@ before switching an existing application to these operations.
 
 ## Mapping references to original files
 
-Collection-query references identify the internal source collection and index;
-they do not contain the parent collection or publication ID. Keep the publisher's
-mapping from that source identity to the parent collection and publication ID so
-the application can call `AuthorizePublication` when opening a saved reference.
-That call returns only a publication selected by current governance for the
-requested date; ambiguous governance, withdrawal or supersession can make it
-unavailable. Historical requests require additional clearance.
+Use [Download an original](../api/rest.md#download-an-original) to retrieve the
+bytes Server still holds for a pinned reference. New governed query references
+include `parent_collection_id` and `publication_id` alongside the member's
+`collection_id` and `index_version`. Older references can use the member id and
+exact source and index pin when that identifies a single publication. An
+ambiguous pin requires the publisher's parent and publication mapping.
+For a separate application archive, recheck `AuthorizePublication` before
+opening the file. Historical requests require additional clearance.
 
 Keep the ingest response's `source_id`, `filename` and `sha256` against the application's
 immutable file record. Source identity is `src-` followed by the first 16 hex characters

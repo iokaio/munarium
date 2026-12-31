@@ -60,9 +60,15 @@ from munarium_client import (
 )
 
 # sync + REST
-client = MunariumClient.rest(ClientOptions("https://127.0.0.1:8080", token="devtoken", uid="user-1", ca_bundle_file="ca.crt"))
+client = MunariumClient.rest(
+    ClientOptions("https://127.0.0.1:8080", token="devtoken", uid="user-1", ca_bundle_file="ca.crt")
+)
 # …or sync + gRPC / async + REST / async + gRPC
-client = MunariumClient.grpc(ClientOptions("https://127.0.0.1:50051", token="devtoken", uid="user-1", ca_bundle_file="ca.crt"))
+client = MunariumClient.grpc(
+    ClientOptions(
+        "https://127.0.0.1:50051", token="devtoken", uid="user-1", ca_bundle_file="ca.crt"
+    )
+)
 aclient = AsyncMunariumClient.rest(
     ClientOptions("https://127.0.0.1:8080", token="devtoken", uid="user-1", ca_bundle_file="ca.crt")
 )
@@ -225,8 +231,12 @@ recorded as `unknown` when installed package metadata is unavailable.
 available source, index and ledger pins. The separate text file pairs each
 excerpt with its chunk location. A missing location stays unknown. A chunk
 location describes extracted text and may not pinpoint an individual quote.
-Source references identify indexed content. Access to originals requires
-separate authorization from the system that serves them.
+Source references identify indexed content. The package omits original files.
+To [download a retained original](../../server/docs/api/rest.md#download-an-original),
+pass the citation pin in an `ApiRequest` to `ServerApiClient.download_original`
+or `AsyncServerApiClient.download_original`. Server checks current access on
+every request. Keep the output private until iteration ends successfully.
+The client verifies the byte count and SHA-256 at the end of the stream.
 
 Matrix entries record the sealed identity and completeness. A CSV is included
 only if the public row projection can reproduce the original sealed length and

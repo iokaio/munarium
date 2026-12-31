@@ -496,6 +496,38 @@ All documented REST operations also have named native RPCs on "mmp.v1.ServerApiS
 | `PUT /v1.2/collections/{id}/governance` | Static `rw` | Append a revision-checked governance snapshot (1.2.1) |
 | `POST /v1.2/query` | `query`, with collection clearance | Server selects governing publications, retrieves and composes (1.2.1) |
 | `GET /v1.2/collections/{id}/publications/{publication_id}` | `query`, with collection clearance | Authorize an original's identity for the optional `effective_on` date; never serve bytes (1.2.1) |
+| `GET /v1.2/collections/{id}/originals/{source_id}/{sha256}` | `query`, with collection clearance | Download one retained version, with required `index_version` |
+
+### Download an original
+
+Use the reference's `source_id`, lowercase `source_content_hash` as `sha256`,
+and `index_version`. For a governed reference use `parent_collection_id` as
+`id` and supply `publication_id`. A legacy reference can use `collection_id`
+when the pin identifies a single publication. An ordinary collection uses
+`collection_id` without a publication. Pass the original `effective_on` for a
+historical publication. Historical clearance still applies.
+
+Each request checks current authorization, membership and retention, verifies
+the complete stored length and SHA-256, then rechecks access. Replacement at
+a logical path does not preserve the old bytes. Server reads 64 KiB at a time
+and stages the requested bytes in an anonymous temporary file until the
+response is dropped. Budget local temporary storage for the sum of concurrent
+downloads. Even a small range reads the entire stored file.
+
+A full GET returns 200. Supply one `Range: bytes=0-65535`, open-ended or suffix
+range, or the equivalent `range` query value, for 206 with `Content-Range`.
+Multiple or unsatisfiable ranges return 416. Both success responses carry
+`Content-Length` and `X-Content-Sha256` (lowercase hex) for the returned bytes.
+Discard incomplete or unverified output. The attachment name is `original.bin`.
+Server preserves a valid stored media type essence, otherwise uses
+`application/octet-stream`, and sets `nosniff`, a sandbox content security
+policy and `private, no-store`. It never renders the file or gives a store URL.
+
+A missing pin and insufficient collection clearance both return 404. Authorized
+reads of removed, replaced, denied or withdrawn originals return 410
+`evidence-expired`. Stored length or digest damage returns 409
+`evidence-hash-mismatch` before a file body starts. See the
+[error registry](errors.md) and [retention guide](../ops/source-retention.md).
 
 See [collection vocabularies and file references](../guides/collection-vocabularies.md) for request schemas, defaults, authorization and upgrade requirements.
 

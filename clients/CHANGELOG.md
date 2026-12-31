@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stream a retained original with `download_original`, `DownloadOriginalAsync`
+  or `downloadOriginal`. The clients verify length and SHA-256 at stream end
+  and report a missing operation on older servers.
+
 - Read or count a whole sealed evidence table in one call: Rust
   `all_evidence_rows` / `count_evidence_rows`, Python `all_rows` / `count_rows`
   (sync and async), .NET `AllRowsAsync` / `CountRowsAsync`, Java

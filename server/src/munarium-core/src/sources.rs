@@ -65,6 +65,9 @@ impl SourceKey {
     }
 }
 
+/// Maximum bytes returned by a single original-file read.
+pub const SOURCE_WINDOW: usize = 64 * 1024;
+
 /// Where document bytes actually live.
 ///
 /// Deliberately narrow: bytes in, bytes out, addressed by logical path. The
@@ -78,6 +81,14 @@ pub trait SourceStore: Send + Sync {
     async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String>;
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>>;
+    /// Report the full stored length and copy at most SOURCE_WINDOW bytes
+    /// starting at offset. An empty slice at EOF still verifies existence.
+    /// Never fall back to an unbounded get for an external implementation.
+    async fn read_window(&self, _key: &SourceKey, _offset: u64) -> Result<(u64, Vec<u8>)> {
+        Err(KernelError::Storage(
+            "bounded source reads unavailable".into(),
+        ))
+    }
 
     /// Read a complete object while bounding the buffer. Implementations that
     /// only provide unbounded reads must refuse bounded preparation.

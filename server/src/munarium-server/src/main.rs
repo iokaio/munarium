@@ -102,6 +102,9 @@ mod models;
 mod money_api;
 mod openapi;
 mod ops;
+mod original_api;
+#[cfg(test)]
+mod original_tests;
 #[cfg(test)]
 mod panic_policy;
 mod platform_activation;

@@ -17,6 +17,8 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> GetCollectionGovernanceAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetCollectionGovernance", "GET", "/v1.2/collections/{id}/governance", "application/json", request ?? new(), ct);
     /// <summary>PUT /v1.2/collections/{id}/governance</summary>
     public Task<ApiResponse> ReplaceCollectionGovernanceAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ReplaceCollectionGovernance", "PUT", "/v1.2/collections/{id}/governance", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1.2/collections/{id}/originals/{source_id}/{sha256}</summary>
+    public IAsyncEnumerable<ApiResponse> DownloadOriginalAsync(ApiRequest? request = null, CancellationToken ct = default) => StreamAsync("DownloadOriginal", "GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}", "application/json", request ?? new(), ct);
     /// <summary>GET /v1.2/collections/{id}/publications/{publication_id}</summary>
     public Task<ApiResponse> AuthorizePublicationAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("AuthorizePublication", "GET", "/v1.2/collections/{id}/publications/{publication_id}", "application/json", request ?? new(), ct);
     /// <summary>GET /v1.2/collections/{id}/vocabulary</summary>

@@ -14302,6 +14302,7 @@ route family needs one rule there.
 | `/readyz` | GET | meta | §5, §8A (datastore readiness), §11 |
 | `/v1.2/answers` | POST | answers | rest.md |
 | `/v1.2/collections/{id}/governance` | GET · PUT | governance | rest.md |
+| `/v1.2/collections/{id}/originals/{source_id}/{sha256}` | GET | answers | rest.md |
 | `/v1.2/collections/{id}/publications/{publication_id}` | GET | answers | rest.md |
 | `/v1.2/collections/{id}/vocabulary` | GET · PUT · PATCH | vocabulary | rest.md |
 | `/v1.2/collections/{id}/vocabulary/refresh` | POST | vocabulary | rest.md |

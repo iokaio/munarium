@@ -9,6 +9,8 @@
 //! MAX_TOKEN_ALLOWANCE is the signed storage representation bound. Actual
 //! token budgets belong to a provider profile, as do retry attempts and
 //! deadlines. A provider's Retry-After value is an input to that policy.
+//! SOURCE_WINDOW sizes one internal read buffer. It does not cap the size
+//! of the retained original or the requested range.
 
 use crate::test_support::rust_sources::{is_cfg_test, production_files};
 use munarium_limits::Limit;

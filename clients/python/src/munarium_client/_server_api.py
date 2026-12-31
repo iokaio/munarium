@@ -7,6 +7,7 @@ JSON payloads use the normative REST schemas without losing null or integer prec
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field, replace
@@ -74,6 +75,37 @@ class ApiResponse:
 
     def json(self) -> Any:
         return json.loads(self.body)
+
+
+class _Original:
+    """A completed download must match the response and the caller's pin."""
+
+    def __init__(self, request: ApiRequest):
+        self.pin = request.path.get("sha256")
+        self.partial = any(k == "range" for k, _ in request.query)
+        self.length = 0
+        self.digest = hashlib.sha256()
+
+    def add(self, part: bytes, status: int) -> None:
+        if status != (206 if self.partial else 200):
+            raise TransportError("unexpected original response")
+        self.digest.update(part)
+        self.length += len(part)
+
+    def finish(self, digest: str | None, length: str | None) -> None:
+        if (
+            str(self.length) != length
+            or self.digest.hexdigest() != digest
+            or (not self.partial and digest != self.pin)
+            or (self.partial and not self.length)
+        ):
+            raise TransportError("incomplete original or SHA-256 mismatch")
+
+
+def _stream_error(status: int, body: bytes, original: bool) -> Exception:
+    if original and status == 404 and not body.strip():
+        return TransportError("original download unavailable on this older Server")
+    return error_from_problem(status, json.loads(body))
 
 
 class _Base:
@@ -204,6 +236,7 @@ class BaseServerApi(_Base):
         self, rpc: str, method: str, path: str, media: str, request: ApiRequest | None = None
     ) -> Iterator[ApiResponse]:
         request = self._prepare(request, method)
+        check = _Original(request) if rpc == "DownloadOriginal" else None
         if self.grpc_transport:
             call = getattr(self.stub, rpc)(
                 request.proto(),
@@ -211,8 +244,17 @@ class BaseServerApi(_Base):
             )
             try:
                 for part in call:
+                    if check:
+                        check.add(part.body, part.status)
                     yield ApiResponse(part.status, part.content_type, part.body)
+                if check:
+                    metadata = dict(call.initial_metadata())
+                    check.finish(metadata.get("x-content-sha256"), metadata.get("x-content-length"))
             except grpc.RpcError as error:
+                if check and error.code() == grpc.StatusCode.UNIMPLEMENTED:
+                    raise TransportError(
+                        "original download unavailable on this older Server"
+                    ) from None
                 raise gc.decode_error(error) from None
             finally:
                 call.cancel()
@@ -226,10 +268,19 @@ class BaseServerApi(_Base):
                 content=request.body,
             ) as response:
                 if response.status_code >= 400:
-                    raise error_from_problem(response.status_code, json.loads(response.read()))
+                    raise _stream_error(response.status_code, response.read(), check is not None)
+                if check and response.status_code != (206 if check.partial else 200):
+                    raise TransportError("unexpected original response")
                 for part in response.iter_bytes():
+                    if check:
+                        check.add(part, response.status_code)
                     yield ApiResponse(
                         response.status_code, response.headers.get("content-type", ""), part
+                    )
+                if check:
+                    check.finish(
+                        response.headers.get("x-content-sha256"),
+                        response.headers.get("content-length"),
                     )
         except httpx.HTTPError as error:
             raise TransportError(str(error)) from None
@@ -333,6 +384,7 @@ class BaseAsyncServerApi(_Base):
         self, rpc: str, method: str, path: str, media: str, request: ApiRequest | None = None
     ) -> AsyncIterator[ApiResponse]:
         request = self._prepare(request, method)
+        check = _Original(request) if rpc == "DownloadOriginal" else None
         if self.grpc_transport:
             call = getattr(self.stub, rpc)(
                 request.proto(),
@@ -340,8 +392,17 @@ class BaseAsyncServerApi(_Base):
             )
             try:
                 async for part in call:
+                    if check:
+                        check.add(part.body, part.status)
                     yield ApiResponse(part.status, part.content_type, part.body)
+                if check:
+                    metadata = dict(await call.initial_metadata())
+                    check.finish(metadata.get("x-content-sha256"), metadata.get("x-content-length"))
             except grpc.RpcError as error:
+                if check and error.code() == grpc.StatusCode.UNIMPLEMENTED:
+                    raise TransportError(
+                        "original download unavailable on this older Server"
+                    ) from None
                 raise gc.decode_error(error) from None
             finally:
                 call.cancel()
@@ -355,12 +416,21 @@ class BaseAsyncServerApi(_Base):
                 content=request.body,
             ) as response:
                 if response.status_code >= 400:
-                    raise error_from_problem(
-                        response.status_code, json.loads(await response.aread())
+                    raise _stream_error(
+                        response.status_code, await response.aread(), check is not None
                     )
+                if check and response.status_code != (206 if check.partial else 200):
+                    raise TransportError("unexpected original response")
                 async for part in response.aiter_bytes():
+                    if check:
+                        check.add(part, response.status_code)
                     yield ApiResponse(
                         response.status_code, response.headers.get("content-type", ""), part
+                    )
+                if check:
+                    check.finish(
+                        response.headers.get("x-content-sha256"),
+                        response.headers.get("content-length"),
                     )
         except httpx.HTTPError as error:
             raise TransportError(str(error)) from None

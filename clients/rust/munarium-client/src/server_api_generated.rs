@@ -30,6 +30,10 @@ impl ServerApiClient {
     pub async fn replace_collection_governance(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ReplaceCollectionGovernance", "PUT", "/v1.2/collections/{id}/governance", "application/json", request).await
     }
+    /// GET /v1.2/collections/{id}/originals/{source_id}/{sha256}
+    pub async fn download_original(&self, request: ApiRequest) -> Result<ApiStream> {
+        self.stream("DownloadOriginal", "GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}", "application/json", request).await
+    }
     /// GET /v1.2/collections/{id}/publications/{publication_id}
     pub async fn authorize_publication(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("AuthorizePublication", "GET", "/v1.2/collections/{id}/publications/{publication_id}", "application/json", request).await

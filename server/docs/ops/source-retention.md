@@ -1,5 +1,14 @@
 # Source denial and PostgreSQL original cleanup
 
+[Original downloads](../api/rest.md#download-an-original) recheck denial even
+for a range and return `evidence-expired` to a cleared reader when the bytes
+are unavailable. A cleanup hold only prevents erasure. Migration 0108 adds
+`original_reads`, recording tenant, uid, collection, source, digest, index,
+publication where known, requested range and outcome. An `authorized` row
+records permission to release verified bytes before transmission. It cannot
+prove that the caller finished reading. The interaction record counts streamed
+bytes without recording the original itself.
+
 Source retention is an explicit management action for a tenant's stable logical
 path. It is separate from runbook soft removal and sealed-evidence retention.
 The default remains retained and readable under existing endpoint authority.

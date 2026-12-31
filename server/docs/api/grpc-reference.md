@@ -1265,6 +1265,7 @@ no evidence rows appear here.
 | ComposeAnswer | ServerApiRequest | ServerApiResponse | POST /v1.2/answers |
 | GetCollectionGovernance | ServerApiRequest | ServerApiResponse | GET /v1.2/collections/{id}/governance |
 | ReplaceCollectionGovernance | ServerApiRequest | ServerApiResponse | PUT /v1.2/collections/{id}/governance |
+| DownloadOriginal | ServerApiRequest | stream ServerApiResponse | GET /v1.2/collections/{id}/originals/{source_id}/{sha256} |
 | AuthorizePublication | ServerApiRequest | ServerApiResponse | GET /v1.2/collections/{id}/publications/{publication_id} |
 | GetCollectionVocabulary | ServerApiRequest | ServerApiResponse | GET /v1.2/collections/{id}/vocabulary |
 | UpdateCollectionVocabulary | ServerApiRequest | ServerApiResponse | PATCH /v1.2/collections/{id}/vocabulary |

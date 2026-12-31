@@ -234,6 +234,168 @@
         }
       }
     },
+    "/v1.2/collections/{id}/originals/{source_id}/{sha256}": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "answers"
+        ],
+        "summary": "Download a cited original. The SHA-256 response header covers only the\nreturned bytes. The path digest always pins the complete document.",
+        "operationId": "download_original",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sha256",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "index_version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "publication_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "effective_on",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "range",
+            "in": "query",
+            "description": "Single bytes range, equivalent to the Range header. Supply only one.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Original attachment with stored media type",
+            "headers": {
+              "X-Content-Sha256": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Single verified byte range",
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Sha256": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Original unavailable"
+          },
+          "409": {
+            "description": "Stored digest mismatch"
+          },
+          "410": {
+            "description": "Original expired"
+          },
+          "416": {
+            "description": "Unsatisfiable range"
+          }
+        }
+      }
+    },
     "/v1.2/collections/{id}/publications/{publication_id}": {
       "parameters": [
         {
@@ -7432,7 +7594,7 @@
             "items": {
               "$ref": "#/components/schemas/SourceReference"
             },
-            "description": "Server-resolved references, keyed by the citation id. These are opaque\nprovenance tags, not download URLs. The ingesting application serves files."
+            "description": "Server-resolved references, keyed by the citation id. These are opaque\nprovenance tags. Use the exact pin to request a retained original."
           }
         }
       },
@@ -13056,6 +13218,33 @@
           }
         }
       },
+      "PageRegion": {
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "height": {
+            "type": "number",
+            "format": "double"
+          },
+          "width": {
+            "type": "number",
+            "format": "double"
+          },
+          "x": {
+            "type": "number",
+            "format": "double"
+          },
+          "y": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
       "PatternDetailResponse": {
         "type": "object",
         "required": [
@@ -15273,6 +15462,38 @@
           },
           "metadata": {
             "description": "Location within extracted text. Not necessarily a page in the original\nfile: DOCX blocks are paragraphs and caller-extracted text has no pages."
+          },
+          "page": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "One-based physical page, when the cited chunk lies on one known page.",
+            "minimum": 0
+          },
+          "parent_collection_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publication_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "region": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PageRegion",
+                "description": "Bounds in points from the top-left of the page, if measured."
+              }
+            ]
           },
           "source_content_hash": {
             "type": "string"

@@ -129,6 +129,25 @@ impl ServerApiSvc {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_string();
+        let mut metadata = tonic::metadata::MetadataMap::new();
+        if template == crate::original_api::ROUTE {
+            for (http, rpc) in [
+                ("x-content-sha256", "x-content-sha256"),
+                ("content-length", "x-content-length"),
+                ("content-range", "x-content-range"),
+            ] {
+                if let Some(value) = response.headers().get(http) {
+                    metadata.insert(
+                        rpc,
+                        value
+                            .to_str()
+                            .ok()
+                            .and_then(|s| s.parse().ok())
+                            .ok_or_else(|| Status::internal("invalid original metadata"))?,
+                    );
+                }
+            }
+        }
         // Body fragments are polled on demand. Dropping the gRPC stream drops
         // the handler body, preserving its normal cancellation behavior.
         let stream = response.into_body().into_data_stream().map(move |part| {
@@ -139,7 +158,11 @@ impl ServerApiSvc {
             })
             .map_err(|_| Status::internal("response stream interrupted"))
         });
-        Ok(Response::new(Box::pin(stream)))
+        Ok(Response::from_parts(
+            metadata,
+            Box::pin(stream) as ApiStream,
+            Default::default(),
+        ))
     }
 }
 
@@ -192,6 +215,7 @@ fn problem_status(status: u16, body: &[u8]) -> Status {
     let detail = value["detail"].as_str().unwrap_or("request failed");
     let code = match status {
         400 | 422 => tonic::Code::InvalidArgument,
+        416 => tonic::Code::OutOfRange,
         401 => tonic::Code::Unauthenticated,
         403 => tonic::Code::PermissionDenied,
         404 => tonic::Code::NotFound,

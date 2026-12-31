@@ -83,6 +83,28 @@ impl SourceStore for PgSourceStore {
             .ok_or_else(|| KernelError::Storage("source exceeds direct-build input limit".into()))
     }
 
+    async fn read_window(&self, key: &SourceKey, offset: u64) -> Result<(u64, Vec<u8>)> {
+        // bytea offsets in substring are one-based. Fetch length and slice
+        // from the same row snapshot, including for an empty document.
+        let start = i32::try_from(offset).unwrap_or(i32::MAX).saturating_add(1);
+        let row: Option<(i32, Vec<u8>)> = sqlx::query_as(
+            "SELECT octet_length(bytes), substring(bytes FROM $3 FOR $4)
+             FROM source_blobs WHERE tenant_id=$1 AND blob_name=$2",
+        )
+        .bind(&key.tenant)
+        .bind(key.blob_name())
+        .bind(start)
+        .bind(munarium_core::sources::SOURCE_WINDOW as i32)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        row.map(|(size, data)| (size as u64, data))
+            .ok_or_else(|| KernelError::NotFound {
+                kind: "source blob",
+                id: key.blob_name(),
+            })
+    }
+
     async fn exists(&self, key: &SourceKey) -> Result<bool> {
         let row: Option<(i32,)> =
             sqlx::query_as("SELECT 1 FROM source_blobs WHERE tenant_id = $1 AND blob_name = $2")

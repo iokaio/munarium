@@ -30,6 +30,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** PUT /v1.2/collections/{id}/governance */
     public ApiResponse replaceCollectionGovernance(ApiRequest request) { return call("ReplaceCollectionGovernance", "PUT", "/v1.2/collections/{id}/governance", "application/json", request); }
     public CompletableFuture<ApiResponse> replaceCollectionGovernanceAsync(ApiRequest request) { return async(() -> replaceCollectionGovernance(request)); }
+    /** GET /v1.2/collections/{id}/originals/{source_id}/{sha256} */
+    public void downloadOriginal(ApiRequest request, Consumer<ApiResponse> onPart) { stream("DownloadOriginal", "GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}", "application/json", request, onPart); }
+    public CompletableFuture<Void> downloadOriginalAsync(ApiRequest request, Consumer<ApiResponse> onPart) { return async(() -> { downloadOriginal(request, onPart); return null; }); }
     /** GET /v1.2/collections/{id}/publications/{publication_id} */
     public ApiResponse authorizePublication(ApiRequest request) { return call("AuthorizePublication", "GET", "/v1.2/collections/{id}/publications/{publication_id}", "application/json", request); }
     public CompletableFuture<ApiResponse> authorizePublicationAsync(ApiRequest request) { return async(() -> authorizePublication(request)); }

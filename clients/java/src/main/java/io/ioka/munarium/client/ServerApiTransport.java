@@ -28,6 +28,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -134,7 +138,14 @@ public class ServerApiTransport implements AutoCloseable {
         }
         if (method.equals("GET")) request.timeout(options.requestTimeout());
         var response = http.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
-        if (response.statusCode() >= 400) { try (var stream = response.body()) { throw Problems.fromProblemJson(response.statusCode(), JSON.readTree(readBounded(stream)), null); } }
+        if (response.statusCode() >= 400) {
+            try (var stream = response.body()) {
+                byte[] problem = readBounded(stream);
+                if (path.contains("/originals/") && response.statusCode() == 404 && problem.length == 0)
+                    throw new MunariumTransportException("original download unavailable on this older Server", true);
+                throw Problems.fromProblemJson(response.statusCode(), JSON.readTree(problem), null);
+            }
+        }
         return response;
     }
     private static byte[] readBounded(InputStream stream) throws IOException {
@@ -155,24 +166,82 @@ public class ServerApiTransport implements AutoCloseable {
         catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new MunariumTransportException("request interrupted", true); }
         catch (IOException error) { throw new MunariumTransportException(error.getMessage(), true); }
     }
+    private static final class OriginalCheck {
+        private final MessageDigest sha;
+        private final String pin;
+        private final boolean partial;
+        private long length;
+
+        OriginalCheck(ApiRequest request) {
+            pin = request.path.get("sha256");
+            partial = request.query.stream().anyMatch(p -> p.getKey().equals("range"));
+            try { sha = MessageDigest.getInstance("SHA-256"); }
+            catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+        }
+
+        void add(ApiResponse part) {
+            if (part.status != (partial ? 206 : 200))
+                throw new MunariumTransportException("unexpected original response", true);
+            sha.update(part.body);
+            length += part.body.length;
+        }
+
+        void finish(String digest, String size) {
+            var actual = HexFormat.of().formatHex(sha.digest());
+            if (!Long.toString(length).equals(size) || !actual.equals(digest)
+                    || (partial ? length == 0 : !actual.equals(pin)))
+                throw new MunariumTransportException("incomplete original or SHA-256 mismatch", true);
+        }
+    }
+
     protected void stream(String name, String method, String path, String media, ApiRequest request, Consumer<ApiResponse> onPart) {
         ApiRequest input = request == null ? ApiRequest.empty() : request;
         if (input.body.length > MAX_BYTES) throw new InvalidInputException("request exceeds payload budget");
+        var check = name.equals("DownloadOriginal") ? new OriginalCheck(input) : null;
+        Consumer<ApiResponse> handle = part -> {
+            if (check != null) check.add(part);
+            onPart.accept(part);
+        };
         if (channel != null) {
             try (var context = Context.current().withCancellation()) {
                 var previous = context.attach();
-                try { var parts = ClientCalls.blockingServerStreamingCall(authenticated(input, method), rpc(name, true), CallOptions.DEFAULT, proto(input));
-                    parts.forEachRemaining(part -> onPart.accept(new ApiResponse(part.getStatus(), part.getContentType(), part.getBody().toByteArray()))); }
-                catch (StatusRuntimeException error) { throw GrpcTransport.decode(error); }
-                finally { context.detach(previous); }
+                try {
+                    var headers = new AtomicReference<Metadata>();
+                    var client = authenticated(input, method);
+                    if (check != null) client = ClientInterceptors.intercept(client,
+                            MetadataUtils.newCaptureMetadataInterceptor(headers, new AtomicReference<>()));
+                    var parts = ClientCalls.blockingServerStreamingCall(client, rpc(name, true), CallOptions.DEFAULT, proto(input));
+                    parts.forEachRemaining(part -> handle.accept(new ApiResponse(
+                            part.getStatus(), part.getContentType(), part.getBody().toByteArray())));
+                    if (check != null) {
+                        var meta = headers.get();
+                        if (meta == null) throw new MunariumTransportException("missing original metadata", true);
+                        check.finish(meta.get(Metadata.Key.of("x-content-sha256", Metadata.ASCII_STRING_MARSHALLER)),
+                                meta.get(Metadata.Key.of("x-content-length", Metadata.ASCII_STRING_MARSHALLER)));
+                    }
+                } catch (StatusRuntimeException error) {
+                    if (check != null && error.getStatus().getCode() == io.grpc.Status.Code.UNIMPLEMENTED)
+                        throw new MunariumTransportException("original download unavailable on this older Server", true);
+                    throw GrpcTransport.decode(error);
+                } finally { context.detach(previous); }
             }
             return;
         }
-        try { var response = http(method, path, media, input); try (var body = response.body()) {
-            byte[] buffer = new byte[65536]; int count;
-            while ((count = body.read(buffer)) >= 0) { if (count != 0) onPart.accept(new ApiResponse(response.statusCode(), response.headers().firstValue("content-type").orElse(""), java.util.Arrays.copyOf(buffer, count))); }
-        } }
-        catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new MunariumTransportException("stream interrupted", true); }
-        catch (IOException error) { throw new MunariumTransportException(error.getMessage(), true); }
+        try {
+            var response = http(method, path, media, input);
+            try (var body = response.body()) {
+                byte[] buffer = new byte[65536];
+                int count;
+                while ((count = body.read(buffer)) >= 0) {
+                    if (count != 0) handle.accept(new ApiResponse(response.statusCode(),
+                            response.headers().firstValue("content-type").orElse(""), java.util.Arrays.copyOf(buffer, count)));
+                }
+                if (check != null) check.finish(response.headers().firstValue("x-content-sha256").orElse(""),
+                        response.headers().firstValue("content-length").orElse(""));
+            }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new MunariumTransportException("stream interrupted", true);
+        } catch (IOException error) { throw new MunariumTransportException(error.getMessage(), true); }
     }
 }

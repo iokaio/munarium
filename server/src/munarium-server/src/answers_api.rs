@@ -48,7 +48,7 @@ pub struct AnswerResponse {
     pub api_version: String,
     pub content: AnswerContent,
     /// Server-resolved references, keyed by the citation id. These are opaque
-    /// provenance tags, not download URLs. The ingesting application serves files.
+    /// provenance tags. Use the exact pin to request a retained original.
     pub references: Vec<SourceReference>,
     pub provider: String,
     pub model: String,
@@ -69,6 +69,54 @@ pub struct SourceReference {
     /// Location within extracted text. Not necessarily a page in the original
     /// file: DOCX blocks are paragraphs and caller-extracted text has no pages.
     pub metadata: Option<serde_json::Value>,
+    /// One-based physical page, when the cited chunk lies on one known page.
+    pub page: Option<u64>,
+    /// Bounds in points from the top-left of the page, if measured.
+    pub region: Option<PageRegion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_collection_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct PageRegion {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl SourceReference {
+    // Keep the immutable index receipt intact. Project only measured positions
+    // into the response, never treating paragraph or cell numbers as pages.
+    fn located(mut self) -> Self {
+        if let Some(location) = self
+            .metadata
+            .as_mut()
+            .and_then(|m| m.get_mut("location"))
+            .and_then(|l| l.as_object_mut())
+        {
+            let recorded = location
+                .get("page")
+                .and_then(|p| p.get("number"))
+                .and_then(|p| p.as_u64());
+            let legacy = location.get("unit").and_then(|u| u.as_str()) == Some("page");
+            self.page = recorded
+                .or_else(|| {
+                    let numbers = location.get("numbers")?.as_array()?;
+                    if legacy && numbers.len() == 1 {
+                        numbers[0].as_u64()
+                    } else {
+                        None
+                    }
+                })
+                .filter(|n| *n > 0);
+            location.entry("page").or_insert(serde_json::Value::Null);
+            location.entry("region").or_insert(serde_json::Value::Null);
+        }
+        self
+    }
 }
 
 fn cited_references(
@@ -81,9 +129,13 @@ fn cited_references(
         .iter()
         .filter(|c| seen.insert(c.id.clone()))
         .map(|c| {
-            verified.get(&c.id).cloned().ok_or_else(|| {
-                KernelError::Provider("citation has no verified source reference".into())
-            })
+            verified
+                .get(&c.id)
+                .cloned()
+                .map(SourceReference::located)
+                .ok_or_else(|| {
+                    KernelError::Provider("citation has no verified source reference".into())
+                })
         })
         .collect()
 }
@@ -294,6 +346,10 @@ pub async fn answer(
                 source_content_hash: hit.source_content_hash.clone(),
                 chunk_id: hit.chunk_id.clone(),
                 metadata: hit.metadata.clone(),
+                page: None,
+                region: None,
+                parent_collection_id: None,
+                publication_id: None,
             },
         );
     }
@@ -604,7 +660,35 @@ mod tests {
             source_content_hash: "hash-1".into(),
             chunk_id: "chunk-1".into(),
             metadata: None,
+            page: None,
+            region: None,
+            parent_collection_id: None,
+            publication_id: None,
         };
+        for (location, page) in [
+            (
+                serde_json::json!({"unit":"page","page":{"number":4,"utf8_start":0}}),
+                Some(4),
+            ),
+            (serde_json::json!({"unit":"page","numbers":[3]}), Some(3)),
+            (serde_json::json!({"unit":"page","numbers":[3,4]}), None),
+            (serde_json::json!({"unit":"paragraph","numbers":[9]}), None),
+            (
+                serde_json::json!({"unit":"cell","cell":{"address":"B2"}}),
+                None,
+            ),
+        ] {
+            let mut r = reference.clone();
+            r.metadata = Some(serde_json::json!({"location":location}));
+            let projected = r.located();
+            assert_eq!(projected.page, page);
+            assert!(projected.region.is_none());
+            let loc = &projected.metadata.unwrap()["location"];
+            assert!(loc.get("region").unwrap().is_null());
+            if page.is_none() {
+                assert!(loc.get("page").unwrap().is_null());
+            }
+        }
         let mut verified = HashMap::from([("a".into(), reference.clone())]);
         verified.insert(
             "uncited".into(),

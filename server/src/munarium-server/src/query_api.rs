@@ -556,6 +556,10 @@ pub async fn query_collections(
                 source_content_hash: hit.source_content_hash,
                 chunk_id: hit.chunk_id,
                 metadata: hit.metadata,
+                page: None,
+                region: None,
+                parent_collection_id: target.publication.as_ref().map(|_| target.parent.clone()),
+                publication_id: target.publication.as_ref().map(|p| p.id.clone()),
             },
         );
     }

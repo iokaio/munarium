@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Security.Cryptography;
 using Google.Protobuf;
 using Grpc.Core;
 using Grpc.Net.Client;
@@ -146,29 +147,86 @@ public sealed partial class ServerApiClient : IAsyncDisposable
             return new((int)response.StatusCode, response.Content.Headers.ContentType?.ToString() ?? "", body); }
         catch (Exception error) when (error is HttpRequestException or IOException) { throw new MunariumTransportException(CertificateFailure.WireDetail(error, refusal)); }
     }
-    private static async Task<bool> Next(IAsyncStreamReader<Mmp.V1.ServerApiResponse> stream, CertificateRefusal? refusal, CancellationToken ct)
-    { try { return await stream.MoveNext(ct).ConfigureAwait(false); } catch (RpcException error) { throw Errors.FromRpc(error, refusal); } }
+    private static async Task<bool> Next(IAsyncStreamReader<Mmp.V1.ServerApiResponse> stream, CertificateRefusal? refusal, CancellationToken ct, bool original)
+    {
+        try { return await stream.MoveNext(ct).ConfigureAwait(false); }
+        catch (RpcException error) when (original && error.StatusCode == StatusCode.Unimplemented)
+        { throw new MunariumTransportException("original download unavailable on this older Server"); }
+        catch (RpcException error) { throw Errors.FromRpc(error, refusal); }
+    }
     private static async Task<T> Wire<T>(Task<T> io, CertificateRefusal? refusal)
     {
         try { return await io.ConfigureAwait(false); }
         catch (Exception error) when (error is HttpRequestException or IOException) { throw new MunariumTransportException(CertificateFailure.WireDetail(error, refusal)); }
     }
+    private sealed class OriginalCheck(ApiRequest request) : IDisposable
+    {
+        private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        private readonly bool _partial = request.Query.Any(p => p.Key == "range");
+        private long _length;
+
+        public void Add(ApiResponse part)
+        {
+            if (part.Status != (_partial ? 206 : 200))
+                throw new MunariumTransportException("unexpected original response");
+            _hash.AppendData(part.Body);
+            _length += part.Body.Length;
+        }
+
+        public void Finish(string? digest, long? length)
+        {
+            var actual = Convert.ToHexString(_hash.GetHashAndReset()).ToLowerInvariant();
+            if (length != _length || actual != digest || (_partial ? _length == 0 :
+                !request.Path.TryGetValue("sha256", out var pin) || actual != pin))
+                throw new MunariumTransportException("incomplete original or SHA-256 mismatch");
+        }
+
+        public void Dispose() => _hash.Dispose();
+    }
+
     private async IAsyncEnumerable<ApiResponse> StreamAsync(string rpc, string method, string path, string media, ApiRequest input, [EnumeratorCancellation] CancellationToken ct)
     {
         if (input.Body.Length > MaxBytes) throw new InvalidInputException("request exceeds payload budget");
+        using var check = rpc == "DownloadOriginal" ? new OriginalCheck(input) : null;
         var refusal = _refusals?.Begin();
         if (_channel != null)
         {
             using var call = _channel.CreateCallInvoker().AsyncServerStreamingCall(Rpc(rpc, MethodType.ServerStreaming), null, Options(input, method, ct), Proto(input));
-            while (await Next(call.ResponseStream, refusal, ct).ConfigureAwait(false)) { var part = call.ResponseStream.Current; yield return new((int)part.Status, part.ContentType, part.Body.ToByteArray()); }
+            while (await Next(call.ResponseStream, refusal, ct, check != null).ConfigureAwait(false))
+            {
+                var message = call.ResponseStream.Current;
+                var part = new ApiResponse((int)message.Status, message.ContentType, message.Body.ToByteArray());
+                check?.Add(part);
+                yield return part;
+            }
+            if (check != null)
+            {
+                var metadata = await call.ResponseHeadersAsync.ConfigureAwait(false);
+                check.Finish(metadata.GetValue("x-content-sha256"),
+                    long.TryParse(metadata.GetValue("x-content-length"), out var length) ? length : null);
+            }
             yield break;
         }
         using var request = HttpRequest(method, path, media, input);
         using var response = await Wire(_http!.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct), refusal).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) throw Errors.FromProblem((int)response.StatusCode, System.Text.Encoding.UTF8.GetString(await Wire(ReadBounded(response.Content, ct), refusal).ConfigureAwait(false)), response.Headers.RetryAfter?.Delta);
+        if (!response.IsSuccessStatusCode)
+        {
+            var problem = await Wire(ReadBounded(response.Content, ct), refusal).ConfigureAwait(false);
+            if (check != null && (int)response.StatusCode == 404 && problem.Length == 0)
+                throw new MunariumTransportException("original download unavailable on this older Server");
+            throw Errors.FromProblem((int)response.StatusCode, System.Text.Encoding.UTF8.GetString(problem), response.Headers.RetryAfter?.Delta);
+        }
         await using var stream = await Wire(response.Content.ReadAsStreamAsync(ct), refusal).ConfigureAwait(false);
         var buffer = new byte[65536];
-        while (true) { var count = await Wire(stream.ReadAsync(buffer, ct).AsTask(), refusal).ConfigureAwait(false); if (count == 0) yield break;
-            yield return new((int)response.StatusCode, response.Content.Headers.ContentType?.ToString() ?? "", buffer[..count]); }
+        while (true)
+        {
+            var count = await Wire(stream.ReadAsync(buffer, ct).AsTask(), refusal).ConfigureAwait(false);
+            if (count == 0) break;
+            var part = new ApiResponse((int)response.StatusCode, response.Content.Headers.ContentType?.ToString() ?? "", buffer[..count]);
+            check?.Add(part);
+            yield return part;
+        }
+        check?.Finish(response.Headers.TryGetValues("x-content-sha256", out var values) ? values.FirstOrDefault() : null,
+            response.Content.Headers.ContentLength);
     }
 }

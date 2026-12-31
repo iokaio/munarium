@@ -4,11 +4,10 @@
 //! REST: one axum middleware buffers request/response bodies (capped for
 //! capture; pass-through unchanged), enforces X-Munarium-Uid on /v1, stamps a
 //! request id, opens the tracing span, and records the interaction.
-//! Streaming responses (`text/event-stream`, 2026-08-23) are the one
-//! exception to response buffering: the body passes through frame by frame
-//! and the interaction row is recorded at END of stream by a body wrapper
-//! (the same shape the gRPC plane uses for trailers), with the handler's
-//! [`StreamOutcome`] slot supplying the attribution meta and the real
+//! Event streams and successful original downloads pass through frame by
+//! frame. A body wrapper records the interaction at the end of the stream,
+//! without retaining file bytes. Event handlers use the
+//! [`StreamOutcome`] slot to supply the attribution meta and the real
 //! terminal status the stream carried inside its last event.
 //!
 //! gRPC: a tower layer over the tonic routes enforces munarium-uid metadata on
@@ -345,7 +344,7 @@ pub async fn capture(
     let response = next.run(req).instrument(span).await;
     let cap = state.config.interaction_body_max;
 
-    // Streaming responses (SSE) are never buffered: a `to_bytes` here would
+    // SSE and verified originals are never buffered: a `to_bytes` here would
     // hold every event until the handler finished and hand the client the
     // whole sequence in one burst — which is exactly what happened between
     // the streaming turn route landing and this branch (dev-guide §13
@@ -353,7 +352,9 @@ pub async fn capture(
     // the body is wrapped so the interaction row and the RED metrics are
     // recorded at END of stream with the handler's StreamOutcome (real
     // status + attribution) — the gRPC plane's trailer-capture shape.
-    if is_event_stream(&response) {
+    if is_event_stream(&response)
+        || (route == crate::original_api::ROUTE && response.status().is_success())
+    {
         let slot = response.extensions().get::<StreamOutcomeSlot>().cloned();
         let (mut res_parts, res_body) = response.into_parts();
         res_parts.headers.insert(
@@ -377,7 +378,13 @@ pub async fn capture(
             status: Some(res_parts.status.as_u16() as i32),
             latency_ms: 0, // measured at stream end by the wrapper
         });
-        let wrapped = Body::new(SseCapture {
+        let wrapped = Body::new(StreamCapture {
+            media_type: res_parts
+                .headers
+                .get("content-type")
+                .and_then(|h| h.to_str().ok())
+                .unwrap_or_default()
+                .to_owned(),
             inner: res_body,
             state: state.clone(),
             record,
@@ -481,7 +488,8 @@ fn is_event_stream(response: &axum::response::Response) -> bool {
 /// recorded with the real elapsed time, the byte count of what was sent,
 /// and, when the handler filled its [`StreamOutcome`] slot, the terminal
 /// status and session/runbook attribution the stream actually carried.
-struct SseCapture {
+struct StreamCapture {
+    media_type: String,
     inner: Body,
     state: Arc<AppState>,
     record: Option<InteractionRecord>,
@@ -498,7 +506,7 @@ struct SseCapture {
     _permit: Option<crate::admission::AdmissionPermit>,
 }
 
-impl http_body::Body for SseCapture {
+impl http_body::Body for StreamCapture {
     type Data = bytes::Bytes;
     type Error = axum::Error;
 
@@ -527,7 +535,7 @@ impl http_body::Body for SseCapture {
     }
 }
 
-impl Drop for SseCapture {
+impl Drop for StreamCapture {
     fn drop(&mut self) {
         let Some(mut record) = self.record.take() else {
             return;
@@ -550,7 +558,7 @@ impl Drop for SseCapture {
         }
         record.response = Some(serde_json::json!({
             "streamed": true,
-            "content_type": "text/event-stream",
+            "content_type": self.media_type,
             "bytes_len": self.bytes_len,
         }));
         let status = record.status.unwrap_or(0).max(0) as u16;

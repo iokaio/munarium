@@ -1528,6 +1528,10 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
         .route("/v1/indexes/{shape_ref}", get(get_index))
         .route("/v1/search", post(hybrid_search))
         .route("/v1.2/answers", post(crate::answers_api::answer))
+        .route(
+            crate::original_api::ROUTE,
+            get(crate::original_api::download_original),
+        )
         .route("/v1.2/query", post(crate::query_api::query_collections))
         .route(
             "/v1.2/collections/{id}/publications/{publication_id}",
