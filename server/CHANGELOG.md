@@ -20,6 +20,17 @@ for registry availability, digests and public signing instructions. The detailed
   and report proposed conflicts with two verified quotations. A capability
   holder who loses access to a named collection cannot read or close a
   session containing that report until access returns.
+- [Collection vocabularies](docs/guides/collection-vocabularies.md) support
+  5,000 groups of up to 50 phrases after the fleet upgrade, with up to
+  16 MiB of UTF-8 phrase text per collection. PATCH can insert or remove
+  groups at a position. While a replica restarts, users can still disable a
+  vocabulary or remove whole groups. Questions can read the previous revision
+  while a save is in progress. The server indexes phrases with each
+  document revision and adds at most 2,400 phrases per question. Vocabulary
+  search and governed query replies report when more terms matched.
+- PUT and PATCH reject a revision different from the document loaded for the
+  edit, including when another writer reaches the requested revision during
+  the update.
 
 ## 1.7.1 (unreleased)
 

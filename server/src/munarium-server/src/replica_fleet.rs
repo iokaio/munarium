@@ -48,6 +48,7 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// sessions once the fleet mode is `enabled`: the build supports them and
 /// its `MUNARIUM_CONSOLE_SESSIONS=enabled` allows them.
 pub const CAP_CONSOLE_SESSIONS: &str = "console-sessions";
+const CAP_VOCABULARY: &str = "indexed-vocabulary";
 
 /// This process's place in the fleet.
 #[derive(Debug)]
@@ -134,7 +135,7 @@ fn plane() -> String {
 
 /// What this replica reports about itself.
 pub fn capabilities(state: &AppState) -> Vec<String> {
-    let mut caps = Vec::new();
+    let mut caps = vec![CAP_VOCABULARY.to_owned()];
     if state.console.settings.sessions() {
         caps.push(CAP_CONSOLE_SESSIONS.to_string());
     }
@@ -291,6 +292,31 @@ pub async fn read_live<'e, E: sqlx::PgExecutor<'e>>(
             mcp_tool_sets_file_sha256: r.8,
         })
         .collect())
+}
+
+/// An older binary can have the same package version. Require positive
+/// support from every expected heartbeat, including this process.
+pub(crate) async fn large_vocabularies<'e>(
+    state: &AppState,
+    db: impl sqlx::PgExecutor<'e>,
+) -> Result<bool> {
+    // A second check after indexing must see expiries since BEGIN. PostgreSQL
+    // now() would keep the first check's transaction timestamp.
+    bounded(
+        "vocabulary replica check",
+        sqlx::query_scalar(
+            "SELECT count(*) = $2 AND COALESCE(bool_or(replica_id=$3), false)
+                AND bool_and(replica_count=$2 AND COALESCE($4=ANY(capabilities), false))
+             FROM server_replica_heartbeats
+             WHERE environment_id=$1 AND expires_at > statement_timestamp()",
+        )
+        .bind(state.fleet.environment())
+        .bind(i64::from(state.config.replica_count))
+        .bind(&state.fleet.replica_id)
+        .bind(CAP_VOCABULARY)
+        .fetch_one(db),
+    )
+    .await
 }
 
 /// The live replicas sharing this replica's database and environment. The
@@ -984,10 +1010,8 @@ mod pg_tests {
             .iter()
             .find(|r| r.replica_id == b.fleet.replica_id)
             .unwrap();
-        assert!(
-            theirs.capabilities.is_empty(),
-            "legacy setting: no capability"
-        );
+        assert!(!theirs.supports_console_sessions());
+        assert_eq!(theirs.capabilities, [CAP_VOCABULARY]);
         assert!(mine.seconds_since_heartbeat < HEARTBEAT_TTL_SECS as f64);
 
         // Expired: ignored before any prune...

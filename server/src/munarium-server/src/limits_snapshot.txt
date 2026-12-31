@@ -20,8 +20,10 @@ document_intelligence.bytes bytes 0 104857600 none
 build.preparation_bytes bytes 4096 268435456 1073741824
 build.parallel_sources documents 1 2 32
 build.spool_bytes bytes 1 8589934592 none
-vocabulary.groups groups 0 200 200
-vocabulary.phrases phrases 2 12 12
+vocabulary.groups groups 0 5000 5000
+vocabulary.phrases phrases 2 50 50
+vocabulary.bytes bytes 0 16777216 16777216
+vocabulary.additions phrases 0 2400 2400
 vocabulary.generated_groups groups 1 40 200
 vocabulary.sample_documents documents 1 12 100
 vocabulary.document_chars characters 256 4000 20000

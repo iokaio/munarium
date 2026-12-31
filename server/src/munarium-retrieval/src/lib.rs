@@ -87,7 +87,7 @@ pub use merge::{merge_hits, merge_hits_weighted};
 /// retrieval crate rather than two.
 pub use munarium_retrieval_pg::{
     expand_query, lexical_text, number_query_digits, pairs_tsquery, select_collection_indices,
-    tsquery_lexemes,
+    tsquery_lexemes, word_tokens,
 };
 
 /// Which versions a scope must be able to serve, and why. Re-exported so

@@ -49,8 +49,8 @@ tenant-local retention record's source ID to its logical path. A build that
 excludes every eligible source can activate an empty index. Its Datastore
 artifact verifies that the record and lexical indexes are empty. After cutover,
 search uses the permitted corpus. When the new version records different
-retention exclusions, cutover clears the collection vocabulary for regeneration
-from permitted sources. Semantic indexing excludes denied sources when selecting
+retention exclusions, cutover clears the collection vocabulary and its phrase index in the same
+transaction. Regeneration uses permitted sources. Semantic indexing excludes denied sources when selecting
 chunks for embedding.
 
 Explicit bindings, including content hashes declared in the runbook, still

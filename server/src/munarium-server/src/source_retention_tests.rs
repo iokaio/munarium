@@ -151,6 +151,19 @@ async fn post_denial_rebuild_has_rest_and_grpc_parity() {
     .execute(pool)
     .await
     .unwrap();
+    let count_terms = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM vocabulary_phrases WHERE tenant_id=$1 AND collection_id=$2",
+        )
+        .bind(&tenant)
+        .bind(&col.id)
+        .fetch_one(pool)
+    };
+    crate::vocabulary_api::Expansion::new("classifiedphrase")
+        .rules(&state, &tenant, &col.id)
+        .await
+        .unwrap();
+    assert_eq!(count_terms().await.unwrap(), 2);
     assert_eq!(
         call(
             &router,
@@ -224,6 +237,7 @@ async fn post_denial_rebuild_has_rest_and_grpc_parity() {
         .unwrap()
         .unwrap();
     assert_ne!(prior, current);
+    assert_eq!(count_terms().await.unwrap(), 0);
     let (status, result) = call(&router, "POST", search_path, "reader", search.clone()).await;
     assert_eq!(status, 200, "{result}");
     assert_eq!(result["hits"].as_array().unwrap().len(), 1);

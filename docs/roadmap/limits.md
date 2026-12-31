@@ -167,6 +167,12 @@ the larger allowance.
 | Vocabulary generation sample | 100 documents and 200,000 characters, fixed | No change | 1,000 documents and 4,000,000 characters | Spending |
 | Cached embeddings per process | 10,000 entries, then emptied | 512 MiB, oldest removed first | Operator's choice | [SC4](scaling.md#proposed-scaling-work) |
 
+The current [collection vocabulary guide](../../server/docs/guides/collection-vocabularies.md)
+describes the indexed storage, partial updates and replica check. The write
+limits after that check are 5,000 groups and 50 phrases per group.
+`vocabulary.bytes` limits all phrase text in a collection to 16 MiB in UTF-8.
+The larger proposed ceilings remain closed. A question adds at most 2,400 phrases.
+
 Sources: [Datastore guide](../../server/docs/guides/datastore.md),
 [`vocabulary_api.rs`](../../server/src/munarium-server/src/vocabulary_api.rs)
 and [`providers_api.rs`](../../server/src/munarium-server/src/providers_api.rs).

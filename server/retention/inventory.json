@@ -374,11 +374,11 @@
     },
     "vocabulary": {
       "retrieval_exclusion": {
-        "read": "Generated/authored terms are derived content. Regeneration replaces current JSON; backups/provider/client copies remain. Explicit source_retention denial gates supported data-plane reads and bound scopes; independently authorized management audit history remains retained.",
+        "read": "Generated/authored terms are derived content. Document changes clear prior phrase rows. Regeneration replaces current JSON and the derived index, while backups/provider/client copies remain. Explicit source_retention denial gates supported data-plane reads and bound scopes; independently authorized management audit history remains retained.",
         "cleanup": "No physical deletion implied.",
         "holds": "No general source hold API; pins and other collection owners can require content.",
         "restore": "Reconcile exclusions before serving an older restore; no general denial journal exists.",
-        "coverage": "v12_tests vocabulary_scenario covers authorization and revisions, not all-copy erasure."
+        "coverage": "v12_tests covers authorization and revisions. vocabulary_api/index_tests covers retirement and deletion of derived rows, not erasure of every copy."
       },
       "access_revocation": {
         "read": "Management controls term text; query clients receive revision stamps for cache invalidation without term text. Explicit source_retention denial gates supported data-plane reads and bound scopes; independently authorized management audit history remains retained.",
@@ -2458,7 +2458,9 @@
         "revision": "bigint",
         "lease_id": "text",
         "lease_until": "timestamptz",
-        "attempted_at": "timestamptz"
+        "attempted_at": "timestamptz",
+        "indexed_revision": "bigint",
+        "indexed_lengths": "bigint"
       },
       "content": "Authored/generated term groups, generation inputs/revisions/policy/index/source stamps and leases; terms are derived content.",
       "json_content": {
@@ -2468,6 +2470,24 @@
       "policy": "vocabulary",
       "origins": [
         "src/munarium-store-pg/migrations/0033_collection_vocabularies.sql"
+      ]
+    },
+    "vocabulary_phrases": {
+      "columns": {
+        "tenant_id": "text",
+        "collection_id": "text",
+        "revision": "bigint",
+        "group_no": "integer",
+        "phrase_no": "integer",
+        "phrase": "text",
+        "word_key": "text"
+      },
+      "content": "Collection terms and their normalized word sequences in stored order. Rebuilt from the current JSON document.",
+      "json_content": {},
+      "owner": "Tenant data owner and collection administrator.",
+      "policy": "vocabulary",
+      "origins": [
+        "src/munarium-store-pg/migrations/0120_vocabulary_phrases.sql"
       ]
     },
     "collection_governance": {

@@ -35,6 +35,9 @@ pub struct VocabularySearchResponse {
     /// Missing values cannot match. This describes the rule without a count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_without_metadata_left_out: Option<bool>,
+    /// Present only if more matching terms existed than could be added.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vocabulary_truncated: bool,
     #[serde(flatten)]
     pub result: munarium_api_types::SearchResponse,
     pub vocabulary_revision: i64,
@@ -83,19 +86,10 @@ pub async fn search(
         body.filter.as_ref(),
         crate::metadata_filter::Scope::Documents,
     )?;
-    let vocabulary = crate::vocabulary_api::load(&state, &access.tenant_id, &scopes[1].id).await?;
-    let rules = if vocabulary.enabled {
-        vocabulary
-            .groups
-            .into_iter()
-            .map(|g| munarium_core::retrieval::QueryExpansionRule {
-                when_any: g.clone(),
-                add_terms: g,
-            })
-            .collect()
-    } else {
-        vec![]
-    };
+    let mut expansion = crate::vocabulary_api::Expansion::new(&body.query);
+    let (vocabulary_revision, rules) = expansion
+        .rules(&state, &access.tenant_id, &scopes[1].id)
+        .await?;
     let params = SearchParams {
         top_k: body.top_k.unwrap_or(10) as usize,
         query_expansions: rules,
@@ -118,10 +112,11 @@ pub async fn search(
                 && crate::model_context::lexical_shortened(&expanded_query),
             &execution.stages,
         ),
+        vocabulary_truncated: expansion.truncated,
         documents_without_metadata_left_out: body.filter.as_ref().map(|_| true),
         filter: body.filter,
         result: result.convert(),
-        vocabulary_revision: vocabulary.revision,
+        vocabulary_revision,
         expanded_query,
     }))
 }

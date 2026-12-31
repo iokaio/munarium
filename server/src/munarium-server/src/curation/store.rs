@@ -624,6 +624,9 @@ pub(super) async fn append(
         }
         return Ok(record);
     }
+    if let (Store::Pg(tx), Submission::Vocabulary(proposal)) = (&mut store, &input) {
+        crate::vocabulary_api::check_fleet(state, tx, &proposal.groups).await?;
+    }
     let content = store.snapshot(a, input).await?;
     if let Some(RecordLink::Corrects(id) | RecordLink::Withdraws(id)) = content.link() {
         let prior = store.find(tenant, *id).await?;

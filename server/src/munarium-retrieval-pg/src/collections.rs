@@ -222,13 +222,8 @@ pub fn candidate_tsquery(
 /// domain terms in the engine. Triggers are case-insensitive whole tokens;
 /// additions retain their configured spelling and are de-duplicated.
 pub fn expand_query(query: &str, rules: &[QueryExpansionRule]) -> String {
-    let query_words: Vec<String> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    let query_tokens: HashSet<String> = query_words.iter().cloned().collect();
-    let mut seen = query_tokens.clone();
+    let query_words = word_tokens(query);
+    let mut seen: HashSet<_> = query_words.iter().cloned().collect();
     let mut additions = Vec::new();
 
     for rule in rules {
@@ -394,7 +389,8 @@ fn is_stopword(token: &str) -> bool {
     STOPWORDS.contains(&token)
 }
 
-fn word_tokens(text: &str) -> Vec<String> {
+/// The query and every indexed trigger must use the same Unicode word rule.
+pub fn word_tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|token| !token.is_empty())
         .map(str::to_lowercase)

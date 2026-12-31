@@ -493,12 +493,27 @@ async fn limits(url: Option<String>) {
     for groups in [
         json!([["only"]]),
         json!([["case", "CASE"]]),
-        json!([(0..13).map(|i| format!("term{i}")).collect::<Vec<_>>()]),
+        json!([(0..51).map(|i| format!("term{i}")).collect::<Vec<_>>()]),
     ] {
         let mut invalid = proposal();
         invalid["groups"] = groups;
         assert_eq!(f.post(TERMS, "groups", invalid).await.0, 400);
     }
+    let separate = Fixture::new(url.clone(), 1).await;
+    separate.state.fleet.set_environment(&separate.tenant);
+    let mut many = proposal();
+    many["groups"] = json!([(0..50).map(|i| format!("p{i}")).collect::<Vec<_>>()]);
+    if separate.state.pg_pool().is_some() {
+        let (status, error) = separate.post(TERMS, "not-ready", many.clone()).await;
+        assert_eq!(status, 400);
+        assert!(error["detail"]
+            .as_str()
+            .unwrap()
+            .contains("vocabulary.phrases"));
+        crate::replica_fleet::beat(&separate.state).await.unwrap();
+    }
+    let (status, result) = separate.post(TERMS, "ready", many).await;
+    assert_eq!(status, 200, "{result}");
     let mut large = proposal();
     large["groups"] = json!([["a", "x".repeat(121)]]);
     assert_eq!(f.post(TERMS, "term", large.clone()).await.0, 400);

@@ -222,8 +222,10 @@ limits! {
     BuildMemory, "build.preparation_bytes", "bytes", SharedResource, Deployment, 4_096, 268435456, Some(1_073_741_824), "Direct build preparation space, at least 4096 bytes per parallel source";
     BuildSources, "build.parallel_sources", "documents", SharedResource, Deployment, 1, 2, Some(32), "Direct build sources prepared at once";
     BuildDisk, "build.spool_bytes", "bytes", SharedResource, Deployment, 1, 8589934592, None, "Direct build temporary disk";
-    VocabularyGroups, "vocabulary.groups", "groups", Acceptance, Fixed, 0, 200, Some(200), "Groups per collection";
-    VocabularyPhrases, "vocabulary.phrases", "phrases", Acceptance, Fixed, 2, 12, Some(12), "Equivalent phrases per group";
+    VocabularyGroups, "vocabulary.groups", "groups", Acceptance, Fixed, 0, 5_000, Some(5_000), "Groups per collection";
+    VocabularyPhrases, "vocabulary.phrases", "phrases", Acceptance, Fixed, 2, 50, Some(50), "Equivalent phrases per group";
+    VocabularyBytes, "vocabulary.bytes", "bytes", Acceptance, Fixed, 0, 16_777_216, Some(16_777_216), "UTF-8 phrase text per collection";
+    VocabularyAdditions, "vocabulary.additions", "phrases", Answer, Fixed, 0, 2_400, Some(2_400), "Phrases added per question in stored order";
     GeneratedGroups, "vocabulary.generated_groups", "groups", Spending, Tenant, 1, 40, Some(200), "Groups requested for vocabulary generation";
     SampleDocuments, "vocabulary.sample_documents", "documents", Spending, Tenant, 1, 12, Some(100), "Documents per generation sample";
     SampleDocumentChars, "vocabulary.document_chars", "characters", Spending, Tenant, 256, 4000, Some(20_000), "Characters per sampled document";

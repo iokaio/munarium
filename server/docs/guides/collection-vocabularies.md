@@ -103,10 +103,58 @@ Send this to PUT. PATCH requires `revision` and the fields being changed. Use PU
 restore inheritance; PATCH's omitted/null fields remain unchanged. A stale revision
 returns `400 invalid-input`; reload and reconcile instead of overwriting.
 
-Groups contain 2–12 distinct phrases, at most 120 Unicode characters each; there may
-be at most 200 groups. Each generated group must include wording found in its samples.
+A collection holds up to 5,000 groups of 2–50 phrases. Each phrase can have up
+to 120 Unicode characters. Phrases must be distinct across the entire vocabulary
+after lowercasing. The combined phrase text must fit in 16 MiB (16,777,216
+UTF-8 bytes). The server counts the stored spelling of each phrase, excluding
+JSON quotes, separators and escapes. It checks the entire result of a partial
+edit and refuses it with `vocabulary.bytes` if it would exceed that limit.
+The same checks apply to proposed and generated groups.
+Generation still has a separate spending limit and each generated group must
+include wording found in its samples.
 This validation does not prove that every proposed synonym is semantically equivalent:
 review and edit the terms for the collection. Unrelated concepts should remain separate.
+
+### Edit groups in parts
+
+A request still has the ordinary 2 MiB body limit. To change a larger document,
+send a sequence of PATCH requests. Use the revision from each successful reply
+for the next request. For example, to replace the second group with two groups
+after reading revision 4, send
+
+```json
+{
+  "revision": 4,
+  "group_offset": 1,
+  "group_remove_count": 1,
+  "groups": [["invoice", "bill"], ["shipping", "delivery"]]
+}
+```
+
+Positions start at zero. The server removes the requested number of groups
+(default zero), then inserts the supplied groups at that position. Append by
+setting `group_offset` to the current group count. To delete only, supply a
+positive removal count and omit `groups` or send an empty array. A splice must
+change the list. Positions and removals must fit the stored list. The server
+validates the complete result and returns the full document, which can be
+larger than the request. Without an offset, `groups` still replaces all groups
+and a removal count is invalid. The named gRPC operation uses the same JSON.
+
+Older servers refuse these new fields. Finish the fleet upgrade before using
+partial edits or larger values. The server keeps the previous 200-group and
+12-phrase write limits until the expected number of replicas, including this
+one, report support for indexed vocabularies in the same deployment environment
+and agree on the configured count. The server checks before writing and
+again before committing a larger vocabulary. While a replica restarts, you
+can still switch off a saved vocabulary or remove entire groups. Keep the
+remaining groups in order and leave their contents unchanged. Generation
+and edits that add, replace or reorder groups still need fleet support to
+exceed the earlier limits. Check [Server limits](../api/rest.md#server-limits)
+for current values. Heartbeats expire and cannot identify an unreported process.
+Keep the replica count accurate and drain old processes before admitting writes.
+Reduce oversized vocabularies before rolling back if they must remain editable.
+
+### Refresh from samples
 
 Refresh accepts `{"revision":4,"source_ids":[]}`. An empty list uses sampling defaults;
 an explicit list must contain unique source IDs bound to that collection and allowed by
@@ -128,6 +176,27 @@ is disabled). Refresh is a direct server operation, not an application-side draf
 `expanded_query` and `vocabulary_revision`. Equivalent phrases are added when a
 case-insensitive whole phrase matches the question. Expansion does not choose a
 new collection, index or governing version.
+
+A question adds up to 2,400 phrases, in collection, group and phrase order.
+Matching uses contiguous alphanumeric words after Unicode lowercasing.
+Punctuation separates words. Additions keep their spelling and skip duplicates
+and words already in the question. A session pools the permitted collections
+before expansion. A governed query expands separately for each selected
+collection and shares the allowance across those expansions.
+
+When another phrase would exceed the allowance, this search and the governed
+query return `vocabulary_truncated: true`. The field is absent otherwise.
+Collection search under `/v1/search` and session turns apply the same limit
+without a response field. The process counter
+`munarium_vocabulary_truncations_total` counts each cut once, without tenant or
+collection labels. A cut does not count as a refusal.
+
+The stored document remains authoritative. Saving it updates its phrase index
+in the same transaction. A question reads the last committed revision and its
+phrases together. While a save is in progress, questions can still read the
+previous complete index. The first question after an upgrade or an older
+writer's edit can take longer while the server rebuilds the index from the
+document. A failed rebuild fails the request and the next read can retry.
 
 Applications with one physical index per immutable file can supply a separate
 `vocabulary_collection` shared by those indexes. The caller must independently have

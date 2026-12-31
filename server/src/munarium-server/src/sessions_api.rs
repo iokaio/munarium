@@ -937,9 +937,10 @@ pub(crate) async fn retrieve_documents(
     };
     // Only permitted collections contribute vocabulary. Both the selection
     // probe and deep search use this formulation, on either retrieval engine.
+    let mut expansion = crate::vocabulary_api::Expansion::new(&effective_query);
     let mut vocabulary_rules = Vec::new();
     for collection in &permitted {
-        vocabulary_rules.extend(crate::vocabulary_api::rules(state, tenant, &collection.id).await?);
+        vocabulary_rules.extend(expansion.rules(state, tenant, &collection.id).await?.1);
     }
     let effective_query = munarium_retrieval::expand_query(&effective_query, &vocabulary_rules);
     let mut skipped = Vec::new();

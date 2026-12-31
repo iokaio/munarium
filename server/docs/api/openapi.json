@@ -10074,6 +10074,10 @@
                 "propertyNames": {
                   "type": "string"
                 }
+              },
+              "vocabulary_truncated": {
+                "type": "boolean",
+                "description": "Present only if more matching terms existed than could be added."
               }
             }
           }
@@ -18242,6 +18246,22 @@
               "null"
             ]
           },
+          "group_offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Zero-based insertion position. Omit to replace the entire group list.",
+            "minimum": 0
+          },
+          "group_remove_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Remove this many groups before inserting. Requires group_offset.",
+            "minimum": 0
+          },
           "groups": {
             "type": [
               "array",
@@ -18416,6 +18436,10 @@
               "vocabulary_revision": {
                 "type": "integer",
                 "format": "int64"
+              },
+              "vocabulary_truncated": {
+                "type": "boolean",
+                "description": "Present only if more matching terms existed than could be added."
               }
             }
           }

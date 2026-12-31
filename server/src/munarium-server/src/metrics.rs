@@ -47,6 +47,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_audit_export_last_success_seconds", "gauge", "Unix time of the last complete acknowledgment or zero."),
     ("munarium_audit_export_stored_batches", "gauge", "Pending durable audit batches per configured slot."),
     ("munarium_audit_export_failure", "gauge", "Current audit export failure by bounded class and slot."),
+    ("munarium_vocabulary_truncations_total", "counter", "Questions with matching vocabulary terms omitted at the addition limit."),
     ("munarium_limit_refusals_total", "counter", "Refused operations by compiled limit name on this process."),
     (
         "munarium_console_signin_refused_total",

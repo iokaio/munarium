@@ -47,6 +47,9 @@ pub struct CollectionQueryResponse {
     /// Missing values cannot match. This describes the rule without a count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_without_metadata_left_out: Option<bool>,
+    /// Present only if more matching terms existed than could be added.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vocabulary_truncated: bool,
     #[serde(flatten)]
     pub answer: AnswerResponse,
     pub governance_revisions: BTreeMap<String, i64>,
@@ -125,9 +128,8 @@ pub async fn authorize_publication(
     }
     // Re-read both authorization and policy after resolving the original.
     let snapshot = Snapshot {
-        vocabulary_revision: crate::vocabulary_api::load(&state, &access.tenant_id, &info.id)
-            .await?
-            .revision,
+        vocabulary_revision: crate::vocabulary_api::revision(&state, &access.tenant_id, &info.id)
+            .await?,
         info: info.clone(),
         policy: Some(policy),
     };
@@ -198,9 +200,7 @@ async fn recheck(
                 .await?
                 .map_or(0, |p| p.revision)
                 != snapshot.policy.as_ref().map_or(0, |p| p.revision)
-            || crate::vocabulary_api::load(state, &access.tenant_id, &info.id)
-                .await?
-                .revision
+            || crate::vocabulary_api::revision(state, &access.tenant_id, &info.id).await?
                 != snapshot.vocabulary_revision
         {
             return Err(unavailable());
@@ -265,6 +265,7 @@ pub async fn query_collections(
     let mut decisions_require_review = false;
     let mut query_policy: Option<QueryPolicy> = None;
     let mut seen = HashSet::new();
+    let mut expansion = crate::vocabulary_api::Expansion::new(&req.question);
     for name in &req.collections {
         let info = governance_api::collection(&state, &access.tenant_id, name).await?;
         if info.status != "active" || !access.permits(info.access_level, &info.compartments) {
@@ -316,19 +317,9 @@ pub async fn query_collections(
         } else {
             query_policy = Some(q.clone());
         }
-        let vocabulary = crate::vocabulary_api::load(&state, &access.tenant_id, &info.id).await?;
-        let rules = if vocabulary.enabled {
-            vocabulary
-                .groups
-                .iter()
-                .map(|g| munarium_core::retrieval::QueryExpansionRule {
-                    when_any: g.clone(),
-                    add_terms: g.clone(),
-                })
-                .collect()
-        } else {
-            vec![]
-        };
+        expansion.separate_pool();
+        let (vocabulary_revision, rules) =
+            expansion.rules(&state, &access.tenant_id, &info.id).await?;
         let params = SearchParams {
             top_k: q.candidates_per_index,
             query_expansions: rules,
@@ -379,7 +370,7 @@ pub async fn query_collections(
         snapshots.push(Snapshot {
             info,
             policy,
-            vocabulary_revision: vocabulary.revision,
+            vocabulary_revision,
         });
         pools.push((members, prepared, q.retrieval_concurrency));
     }
@@ -654,6 +645,7 @@ pub async fn query_collections(
     recheck(&state, &headers, &uid, &snapshots, &targets).await?;
     Ok(Json(CollectionQueryResponse {
         shortened_stages,
+        vocabulary_truncated: expansion.truncated,
         documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
         filter: req.filter,
         answer,

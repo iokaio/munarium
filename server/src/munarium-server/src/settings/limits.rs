@@ -61,6 +61,10 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
     } else {
         None
     };
+    let legacy_vocabulary = match state.pg_pool() {
+        Some(pool) => !crate::replica_fleet::large_vocabularies(state, pool).await?,
+        None => false,
+    };
     let pdf = match state.pdf_extraction {
         PdfExtractionConfig::Inline => None,
         PdfExtractionConfig::Isolated(profile, _) => Some(profile),
@@ -92,6 +96,14 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 RequestMemory => {
                     source = state.memory.source;
                     Some(state.memory.limit)
+                }
+                VocabularyGroups | VocabularyPhrases if legacy_vocabulary => {
+                    source = "replica_fleet";
+                    Some(if id == VocabularyGroups {
+                        crate::vocabulary_api::LEGACY_GROUPS
+                    } else {
+                        crate::vocabulary_api::LEGACY_PHRASES
+                    })
                 }
                 PdfMemory => pdf.map(|p| p.memory_bytes),
                 PdfCpu => pdf.map(|p| p.cpu_seconds),
@@ -179,6 +191,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                     _ => d.minimum,
                 },
                 maximum: match id {
+                    VocabularyGroups | VocabularyPhrases if legacy_vocabulary => value,
                     CurationText => Some(state.curation.record_bytes as u64),
                     ControlReserve => Some((state.admission.rest.config.ceiling - 1) as u64),
                     HeavyRequests => Some(state.admission.rest.config.ordinary() as u64),

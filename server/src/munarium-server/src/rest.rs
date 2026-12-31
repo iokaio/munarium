@@ -1294,7 +1294,10 @@ pub(crate) async fn collection_search(
     }
     let params = munarium_core::retrieval::SearchParams {
         top_k,
-        query_expansions: crate::vocabulary_api::rules(state, &access.tenant_id, &info.id).await?,
+        query_expansions: crate::vocabulary_api::Expansion::new(query)
+            .rules(state, &access.tenant_id, &info.id)
+            .await?
+            .1,
         ..Default::default()
     };
     // The same prepared query and dispatch `search_collection` uses; the

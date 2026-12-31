@@ -369,6 +369,15 @@ on HTTP/1.1 to wait for acceptance before sending large files. Read the
 response while sending. A client that keeps writing after the server closes
 the connection can see a socket error before it reads the refusal.
 
+The `vocabulary.groups` and `vocabulary.phrases` rows show the current
+write bounds. They rise from 200 and 12 to 5,000 and 50 when all expected
+replicas report support. During an upgrade, `source` is `replica_fleet` when
+the older bounds apply. You can still keep the existing groups or remove
+whole groups in place. The fixed `vocabulary.bytes` limit is 16 MiB of UTF-8
+phrase text across all groups in a collection. The server checks the complete
+result of each edit. The fixed `vocabulary.additions` limit of 2,400
+cuts further additions to the question. See [partial edits and matching](../guides/collection-vocabularies.md#edit-groups-in-parts).
+
 Only request acceptance limits qualify for future automatic increases
 after resource protections and replica compatibility checks. Spending,
 identity, answer and shared resource changes require review. This report
@@ -714,7 +723,7 @@ All documented REST operations also have named native RPCs on "mmp.v1.ServerApiS
 | `PUT /v1.2/vocabulary-settings` | Static `rw` | Replace defaults using the last revision |
 | `GET /v1.2/collections/{id}/vocabulary` | `vocabulary` capability or static `rw` | Read terms, configuration, generation status and revision |
 | `PUT /v1.2/collections/{id}/vocabulary` | Same, with collection clearance | Replace terms and configuration |
-| `PATCH /v1.2/collections/{id}/vocabulary` | Same | Update enabled, auto_generate or groups |
+| `PATCH /v1.2/collections/{id}/vocabulary` | Same | Update enabled, auto_generate or groups. Use [group_offset and group_remove_count](../guides/collection-vocabularies.md#edit-groups-in-parts) to edit part of the list at the supplied revision |
 | `POST /v1.2/collections/{id}/vocabulary/refresh` | Same | Generate and activate a replacement from samples |
 | `GET /v1.2/collections/{id}/vocabulary/revision` | `query`, with collection clearance | Read revision only, for answer-cache invalidation |
 | `POST /v1.2/search` | `query` | Search an explicit collection and optional pinned index with its vocabulary |

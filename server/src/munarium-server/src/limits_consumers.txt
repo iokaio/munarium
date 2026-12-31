@@ -9,7 +9,8 @@ extract/docx.rs DocxXml
 retrieval-pg/extraction_cache.rs CacheText CacheCoordinates
 docintel-az/lib.rs DocIntel
 retrieval-pg/direct.rs BuildMemory BuildSources BuildDisk
-server/vocabulary_api.rs VocabularyGroups VocabularyPhrases GeneratedGroups SampleDocuments SampleDocumentChars SampleCharacters
+server/vocabulary_api/index.rs VocabularyAdditions
+server/vocabulary_api.rs VocabularyGroups VocabularyPhrases VocabularyBytes GeneratedGroups SampleDocuments SampleDocumentChars SampleCharacters
 server/providers_api.rs EmbeddingCache
 server/query_api.rs QuestionBytes QueryCollections
 server/answers_api.rs QuestionBytes AnswerSources AnswerSourceBytes AnswerCitations AnswerBytes

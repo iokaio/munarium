@@ -433,6 +433,7 @@ async fn vocabulary_scenario(grpc: bool) {
     assert_eq!(found["hits"][0]["source_content_hash"], hash);
     assert_eq!(found["hits"][0]["metadata"]["location"]["utf8_start"], 0);
     assert!(found.get("filter").is_none());
+    assert!(found.get("vocabulary_truncated").is_none());
     let large = "purchase order  ".repeat(2_000);
     assert_eq!(large.len(), 32_000);
     let start = std::time::Instant::now();
@@ -538,6 +539,21 @@ async fn vocabulary_scenario(grpc: bool) {
     let (status, manual) = call(&app,"PUT",&path,&token,json!({"revision":disabled["revision"],"enabled":true,"auto_generate":false,"sampling":null,"groups":[["purchase order","procurement request"]]})).await;
     assert_eq!(status, StatusCode::OK, "{manual}");
     assert_eq!(manual["origin"], "manual");
+    *output.lock().unwrap() =
+        json!({"groups":[(0..51).map(|i|format!("term{i}")).collect::<Vec<_>>()]}).to_string();
+    let (status, problem) = call(
+        &app,
+        "POST",
+        &refresh,
+        &token,
+        json!({"revision":manual["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert!(problem["detail"]
+        .as_str()
+        .unwrap()
+        .contains("vocabulary.phrases"));
     *output.lock().unwrap() =
         json!({"groups":[["unrelated topic","unrelated synonym"]]}).to_string();
     assert!(call(
@@ -850,6 +866,7 @@ async fn vocabulary_scenario(grpc: bool) {
     .await;
     assert_eq!(code, StatusCode::OK, "{answered}");
     assert_eq!(answered["content"]["status"], "supported");
+    assert!(answered.get("vocabulary_truncated").is_none());
     assert_eq!(answered["references"][0]["source_id"], source);
     assert_eq!(answered["references"][0]["source_content_hash"], hash);
     assert_eq!(answered["references"][0]["index_version"], index.id);
@@ -1362,8 +1379,167 @@ async fn vocabulary_scenario(grpc: bool) {
             .revision,
         retained["revision"].as_i64().unwrap()
     );
+    // The same partial update and cut apply through both transports. Each
+    // group has a different spelling of the same one-word trigger.
+    state.fleet.set_environment(&tenant);
+    crate::replica_fleet::beat(&state).await.unwrap();
+    let groups: Vec<_> = (0..49)
+        .map(|i| {
+            let mut terms = vec![format!("PO{}", "!".repeat(i))];
+            terms.extend((0..49).map(|j| format!("entry{i}x{j}")));
+            terms
+        })
+        .collect();
+    for id in [&collection.id, &governed.id] {
+        let revision = crate::vocabulary_api::revision(&state, &tenant, id)
+            .await
+            .unwrap();
+        let (code, body) = call(
+            &app,
+            "PATCH",
+            &format!("/v1.2/collections/{id}/vocabulary"),
+            "fixture-rw",
+            json!({"revision":revision,"enabled":true,"group_offset":0,"groups":groups}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+    }
+    let (code, found) = call(
+        &app,
+        "POST",
+        "/v1.2/search",
+        &query,
+        json!({"collection":collection.id,"query":"PO","index_version":index.id,"top_k":4}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{found}");
+    assert_eq!(found["vocabulary_truncated"], true);
+    assert_eq!(
+        found["expanded_query"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .count(),
+        2401
+    );
+    let (code,answer)=call(&app,"POST","/v1.2/query",&governed_token,
+        json!({"collections":[governed.id],"question":"PO","filter":{"publication_ids":["missing"]}})).await;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(answer["vocabulary_truncated"], true);
     task.abort();
     if let Some(task) = grpc_task {
         task.abort();
     }
+}
+
+#[tokio::test]
+async fn filtered_search_with_large_vocabulary_matches_full_scan() {
+    use munarium_api_conv::Convert;
+    use munarium_core::retrieval::{QueryExpansionRule, SearchParams};
+
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let tenant = format!("filtered-{}", uuid::Uuid::new_v4().simple());
+    let mut config = crate::providers_api::usage_tests::test_config(
+        Some(url),
+        AuthMode::Static(vec![(
+            "editor".into(),
+            tenant.clone(),
+            crate::config::StaticRole::Rw,
+        )]),
+        false,
+    );
+    config.source_store = SourceStoreConfig::Pg;
+    let state = AppState::new(config).await.unwrap();
+    state.store_for(&tenant).await.unwrap();
+    let app = TestApi {
+        rest: crate::rest::router(state.clone()),
+        grpc: None,
+    };
+    let retrieval = state.retrieval_for(&tenant).unwrap();
+    let collection = retrieval
+        .ensure_collection("ordering", "text@1", 0, &[], None)
+        .await
+        .unwrap();
+    for (path, text) in [
+        ("current/order.txt", "A purchase order needs a signature."),
+        ("archive/order.txt", "PO purchase order PO purchase order"),
+    ] {
+        let (source, _, _) = retrieval
+            .put_source("", "text/plain", path, None, text.as_bytes())
+            .await
+            .unwrap();
+        retrieval
+            .bind_source(&collection.id, &source, None)
+            .await
+            .unwrap();
+    }
+    let index = retrieval
+        .build_collection_index(&collection.id, 500, 1, true)
+        .await
+        .unwrap();
+    let mut groups: Vec<_> = (0..4999)
+        .map(|i| vec![format!("code{i}"), format!("entry{i}")])
+        .collect();
+    groups.push(vec!["purchase order".into(), "PO".into()]);
+    state.fleet.set_environment(&tenant);
+    crate::replica_fleet::beat(&state).await.unwrap();
+    let (status, saved) = call(
+        &app,
+        "PATCH",
+        &format!("/v1.2/collections/{}/vocabulary", collection.id),
+        "editor",
+        json!({"revision":0,"enabled":true,"groups":groups}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    // Reference the previous search path, which passed every group to retrieval.
+    let params = SearchParams {
+        top_k: 10,
+        query_expansions: groups
+            .into_iter()
+            .map(|g| QueryExpansionRule {
+                when_any: g.clone(),
+                add_terms: g,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let prepared = retrieval.prepare_query("PO", &params);
+    let filter = json!({"source_path_prefixes":["current/"],"media_types":["text/plain"]});
+    let parsed =
+        crate::metadata_filter::parse(Some(&filter), crate::metadata_filter::Scope::Documents)
+            .unwrap();
+    let (reference, _) = retrieval
+        .search_documents(
+            &collection.id,
+            &prepared,
+            Some(&index.id),
+            None,
+            parsed.documents.as_ref(),
+        )
+        .await
+        .unwrap();
+    let expected: munarium_api_types::SearchResponse = reference.convert();
+    assert_eq!(expected.hits.len(), 1);
+    assert_eq!(expected.hits[0].source_path, "current/order.txt");
+    let (status, actual) = call(
+        &app,
+        "POST",
+        "/v1.2/search",
+        "editor",
+        json!({"collection":collection.id,"query":"PO","index_version":index.id,"filter":filter}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{actual}");
+    assert_eq!(actual["expanded_query"], "PO purchase order");
+    assert_eq!(actual["filter"], filter);
+    assert_eq!(actual["documents_without_metadata_left_out"], true);
+    assert_eq!(actual["vocabulary_revision"], saved["revision"]);
+    assert!(actual.get("vocabulary_truncated").is_none());
+    let expected: Value = serde_json::from_slice(&serde_json::to_vec(&expected).unwrap()).unwrap();
+    assert_eq!(actual["hits"], expected["hits"]);
+    assert_eq!(actual["envelope"], expected["envelope"]);
 }
