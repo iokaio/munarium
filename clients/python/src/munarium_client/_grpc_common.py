@@ -45,7 +45,7 @@ from google.rpc import error_details_pb2, status_pb2
 from . import models as m
 from ._errors import InvalidInputError, MunariumError, UnexpectedError, error_from_grpc
 from ._proto.mmp.v1 import command_pb2, common_pb2, ingest_pb2, ledger_pb2
-from ._tls import normalize_endpoint
+from ._tls import grpc_detail, normalize_endpoint
 
 _GRPC_DETAILS_KEY = "grpc-status-details-bin"
 
@@ -101,6 +101,8 @@ def decode_error(e: grpc.RpcError) -> MunariumError:
             except (DecodeError, ValueError, TypeError):
                 pass
             break
+    if code == "UNAVAILABLE" and error_info is None:
+        detail = grpc_detail(detail)
     return error_from_grpc(code, detail, error_info, retry_after)
 
 

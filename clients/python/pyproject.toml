@@ -41,7 +41,7 @@ dev = [
     "pytest-asyncio>=0.23",
     "mypy>=1.10",
     "ruff>=0.5",
-    "munarium-client[office]",
+    "munarium-client[office,platform-test]",
 ]
 
 [project.scripts]

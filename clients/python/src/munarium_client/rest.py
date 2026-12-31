@@ -45,7 +45,7 @@ from ._errors import (
 from ._options import ClientOptions
 from ._specs import Spec
 from ._sse import TurnEventMachine
-from ._tls import normalize_endpoint, rest_verify
+from ._tls import normalize_endpoint, rest_verify, wire_detail
 
 T = TypeVar("T")
 
@@ -270,7 +270,7 @@ class SyncRestTransport:
                 if _retryable(spec, attempt, self._retries, delivered=_delivered(e)):
                     _retry.sleep_sync(attempt)
                     continue
-                raise TransportError(str(e)) from None
+                raise TransportError(wire_detail(e)) from None
             try:
                 return spec.parse(_decode(resp, raw=spec.raw))
             except MunariumError as e:
@@ -314,7 +314,7 @@ class SyncRestTransport:
         except httpx.ReadTimeout:
             raise TransportError(_SSE_IDLE) from None
         except httpx.HTTPError as e:
-            raise TransportError(str(e)) from None
+            raise TransportError(wire_detail(e)) from None
 
     def put_source(
         self,
@@ -342,7 +342,7 @@ class SyncRestTransport:
                 if attempt <= self._retries:
                     _retry.sleep_sync(attempt)
                     continue
-                raise TransportError(str(e)) from None
+                raise TransportError(wire_detail(e)) from None
             try:
                 return _decode(resp)
             except MunariumError as e:
@@ -399,7 +399,7 @@ class AsyncRestTransport:
                 if _retryable(spec, attempt, self._retries, delivered=_delivered(e)):
                     await _retry.sleep_async(attempt)
                     continue
-                raise TransportError(str(e)) from None
+                raise TransportError(wire_detail(e)) from None
             try:
                 return spec.parse(_decode(resp, raw=spec.raw))
             except MunariumError as e:
@@ -450,7 +450,7 @@ class AsyncRestTransport:
         except httpx.ReadTimeout:
             raise TransportError(_SSE_IDLE) from None
         except httpx.HTTPError as e:
-            raise TransportError(str(e)) from None
+            raise TransportError(wire_detail(e)) from None
 
     async def put_source(
         self,
@@ -476,7 +476,7 @@ class AsyncRestTransport:
                 if attempt <= self._retries:
                     await _retry.sleep_async(attempt)
                     continue
-                raise TransportError(str(e)) from None
+                raise TransportError(wire_detail(e)) from None
             try:
                 return _decode(resp)
             except MunariumError as e:

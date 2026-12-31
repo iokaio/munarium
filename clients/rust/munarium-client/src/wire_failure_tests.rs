@@ -32,6 +32,19 @@ const TOKEN: &str = "token-marker";
 struct Authority {
     issuer: Issuer<'static, KeyPair>,
     pem: String,
+    bundle: std::sync::OnceLock<std::path::PathBuf>,
+}
+
+impl Drop for Authority {
+    fn drop(&mut self) {
+        if let Some(path) = self.bundle.get() {
+            if let Err(error) = std::fs::remove_file(path) {
+                if !std::thread::panicking() {
+                    panic!("could not remove the test CA bundle: {error}");
+                }
+            }
+        }
+    }
 }
 
 impl Authority {
@@ -49,6 +62,7 @@ impl Authority {
         Self {
             issuer: Issuer::new(params, key),
             pem,
+            bundle: std::sync::OnceLock::new(),
         }
     }
 
@@ -80,10 +94,12 @@ impl Authority {
 
     /// Connection options for `endpoint` that trust this authority.
     fn trusted_by(&self, endpoint: &str) -> ClientConnectionOptions {
-        let path = std::env::temp_dir().join(format!("wire-{}.pem", uuid::Uuid::new_v4()));
-        std::fs::write(&path, &self.pem).unwrap();
-        // The bundle is read when a client is built, so the file must outlive
-        // this call. The operating system owns the directory.
+        // The authority owns the bundle until all its clients have read it.
+        let path = self.bundle.get_or_init(|| {
+            let path = std::env::temp_dir().join(format!("wire-{}.pem", uuid::Uuid::new_v4()));
+            std::fs::write(&path, &self.pem).unwrap();
+            path
+        });
         options(endpoint).with_ca_bundle_file(path)
     }
 }

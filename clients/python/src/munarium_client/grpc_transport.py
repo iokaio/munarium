@@ -56,7 +56,7 @@ from ._proto.mmp.v1 import (
     session_pb2,
     session_pb2_grpc,
 )
-from ._tls import grpc_roots
+from ._tls import grpc_roots, wire_detail
 
 _BUILD_INDEX_UNSUPPORTED = (
     "index builds have no gRPC RPC today — use the REST client (POST /v1/indexes/{shape_ref}/build)"
@@ -195,7 +195,7 @@ class _Core:
                         continue
                 raise err from None
             except Exception as e:  # noqa: BLE001 - channel-level failures
-                raise TransportError(str(e)) from None
+                raise TransportError(wire_detail(e)) from None
 
 
 def _parse_claim_outcome(resp: Any) -> m.ClaimOutcome:

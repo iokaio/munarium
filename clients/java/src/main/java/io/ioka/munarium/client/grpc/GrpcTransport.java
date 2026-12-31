@@ -226,7 +226,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
             // UNAVAILABLE + both spellings of deadline expiry: transport
             // faults, and all may have reached the server.
             case UNAVAILABLE, CANCELLED, DEADLINE_EXCEEDED ->
-                    new MunariumTransportException(detail, true);
+                    new MunariumTransportException(ClientTls.wireDetail(e, detail), true);
             case INTERNAL -> new StorageException(detail);
             default -> new UnexpectedServerException(
                     e.getStatus().getCode() + ": " + detail, null);

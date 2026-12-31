@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Python and Java now use the same fixed certificate failure messages as
+  Rust and .NET on REST and gRPC, including the complete Server API.
+  Certificate verification and retry rules are unchanged.
+
 - Stream a retained original with `download_original`, `DownloadOriginalAsync`
   or `downloadOriginal`. The clients verify length and SHA-256 at stream end
   and report a missing operation on older servers.

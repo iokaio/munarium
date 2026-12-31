@@ -164,7 +164,7 @@ public class ServerApiTransport implements AutoCloseable {
         }
         try { var response = http(method, path, media, input); try (var body = response.body()) { return new ApiResponse(response.statusCode(), response.headers().firstValue("content-type").orElse(""), readBounded(body)); } }
         catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new MunariumTransportException("request interrupted", true); }
-        catch (IOException error) { throw new MunariumTransportException(error.getMessage(), true); }
+        catch (IOException error) { throw new MunariumTransportException(ClientTls.wireDetail(error, error.getMessage()), true); }
     }
     private static final class OriginalCheck {
         private final MessageDigest sha;
@@ -242,6 +242,6 @@ public class ServerApiTransport implements AutoCloseable {
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new MunariumTransportException("stream interrupted", true);
-        } catch (IOException error) { throw new MunariumTransportException(error.getMessage(), true); }
+        } catch (IOException error) { throw new MunariumTransportException(ClientTls.wireDetail(error, error.getMessage()), true); }
     }
 }

@@ -325,7 +325,7 @@ public final class RestTransport implements Transport {
                     Wire.sleepBackoff(attempt);
                     continue;
                 }
-                throw new MunariumTransportException(e.toString(), delivered(e));
+                throw new MunariumTransportException(ClientTls.wireDetail(e, e.toString()), delivered(e));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new MunariumTransportException("interrupted", true);
@@ -665,7 +665,7 @@ public final class RestTransport implements Transport {
                     Wire.sleepBackoff(attempt);
                     continue;
                 }
-                throw new MunariumTransportException(e.toString(), delivered(e));
+                throw new MunariumTransportException(ClientTls.wireDetail(e, e.toString()), delivered(e));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new MunariumTransportException("interrupted", true);
@@ -935,7 +935,7 @@ public final class RestTransport implements Transport {
                     Wire.sleepBackoff(attempt);
                     continue;
                 }
-                throw new MunariumTransportException(e.toString(), delivered(e));
+                throw new MunariumTransportException(ClientTls.wireDetail(e, e.toString()), delivered(e));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new MunariumTransportException("interrupted", true);
@@ -1081,7 +1081,7 @@ public final class RestTransport implements Transport {
         try {
             resp = http.send(req, BodyHandlers.ofInputStream());
         } catch (IOException e) {
-            throw new MunariumTransportException(e.toString(), delivered(e));
+            throw new MunariumTransportException(ClientTls.wireDetail(e, e.toString()), delivered(e));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new MunariumTransportException("interrupted", true);

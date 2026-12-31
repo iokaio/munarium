@@ -23,7 +23,7 @@ from ._errors import InvalidInputError, TransportError, error_from_problem
 from ._options import ClientOptions
 from ._proto.mmp.v1 import server_api_pb2 as pb
 from ._proto.mmp.v1 import server_api_pb2_grpc as stubs
-from ._tls import grpc_roots, normalize_endpoint, rest_verify
+from ._tls import grpc_roots, normalize_endpoint, rest_verify, wire_detail
 from .rest import _retry_after_seconds
 
 MAX_BYTES = 256 * 1024 * 1024
@@ -233,7 +233,7 @@ class BaseServerApi(_Base):
                     response.status_code, response.headers.get("content-type", ""), bytes(body)
                 )
         except httpx.HTTPError as error:
-            raise TransportError(str(error)) from None
+            raise TransportError(wire_detail(error)) from None
 
     def _stream(
         self, rpc: str, method: str, path: str, media: str, request: ApiRequest | None = None
@@ -291,7 +291,7 @@ class BaseServerApi(_Base):
                         response.headers.get("content-length"),
                     )
         except httpx.HTTPError as error:
-            raise TransportError(str(error)) from None
+            raise TransportError(wire_detail(error)) from None
 
 
 class BaseAsyncServerApi(_Base):
@@ -388,7 +388,7 @@ class BaseAsyncServerApi(_Base):
                     response.status_code, response.headers.get("content-type", ""), bytes(body)
                 )
         except httpx.HTTPError as error:
-            raise TransportError(str(error)) from None
+            raise TransportError(wire_detail(error)) from None
 
     async def _stream(
         self, rpc: str, method: str, path: str, media: str, request: ApiRequest | None = None
@@ -446,4 +446,4 @@ class BaseAsyncServerApi(_Base):
                         response.headers.get("content-length"),
                     )
         except httpx.HTTPError as error:
-            raise TransportError(str(error)) from None
+            raise TransportError(wire_detail(error)) from None

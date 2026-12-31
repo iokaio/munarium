@@ -303,7 +303,7 @@ channel. For local plaintext testing, start Server with
 below. [Server deployment guide](../server/README.md)
 
 When a client refuses the certificate, it raises its transport error and sends
-no request. The Rust and .NET messages are:
+no request. All four SDKs use these messages for certificate failures:
 
 | Message | What to check |
 |---|---|
@@ -311,9 +311,10 @@ no request. The Rust and .NET messages are:
 | `server certificate verification failed: the host name does not match` | Use a host name or address that the Server certificate lists. |
 | `server certificate verification failed` | The library reported another cause, such as an expired certificate, or no cause. Check the certificate's dates and its issuer. |
 
-.NET can report both causes in one message. Python and Java pass on the text of
-their TLS library, which can include the host name. Message text can change, so
-do not make decisions on it in code.
+.NET can report both causes in one message. If the TLS library identifies
+a certificate failure without a recognized reason, the message omits the
+cause. A transport that reports only a connection failure cannot identify
+a certificate problem. Handle the transport error by type in code.
 
 **Rust**
 
